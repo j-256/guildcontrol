@@ -1,5 +1,7 @@
 import { setTimeout as wait } from "node:timers/promises"
 
+import { normalizeForumDefaultReaction, type ForumDefaultReaction } from "./forum-defaults.js"
+
 import {
   APPLICATION_ACTIVITY_INSTANCE_LIMITS,
   AUDIT_LOG_LIMITS,
@@ -249,6 +251,9 @@ export interface ReactionUserPageOptions extends RequestOptions {
 }
 
 export interface DiscordChannelMetadata {
+  defaultForumLayout?: number
+  defaultReactionEmoji?: ForumDefaultReaction | null
+  defaultSortOrder?: number | null
   bitrate: number | null
   defaultAutoArchiveDuration: number | null
   defaultThreadRateLimitPerUser: number | null
@@ -360,6 +365,9 @@ export interface ModifyStageInstanceInput {
 }
 
 export interface ModifyChannelMetadataInput {
+  defaultForumLayout?: number
+  defaultReactionEmoji?: ForumDefaultReaction | null
+  defaultSortOrder?: number | null
   bitrate?: number
   defaultAutoArchiveDuration?: number
   defaultThreadRateLimitPerUser?: number
@@ -787,6 +795,13 @@ export interface ModifyGuildAutoModerationRuleInput {
   exemptRoleIds?: string[]
   name?: string
   trigger?: DiscordAutoModerationTrigger
+}
+
+export interface DiscordGuildEmojiEligibility {
+  id: string
+  available: boolean
+  managed: boolean
+  roleIds: string[]
 }
 
 export interface DiscordGuildEmojiSummary {
@@ -1922,6 +1937,9 @@ const MODIFY_CHANNEL_METADATA_KEYS: ReadonlySet<string> = new Set([
   "topic",
   "userLimit",
   "videoQualityMode",
+  "defaultForumLayout",
+  "defaultReactionEmoji",
+  "defaultSortOrder",
 ])
 const FORUM_TAG_RESPONSE_KEYS = [
   "emoji_id",
@@ -5755,8 +5773,33 @@ function projectGuildChannelMetadata(
   ) {
     throw channelMetadataEvidenceError()
   }
+  const forum = type === DISCORD_CHANNEL_TYPES.forum
+  const forumOrMedia = forum || type === DISCORD_CHANNEL_TYPES.media
+  let defaultReactionEmoji: ForumDefaultReaction | null | undefined
+  try {
+    if (Object.hasOwn(record, "default_reaction_emoji")) {
+      const raw = record.default_reaction_emoji
+      if (raw !== null && (!raw || typeof raw !== "object" || Array.isArray(raw)
+        || Object.keys(raw).some((key) => key !== "emoji_id" && key !== "emoji_name"))) throw new RangeError("reaction")
+      const reaction = raw as Record<string, unknown> | null
+      defaultReactionEmoji = normalizeForumDefaultReaction(reaction === null ? null : {
+        emojiId: reaction.emoji_id, emojiName: reaction.emoji_name,
+      })
+    }
+    if (Object.hasOwn(record, "default_sort_order") && record.default_sort_order !== null
+      && !Object.values(DISCORD_FORUM_SORT_ORDERS).includes(record.default_sort_order as 0 | 1)) throw new RangeError("sort")
+    if (Object.hasOwn(record, "default_forum_layout")
+      && !Object.values(DISCORD_FORUM_LAYOUTS).includes(record.default_forum_layout as 0 | 1 | 2)) throw new RangeError("layout")
+    if ((!forumOrMedia && (Object.hasOwn(record, "default_reaction_emoji") || Object.hasOwn(record, "default_sort_order")))
+      || (!forum && Object.hasOwn(record, "default_forum_layout"))) throw new RangeError("type")
+  } catch (error) {
+    throw channelMetadataEvidenceError({ cause: error })
+  }
   const projectedOverwrites = projectChannelMetadataOverwrites(record.permission_overwrites)
   return {
+    ...(defaultReactionEmoji !== undefined ? { defaultReactionEmoji } : {}),
+    ...(Object.hasOwn(record, "default_sort_order") ? { defaultSortOrder: record.default_sort_order as number | null } : {}),
+    ...(Object.hasOwn(record, "default_forum_layout") ? { defaultForumLayout: record.default_forum_layout as number } : {}),
     bitrate: rawBitrate,
     defaultAutoArchiveDuration: CHANNEL_METADATA_AUTO_ARCHIVE_TYPES.has(type)
       ? rawAutoArchive
@@ -6303,7 +6346,17 @@ function channelMetadataBody(input: ModifyChannelMetadataInput): Record<string, 
   ) {
     throw new RangeError("Discord channel metadata default auto-archive duration is unsupported")
   }
+  if (Object.hasOwn(input, "defaultReactionEmoji")) normalizeForumDefaultReaction(input.defaultReactionEmoji)
+  if (input.defaultSortOrder !== undefined && input.defaultSortOrder !== null
+    && !Object.values(DISCORD_FORUM_SORT_ORDERS).includes(input.defaultSortOrder as 0 | 1)) throw new RangeError("Invalid forum default sort order")
+  if (input.defaultForumLayout !== undefined
+    && !Object.values(DISCORD_FORUM_LAYOUTS).includes(input.defaultForumLayout as 0 | 1 | 2)) throw new RangeError("Invalid forum default layout")
   return {
+    ...(input.defaultForumLayout !== undefined ? { default_forum_layout: input.defaultForumLayout } : {}),
+    ...(input.defaultSortOrder !== undefined ? { default_sort_order: input.defaultSortOrder } : {}),
+    ...(input.defaultReactionEmoji !== undefined ? { default_reaction_emoji: input.defaultReactionEmoji === null ? null : {
+      emoji_id: input.defaultReactionEmoji.emojiId, emoji_name: input.defaultReactionEmoji.emojiName,
+    } } : {}),
     ...(input.bitrate !== undefined ? { bitrate: input.bitrate } : {}),
     ...(input.defaultAutoArchiveDuration !== undefined
       ? { default_auto_archive_duration: input.defaultAutoArchiveDuration }
@@ -10884,6 +10937,38 @@ export class DiscordClient {
       `/applications/${applicationId}/emojis/${emojiId}`,
       { ...options, automaticRateLimitRetry: false },
     )
+  }
+
+  async listGuildEmojiEligibility(
+    guildId: string,
+    options: RequestOptions = {},
+  ): Promise<DiscordGuildEmojiEligibility[]> {
+    assertPositiveSnowflake(guildId, "Discord guild emoji guild ID")
+    const response = await this.#request<unknown>(
+      "list_guild_emojis",
+      `/guilds/${guildId}/emojis`,
+      options,
+    )
+    if (!Array.isArray(response) || response.length > DISCORD_LIMITS.guildEmojis) {
+      throw channelMetadataEvidenceError()
+    }
+    const seen = new Set<string>()
+    return response.map((candidate) => {
+      try {
+        if (!candidate || typeof candidate !== "object" || Array.isArray(candidate)) throw new RangeError("emoji")
+        const record = candidate as Record<string, unknown>
+        assertPositiveSnowflake(record.id as string, "Discord emoji ID")
+        if (seen.has(record.id as string) || typeof record.available !== "boolean"
+          || typeof record.managed !== "boolean" || !Array.isArray(record.roles)
+          || record.roles.length > DISCORD_LIMITS.guildRoles
+          || new Set(record.roles).size !== record.roles.length) throw new RangeError("eligibility")
+        for (const roleId of record.roles) assertPositiveSnowflake(roleId as string, "Discord emoji role ID")
+        seen.add(record.id as string)
+        return { id: record.id as string, available: record.available, managed: record.managed, roleIds: [...record.roles] as string[] }
+      } catch (error) {
+        throw channelMetadataEvidenceError({ cause: error })
+      }
+    })
   }
 
   async listGuildEmojis(

@@ -1091,6 +1091,7 @@ export interface DiscordServiceClient {
   listGuildScheduledEventUsers: DiscordClient["listGuildScheduledEventUsers"]
   listGuildVoiceRegions: DiscordClient["listGuildVoiceRegions"]
   listGuildSoundboardSounds: DiscordClient["listGuildSoundboardSounds"]
+  listGuildEmojiEligibility: DiscordClient["listGuildEmojiEligibility"]
   listGuildEmojis: DiscordClient["listGuildEmojis"]
   listGuildStickers: DiscordClient["listGuildStickers"]
   listGuildTemplates: DiscordClient["listGuildTemplates"]

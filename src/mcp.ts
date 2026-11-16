@@ -137,6 +137,11 @@ import {
 } from "./channel-administration-service.js"
 import { CHANNEL_INVENTORY_DETAILS } from "./channel-inventory-service.js"
 import {
+  FORUM_DEFAULT_LAYOUTS,
+  FORUM_DEFAULT_SORT_ORDERS,
+  normalizeForumDefaultReaction,
+} from "./forum-defaults.js"
+import {
   CHANNEL_METADATA_VIDEO_QUALITY_MODES,
   normalizeChannelMetadataChangeRequest,
   type ChannelMetadataChangeRequest,
@@ -4985,6 +4990,14 @@ const channelMetadataRtcRegionSchema = z.string()
       return false
     }
   }, { message: "rtcRegion must contain valid Unicode" })
+const forumDefaultReactionSchema = z.strictObject({
+  emojiId: positiveSnowflakeSchema.nullable(),
+  emojiName: z.string().min(1).max(CONNECTOR_LIMITS.interactionEmojiCharacters).nullable(),
+}).nullable().superRefine((value, context) => {
+  try { normalizeForumDefaultReaction(value) } catch {
+    context.addIssue({ code: "custom", message: "Provide null or exactly one valid custom ID or Unicode emoji" })
+  }
+})
 const channelMetadataFields = {
   auditReason: auditReasonSchema,
   bitrate: z.number().int()
@@ -4997,6 +5010,9 @@ const channelMetadataFields = {
     .min(0)
     .max(DISCORD_LIMITS.channelRateLimitSeconds)
     .optional(),
+  defaultForumLayout: z.enum(FORUM_DEFAULT_LAYOUTS).optional(),
+  defaultReactionEmoji: forumDefaultReactionSchema.optional(),
+  defaultSortOrder: z.enum(FORUM_DEFAULT_SORT_ORDERS).nullable().optional(),
   guildId: positiveSnowflakeSchema,
   name: channelNameSchema.optional(),
   nsfw: z.boolean().optional(),
@@ -5024,6 +5040,9 @@ const channelMetadataFields = {
 function channelMetadataRules(
   input: {
     bitrate?: number | undefined
+    defaultForumLayout?: string | undefined
+    defaultReactionEmoji?: unknown
+    defaultSortOrder?: string | null | undefined
     defaultAutoArchiveDuration?: number | undefined
     defaultThreadRateLimitPerUser?: number | undefined
     name?: string | undefined
@@ -5037,6 +5056,9 @@ function channelMetadataRules(
   context: z.RefinementCtx,
 ): void {
   if ([
+    input.defaultForumLayout,
+    input.defaultReactionEmoji,
+    input.defaultSortOrder,
     input.bitrate,
     input.defaultAutoArchiveDuration,
     input.defaultThreadRateLimitPerUser,
@@ -9353,6 +9375,9 @@ const channelMetadataRequestStateSchema = z.strictObject({
     .min(0)
     .max(DISCORD_LIMITS.channelRateLimitSeconds)
     .optional(),
+  defaultForumLayout: z.enum(FORUM_DEFAULT_LAYOUTS).optional(),
+  defaultReactionEmoji: forumDefaultReactionSchema.optional(),
+  defaultSortOrder: z.enum(FORUM_DEFAULT_SORT_ORDERS).nullable().optional(),
   guildId: positiveSnowflakeSchema,
   name: channelNameSchema.optional(),
   nsfw: z.boolean().optional(),
@@ -17162,6 +17187,9 @@ function channelMetadataRequest(
   return {
     auditReason: input.auditReason,
     ...(Object.hasOwn(record, "bitrate") ? { bitrate: input.bitrate } : {}),
+    ...(Object.hasOwn(record, "defaultForumLayout") ? { defaultForumLayout: input.defaultForumLayout } : {}),
+    ...(Object.hasOwn(record, "defaultReactionEmoji") ? { defaultReactionEmoji: input.defaultReactionEmoji } : {}),
+    ...(Object.hasOwn(record, "defaultSortOrder") ? { defaultSortOrder: input.defaultSortOrder } : {}),
     channelId: input.channelId,
     ...(Object.hasOwn(record, "defaultAutoArchiveDuration")
       ? { defaultAutoArchiveDuration: input.defaultAutoArchiveDuration }
@@ -17209,6 +17237,7 @@ function channelMetadataConfirmationMessage(
     `Connector retains MANAGE_CHANNELS: ${plan.access.manageChannels}`,
     `Connector retains type-required CONNECT: ${plan.access.connect ?? "not applicable"}`,
     `Voice-setting evidence: ${reviewLiteral(plan.voiceSettings)}`,
+    `Forum reaction emoji evidence: ${reviewLiteral(plan.forumEmojiEvidence)}`,
     `Discord audit-log reason: ${reviewLiteral(plan.auditReason)}`,
     `One-shot operation key hash: ${plan.operationKeyHash}`,
     `Plan digest: ${plan.digest}`,
@@ -17229,6 +17258,9 @@ function channelMetadataRequestStatePayload(request: ChannelMetadataChangeReques
   return {
     auditReason: normalized.auditReason,
     ...(fieldSet.has("bitrate") ? { bitrate: normalized.bitrate } : {}),
+    ...(fieldSet.has("defaultForumLayout") ? { defaultForumLayout: normalized.defaultForumLayout } : {}),
+    ...(fieldSet.has("defaultReactionEmoji") ? { defaultReactionEmoji: normalized.defaultReactionEmoji } : {}),
+    ...(fieldSet.has("defaultSortOrder") ? { defaultSortOrder: normalized.defaultSortOrder } : {}),
     channelId: normalized.channelId,
     ...(fieldSet.has("defaultAutoArchiveDuration")
       ? { defaultAutoArchiveDuration: normalized.defaultAutoArchiveDuration }
@@ -20906,7 +20938,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
       "Channel permission overwrites use bounded read-only inventory and separate exact direct-channel scopes. For one role or member overwrite, call plan_channel_permission_overwrite with named allow, deny, or inherit deltas or an explicit delete, review the exact target, effective-access impact, lockout checks, and keyed digest, then call execute_channel_permission_overwrite with identical inputs and the digest. To make one exact direct child inherit its parent category's complete overwrite set and future changes, call plan_channel_permission_sync with all three literal acknowledgments, review the complete structural delta, protected-member boundary, child, parent, and prospective bot authority, then call execute_channel_permission_sync with identical inputs and the digest. Raw bitfields, arbitrary copy sources, category or thread targets, best-effort bulk reset, retry after reservation or uncertainty, and rollback are not supported.",
       "Message deletion uses an exact reviewed workflow: call plan_message_deletion with exact IDs, a Discord audit-log reason, and a unique one-shot key; review identity, transient previews, permissions, strategy, warnings, key hash, and keyed digest; then call delete_messages with identical inputs and the digest. Execution requires signed interactive approval, durable exact-message coordination, pending content-free evidence, one non-retried mutation sequence, and exact absence readback. Never retry a reserved key or an uncertain outcome.",
       "Channel creation is additive-only and exact-guild scoped: call plan_channel_creation, review visibility-bounded collision, capacity, parent, and permission evidence plus the one-shot operation key hash and keyed digest, then call execute_channel_creation with identical inputs and the digest. Never retry with the same operation key after reservation or an uncertain outcome.",
-      "Channel metadata reads return one strict exact non-thread guild-channel projection and persist nothing. Changes use a separate exact channel scope: call plan_channel_metadata_change, review the exact application, bot, guild, channel, current and desired type-applicable settings, requested and changed fields, complete VIEW_CHANNEL and MANAGE_CHANNELS evidence, type-required CONNECT evidence for voice and stage targets, audit reason, risks, warnings, one-shot operation key hash, and keyed digest, then call execute_channel_metadata_change with identical inputs and the digest. Omitted fields are preserved; null or empty topic clears it. Deletion, moves, reordering, type conversion, overwrite replacement, forum-tag replacement, thread mutation, retries, and rollback are not supported.",
+      "Channel metadata reads return one strict exact non-thread guild-channel projection and persist nothing. Changes use a separate exact channel scope: call plan_channel_metadata_change, review the exact application, bot, guild, channel, current and desired type-applicable settings including forum defaults and custom-emoji evidence, requested and changed fields, complete VIEW_CHANNEL and MANAGE_CHANNELS evidence, type-required CONNECT evidence for voice and stage targets, audit reason, risks, warnings, one-shot operation key hash, and keyed digest, then call execute_channel_metadata_change with identical inputs and the digest. Omitted fields are preserved; null or empty topic clears it. Deletion, moves, reordering, type conversion, overwrite replacement, forum-tag replacement, thread mutation, retries, and rollback are not supported.",
       "Voice channel statuses use the existing exact channel-metadata scope and a privacy-minimized Gateway source. Call get_voice_channel_status for one exact ordinary voice channel, or call plan_voice_channel_status_change and review the exact identity, channel, current and desired transient status, bot connection class, complete VIEW_CHANNEL and SET_VOICE_CHANNEL_STATUS evidence, conditional MANAGE_CHANNELS authority, Gateway freshness, privacy boundary, audit reason, risks, warnings, one-shot operation key hash, and keyed digest before execute_voice_channel_status_change. Execution requires signed interactive approval, one non-retried exact PUT, optional exact-channel event settling, and an authoritative fresh exact-channel query. Stage channels, status enumeration, history, retries, rollback, and status-text persistence are unsupported.",
       "Forum-tag audit and changes use a separate exact stable-forum scope. Call audit_forum_tags for the complete ordered transient inventory, or call plan_forum_tag_change and review the exact current and desired tags, target ID, full-inventory replacement boundary, unknown deletion usage, VIEW_CHANNEL and MANAGE_CHANNELS evidence, audit reason, risks, warnings, one-shot operation key hash, and keyed digest before execute_forum_tag_change. Execution requires signed interactive approval, sends one non-retried full available_tags PATCH, and verifies the exact response plus fresh readback. Existing custom emoji IDs are preserved, while custom emoji introduction, media channels, fuzzy names, raw replacement, reordering, retries, and rollback are unsupported.",
       "Thread creation uses a separate exact parent-channel scope: call plan_thread_creation for a message-anchored, standalone public, or standalone private thread, review the exact source preview when present, resolved settings, complete permission evidence, audit reason, one-shot operation key hash, warnings, and keyed digest, then call execute_thread_creation with identical inputs and the digest. A source message that already owns a thread produces a no-op without approval or durable records. Writes are never automatically retried, and forum or media parents, lifecycle changes, membership changes, and starter messages are excluded.",
@@ -30078,7 +30110,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "execute_channel_metadata_change",
     {
       annotations: EDIT_ANNOTATIONS,
-      description: "Apply one exact reviewed partial Discord channel metadata or voice-setting change only after a fresh matching keyed plan and signed interactive approval. Reserves a one-shot key, records pending content-free evidence, performs one non-retried PATCH, validates the complete response, and performs one fresh complete GET readback. Never deletes, moves, reorders, converts, replaces overwrites or forum tags, mutates threads, retries, or rolls back.",
+      description: "Apply one exact reviewed partial Discord channel metadata, forum-default, or voice-setting change only after a fresh matching keyed plan and signed interactive approval. Reserves a one-shot key, records pending content-free evidence, performs one non-retried PATCH, validates the complete response, and performs one fresh complete GET readback. Never deletes, moves, reorders, converts, replaces overwrites or forum tags, mutates threads, retries, or rolls back.",
       inputSchema: channelMetadataExecuteInputSchema,
       outputSchema: toolOutputSchema,
       title: "Execute reviewed Discord channel metadata change",

@@ -912,6 +912,9 @@ function serviceFixture(overrides: {
     async listGuildSoundboardSounds() {
       return []
     },
+    async listGuildEmojiEligibility() {
+      return []
+    },
     async listGuildEmojis() {
       return []
     },

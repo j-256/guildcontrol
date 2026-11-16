@@ -14,6 +14,7 @@ import {
 } from "../src/channel-metadata-service.js"
 import type {
   DiscordChannelMetadata,
+  DiscordGuildEmojiSummary,
   ModifyChannelMetadataInput,
 } from "../src/discord-client.js"
 import {
@@ -138,6 +139,7 @@ class MemoryOperationStore implements OperationStore {
 
 class FixtureClient implements ChannelMetadataServiceClient {
   current: DiscordChannelMetadata
+  emojis: DiscordGuildEmojiSummary[] = []
   driftReadback = false
   getCalls = 0
   guildFeatures: string[] = []
@@ -204,6 +206,10 @@ class FixtureClient implements ChannelMetadataServiceClient {
       permissions: this.permissions.toString(),
       position: 0,
     }]
+  }
+
+  async listGuildEmojiEligibility() {
+    return structuredClone(this.emojis)
   }
 
   async listGuildVoiceRegions() {
@@ -306,6 +312,126 @@ function fixture(initial = metadata(), selectedPolicy = policy()) {
   })
   return { activityStore, client, operationStore, service }
 }
+
+function forumMetadata(overrides: Partial<DiscordChannelMetadata> = {}) {
+  return metadata({
+    defaultForumLayout: 0,
+    defaultReactionEmoji: null,
+    defaultSortOrder: null,
+    type: 15,
+    ...overrides,
+  })
+}
+
+test("forum defaults review exact reaction sort and layout and preserve unrelated fields", async () => {
+  const { activityStore, client, service } = fixture(forumMetadata())
+  const input: ChannelMetadataChangeRequest = {
+    auditReason: "Reviewed forum defaults",
+    channelId: CHANNEL_ID,
+    defaultForumLayout: "gallery",
+    defaultReactionEmoji: { emojiId: null, emojiName: "👍" },
+    defaultSortOrder: "creation-date",
+    guildId: GUILD_ID,
+    operationKey: OPERATION_KEY,
+  }
+  const plan = await service.plan(APPLICATION_ID, BOT_ID, input)
+  assert.equal(plan.current.defaultSortOrder, null)
+  assert.equal(plan.desired.defaultSortOrder, "creation-date")
+  assert.equal(plan.desired.defaultForumLayout, "gallery")
+  assert.deepEqual(plan.desired.defaultReactionEmoji, input.defaultReactionEmoji)
+  const result = await service.execute(APPLICATION_ID, BOT_ID, input, plan.digest)
+  assert.equal(result.status, "completed")
+  assert.deepEqual(client.patchCalls[0]?.input, {
+    defaultForumLayout: 2,
+    defaultReactionEmoji: input.defaultReactionEmoji,
+    defaultSortOrder: 1,
+  })
+  assert.equal(result.observed.name, "general")
+  assert.doesNotMatch(JSON.stringify(activityStore.entries), /👍|general|Reviewed forum/)
+})
+
+test("forum defaults clear reaction and sort explicitly and reject absent evidence or incompatible type", async () => {
+  const input: ChannelMetadataChangeRequest = {
+    auditReason: "Clear defaults",
+    channelId: CHANNEL_ID,
+    defaultReactionEmoji: null,
+    defaultSortOrder: null,
+    guildId: GUILD_ID,
+    operationKey: "forum-clear-defaults-001",
+  }
+  const { service } = fixture(forumMetadata({
+    defaultReactionEmoji: { emojiId: null, emojiName: "👍" },
+    defaultSortOrder: 1,
+  }))
+  const plan = await service.plan(APPLICATION_ID, BOT_ID, input)
+  assert.equal(plan.desired.defaultReactionEmoji, null)
+  assert.equal(plan.desired.defaultSortOrder, null)
+  assert.equal((await service.execute(APPLICATION_ID, BOT_ID, input, plan.digest)).status, "completed")
+  for (const initial of [metadata(), metadata({ type: 15 })]) {
+    await assert.rejects(() => fixture(initial).service.plan(APPLICATION_ID, BOT_ID, input))
+  }
+  await assert.rejects(() => fixture(forumMetadata({ type: 16 })).service.plan(
+    APPLICATION_ID, BOT_ID, { ...input, defaultForumLayout: "list" },
+  ))
+})
+
+test("forum defaults reject raw or malformed reaction and semantic values", () => {
+  for (const fields of [
+    { defaultReactionEmoji: { emojiId: null, emojiName: "words" } },
+    { defaultReactionEmoji: { emojiId: "123", emojiName: "👍" } },
+    { defaultReactionEmoji: { emojiId: null, emojiName: null } },
+    { defaultReactionEmoji: { emojiId: null, emojiName: "👍", url: "https://example.com" } },
+    { defaultSortOrder: 1 },
+    { defaultForumLayout: "media" },
+  ]) assert.throws(() => normalizeChannelMetadataChangeRequest({
+    ...request(), ...fields,
+  } as ChannelMetadataChangeRequest))
+})
+
+test("forum default evidence drift invalidates approval before a write", async () => {
+  const { client, service } = fixture(forumMetadata())
+  const input: ChannelMetadataChangeRequest = { ...request(), defaultForumLayout: "list" }
+  const plan = await service.plan(APPLICATION_ID, BOT_ID, input)
+  client.current.defaultReactionEmoji = { emojiId: null, emojiName: "👍" }
+  await assert.rejects(() => service.execute(APPLICATION_ID, BOT_ID, input, plan.digest), ChannelMetadataPlanChangedError)
+  assert.equal(client.patchCalls.length, 0)
+})
+
+test("custom forum reaction binds complete available guild emoji and role evidence", async () => {
+  const input: ChannelMetadataChangeRequest = {
+    ...request(), defaultReactionEmoji: { emojiId: "123", emojiName: null },
+  }
+  const { client, service } = fixture(forumMetadata())
+  client.emojis = [{
+    animated: false, available: true, creatorUserId: null, id: "123",
+    managed: false, name: "private-emoji-name", requiresColons: true, roleIds: [],
+  }]
+  const plan = await service.plan(APPLICATION_ID, BOT_ID, input)
+  assert.equal(plan.forumEmojiEvidence?.selectedId, "123")
+  assert.doesNotMatch(JSON.stringify(plan.forumEmojiEvidence), /private-emoji-name/)
+  client.emojis[0]!.managed = true
+  await assert.rejects(() => service.execute(APPLICATION_ID, BOT_ID, input, plan.digest), ChannelMetadataPlanChangedError)
+  assert.equal(client.patchCalls.length, 0)
+  client.emojis[0]!.roleIds = ["124"]
+  await assert.rejects(() => service.plan(APPLICATION_ID, BOT_ID, input), /unavailable/)
+  client.emojis[0]!.roleIds = []
+  client.emojis[0]!.available = false
+  await assert.rejects(() => service.plan(APPLICATION_ID, BOT_ID, input), /unavailable/)
+  client.emojis = []
+  await assert.rejects(() => service.plan(APPLICATION_ID, BOT_ID, input), /unavailable/)
+})
+
+test("forum default independent readback drift is reported without retry or content persistence", async () => {
+  const { client, service } = fixture(forumMetadata())
+  const input: ChannelMetadataChangeRequest = { ...request(), defaultForumLayout: "list" }
+  const plan = await service.plan(APPLICATION_ID, BOT_ID, input)
+  client.driftReadback = true
+  const result = await service.execute(APPLICATION_ID, BOT_ID, input, plan.digest)
+  assert.equal(result.status, "completed-with-drift")
+  assert.equal(result.responseMatched, true)
+  assert.equal(result.readbackMatched, false)
+  assert.equal(client.patchCalls.length, 1)
+})
 
 test("channel metadata request normalization preserves explicit fields and canonicalizes empty topic", () => {
   const normalized = normalizeChannelMetadataChangeRequest({
