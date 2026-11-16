@@ -90,7 +90,7 @@ function validIndex(): object {
   const arm64 = imageDescriptor("arm64", "b")
   return {
     annotations: {
-      "org.opencontainers.image.description": "Safety-first MCP server for Discord with privacy-safe reads, audits, and reviewed administration",
+      "org.opencontainers.image.description": "Discord server management through MCP, with scoped access, reviewed changes, and verified outcomes",
       "org.opencontainers.image.source": "https://github.com/j-256/guildcontrol",
     },
     manifests: [
@@ -123,7 +123,7 @@ function validConfig(): object {
       ],
       Labels: {
         "io.modelcontextprotocol.server.name": "app.lasers.guildcontrol/discord",
-        "org.opencontainers.image.description": "Safety-first MCP server for Discord with privacy-safe reads, audits, and reviewed administration",
+        "org.opencontainers.image.description": "Discord server management through MCP, with scoped access, reviewed changes, and verified outcomes",
         "org.opencontainers.image.documentation": `https://github.com/j-256/guildcontrol/blob/v${VERSION}/README.md`,
         "org.opencontainers.image.licenses": "AGPL-3.0-only",
         "org.opencontainers.image.revision": REVISION,

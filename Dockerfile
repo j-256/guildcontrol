@@ -17,7 +17,7 @@ ARG VERSION=2.4.0
 ARG REVISION=local
 
 LABEL org.opencontainers.image.title="GuildControl MCP" \
-  org.opencontainers.image.description="Safety-first MCP server for Discord with privacy-safe reads, audits, and reviewed administration" \
+  org.opencontainers.image.description="Discord server management through MCP, with scoped access, reviewed changes, and verified outcomes" \
   org.opencontainers.image.url="https://docs.guildcontrol.lasers.app" \
   org.opencontainers.image.source="https://github.com/j-256/guildcontrol" \
   org.opencontainers.image.documentation="https://github.com/j-256/guildcontrol/blob/v${VERSION}/README.md" \

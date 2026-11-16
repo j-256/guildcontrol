@@ -242,7 +242,7 @@ async function inspectImage(image, packageJson, revision) {
   )
   const expectedLabels = {
     "io.modelcontextprotocol.server.name": MCP_NAME,
-    "org.opencontainers.image.description": "Safety-first MCP server for Discord with privacy-safe reads, audits, and reviewed administration",
+    "org.opencontainers.image.description": "Discord server management through MCP, with scoped access, reviewed changes, and verified outcomes",
     "org.opencontainers.image.documentation": `${REPOSITORY_URL}/blob/v${packageJson.version}/README.md`,
     "org.opencontainers.image.licenses": "AGPL-3.0-only",
     "org.opencontainers.image.revision": revision,

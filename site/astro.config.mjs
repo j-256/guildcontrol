@@ -31,7 +31,7 @@ export default defineConfig({
       },
       credits: true,
       customCss: ["./src/styles/custom.css"],
-      description: "Owner-managed Discord access with exact scope, reviewed writes, and privacy-safe evidence",
+      description: "Discord server management with scoped access, reviewed changes, and verified outcomes",
       disable404Route: true,
       editLink: {
         baseUrl: `${REPOSITORY_URL}/edit/main/site/src/content/docs/`,

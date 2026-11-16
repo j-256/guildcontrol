@@ -26,7 +26,7 @@ import {
 const PACKAGE_NAME = "guildctl"
 const MCP_NAME = "app.lasers.guildcontrol/discord"
 const MCP_TITLE = "GuildControl MCP"
-const MCP_DESCRIPTION = "Safety-first MCP server for Discord with privacy-safe reads, audits, and reviewed administration"
+const MCP_DESCRIPTION = "Discord server management through MCP, with scoped access, reviewed changes, and verified outcomes"
 const TRADEMARK_DISCLAIMER = "GuildControl is an independent project and is not affiliated with or endorsed by Discord Inc. Discord is used only to identify the platform that GuildControl connects to."
 const REPOSITORY_URL = "https://github.com/j-256/guildcontrol"
 const PRODUCT_URL = "https://guildcontrol.lasers.app"

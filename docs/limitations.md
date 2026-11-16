@@ -2,9 +2,11 @@
 
 [Getting started](getting-started.md) | [Safety and usability decisions](safety-usability.md) | [Complete reference](reference.md) | [Privacy policy](../PRIVACY.md) | [Project overview](../README.md) | [Support](../SUPPORT.md)
 
-GuildControl MCP is designed for an operator-owned bot, a local stdio MCP host, exact least-privilege policy, transient Discord content, and review before consequential changes. This guide helps decide whether that model fits before a token is created, a host is configured, or a write capability is enabled.
+GuildControl is a Discord server management tool for an MCP host. An operator-owned bot provides API access; local policy, reviewed changes, transient content, and outcome verification define its operating model. Check fit before setup.
 
-The [complete reference](reference.md) remains authoritative for each tool's exact permissions, privacy projection, unsupported Discord states, planning evidence, and recovery behavior.
+Optional scoped Gateway and native Interactions support live inspection and operator requests. Persistent community automation serves a different purpose. Missing management operations remain capability gaps in the [comparison](comparison.md#narrower-competitor-leads-and-product-gaps).
+
+The [reference](reference.md) defines exact permissions, privacy, planning, and recovery contracts.
 
 ## Fit check
 
@@ -31,6 +33,7 @@ The [complete reference](reference.md) remains authoritative for each tool's exa
 | Save inbound attachments to a connector-managed inbox or download directory | Not supported | Exact attachment reads return transient MCP content and deliberately create no local file; any host-side retention falls outside the connector's custody claims |
 | Target destructive work by display name or let the connector guess | Not supported | Consequential workflows use exact IDs and fail closed on incomplete or changed evidence |
 | Run unattended destructive automation with retries or rollback | Not supported | Reviewed writes require interactive confirmation and stop on ambiguity; external effects are never guessed, blindly retried, or automatically reversed |
+| Run persistent community automations | Different operating model | Use a separately chosen runtime for welcomes, tickets, schedules, and reactive role menus |
 | Prepare bounded recovery evidence before one exact channel or role retirement | Designed fit | A stable two-pass blueprint capture returns short-lived process-bound exact-target attestations; deletion planning verifies the matching current captured projection or requires explicit acknowledgement that no artifact is retained |
 | Create a complete Discord backup or lossless restore point | Not supported | Blueprints, recovery attestations, and native Guild Templates are bounded structural aids, not backups, and provide no message recovery, original-ID restoration, automatic rollback, or lossless restore |
 
