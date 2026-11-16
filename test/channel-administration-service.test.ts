@@ -11,6 +11,7 @@ import {
   normalizeChannelCreationRequest,
   type ChannelAdministrationServiceOptions,
   type ChannelCreationRequest,
+  type GuildScaffoldChannelCreationRequest,
 } from "../src/channel-administration-service.js"
 import { DISCORD_CHANNEL_TYPES } from "../src/constants.js"
 import {
@@ -20,6 +21,8 @@ import {
   DiscordApiError,
 } from "../src/errors.js"
 import type { GuildScaffoldAuthority } from "../src/guild-scaffold-authority.js"
+import { GUILD_SCAFFOLD_AUTHORITY } from "../src/guild-scaffold-authority.js"
+import type { CreateGuildChannelInput } from "../src/discord-client.js"
 import type {
   OperationReceipt,
   OperationReservation,
@@ -110,6 +113,12 @@ function request(overrides: Partial<ChannelCreationRequest> = {}): ChannelCreati
   }
 }
 
+function requestWithoutTopic(kind: ChannelCreationRequest["kind"]): ChannelCreationRequest {
+  const result = request({ kind })
+  delete result.topic
+  return result
+}
+
 function policy(options: { enabled?: boolean; guildIds?: readonly string[] } = {}): ScopePolicy {
   return new ScopePolicy({
     adminGuildIds: new Set(),
@@ -167,6 +176,7 @@ interface FixtureState {
   created: DiscordChannel
   guildId: string
   guildName: string
+  guildFeatures: string[] | undefined
   ownerId: string
   readback: DiscordChannel
   readbackError: unknown
@@ -193,6 +203,7 @@ function fixture(options: {
     created: createdChannel(),
     guildId: GUILD_ID,
     guildName: "Private Guild Name",
+    guildFeatures: ["COMMUNITY", "NEWS"],
     ownerId: OWNER_ID,
     readback: createdChannel(),
     readbackError: undefined,
@@ -219,8 +230,10 @@ function fixture(options: {
     },
   }
   const operationStore = new MemoryOperationStore(events)
+  const createInputs: CreateGuildChannelInput[] = []
   const client: ChannelAdministrationServiceOptions["client"] = {
     async createGuildChannel(_guildId, _input, _reason) {
+      createInputs.push(_input)
       events.push("write:create")
       state.createStarted?.()
       if (state.createGate) await state.createGate
@@ -243,6 +256,7 @@ function fixture(options: {
       return {
         id: state.guildId,
         name: state.guildName,
+        ...(state.guildFeatures === undefined ? {} : { features: state.guildFeatures }),
         owner_id: state.ownerId,
       }
     },
@@ -272,6 +286,7 @@ function fixture(options: {
     activityStore,
     activities,
     client,
+    createInputs,
     events,
     operationStore,
     service,
@@ -338,13 +353,110 @@ test("channel creation normalization is exact, type-specific, and content bounde
   )
 })
 
+for (const [kind, type, voice] of [
+  ["announcement", 5, false],
+  ["media", 16, false],
+  ["stage", 13, true],
+  ["voice", 2, true],
+] as const) {
+  test(`standalone ${kind} creation sends type-specific fields and verifies one write`, async () => {
+    const targetRequest = requestWithoutTopic(kind)
+    const observed = createdChannel({
+      topic: null,
+      type,
+    })
+    if (voice) delete observed.default_auto_archive_duration
+    if (kind === "announcement") delete observed.rate_limit_per_user
+    const target = fixture({ state: { created: observed, readback: observed } })
+    const plan = await target.service.plan(BOT_ID, targetRequest)
+    const result = await target.service.execute(BOT_ID, targetRequest, plan.digest)
+    assert.equal(result.status, "completed")
+    assert.equal(result.observed.type, type)
+    assert.deepEqual(target.createInputs, [{
+      ...(voice ? {} : { defaultAutoArchiveDuration: 1_440 }),
+      name: "customer-help",
+      ...(kind === "media" ? {} : { nsfw: false }),
+      parentId: CATEGORY_ID,
+      ...(kind === "announcement" ? {} : { rateLimitPerUser: 0 }),
+      ...(voice ? {} : { topic: null }),
+      type,
+    }])
+    assert.deepEqual(target.events.filter((event) => event === "write:create"), ["write:create"])
+    assert.equal(JSON.stringify(target.activities).includes("customer-help"), false)
+  })
+
+  test(`standalone ${kind} creation cannot use internal scaffold authority`, async () => {
+    const target = fixture()
+    const targetRequest = requestWithoutTopic(kind)
+    await assert.rejects(
+      target.service.planForGuildScaffold(
+        GUILD_SCAFFOLD_AUTHORITY, BOT_ID, targetRequest as GuildScaffoldChannelCreationRequest,
+      ),
+      /scaffold.*(?:kind|type)/u,
+    )
+    await assert.rejects(
+      target.service.executeForGuildScaffold(
+        GUILD_SCAFFOLD_AUTHORITY, BOT_ID,
+        targetRequest as GuildScaffoldChannelCreationRequest, "a".repeat(64),
+      ),
+      /scaffold.*(?:kind|type)/u,
+    )
+    assert.deepEqual(target.events, [])
+  })
+}
+
+test("voice and Stage creation reject topic and thread-only fields", () => {
+  for (const kind of ["voice", "stage"] as const) {
+    for (const fields of [{ topic: "not a voice field" }, { defaultAutoArchiveDuration: 1_440 }]) {
+      assert.throws(
+        () => normalizeChannelCreationRequest({ ...requestWithoutTopic(kind), ...fields }),
+        /voice|Stage|topic|archive/u,
+      )
+    }
+  }
+})
+
+test("standalone announcement and media creation reject unsupported create fields", () => {
+  assert.throws(
+    () => normalizeChannelCreationRequest(request({
+      kind: "announcement" as ChannelCreationRequest["kind"], rateLimitPerUser: 1,
+    })),
+    /announcement.*slowmode/u,
+  )
+  assert.throws(
+    () => normalizeChannelCreationRequest(request({
+      kind: "media" as ChannelCreationRequest["kind"], nsfw: true,
+    })),
+    /media.*NSFW/u,
+  )
+})
+
+test("feature-gated channel creation rejects missing, malformed, and changed evidence", async () => {
+  for (const kind of ["announcement", "stage"] as const) {
+    const targetRequest = requestWithoutTopic(kind)
+    for (const guildFeatures of [undefined, [], ["NEWS", "NEWS"], ["\u0000"]]) {
+      const target = fixture({ state: { guildFeatures } })
+      await assert.rejects(() => target.service.plan(BOT_ID, targetRequest), /feature|NEWS|COMMUNITY/u)
+      assert.equal(target.createInputs.length, 0)
+    }
+    const target = fixture()
+    const plan = await target.service.plan(BOT_ID, targetRequest)
+    target.state.guildFeatures = []
+    await assert.rejects(
+      () => target.service.execute(BOT_ID, targetRequest, plan.digest),
+      ChannelCreationPlanChangedError,
+    )
+    assert.equal(target.createInputs.length, 0)
+  }
+})
+
 test("channel creation rejects forged guild scaffold authority", async () => {
   const target = fixture()
   await assert.rejects(
     target.service.planForGuildScaffold(
       {} as GuildScaffoldAuthority,
       BOT_ID,
-      request(),
+      { ...request(), kind: "text" },
     ),
     /scaffold authority is invalid/,
   )
