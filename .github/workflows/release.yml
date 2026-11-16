@@ -808,7 +808,7 @@ jobs:
           context: .
           file: Dockerfile
           annotations: |
-            index:org.opencontainers.image.description=Safety-first MCP server for Discord with privacy-safe reads, audits, and reviewed administration
+            index:org.opencontainers.image.description=Discord server management through MCP, with scoped access, reviewed changes, and verified outcomes
             index:org.opencontainers.image.source=https://github.com/j-256/guildcontrol
           platforms: linux/amd64,linux/arm64
           provenance: mode=max

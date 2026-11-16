@@ -60,7 +60,7 @@ The matrix uses the audited releases named in its columns and the source limits 
 
 ## Narrower competitor leads and product gaps
 
-The aggregate results do not erase these narrower setup and ergonomic leads. They are product gaps where GuildControl can improve without weakening its authority, privacy, freshness, or recovery boundaries; where the competitor's convenience depends on a conflicting trust model, the gap is to find a safer way to reduce the same operator work.
+The aggregate results do not erase these narrower management, setup, and ergonomic leads. Missing management operations and unnecessary operator work are product gaps where GuildControl can improve while preserving its authority, privacy, freshness, and recovery boundaries. Persistent autonomous services and connector-owned content archives are fit differences, identified in their rows below. A different implementation or custody model alone does not dismiss a management outcome; the question is whether GuildControl can provide that outcome within its own operating model.
 
 | Narrow task | Demonstrated lead | GuildControl gap or tradeoff |
 | --- | --- | --- |
@@ -75,18 +75,18 @@ The aggregate results do not erase these narrower setup and ergonomic leads. The
 | [Repeat multi-channel catch-up without caller-held cursor state](#multi-channel-message-catch-up-head-to-head) | cael-agent source head | Caller custody avoids connector persistence but requires the client to retain every channel cursor |
 | [Apply a multi-operation declarative convergence in one call](#declarative-guild-convergence-head-to-head) | TinyGecko and TheETR source heads | Fresh one-frontier review prevents stale execution but requires more operator turns |
 | [Use friendly project, channel, session, and persona labels for coordination](#discord-native-task-coordination-head-to-head) | discord-ops source head | Exact IDs and opaque caller-held labels avoid ambiguous connector state but require more client bookkeeping |
-| [Deliver signed message Events with accepted-event-bound context and reply recovery](#cappyeo-0341-and-pasympa-240) | Cappyeo 0.34.1 | No durable callback-delivery worker or accepted-event ledger; fixed-scope Gateway reads and separately reviewed messages are different outcomes |
+| [Deliver signed message Events with accepted-event-bound context and reply recovery](#cappyeo-0341-and-pasympa-240) | Cappyeo 0.34.1 | Fit difference: no autonomous durable callback-delivery worker or accepted-event ledger; fixed-scope Gateway reads and separately reviewed messages serve operator-directed management |
 | [Use a keyed MCP Tasks pilot or multilingual progressive discovery](#cappyeo-0341-and-pasympa-240) | Cappyeo 0.34.1 | No Tasks execution pilot or equivalent multilingual discovery layer |
 | [Apply mixed existing-guild changes and recover structural edits](#orygnscode-200-and-qungtai-020) | OrygnsCode 2.0.0 | Additive reconstruction and separate reviewed operations do not reproduce its mixed builder and persistent undo |
 | [Batch expression changes and retain assets for selective undo](#orygnscode-222) | OrygnsCode 2.2.2 | Reviewed single-asset changes do not provide a batch executor or stored asset restoration |
 | [Inspect and change an existing invite's user restriction](#oratorian-120) | Oratorian 1.2.0 | The reviewed private-file workflow applies to newly created finite invites |
 | [Create a thread and add the initial members in one call](#pasympa-262) | PaSympa 2.6.2 | GuildControl verifies thread creation before independently reviewing each exact membership change |
-| [Keep scheduled messages or community automations running independently](#thestreamcode-and-pr5ias-release-audits) | OrygnsCode 2.0.0 and pr5ias 1.1.1 | No connector-owned scheduler, ticket/role-menu runtime, or automatic moderation-rule executor |
+| [Keep scheduled messages or community automations running independently](#thestreamcode-and-pr5ias-release-audits) | OrygnsCode 2.0.0 and pr5ias 1.1.1 | Fit difference: no connector-owned scheduler, ticket/role-menu runtime, or automatic moderation-rule executor |
 | [Edit one event occurrence or an existing invite target-user list](#orygnscode-200-and-qungtai-020) | qungtai 0.2.0 | Scheduled series changes and new exact-user-targeted invite creation are supported separately; occurrence exceptions and existing-invite target-user administration are not |
 | [Apply a retained structural snapshot automatically](#thestreamcode-and-pr5ias-release-audits) | TheStreamCode 0.2.0 | No connector-owned stored backup importer or automatic lossy restore |
 | [Publish one rich message with pin, crosspost, or clean replacement](#thestreamcode-and-pr5ias-release-audits) | pr5ias 1.1.1 | Separate reviewed message domains and follow-up operations do not provide its compound publication call |
 | [Route friendly-name targets among several saved bots](#thestreamcode-and-pr5ias-release-audits) | OrygnsCode 2.0.0 and pr5ias 1.1.1 | One pinned identity pair per configuration and exact write targets require more operator coordination |
-| [Persist message backups, transcripts, reports, and resumable replay jobs](#thestreamcode-and-pr5ias-release-audits) | pr5ias 1.1.1 | Content persistence and generic replay are deliberately outside this connector; retain separately chosen tooling if required |
+| [Persist message backups, transcripts, reports, and resumable replay jobs](#thestreamcode-and-pr5ias-release-audits) | pr5ias 1.1.1 | Fit difference: content persistence and generic replay are outside this connector; retain separately chosen tooling if required |
 | [Create new voice or Stage channels](#thestreamcode-and-pr5ias-release-audits) | TheStreamCode 0.2.0 and pr5ias 1.1.1 | Standalone creation supports categories, text, and forum channels; cloning an existing channel is a different operation |
 
 ## Current comparable-release audits
@@ -154,7 +154,7 @@ Its [bulk channel operation](https://github.com/qungtai/discord-mcp/blob/v0.2.0/
 | Deliver signed message Events with accepted-event-bound context and reply recovery | **Partial**: bounded optional Gateway reads and separately reviewed message/DM workflows; no durable callback-delivery worker | **Lead**: durable signed DM/mention delivery and event-ledger-bound context/replies, with private content persistence and no downtime backfill | Partial: bounded in-memory subscriptions with dropped-event evidence | Different fit: REST-only |
 | Run caller-defined durable workflows or mixed existing-guild changes with selective recovery | **Partial**: reviewed domain workflows and additive reconstruction; no arbitrary workflow executor, mixed edit engine, or selective restore | **Lead**: generic durable workflows, mixed changes, and selective restore | Covered: mixed build planning and structural undo with persistent records | Not demonstrated |
 | Use a keyed MCP Tasks execution pilot for eligible asynchronous work | Different fit: no Tasks execution pilot | **Lead**: opt-in keyed Tasks pilot with restricted eligibility | Not demonstrated | Not demonstrated |
-| Change one recurring-event occurrence or administer an existing invite's exact target users | Different fit: reviewed series changes and new invite creation are distinct outcomes | Not demonstrated | Not demonstrated | **Lead**: explicit occurrence and existing-invite target-user endpoint families |
+| Change one recurring-event occurrence or administer an existing invite's exact target users | **Partial**: reviewed series changes and new invite creation are available; occurrence exceptions and existing-invite target-user administration are missing management capabilities | Not demonstrated | Not demonstrated | **Lead**: explicit occurrence and existing-invite target-user endpoint families |
 
 ### TheStreamCode and pr5ias release audits
 

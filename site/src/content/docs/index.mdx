@@ -1,11 +1,11 @@
 ---
 title: GuildControl MCP
-description: Owner-managed Discord access with exact scope, reviewed writes, and privacy-safe evidence
+description: Discord server management with scoped access, reviewed changes, and verified outcomes
 template: splash
 editUrl: https://github.com/j-256/guildcontrol/edit/main/site/src/content/docs/index.mdx
 hero:
   title: GuildControl MCP
-  tagline: Owner-managed Discord access with exact scope, reviewed writes, and privacy-safe evidence.
+  tagline: Discord server management with scoped access, reviewed changes, and verified outcomes.
   actions:
     - text: Get a verified read
       link: /start/getting-started/
@@ -18,7 +18,26 @@ hero:
 
 import { Aside, Card, CardGrid, LinkCard } from '@astrojs/starlight/components';
 
-GuildControl MCP is a local stdio connector for a Discord bot you create, install, and control. It combines broad typed Discord coverage with a strict non-secret policy, bounded privacy-aware results, reviewed writes, and content-free operational evidence.
+GuildControl is a Discord server management tool for your MCP host. Inspect server structure and permissions, manage roles and membership, publish messages, and make deliberate administrative changes through an operator-owned bot. Exact scope, reviewed changes, privacy-minimized reads, and explicit outcome verification help you understand what will change and what happened.
+
+The bot provides Discord API access under permissions you control. GuildControl runs locally and connects your chosen MCP host to typed management tools, with credentials and policy under your ownership.
+
+## Understand, manage, and verify
+
+<CardGrid>
+  <Card title="Understand server access" icon="magnifier">
+    Inspect structure, roles, membership, and effective permissions. Read bounded activity and find relevant conversations without building a local archive.
+  </Card>
+  <Card title="Organize and administer" icon="setting">
+    Create supported channels and roles, review access changes, manage membership and moderation, and administer events and other server resources.
+  </Card>
+  <Card title="Publish and coordinate" icon="comment">
+    Send messages, embeds, attachments, polls, and typed Components V2 layouts. Handle scoped native requests through reviewed workflows.
+  </Card>
+  <Card title="Check the outcome" icon="approve-check-circle">
+    Review fresh evidence before consequential changes, verify Discord state afterward, and distinguish completion, drift, and uncertain results.
+  </Card>
+</CardGrid>
 
 <Aside type="tip" title="The safest useful start">
 
@@ -32,7 +51,7 @@ npx guildctl
 
 The host-first guide carries the Application ID, exact guild, least-privilege install, token custody, verified policy, real stdio smoke test, selected host handoff, and first read as one fail-closed flow. It changes no host configuration and keeps the token out of its policy, report, guide, and arguments.
 
-## What makes the boundary different
+## Management you can review
 
 <CardGrid stagger>
   <Card title="You keep custody" icon="seti:lock">
@@ -75,5 +94,7 @@ The host-first guide carries the Application ID, exact guild, least-privilege in
 </CardGrid>
 
 ## Honest boundaries
+
+Optional scoped Gateway and native Interaction features support live inspection and operator requests. Persistent welcomes, ticket handlers, scheduled messages, and reactive role menus belong to a different operating model. The [field comparison](./understand/comparison/) keeps those fit differences separate from missing server-management capabilities.
 
 This is self-hosted local software, not a managed service. Discord permissions, role hierarchy, channel overwrites, intents, rate limits, API availability, and the MCP host's approval behavior remain real external constraints. Start with the [fit and boundaries guide](./understand/boundaries/) when evaluating custody or compatibility, and use the [troubleshooting ladder](./operate/troubleshooting/) when setup fails.

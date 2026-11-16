@@ -2,7 +2,7 @@
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
   "name": "app.lasers.guildcontrol/discord",
   "title": "GuildControl MCP",
-  "description": "Safety-first MCP server for Discord with privacy-safe reads, audits, and reviewed administration",
+  "description": "Discord server management through MCP, with scoped access, reviewed changes, and verified outcomes",
   "repository": {
     "url": "https://github.com/j-256/guildcontrol",
     "source": "github",
