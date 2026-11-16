@@ -387,7 +387,7 @@ const ORYGN_GROUPS = Object.freeze([
   {
     disposition: "review-required",
     id: "forums",
-    instruction: "Inspect the exact forum or thread and select the separate creation, reply, tag-definition, or thread-governance route. Post deletion, replacing an applied-tag set, and post pinning are not supported.",
+    instruction: "Inspect the exact forum or thread and select the separate creation, reply, tag-definition, or thread-governance route. For an exact active forum/media post, use set-applied-tags, pin, or unpin through the reviewed thread-governance lifecycle; complete parent-tag and current-flag evidence are required. Post deletion remains unsupported.",
     outcome: "Forum posts and tags",
     recipes: [],
     sourceNames: ["create_forum_post", "create_forum_tag", "delete_forum_tag", "list_forum_posts", "reply_to_forum_post", "update_forum_post", "update_forum_tag"],
@@ -632,7 +632,7 @@ const PASYMPA_GROUPS = Object.freeze([
   {
     disposition: "review-required",
     id: "forums",
-    instruction: "Inspect exact forum channels, posts, threads, and tags, then select the reviewed forum-post or tag workflow. Use separate forum creation, post reads, replies, and thread-governance routes. Source combined forum payloads and unsupported metadata fields must be reauthored.",
+    instruction: "Inspect exact forum channels, posts, threads, and tags, then select the reviewed forum-post or tag workflow. Use separate forum creation, post reads, replies, and thread-governance routes. Exact active forum/media post applied-tag replacement and pin/unpin have reviewed thread-governance routes. Source combined forum payloads and unsupported metadata fields must be reauthored.",
     outcome: "Forum channels, posts, threads, replies, and tags",
     recipes: [],
     sourceNames: ["discord_create_forum_channel", "discord_create_forum_post", "discord_get_forum_channels", "discord_get_forum_post", "discord_get_forum_tags", "discord_list_forum_threads", "discord_reply_to_forum", "discord_set_forum_tags", "discord_update_forum_post"],

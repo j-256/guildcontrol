@@ -8264,7 +8264,11 @@ function threadGovernancePlan(
     unknownPermissionBits: "0",
     warnings: [],
   })
-  const desired: ThreadChangePlan["desired"] = request.action === "rename"
+  const desired: ThreadChangePlan["desired"] = request.action === "set-applied-tags"
+    ? { field: "appliedTagIds", value: [...request.appliedTagIds].sort() }
+    : request.action === "pin" || request.action === "unpin"
+      ? { field: "pinned", value: request.action === "pin" }
+      : request.action === "rename"
     ? { field: "name", value: request.name }
     : request.action === "archive" || request.action === "unarchive"
       ? { field: "archived", value: request.action === "archive" }
@@ -8290,7 +8294,9 @@ function threadGovernancePlan(
       ? request.action === "leave" || request.action === "remove-member"
       : desired.value as boolean
     : null
+  const postChange = request.action === "set-applied-tags" || request.action === "pin" || request.action === "unpin"
   const thread = {
+    appliedTagIds: [] as string[],
     archived: request.action === "unarchive"
       ? writeRequired
       : request.action === "archive" && !writeRequired,
@@ -8299,9 +8305,10 @@ function threadGovernancePlan(
         ? request.autoArchiveDuration === 1440 ? 60 : 1440
         : request.autoArchiveDuration
       : 1440,
+    flags: 0,
     guildId: request.guildId,
     id: request.threadId,
-    invitable: request.action === "set-invitable"
+    invitable: postChange ? null : request.action === "set-invitable"
       ? writeRequired ? !request.enabled : request.enabled
       : true,
     locked: request.action === "unlock"
@@ -8317,7 +8324,7 @@ function threadGovernancePlan(
         ? request.rateLimitPerUser === 0 ? 5 : 0
         : request.rateLimitPerUser
       : 0,
-    type: "private" as const,
+    type: postChange ? "public" as const : "private" as const,
     unknownFieldCount: 0,
     unknownMetadataFieldCount: 0,
   }
@@ -8359,16 +8366,15 @@ function threadGovernancePlan(
     parent: {
       id: CHANNEL_ID,
       name: "untrusted-parent-name",
-      type: 0,
+      type: postChange ? 15 : 0,
     },
+    ...(postChange ? { post: { availableTags: [{ id: USER_ID, moderated: false }] } } : {}),
     permission: permission(["VIEW_CHANNEL", "MANAGE_THREADS"]),
     privacy: {
       embeddedGuildMembers: "never-requested",
       enumeration: "none",
       omittedFields: [
-        "applied tags",
         "current-user membership object",
-        "flags",
         "last-message ID",
         "member count",
         "message count",
@@ -11320,7 +11326,9 @@ function serviceFixture(overrides: {
       const writeRequired = overrides.threadGovernanceWriteRequired ?? true
       const planned = threadGovernancePlan(request, planDigest, writeRequired)
       const observedThread = { ...planned.thread }
-      if (planned.desired.field !== "membership") {
+      if (planned.desired.field === "pinned") {
+        observedThread.flags = request.action === "pin" ? 2 : 0
+      } else if (planned.desired.field !== "membership") {
         observedThread[planned.desired.field] = planned.desired.value as never
       }
       const targetedMembershipAction = request.action === "add-member"
@@ -38795,6 +38803,73 @@ test("MCP thread governance audits exact state and rejects mixed action shapes",
   assert.equal(calls.threadGovernanceGet, 1)
   assert.equal(calls.threadGovernanceMembership, 1)
   assert.equal(calls.threadGovernancePlan, 2)
+})
+
+test("MCP forum post tags bind signed approval and reject mixed raw flags", async (context) => {
+  let confirmation = ""
+  const { calls, client } = await connectedFixture(context, {
+    elicitationHandler: async (request) => {
+      confirmation = request.params.message
+      return { action: "accept", content: { approve: true } }
+    },
+  })
+  const result = await client.callTool({
+    arguments: {
+      action: "set-applied-tags",
+      appliedTagIds: [USER_ID],
+      auditReason: AUDIT_REASON,
+      guildId: GUILD_ID,
+      operationKey: OPERATION_KEY,
+      threadId: THREAD_ID,
+    },
+    name: "execute_thread_change",
+  })
+  assert.equal(structuredContent(result).status, "completed")
+  assert.match(confirmation, /Current applied tag IDs/u)
+  assert.match(confirmation, /Current flags/u)
+  assert.match(confirmation, new RegExp(USER_ID))
+  const mixed = await client.callTool({
+    arguments: {
+      action: "pin",
+      auditReason: AUDIT_REASON,
+      flags: 2,
+      guildId: GUILD_ID,
+      operationKey: OPERATION_KEY,
+      threadId: THREAD_ID,
+    },
+    name: "execute_thread_change",
+  })
+  assert.equal(mixed.isError, true)
+  assert.equal(calls.threadGovernanceExecute, 1)
+})
+
+test("MCP forum post approval rejects a changed applied-tag set", async (context) => {
+  const fixture = await connectedModernStdioFixture(context)
+  const request = {
+    action: "set-applied-tags" as const,
+    appliedTagIds: [USER_ID],
+    auditReason: AUDIT_REASON,
+    guildId: GUILD_ID,
+    operationKey: THREAD_GOVERNANCE_OPERATION_KEY,
+    planDigest: DIGEST,
+    threadId: THREAD_ID,
+  }
+  const initial = await fixture.client.request({
+    method: "tools/call",
+    params: { arguments: request, name: "execute_thread_change" },
+  }, withInputRequired(specTypeSchemas.CallToolResult), { allowInputRequired: true })
+  assert.equal(initial.resultType, "input_required")
+  const result = await fixture.client.request({
+    method: "tools/call",
+    params: {
+      arguments: { ...request, appliedTagIds: [BOT_ID] },
+      inputResponses: { confirm_thread_change: { action: "accept", content: { approve: true } } },
+      name: "execute_thread_change",
+      requestState: initial.requestState,
+    },
+  }, specTypeSchemas.CallToolResult)
+  assert.equal(structuredContent(result).status, "confirmation-invalid")
+  assert.equal(fixture.calls.threadGovernanceExecute, 0)
 })
 
 test("MCP thread changes bind signed approval to exact state and authority", async (context) => {

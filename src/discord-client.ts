@@ -306,8 +306,10 @@ export interface ModifyForumTagInput {
 }
 
 export interface DiscordThreadStateSummary {
+  appliedTagIds?: string[]
   archived: boolean
   autoArchiveDuration: number
+  flags?: number
   guildId: string
   id: string
   invitable: boolean | null
@@ -322,9 +324,11 @@ export interface DiscordThreadStateSummary {
 }
 
 export type ModifyThreadStateInput =
+  | { appliedTagIds: readonly string[] }
   | { archived: boolean }
   | { autoArchiveDuration: number }
   | { invitable: boolean }
+  | { flags: number }
   | { locked: boolean }
   | { name: string }
   | { rateLimitPerUser: number }
@@ -6052,9 +6056,31 @@ function projectThreadState(
   ) {
     throw threadGovernanceEvidenceError()
   }
+  let appliedTagIds: string[] | undefined
+  if (record.applied_tags !== undefined) {
+    if (!Array.isArray(record.applied_tags)
+      || record.applied_tags.length > DISCORD_LIMITS.forumAppliedTags
+      || new Set(record.applied_tags).size !== record.applied_tags.length) {
+      throw threadGovernanceEvidenceError()
+    }
+    try {
+      for (const id of record.applied_tags) assertPositiveSnowflake(id, "Discord applied tag ID")
+    } catch (error) {
+      throw threadGovernanceEvidenceError({ cause: error })
+    }
+    appliedTagIds = [...record.applied_tags as string[]].sort()
+  }
+  if (record.flags !== undefined && (
+    typeof record.flags !== "number"
+    || !Number.isSafeInteger(record.flags)
+    || record.flags < 0
+    || (BigInt(record.flags) & BigInt(DISCORD_CHANNEL_FLAGS.channelObfuscated)) !== 0n
+  )) throw threadGovernanceEvidenceError()
   return {
+    ...(appliedTagIds === undefined ? {} : { appliedTagIds }),
     archived: threadMetadata.archived as boolean,
     autoArchiveDuration: threadMetadata.auto_archive_duration as number,
+    ...(record.flags === undefined ? {} : { flags: record.flags as number }),
     guildId: record.guild_id as string,
     id: expectedThreadId,
     invitable: record.type === DISCORD_CHANNEL_TYPES.privateThread
@@ -6127,6 +6153,22 @@ function threadStateBody(input: ModifyThreadStateInput): Record<string, unknown>
   const keys = Object.keys(record)
   if (keys.length !== 1 || record[keys[0] as string] === undefined) {
     throw new RangeError("Discord thread-state input must contain exactly one field")
+  }
+  if ("appliedTagIds" in input) {
+    if (!Array.isArray(input.appliedTagIds)
+      || input.appliedTagIds.length > DISCORD_LIMITS.forumAppliedTags
+      || new Set(input.appliedTagIds).size !== input.appliedTagIds.length) {
+      throw new RangeError("Discord applied tags must be a bounded unique ID array")
+    }
+    for (const id of input.appliedTagIds) assertPositiveSnowflake(id, "Discord applied tag ID")
+    return { applied_tags: [...input.appliedTagIds].sort() }
+  }
+  if ("flags" in input) {
+    if (!Number.isSafeInteger(input.flags) || input.flags < 0
+      || (BigInt(input.flags) & BigInt(DISCORD_CHANNEL_FLAGS.channelObfuscated)) !== 0n) {
+      throw new RangeError("Discord thread flags must be a safe unobfuscated numeric bitfield")
+    }
+    return { flags: input.flags }
   }
   if ("name" in input) {
     if (

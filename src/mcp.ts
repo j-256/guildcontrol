@@ -5596,8 +5596,12 @@ const memberVoiceExecuteInputSchema = z.strictObject({
   ...memberVoiceFields,
   planDigest: z.string().regex(REVIEWED_PLAN_DIGEST_PATTERN).optional(),
 }).superRefine(memberVoiceRules)
+const threadAppliedTagIdsSchema = z.array(positiveSnowflakeSchema)
+  .max(DISCORD_LIMITS.forumAppliedTags)
+  .refine((ids) => new Set(ids).size === ids.length, { message: "appliedTagIds must be unique" })
 const threadGovernanceFields = {
   action: z.enum(THREAD_CHANGE_ACTIONS),
+  appliedTagIds: threadAppliedTagIdsSchema.optional(),
   auditReason: auditReasonSchema,
   autoArchiveDuration: channelDefaultAutoArchiveDurationSchema.optional(),
   enabled: z.boolean().optional(),
@@ -5618,6 +5622,7 @@ const threadGovernanceFields = {
 function threadGovernanceRules(
   input: {
     action: ThreadChangeRequest["action"]
+    appliedTagIds?: string[] | undefined
     autoArchiveDuration?: number | undefined
     enabled?: boolean | undefined
     name?: string | undefined
@@ -5626,18 +5631,21 @@ function threadGovernanceRules(
   },
   context: z.RefinementCtx,
 ): void {
-  const requiredField = input.action === "rename"
-    ? "name"
-    : input.action === "set-auto-archive-duration"
-      ? "autoArchiveDuration"
-      : input.action === "set-invitable"
-        ? "enabled"
-        : input.action === "set-slowmode"
-          ? "rateLimitPerUser"
-          : input.action === "add-member" || input.action === "remove-member"
-            ? "userId"
-            : null
+  const requiredField = input.action === "set-applied-tags"
+    ? "appliedTagIds"
+    : input.action === "rename"
+      ? "name"
+      : input.action === "set-auto-archive-duration"
+        ? "autoArchiveDuration"
+        : input.action === "set-invitable"
+          ? "enabled"
+          : input.action === "set-slowmode"
+            ? "rateLimitPerUser"
+            : input.action === "add-member" || input.action === "remove-member"
+              ? "userId"
+              : null
   for (const field of [
+    "appliedTagIds",
     "autoArchiveDuration",
     "enabled",
     "name",
@@ -9561,6 +9569,7 @@ const memberVoiceRequestStateSchema = z.strictObject({
 }).superRefine(memberVoiceRules)
 const threadGovernanceRequestStateSchema = z.strictObject({
   action: z.enum(THREAD_CHANGE_ACTIONS),
+  appliedTagIds: threadAppliedTagIdsSchema.optional(),
   auditReason: auditReasonSchema,
   autoArchiveDuration: channelDefaultAutoArchiveDurationSchema.optional(),
   enabled: z.boolean().optional(),
@@ -18617,6 +18626,9 @@ function threadGovernanceRequest(
     operationKey: input.operationKey,
     threadId: input.threadId,
   }
+  if (input.action === "set-applied-tags") {
+    return { ...base, action: input.action, appliedTagIds: input.appliedTagIds as string[] }
+  }
   if (input.action === "rename") {
     return { ...base, action: "rename", name: input.name as string }
   }
@@ -18668,11 +18680,14 @@ function threadGovernanceConfirmationMessage(
     `Current invitable: ${plan.thread.invitable ?? "not applicable"}`,
     `Current auto-archive duration: ${plan.thread.autoArchiveDuration}`,
     `Current slowmode seconds: ${plan.thread.rateLimitPerUser}`,
+    `Current applied tag IDs: ${JSON.stringify(plan.thread.appliedTagIds ?? null)}`,
+    `Current flags: ${plan.thread.flags ?? "unavailable"}`,
+    `Parent available tag IDs and moderation: ${JSON.stringify(plan.post?.availableTags ?? null)}`,
     `Current connector membership: ${plan.connectorMembership.isMember}`,
     `Target member: ${plan.member ? `${plan.member.id} (${reviewLiteral(plan.member.username)})` : "not applicable"}`,
     `Target membership: ${plan.membership?.isMember ?? "not applicable"}`,
     `Desired field: ${plan.desired.field}`,
-    `Desired value: ${reviewLiteral(String(plan.desired.value))}`,
+    `Desired value: ${reviewLiteral(Array.isArray(plan.desired.value) ? plan.desired.value : String(plan.desired.value))}`,
     `Authorization basis: ${plan.authorizationBasis}`,
     `Connector requested permissions: ${plan.permission.requestedPermissions.join(", ")}`,
     `Connector effective permissions: ${plan.permission.effectivePermissionNames.join(", ") || "none"}`,
