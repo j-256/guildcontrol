@@ -238,6 +238,7 @@ import {
   CHANNEL_INVENTORY_CURSOR_PATTERN,
   CHANNEL_INVENTORY_LIMITS,
   CHANNEL_CREATION_KINDS,
+  STANDALONE_CHANNEL_CREATION_KINDS,
   CHANNEL_DEFAULT_AUTO_ARCHIVE_DURATIONS,
   CONNECTOR_DESCRIPTION,
   CONNECTOR_ICON_MIME_TYPE,
@@ -4895,7 +4896,7 @@ const channelCreationFields = {
   auditReason: auditReasonSchema,
   defaultAutoArchiveDuration: channelDefaultAutoArchiveDurationSchema.optional(),
   guildId: snowflakeSchema,
-  kind: z.enum(CHANNEL_CREATION_KINDS),
+  kind: z.enum(STANDALONE_CHANNEL_CREATION_KINDS),
   name: channelNameSchema,
   nsfw: z.boolean().optional(),
   operationKey: z.string()
@@ -4921,18 +4922,24 @@ function channelCreationRules(
   },
   context: z.RefinementCtx,
 ): void {
-  if (input.kind !== "category") return
-  for (const field of [
+  const unsupportedFields: readonly (
+    "defaultAutoArchiveDuration" | "nsfw" | "parentId" | "rateLimitPerUser" | "topic"
+  )[] = input.kind === "category" ? [
     "defaultAutoArchiveDuration",
     "nsfw",
     "parentId",
     "rateLimitPerUser",
     "topic",
-  ] as const) {
+  ] : input.kind === "voice" || input.kind === "stage"
+    ? ["defaultAutoArchiveDuration", "topic"]
+    : input.kind === "announcement"
+      ? ["rateLimitPerUser"]
+      : input.kind === "media" ? ["nsfw"] : []
+  for (const field of unsupportedFields) {
     if (input[field] !== undefined) {
       context.addIssue({
         code: "custom",
-        message: `category does not accept ${field}`,
+        message: `${input.kind} does not accept ${field}`,
         path: [field],
       })
     }
@@ -8661,7 +8668,7 @@ const channelCreationRequestStateSchema = z.strictObject({
   auditReason: auditReasonSchema,
   defaultAutoArchiveDuration: channelDefaultAutoArchiveDurationSchema.nullable(),
   guildId: snowflakeSchema,
-  kind: z.enum(CHANNEL_CREATION_KINDS),
+  kind: z.enum(STANDALONE_CHANNEL_CREATION_KINDS),
   name: channelNameSchema,
   nsfw: z.boolean().nullable(),
   operationKeyHash: z.string().regex(OPERATION_KEY_HASH_PATTERN),
@@ -17740,6 +17747,7 @@ function channelCreationConfirmationMessage(
     `Guild ID: ${plan.guild.id}`,
     `Guild name: ${JSON.stringify(plan.guild.name)}`,
     `Guild owner ID: ${plan.guild.ownerId}`,
+    `Guild features: ${JSON.stringify(plan.guild.features ?? null)}`,
     `Channel kind: ${plan.target.kind}`,
     `Channel type: ${plan.target.type}`,
     `Channel name: ${JSON.stringify(plan.target.name)}`,
@@ -30876,7 +30884,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "plan_channel_creation",
     {
       annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
-      description: "Prepare a process-bound keyed plan for one additive Discord category, text channel, or forum channel in an exact allowlisted guild. Verifies pinned bot identity, guild and optional parent permissions, visible logical-name collisions, type-specific settings, and visible capacity without writing or persisting Discord content.",
+      description: "Prepare a process-bound keyed plan for one additive Discord category, text, forum, voice, Stage, announcement, or media channel in an exact allowlisted guild. Verifies pinned bot identity, guild and optional parent permissions, visible logical-name collisions, type-specific settings, and visible capacity without writing or persisting Discord content.",
       inputSchema: channelCreationPlanInputSchema,
       outputSchema: toolOutputSchema,
       title: "Plan additive Discord channel creation",
@@ -30900,7 +30908,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "execute_channel_creation",
     {
       annotations: WRITE_ANNOTATIONS,
-      description: "Create one reviewed additive Discord category, text channel, or forum channel after a fresh matching plan, signed interactive approval, a unique one-shot operation-key reservation, pending content-free audit records, and exact post-write readback. Never edits permission overwrites, deletes, or rolls back channels.",
+      description: "Create one reviewed additive Discord category, text, forum, voice, Stage, announcement, or media channel after a fresh matching plan, signed interactive approval, a unique one-shot operation-key reservation, pending content-free audit records, and exact post-write readback. Never edits permission overwrites, deletes, or rolls back channels.",
       inputSchema: channelCreationExecuteInputSchema,
       outputSchema: toolOutputSchema,
       title: "Execute reviewed Discord channel creation",

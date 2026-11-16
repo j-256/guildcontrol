@@ -8,7 +8,7 @@ import { dirname } from "node:path"
 
 import {
   ADMINISTRATION_LIMITS,
-  CHANNEL_CREATION_KINDS,
+  STANDALONE_CHANNEL_CREATION_KINDS,
   CONNECTOR_LIMITS,
   CONTENT_FREE_ERROR_PATTERN,
   CONTENT_FREE_IDENTIFIER_PATTERN,
@@ -33,7 +33,7 @@ import {
   STAGE_INSTANCE_ACTIONS,
   THREAD_CHANGE_ACTIONS,
   THREAD_CREATION_MODES,
-  type ChannelCreationKind,
+  type StandaloneChannelCreationKind,
   type ForumTagAction,
   type GuildIncidentActionField,
   type GuildProfileField,
@@ -415,7 +415,7 @@ export type ChannelCreationActivityStatus =
 
 export interface ChannelCreationActivity {
   channelId: string | null
-  channelKind: ChannelCreationKind
+  channelKind: StandaloneChannelCreationKind
   error: string | null
   guildId: string
   id: string
@@ -2514,7 +2514,7 @@ function parseChannelCreationActivity(
     || !CONTENT_FREE_IDENTIFIER_PATTERN.test(record.id)
     || typeof record.timestamp !== "string"
     || Number.isNaN(Date.parse(record.timestamp))
-    || !CHANNEL_CREATION_KINDS.includes(record.channelKind as ChannelCreationKind)
+    || !STANDALONE_CHANNEL_CREATION_KINDS.includes(record.channelKind as StandaloneChannelCreationKind)
     || ![
       "completed",
       "completed-with-drift",
@@ -2563,7 +2563,7 @@ function parseChannelCreationActivity(
   }
   return {
     channelId: record.channelId,
-    channelKind: record.channelKind as ChannelCreationKind,
+    channelKind: record.channelKind as StandaloneChannelCreationKind,
     error: record.error,
     guildId: record.guildId,
     id: record.id,

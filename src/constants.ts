@@ -759,6 +759,18 @@ export const CHANNEL_CREATION_KINDS = [
 
 export type ChannelCreationKind = typeof CHANNEL_CREATION_KINDS[number]
 
+export const STANDALONE_CHANNEL_CREATION_KINDS = [
+  "announcement",
+  "category",
+  "forum",
+  "media",
+  "stage",
+  "text",
+  "voice",
+] as const
+
+export type StandaloneChannelCreationKind = typeof STANDALONE_CHANNEL_CREATION_KINDS[number]
+
 export const THREAD_CREATION_MODES = [
   "from-message",
   "standalone-private",

@@ -8,7 +8,7 @@ import {
   channelMatchesRequest,
   type ChannelAdministrationService,
   type ChannelCreationPlan,
-  type ChannelCreationRequest,
+  type GuildScaffoldChannelCreationRequest,
   type ChannelCreationResult,
   logicalChannelNameKey,
   normalizeChannelCreationRequest,
@@ -126,7 +126,7 @@ interface NormalizedGuildScaffoldChannel {
   key: string
   kind: ChannelCreationKind
   parentKey: string | null
-  request: Omit<ChannelCreationRequest, "parentId">
+  request: Omit<GuildScaffoldChannelCreationRequest, "parentId">
 }
 
 export interface NormalizedGuildScaffoldRequest {
@@ -584,12 +584,12 @@ export function normalizeGuildScaffoldRequest(
       return {
         index,
         key: channel.key,
-        kind: normalized.kind,
+        kind: channel.kind,
         parentKey: channel.parentKey ?? null,
         request: {
           auditReason: normalized.auditReason,
           guildId: normalized.guildId,
-          kind: normalized.kind,
+          kind: channel.kind,
           name: normalized.name,
           operationKey,
           ...(normalized.defaultAutoArchiveDuration !== null
@@ -619,7 +619,7 @@ function channelRequest(
   channel: NormalizedGuildScaffoldChannel,
   parentId: string | null,
   topOperationKey: string,
-): ChannelCreationRequest {
+): GuildScaffoldChannelCreationRequest {
   return {
     ...channel.request,
     operationKey: stepOperationKey(topOperationKey, channel.kind, channel.index),

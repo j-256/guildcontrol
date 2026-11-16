@@ -87,7 +87,6 @@ The aggregate results do not erase these narrower management, setup, and ergonom
 | [Publish one rich message with pin, crosspost, or clean replacement](#thestreamcode-and-pr5ias-release-audits) | pr5ias 1.1.1 | Separate reviewed message domains and follow-up operations do not provide its compound publication call |
 | [Route friendly-name targets among several saved bots](#thestreamcode-and-pr5ias-release-audits) | OrygnsCode 2.0.0 and pr5ias 1.1.1 | One pinned identity pair per configuration and exact write targets require more operator coordination |
 | [Persist message backups, transcripts, reports, and resumable replay jobs](#thestreamcode-and-pr5ias-release-audits) | pr5ias 1.1.1 | Fit difference: content persistence and generic replay are outside this connector; retain separately chosen tooling if required |
-| [Create new voice or Stage channels](#thestreamcode-and-pr5ias-release-audits) | TheStreamCode 0.2.0 and pr5ias 1.1.1 | Standalone creation supports categories, text, and forum channels; cloning an existing channel is a different operation |
 
 ## Current comparable-release audits
 

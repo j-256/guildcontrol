@@ -11,6 +11,7 @@ import {
   ADMINISTRATION_LIMITS,
   BAN_AUDIT_LIMITS,
   CHANNEL_CREATION_KINDS,
+  STANDALONE_CHANNEL_CREATION_KINDS,
   CHANNEL_DEFAULT_AUTO_ARCHIVE_DURATIONS,
   CONNECTOR_LIMITS,
   DISCORD_LIMITS,
@@ -2969,11 +2970,11 @@ const reviewChannelCreationPromptSchema = z.strictObject({
   auditReason: promptAuditReasonSchema.describe("Reason for the Discord audit log"),
   defaultAutoArchiveDuration: z.enum(
     CHANNEL_DEFAULT_AUTO_ARCHIVE_DURATIONS.map(String) as [string, ...string[]],
-  ).optional().describe("For text or forum channels, default thread archive duration in minutes"),
+  ).optional().describe("For text, announcement, forum, or media channels, default thread archive duration in minutes"),
   guildId: snowflakeSchema.describe("Exact Discord guild ID"),
-  kind: z.enum(CHANNEL_CREATION_KINDS).describe("Additive channel type"),
+  kind: z.enum(STANDALONE_CHANNEL_CREATION_KINDS).describe("Standalone additive channel type; scaffolds retain their separate restricted types"),
   name: promptChannelNameSchema.describe("Exact channel name"),
-  nsfw: z.enum(["false", "true"]).optional().describe("For text or forum channels, whether the channel is age-restricted"),
+  nsfw: z.enum(["false", "true"]).optional().describe("Age restriction for supported non-category, non-media types"),
   operationKey: z.string()
     .min(CONNECTOR_LIMITS.idempotencyKeyMinimumCharacters)
     .max(CONNECTOR_LIMITS.idempotencyKeyCharacters)
@@ -2984,21 +2985,27 @@ const reviewChannelCreationPromptSchema = z.strictObject({
     0,
     DISCORD_LIMITS.channelRateLimitSeconds,
     "rateLimitPerUser",
-  ).optional().describe("For text or forum channels, slowmode seconds"),
-  topic: promptChannelTopicSchema.optional().describe("For text or forum channels, exact topic"),
+  ).optional().describe("Slowmode for text, forum, media, voice, or Stage channels"),
+  topic: promptChannelTopicSchema.optional().describe("Exact topic for text, announcement, forum, or media channels"),
 }).superRefine((input, context) => {
-  if (input.kind !== "category") return
-  for (const field of [
+  const unsupportedFields: readonly (
+    "defaultAutoArchiveDuration" | "nsfw" | "parentId" | "rateLimitPerUser" | "topic"
+  )[] = input.kind === "category" ? [
     "defaultAutoArchiveDuration",
     "nsfw",
     "parentId",
     "rateLimitPerUser",
     "topic",
-  ] as const) {
+  ] : input.kind === "voice" || input.kind === "stage"
+    ? ["defaultAutoArchiveDuration", "topic"]
+    : input.kind === "announcement"
+      ? ["rateLimitPerUser"]
+      : input.kind === "media" ? ["nsfw"] : []
+  for (const field of unsupportedFields) {
     if (input[field] !== undefined) {
       context.addIssue({
         code: "custom",
-        message: `category does not accept ${field}`,
+        message: `${input.kind} does not accept ${field}`,
         path: [field],
       })
     }

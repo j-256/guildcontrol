@@ -2252,6 +2252,25 @@ test("JSONL activity log strips channel content and raw operation keys from crea
   )
 })
 
+test("JSONL activity log retains standalone channel types without Discord presentation", async (context) => {
+  const root = await mkdtemp(join(tmpdir(), "guildcontrol-activity-"))
+  context.after(() => rm(root, { force: true, recursive: true }))
+  const file = join(root, "activity.jsonl")
+  const store = new JsonlActivityLog(file)
+  for (const [index, channelKind] of ["announcement", "media", "stage", "voice"].entries()) {
+    await store.append({
+      ...channelCreation(String(index + 1), "completed"),
+      channelKind: channelKind as ChannelCreationActivity["channelKind"],
+    })
+  }
+  const result = await store.list()
+  assert.deepEqual(result.entries.map((entry) => (
+    entry.kind === "channel-create" ? entry.channelKind : null
+  )), ["voice", "stage", "media", "announcement"])
+  assert.equal(result.skippedLines, 0)
+  assert.doesNotMatch(await readFile(file, "utf8"), /name|topic|content|reason|token/u)
+})
+
 test("JSONL activity log strips role content and raw operation keys from creation records", async (context) => {
   const root = await mkdtemp(join(tmpdir(), "guildcontrol-activity-"))
   context.after(() => rm(root, { force: true, recursive: true }))

@@ -12,7 +12,9 @@ import {
   DISCORD_LIMITS,
   DISCORD_SNOWFLAKE_PATTERN,
   SCHEMA_VERSION,
+  STANDALONE_CHANNEL_CREATION_KINDS,
   type ChannelCreationKind,
+  type StandaloneChannelCreationKind,
 } from "./constants.js"
 import {
   encodeDiscordAuditReason,
@@ -62,10 +64,14 @@ const CHANNEL_TOPIC_CONTROL_PATTERN = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u
 const DEFAULT_AUTO_ARCHIVE_DURATION = 1_440
 const REQUIRED_PERMISSIONS = ["MANAGE_CHANNELS", "VIEW_CHANNEL"] as const
 
-const CHANNEL_TYPE_BY_KIND: Readonly<Record<ChannelCreationKind, number>> = Object.freeze({
+const CHANNEL_TYPE_BY_KIND: Readonly<Record<StandaloneChannelCreationKind, number>> = Object.freeze({
+  announcement: DISCORD_CHANNEL_TYPES.announcement,
   category: DISCORD_CHANNEL_TYPES.category,
   forum: DISCORD_CHANNEL_TYPES.forum,
+  media: DISCORD_CHANNEL_TYPES.media,
+  stage: DISCORD_CHANNEL_TYPES.stageVoice,
   text: DISCORD_CHANNEL_TYPES.text,
+  voice: DISCORD_CHANNEL_TYPES.voice,
 })
 type ChannelCreationTargetOutcome = "settled" | "uncertain"
 type ChannelCreationAuthority = "direct" | "guild-scaffold"
@@ -74,11 +80,17 @@ const CHANNEL_CREATION_TARGET_LOCKS = new Map<
   Promise<ChannelCreationTargetOutcome>
 >()
 
+function assertScaffoldCreationKind(kind: StandaloneChannelCreationKind): asserts kind is ChannelCreationKind {
+  if (!(CHANNEL_CREATION_KINDS as readonly string[]).includes(kind)) {
+    throw new RangeError("Discord guild scaffold channel kind is not supported")
+  }
+}
+
 export interface ChannelCreationRequest {
   auditReason: string
   defaultAutoArchiveDuration?: number
   guildId: string
-  kind: ChannelCreationKind
+  kind: StandaloneChannelCreationKind
   name: string
   nsfw?: boolean
   operationKey: string
@@ -87,11 +99,15 @@ export interface ChannelCreationRequest {
   topic?: string
 }
 
+export type GuildScaffoldChannelCreationRequest = ChannelCreationRequest & {
+  kind: ChannelCreationKind
+}
+
 export interface NormalizedChannelCreationRequest {
   auditReason: string
   defaultAutoArchiveDuration: number | null
   guildId: string
-  kind: ChannelCreationKind
+  kind: StandaloneChannelCreationKind
   name: string
   nsfw: boolean | null
   operationKey: string
@@ -119,6 +135,7 @@ export interface ChannelCreationPlan {
   digest: string
   existingChannel: ObservedCreatedChannel | null
   guild: {
+    features?: string[]
     id: string
     name: string
     ownerId: string
@@ -140,7 +157,7 @@ export interface ChannelCreationPlan {
   status: "already-current" | "planned"
   target: {
     defaultAutoArchiveDuration: number | null
-    kind: ChannelCreationKind
+    kind: StandaloneChannelCreationKind
     name: string
     nsfw: boolean | null
     parentId: string | null
@@ -231,7 +248,7 @@ export function normalizeChannelCreationRequest(
 ): NormalizedChannelCreationRequest {
   if (
     typeof request.kind !== "string"
-    || !(CHANNEL_CREATION_KINDS as readonly string[]).includes(request.kind)
+    || !(STANDALONE_CHANNEL_CREATION_KINDS as readonly string[]).includes(request.kind)
   ) {
     throw new RangeError("Discord channel creation kind is not supported")
   }
@@ -289,6 +306,16 @@ export function normalizeChannelCreationRequest(
     }
   }
 
+  const voice = request.kind === "voice" || request.kind === "stage"
+  if (voice && (request.topic !== undefined || request.defaultAutoArchiveDuration !== undefined)) {
+    throw new RangeError("Discord voice and Stage creation cannot set topic or thread archive duration")
+  }
+  if (request.kind === "announcement" && request.rateLimitPerUser !== undefined) {
+    throw new RangeError("Discord announcement creation cannot set slowmode")
+  }
+  if (request.kind === "media" && request.nsfw !== undefined) {
+    throw new RangeError("Discord media creation cannot set NSFW through the documented create contract")
+  }
   if (request.topic !== undefined) {
     if (
       typeof request.topic !== "string"
@@ -322,15 +349,15 @@ export function normalizeChannelCreationRequest(
   }
   return {
     auditReason: request.auditReason,
-    defaultAutoArchiveDuration,
+    defaultAutoArchiveDuration: voice ? null : defaultAutoArchiveDuration,
     guildId: request.guildId,
     kind: request.kind,
     name: request.name,
-    nsfw: request.nsfw ?? false,
+    nsfw: request.kind === "media" ? null : request.nsfw ?? false,
     operationKey: request.operationKey,
     operationKeyHash: keyHash,
     parentId: request.parentId ?? null,
-    rateLimitPerUser,
+    rateLimitPerUser: request.kind === "announcement" ? null : rateLimitPerUser,
     topic: request.topic ?? null,
   }
 }
@@ -492,9 +519,11 @@ function observedChannel(channel: DiscordChannel): ObservedCreatedChannel {
       : defaultAutoArchiveDuration,
     id: channel.id,
     name: channel.name,
-    nsfw: category ? null : nsfw,
+    nsfw: category || channel.type === DISCORD_CHANNEL_TYPES.media ? null : nsfw,
     parentId: channel.parent_id ?? null,
-    rateLimitPerUser: category ? null : rateLimitPerUser,
+    rateLimitPerUser: category || channel.type === DISCORD_CHANNEL_TYPES.announcement
+      ? null
+      : rateLimitPerUser,
     topic: category ? null : topic,
     type: channel.type,
   }
@@ -635,12 +664,14 @@ function createInput(
   const type = CHANNEL_TYPE_BY_KIND[request.kind]
   if (request.kind === "category") return { name: request.name, type }
   return {
-    defaultAutoArchiveDuration: request.defaultAutoArchiveDuration as number,
+    ...(request.defaultAutoArchiveDuration === null
+      ? {}
+      : { defaultAutoArchiveDuration: request.defaultAutoArchiveDuration }),
     name: request.name,
-    nsfw: request.nsfw as boolean,
+    ...(request.nsfw === null ? {} : { nsfw: request.nsfw }),
     ...(request.parentId ? { parentId: request.parentId } : {}),
-    rateLimitPerUser: request.rateLimitPerUser as number,
-    topic: request.topic,
+    ...(request.rateLimitPerUser === null ? {} : { rateLimitPerUser: request.rateLimitPerUser }),
+    ...(request.kind === "voice" || request.kind === "stage" ? {} : { topic: request.topic }),
     type,
   }
 }
@@ -772,6 +803,21 @@ export class ChannelAdministrationService {
       )
     }
     exactMember(botMember, botId)
+    const requiredFeature = request.kind === "announcement"
+      ? "NEWS"
+      : request.kind === "stage" ? "COMMUNITY" : null
+    if (guild.features !== undefined && (
+      !Array.isArray(guild.features)
+      || guild.features.length > DISCORD_LIMITS.guildFeatures
+      || guild.features.some((feature) => typeof feature !== "string"
+        || !/^[A-Z][A-Z0-9_]*$/u.test(feature))
+      || new Set(guild.features).size !== guild.features.length
+    )) {
+      throw new ChannelCreationStateError("Discord returned invalid guild feature evidence")
+    }
+    if (requiredFeature !== null && !guild.features?.includes(requiredFeature)) {
+      throw new ChannelCreationStateError(`Discord guild lacks the ${requiredFeature} feature required for this channel type`)
+    }
     assertGuildChannelInventory(channels, request.guildId)
 
     let botPermissions: GuildMemberPermissionResult
@@ -887,6 +933,7 @@ export class ChannelAdministrationService {
       botPermissions: state.botPermissions.effectivePermissions,
       candidates: candidateSnapshot(state.candidates),
       guild: {
+        features: state.guild.features ? [...state.guild.features].sort() : null,
         id: state.guild.id,
         name: state.guild.name,
         ownerId: state.guild.owner_id,
@@ -915,6 +962,7 @@ export class ChannelAdministrationService {
       digest,
       existingChannel,
       guild: {
+        ...(state.guild.features ? { features: [...state.guild.features].sort() } : {}),
         id: state.guild.id,
         name: state.guild.name,
         ownerId: state.guild.owner_id as string,
@@ -986,10 +1034,11 @@ export class ChannelAdministrationService {
   async planForGuildScaffold(
     authority: GuildScaffoldAuthority,
     botId: string,
-    request: ChannelCreationRequest,
+    request: GuildScaffoldChannelCreationRequest,
     options: RequestOptions = {},
   ): Promise<ChannelCreationPlan> {
     assertGuildScaffoldAuthority(authority)
+    assertScaffoldCreationKind(request.kind)
     return this.#planNormalized(
       botId,
       normalizeChannelCreationRequest(request),
@@ -1033,11 +1082,12 @@ export class ChannelAdministrationService {
   async executeForGuildScaffold(
     authority: GuildScaffoldAuthority,
     botId: string,
-    request: ChannelCreationRequest,
+    request: GuildScaffoldChannelCreationRequest,
     expectedDigest: string,
     options: RequestOptions = {},
   ): Promise<ChannelCreationResult> {
     assertGuildScaffoldAuthority(authority)
+    assertScaffoldCreationKind(request.kind)
     const normalized = normalizeChannelCreationRequest(request)
     if (!REVIEWED_PLAN_DIGEST_PATTERN.test(expectedDigest)) {
       throw new RangeError("Discord channel creation plan digest is invalid")

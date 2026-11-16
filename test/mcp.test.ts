@@ -34169,6 +34169,46 @@ test("MCP channel creation plans bounded additive types and rejects category set
   assert.equal(calls.channelCreationPlan, 1)
 })
 
+for (const kind of ["announcement", "media", "stage", "voice"] as const) {
+  test(`MCP standalone ${kind} creation completes signed approval without widening scaffolds`, async (context) => {
+    let confirmations = 0
+    const { calls, client } = await connectedFixture(context, {
+      elicitationHandler: async () => {
+        confirmations += 1
+        return { action: "accept", content: { approve: true } }
+      },
+    })
+    const result = await client.callTool({
+      arguments: {
+        auditReason: AUDIT_REASON,
+        guildId: GUILD_ID,
+        kind,
+        name: "reviewed-channel",
+        operationKey: OPERATION_KEY,
+        parentId: PARENT_ID,
+      },
+      name: "execute_channel_creation",
+    })
+    assert.equal(structuredContent(result).status, "completed")
+    assert.equal(confirmations, 1)
+    assert.equal(calls.channelCreationExecute, 1)
+    const scaffold = await client.callTool({
+      arguments: {
+        auditReason: AUDIT_REASON,
+        channels: [
+          { key: "parent", kind: "category", name: "parent" },
+          { key: "child", kind, name: "child", parentKey: "parent" },
+        ],
+        guildId: GUILD_ID,
+        operationKey: OPERATION_KEY,
+        roles: [],
+      },
+      name: "plan_guild_scaffold",
+    })
+    assert.equal(scaffold.isError, true)
+  })
+}
+
 test("MCP channel creation binds signed approval to the exact additive request", async (context) => {
   let confirmationMessage = ""
   const serverMessages: unknown[] = []
