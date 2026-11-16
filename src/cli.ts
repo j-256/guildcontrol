@@ -63,6 +63,11 @@ import {
   type MigrationPlanReport,
 } from "./migration-planner.js"
 import {
+  inspectSourceUsageMigration,
+  SOURCE_USAGE_LIMITS,
+  type SourceUsageMigrationReport,
+} from "./source-usage-migration.js"
+import {
   createHostActivationPlan,
   type HostActivationPlan,
 } from "./host-activation.js"
@@ -339,7 +344,7 @@ const CLI_COMMAND_ACTIONS = Object.freeze({
   ] as const),
   coordination: Object.freeze(["list", "resolve"] as const),
   host: Object.freeze(["detect", "generate", "plan", "apply"] as const),
-  migrate: Object.freeze(["list", "plan"] as const),
+  migrate: Object.freeze(["list", "plan", "usage"] as const),
   preset: Object.freeze(["list", "show", "install"] as const),
   profile: Object.freeze(["list", "show", "remove", "restore"] as const),
   recipe: Object.freeze(["list", "show", "plan", "enable", "apply"] as const),
@@ -509,6 +514,13 @@ export type ParsedCliArguments =
     planDigest: string
     profileName?: string
     serverName: string | undefined
+  }
+  | {
+    action: "usage"
+    command: "migrate"
+    files: string[]
+    json: boolean
+    sourceId: string
   }
   | {
     action: "list"
@@ -693,6 +705,7 @@ export interface CliDependencies {
   loadConfigDocument(file: string): ConnectorConfigDocument
   loadProfile(name: string, options: ProfileLocationOptions): Promise<ConnectorProfile>
   prepareSetup(options: SetupOptions): Promise<SetupReport>
+  sourceUsageMigration(sourceId: string, files: readonly string[]): Promise<SourceUsageMigrationReport>
   migrationCatalog(): MigrationCatalogReport
   migrationPlan(sourceId: string): Promise<MigrationPlanReport>
   pathExists(file: string): boolean
@@ -781,6 +794,7 @@ const DEFAULT_DEPENDENCIES: CliDependencies = {
   loadConfig: loadConnectorConfig,
   loadConfigDocument: loadConnectorConfigDocumentFile,
   loadProfile,
+  sourceUsageMigration: inspectSourceUsageMigration,
   migrationCatalog: createMigrationCatalog,
   migrationPlan: createMigrationPlan,
   pathExists: existsSync,
@@ -1219,13 +1233,57 @@ function parseHostOptions(args: readonly string[]): Extract<ParsedCliArguments, 
   }
 }
 
+function parseSourceUsageCommand(args: readonly string[]): Extract<ParsedCliArguments, { action: "usage" }> {
+  const files: string[] = []
+  let source: string | undefined
+  let json = false
+  let positionalFiles = false
+  const expanded: string[] = []
+  for (const argument of args) {
+    if (argument === "--") { expanded.push(argument); positionalFiles = true; continue }
+    if (positionalFiles) { expanded.push(argument); continue }
+    if (argument.startsWith("--file=")) expanded.push("--file", argument.slice("--file=".length))
+    else if (/^-[jf]/.test(argument) && !argument.startsWith("--")) {
+      let offset = 1
+      for (; offset < argument.length; offset += 1) {
+        const letter = argument[offset]
+        if (letter === "j") expanded.push("--json")
+        else if (letter === "f") { expanded.push("--file"); if (offset + 1 < argument.length) expanded.push(argument.slice(offset + 1)); break }
+        else throw new ConfigurationError("Unknown source usage short option")
+      }
+    } else expanded.push(argument)
+  }
+  positionalFiles = false
+  for (let index = 0; index < expanded.length; index += 1) {
+    const argument = expanded[index] as string
+    if (argument === "--" && !positionalFiles) { positionalFiles = true; continue }
+    if (positionalFiles) { files.push(argument); continue }
+    if (argument === "--json") {
+      if (json) throw new ConfigurationError("Option --json may be provided only once")
+      json = true
+    } else if (argument === "--file") {
+      const value = expanded[index + 1]
+      if (!value || value.startsWith("-")) throw new ConfigurationError("Option --file requires a file path; use -- for leading-dash paths")
+      files.push(value)
+      index += 1
+    } else if (!argument.startsWith("-") && !source) source = argument
+    else throw new ConfigurationError("Unknown source usage option or extra positional argument")
+  }
+  if (!source) throw new ConfigurationError("migrate usage requires an exact source ID")
+  const sourceId = normalizeMigrationSourceId(source)
+  if (files.length === 0) throw new ConfigurationError("migrate usage requires at least one --file")
+  if (files.length > SOURCE_USAGE_LIMITS.files) throw new ConfigurationError("migrate usage exceeds the file selection limit")
+  return { action: "usage", command: "migrate", files, json, sourceId }
+}
+
 function parseMigrationCommand(
   args: readonly string[],
 ): Extract<ParsedCliArguments, { command: "migrate" }> {
   const action = args[0]
   if (!action || !isCliCommandAction("migrate", action)) {
-    throw new ConfigurationError("migrate requires list or plan")
+    throw new ConfigurationError("migrate requires list, plan, or usage")
   }
+  if (action === "usage") return parseSourceUsageCommand(args.slice(1))
   if (action === "list") {
     const options = parseBooleanOptions(args.slice(1), new Set(["--json"]))
     return {
@@ -1980,7 +2038,8 @@ export function parseCliArguments(args: readonly string[]): ParsedCliArguments {
   if (!command || !isCommand(command)) {
     throw new ConfigurationError(`Unknown command ${command || ""}`)
   }
-  const rest = normalizeCliShortOptions(command, args.slice(1))
+  const sourceUsage = command === "migrate" && args[1] === "usage"
+  const rest = sourceUsage ? args.slice(1) : normalizeCliShortOptions(command, args.slice(1))
   if (command === "help") {
     if (rest.length === 1 && isCliHelpFlag(rest[0])) {
       return { command: "help", topic: undefined }
@@ -2006,7 +2065,9 @@ export function parseCliArguments(args: readonly string[]): ParsedCliArguments {
       topic: topic as CliCommand | undefined,
     }
   }
-  if (rest.some((argument) => isCliHelpFlag(argument))) {
+  const optionTerminator = sourceUsage ? rest.indexOf("--") : -1
+  const helpArguments = optionTerminator < 0 ? rest : rest.slice(0, optionTerminator)
+  if (helpArguments.some((argument) => isCliHelpFlag(argument))) {
     if (rest.length === 1 && isCliHelpFlag(rest[0])) {
       return { command: "help", topic: command }
     }
@@ -2178,6 +2239,10 @@ const CLI_ACTION_HELP: CliActionHelpCatalog = Object.freeze({
     },
   }),
   migrate: Object.freeze({
+    usage: {
+      description: "Inspect explicit credential-free local text/code files for exact audited competitor tool references and map observed names to existing release-exact outcomes. File, byte, reference, and output limits fail closed. No source execution, directory recursion, credential resolution, network, source retention, or path/snippet output occurs. Lexical references do not prove runtime usage or complete migration coverage. Exit status is 0 on inspection and 2 on invalid or unsafe input. See docs/source-usage-migration.md for allowed extensions and bounds.",
+      synopsis: "usage SOURCE --file FILE... [--json] [-- FILE...]",
+    },
     list: {
       description: "List every immutable release-scored migration source and its evidence contract without reading configuration, credentials, environment values, source checkouts, host state, or any network.",
       synopsis: "list [--json]",
@@ -2280,9 +2345,11 @@ function shortOptionHelpText(
       "  -p  --profile",
     ].join("\n")
   }
-  const aliases = topic === "host" && action === "detect"
-    ? { "-j": "--json" }
-    : CLI_SHORT_OPTION_ALIASES[topic]
+  const aliases = topic === "migrate" && action === "usage"
+    ? { "-f": "--file", "-j": "--json" }
+    : topic === "host" && action === "detect"
+      ? { "-j": "--json" }
+      : CLI_SHORT_OPTION_ALIASES[topic]
   return [
     "Short options:",
     "  -h  --help",
@@ -2357,6 +2424,9 @@ function helpText(
       "Actions:",
       "  list [--json]",
       "  plan SOURCE [--html FILE] [--json]",
+      "  usage SOURCE --file FILE... [--json] [-- FILE...]",
+      "",
+      "usage reads only explicitly selected credential-free text/code files for exact audited tool references. It emits ordinal file evidence without paths or snippets and cannot verify runtime usage or complete coverage. See migrate usage --help and docs/source-usage-migration.md.",
       "",
       "Generate a release-exact, complete outcome map from one scored GuildControl MCP source release into this connector's strict presets, recipes, tools, and reviewed lifecycles. SOURCE must be a versioned ID shown by migrate list. Planning reads no source checkout, configuration, host setting, credential, environment value, network, or Discord endpoint and changes nothing. It does not rewrite prompts, arguments, configuration, credentials, or host settings. Optional HTML exclusively creates a mode-0600 standalone interactive guide without replacing an existing file.",
     ].join("\n")
@@ -3001,6 +3071,25 @@ function renderHostChangeApply(report: HostChangeApplyReport): string {
     "Next: restart or reload the host, rerun static inspection if desired, then run smoke and one read-only host request.",
     "Limits:",
     ...report.limitations.map((limitation) => `- ${limitation}`),
+  ].join("\n")
+}
+
+function renderSourceUsageMigration(report: SourceUsageMigrationReport): string {
+  return [
+    `GuildControl source reference migration: ${report.source.id}`,
+    `Inspected files: ${report.filesInspected}; bytes: ${report.bytesInspected}`,
+    ...report.references.flatMap((reference) => [
+      `${reference.sourceTool}: ${reference.occurrences} reference(s); ${reference.mapping.disposition}`,
+      `  Files: ${reference.files.map((file) => `${file.ordinal} (${file.occurrences})`).join(", ")}`,
+      `  Outcome: ${reference.mapping.outcome}`,
+      `  Next: ${reference.mapping.instruction}`,
+      `  Target tools: ${reference.mapping.targetTools.join(", ") || "none"}`,
+      `  Recipes: ${reference.mapping.recipes.join(", ") || "none"}`,
+      `  Trust change: ${reference.mapping.trustChange}`,
+    ]),
+    ...(report.references.length === 0 ? ["No exact audited tool names found in selected files."] : []),
+    "",
+    ...report.limitations,
   ].join("\n")
 }
 
@@ -4821,6 +4910,15 @@ export async function runCli(options: CliOptions = {}): Promise<number> {
             parsed.json ? jsonReport(report) : renderMigrationCatalog(report),
             {},
           )
+          return CLI_EXIT_CODES.success
+        }
+        if (parsed.action === "usage") {
+          const report = await dependencies.sourceUsageMigration(parsed.sourceId, parsed.files)
+          const output = parsed.json ? jsonReport(report) : renderSourceUsageMigration(report)
+          if (Buffer.byteLength(output, "utf8") > SOURCE_USAGE_LIMITS.outputBytes) {
+            throw new ConfigurationError("Source usage output exceeds the output byte limit")
+          }
+          safeWrite(stdout, output, {})
           return CLI_EXIT_CODES.success
         }
         const report = await dependencies.migrationPlan(parsed.sourceId)

@@ -288,6 +288,11 @@ const FULL_DOCUMENTS = Object.freeze([
     source: "docs/migration.md",
   },
   {
+    description: "Inspect selected credential-free local source references and map exact audited tool names to reviewed migration outcomes",
+    route: "start/source-usage-migration",
+    source: "docs/source-usage-migration.md",
+  },
+  {
     description: "Install versioned host task skills for deliberate channel digests and moderation review",
     route: "start/host-task-guidance",
     source: "docs/host-task-guidance.md",
@@ -863,6 +868,7 @@ async function main() {
     "docs/getting-started.md",
     "docs/host-task-guidance.md",
     "docs/migration.md",
+    "docs/source-usage-migration.md",
     "docs/limitations.md",
     "docs/safety-usability.md",
     "PRIVACY.md",

@@ -4,7 +4,9 @@
 
 GuildControl MCP can produce a complete, release-exact switching plan for every competitor in the scored local comparison and retains the audited versions offered by previous published GuildControl releases. The planner maps audited source tools into operator outcomes, then routes each outcome to this connector's least-privilege presets, additive recipes, exact target tools, and reviewed lifecycles.
 
-It is deliberately a planner, not an importer. It does not scan another checkout, read an existing policy or MCP host file, resolve a credential, contact a network or Discord endpoint, rewrite prompts or arguments, or change anything. Source environment variables never become an alternate policy interface. The only environment value shown in staged commands is a non-secret reference to the bot-token variable selected by a new schema-v2 configuration file.
+`migrate plan` reads only bundled public migration evidence. It does not scan another checkout, read an existing policy or MCP host file, resolve a credential, contact a network or Discord endpoint, rewrite prompts or arguments, or change anything. Source environment variables never become an alternate policy interface. The only environment value shown in staged commands is a non-secret reference to the bot-token variable selected by a new schema-v2 configuration file.
+
+Before choosing target workflows, use [selected source reference inspection](source-usage-migration.md) to map exact audited tool names found in explicitly selected credential-free text/code files. The bounded local command reports references and existing migration outcomes; it does not execute source or certify runtime use, field equivalence, or migration completion.
 
 ## Supported source releases
 

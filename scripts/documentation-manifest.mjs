@@ -17,6 +17,7 @@ export const DOCUMENTATION_CONTENT_PATHS = Object.freeze([
   "docs/getting-started.md",
   "docs/host-task-guidance.md",
   "docs/migration.md",
+  "docs/source-usage-migration.md",
   "docs/limitations.md",
   "PRIVACY.md",
   "docs/comparison.md",
