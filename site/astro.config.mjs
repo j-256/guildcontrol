@@ -76,6 +76,7 @@ export default defineConfig({
             { label: "First verified read", slug: "start/getting-started" },
             "start/manual-setup",
             "start/migration",
+            "start/source-usage-migration",
             "start/host-task-guidance",
           ],
         },

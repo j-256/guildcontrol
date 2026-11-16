@@ -803,6 +803,9 @@ function dependencies(overrides: Partial<CliDependencies> = {}): CliDependencies
     async loadProfile() {
       return profile
     },
+    async sourceUsageMigration() {
+      throw new Error("Unexpected source usage scan")
+    },
     migrationCatalog: createMigrationCatalog,
     async migrationPlan(sourceId) {
       return createMigrationPlan(sourceId, {
@@ -2601,7 +2604,7 @@ test("CLI parser defaults to serve and strictly parses operator commands", () =>
   )
   assert.throws(
     () => parseCliArguments(["migrate"]),
-    /migrate requires list or plan/,
+    /migrate requires list, plan, or usage/,
   )
   assert.throws(
     () => parseCliArguments(["migrate", "list", "source"]),

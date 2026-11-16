@@ -199,6 +199,7 @@ const REQUIRED_FILES = [
   "docs/host-task-guidance.md",
   "docs/limitations.md",
   "docs/migration.md",
+  "docs/source-usage-migration.md",
   "docs/reference.md",
   "docs/releasing.md",
   "docs/safety-usability.md",
@@ -220,6 +221,7 @@ const STATIC_FILES = new Set([
   "docs/host-task-guidance.md",
   "docs/limitations.md",
   "docs/migration.md",
+  "docs/source-usage-migration.md",
   "docs/reference.md",
   "docs/releasing.md",
   "docs/safety-usability.md",
@@ -1109,6 +1111,15 @@ async function verifyInstalledPackage(archive, workDirectory, version) {
     migrationPlans.get("targeted-reader@1.0.0").stdout,
     "installed migration plan is not deterministic",
   )
+  const selectedUsageFile = join(consumer, "selected-source-usage.ts")
+  await writeFile(selectedUsageFile, 'const names = "fetch_messages post_message"\n', { mode: 0o600 })
+  const installedUsage = JSON.parse((await run(bin, [
+    "migrate", "usage", "targeted-reader@1.0.0", "--file", selectedUsageFile, "--json",
+  ], { capture: true, cwd: consumer, env: catalogEnvironment })).stdout)
+  invariant(installedUsage.format === "guildcontrol.source-usage-migration.v1", "installed source usage format changed")
+  assert.deepEqual(installedUsage.references.map(({ sourceTool }) => sourceTool), ["fetch_messages", "post_message"])
+  invariant(installedUsage.runtimeUsageVerified === false && installedUsage.completeMigrationCoverage === false, "installed source usage overstated its evidence")
+  invariant(!JSON.stringify(installedUsage).includes(selectedUsageFile), "installed source usage exposed a local path")
   const firstMigrationHtml = join(consumer, "migration-first.html")
   const secondMigrationHtml = join(consumer, "migration-second.html")
   const migrationHtml = async (file) => {
