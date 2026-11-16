@@ -177,6 +177,8 @@ interface FixtureState {
   guildId: string
   guildName: string
   guildFeatures: string[] | undefined
+  guildPremiumTier: number | undefined
+  voiceRegions: Array<{ id: string; name: string; custom: boolean; deprecated: boolean; optimal: boolean; unknownFieldCount: number }>
   ownerId: string
   readback: DiscordChannel
   readbackError: unknown
@@ -204,6 +206,8 @@ function fixture(options: {
     guildId: GUILD_ID,
     guildName: "Private Guild Name",
     guildFeatures: ["COMMUNITY", "NEWS"],
+    guildPremiumTier: 0,
+    voiceRegions: [{ id: "us-central", custom: false, deprecated: false, optimal: true, name: "US Central", unknownFieldCount: 0 }],
     ownerId: OWNER_ID,
     readback: createdChannel(),
     readbackError: undefined,
@@ -258,6 +262,7 @@ function fixture(options: {
         name: state.guildName,
         ...(state.guildFeatures === undefined ? {} : { features: state.guildFeatures }),
         owner_id: state.ownerId,
+        ...(state.guildPremiumTier === undefined ? {} : { premium_tier: state.guildPremiumTier }),
       }
     },
     async getGuildChannels() {
@@ -267,6 +272,9 @@ function fixture(options: {
     async getGuildMember() {
       events.push("read:member")
       return state.botMember
+    },
+    async listGuildVoiceRegions() {
+      return state.voiceRegions
     },
     async getGuildRoles() {
       events.push("read:roles")
@@ -414,6 +422,94 @@ test("voice and Stage creation reject topic and thread-only fields", () => {
       )
     }
   }
+})
+
+test("standalone voice creation reviews selected settings and verifies their exact readback", async () => {
+  const selected = {
+    bitrate: 64_000, rtcRegion: null, userLimit: 12, videoQualityMode: "full" as const,
+  }
+  const input = { ...requestWithoutTopic("voice"), voiceSettings: selected }
+  const channel = createdChannel({
+    bitrate: 64_000, default_auto_archive_duration: null, rtc_region: null,
+    topic: null, type: DISCORD_CHANNEL_TYPES.voice, user_limit: 12, video_quality_mode: 2,
+  })
+  const { createInputs, service } = fixture({ state: { created: channel, readback: channel } })
+  const plan = await service.plan(BOT_ID, input)
+  assert.deepEqual(plan.target.voiceSettings, selected)
+  const result = await service.execute(BOT_ID, input, plan.digest)
+  assert.equal(result.status, "completed")
+  assert.deepEqual(result.observed.voiceSettings, selected)
+  assert.deepEqual(createInputs[0], {
+    bitrate: 64_000, name: input.name, nsfw: false, parentId: CATEGORY_ID,
+    rateLimitPerUser: 0, rtcRegion: null, type: 2, userLimit: 12, videoQualityMode: 2,
+  })
+})
+
+test("standalone voice settings cannot enter non-voice or scaffold creation", async () => {
+  for (const kind of ["text", "forum", "media", "announcement", "category"] as const) {
+    const input = { ...requestWithoutTopic(kind), voiceSettings: { userLimit: 3 } }
+    assert.throws(() => normalizeChannelCreationRequest(input), /voice|Stage/)
+  }
+  const { service } = fixture()
+  await assert.rejects(() => service.planForGuildScaffold(
+    GUILD_SCAFFOLD_AUTHORITY, BOT_ID,
+    { ...request(), voiceSettings: { userLimit: 3 } } as GuildScaffoldChannelCreationRequest,
+  ), /voice|Stage/)
+})
+
+test("voice creation limits and region availability are refreshed before writes", async () => {
+  const { state, service, createInputs } = fixture()
+  const input = {
+    ...requestWithoutTopic("voice"),
+    voiceSettings: { bitrate: 128_000, rtcRegion: "us-central" },
+  }
+  await assert.rejects(() => service.plan(BOT_ID, input))
+  state.guildPremiumTier = 1
+  const plan = await service.plan(BOT_ID, input)
+  assert.ok(JSON.stringify(plan.voiceSettingsEvidence).includes("us-central"))
+  assert.ok(!JSON.stringify(plan.voiceSettingsEvidence).includes("US Central"))
+  state.voiceRegions[0]!.deprecated = true
+  await assert.rejects(() => service.execute(BOT_ID, input, plan.digest), ChannelCreationPlanChangedError)
+  assert.equal(createInputs.length, 0)
+})
+
+test("voice creation does not accept missing selected settings as a matching no-op", async () => {
+  const existing = createdChannel({
+    type: DISCORD_CHANNEL_TYPES.voice, topic: null, default_auto_archive_duration: null,
+  })
+  const { service } = fixture({ state: { channels: [category(), existing] } })
+  await assert.rejects(() => service.plan(BOT_ID, {
+    ...requestWithoutTopic("voice"), voiceSettings: { userLimit: 3 },
+  }), /conflict/)
+})
+
+test("voice creation independently verifies every selected setting", async () => {
+  const channel = createdChannel({
+    type: DISCORD_CHANNEL_TYPES.voice, topic: null, default_auto_archive_duration: null, user_limit: 12,
+  })
+  const readback = { ...channel }
+  delete readback.user_limit
+  const { service, createInputs } = fixture({ state: { created: channel, readback } })
+  const input = { ...requestWithoutTopic("voice"), voiceSettings: { userLimit: 12 } }
+  const plan = await service.plan(BOT_ID, input)
+  const result = await service.execute(BOT_ID, input, plan.digest)
+  assert.equal(result.status, "completed-with-drift")
+  assert.equal(createInputs.length, 1)
+})
+
+test("voice creation cannot hide a mismatched create response behind a matching GET", async () => {
+  const channel = createdChannel({
+    type: DISCORD_CHANNEL_TYPES.voice, topic: null, default_auto_archive_duration: null,
+  })
+  const readback = { ...channel, user_limit: 12 }
+  const { service, createInputs } = fixture({ state: { created: channel, readback } })
+  const input = { ...requestWithoutTopic("voice"), voiceSettings: { userLimit: 12 } }
+  const plan = await service.plan(BOT_ID, input)
+  const result = await service.execute(BOT_ID, input, plan.digest)
+  assert.equal(result.status, "completed-with-drift")
+  assert.equal(result.responseMatched, false)
+  assert.equal(result.readbackMatched, true)
+  assert.equal(createInputs.length, 1)
 })
 
 test("standalone announcement and media creation reject unsupported create fields", () => {

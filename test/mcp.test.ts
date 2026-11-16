@@ -6497,6 +6497,7 @@ function channelPlan(
 ) {
   const category = request.kind === "category"
   const observed = {
+    ...(request.voiceSettings ? { voiceSettings: request.voiceSettings } : {}),
     defaultAutoArchiveDuration: category
       ? null
       : request.defaultAutoArchiveDuration ?? 1_440,
@@ -6534,6 +6535,7 @@ function channelPlan(
     status: action === "none" ? "already-current" as const : "planned" as const,
     target: {
       defaultAutoArchiveDuration: observed.defaultAutoArchiveDuration,
+      ...(request.voiceSettings ? { voiceSettings: request.voiceSettings } : {}),
       kind: request.kind,
       name: request.name,
       nsfw: observed.nsfw,
@@ -34322,6 +34324,78 @@ test("MCP channel creation binds signed approval to the exact additive request",
   assert.match(confirmationMessage, /cannot be reused/)
   assert.doesNotMatch(confirmationMessage, new RegExp(OPERATION_KEY))
   assert.doesNotMatch(JSON.stringify(serverMessages), new RegExp(OPERATION_KEY))
+})
+
+test("MCP voice creation preserves typed settings and rejects incompatible targets", async (context) => {
+  let confirmation = ""
+  const { client, calls } = await connectedFixture(context, {
+    elicitationHandler: async (request) => {
+      confirmation = request.params.message
+      return { action: "accept", content: { approve: true } }
+    },
+  })
+  const request = {
+    auditReason: AUDIT_REASON, guildId: GUILD_ID, kind: "voice", name: "voice-review",
+    operationKey: OPERATION_KEY, planDigest: DIGEST,
+    voiceSettings: { userLimit: 3, rtcRegion: null, videoQualityMode: "full" },
+  }
+  const result = await client.callTool({ name: "execute_channel_creation", arguments: request })
+  assert.equal(structuredContent(result).status, "completed")
+  assert.ok(confirmation.includes("userLimit"))
+  assert.ok(confirmation.includes("full"))
+  for (const changed of [
+    { kind: "text" }, { voiceSettings: {} }, { voiceSettings: { userLimit: -1 } },
+    { voiceSettings: { videoQualityMode: 2 } }, { voiceSettings: { flags: 0 } },
+  ]) {
+    const invalid = await client.callTool({ name: "plan_channel_creation", arguments: { ...request, ...changed } })
+    assert.equal(invalid.isError, true)
+  }
+  assert.equal(calls.channelCreationExecute, 1)
+})
+
+test("MCP voice creation signed state rejects changed selected settings", async (context) => {
+  const fixture = await connectedModernStdioFixture(context)
+  const request = {
+    auditReason: AUDIT_REASON, guildId: GUILD_ID, kind: "voice", name: "voice-review",
+    operationKey: OPERATION_KEY, planDigest: DIGEST, voiceSettings: { userLimit: 3 },
+  }
+  const initial = await fixture.client.request({
+    method: "tools/call", params: { name: "execute_channel_creation", arguments: request },
+  }, withInputRequired(specTypeSchemas.CallToolResult), { allowInputRequired: true })
+  assert.equal(initial.resultType, "input_required")
+  const result = await fixture.client.request({
+    method: "tools/call", params: {
+      name: "execute_channel_creation", arguments: { ...request, voiceSettings: { userLimit: 4 } },
+      requestState: initial.requestState,
+      inputResponses: { confirm_channel_creation: { action: "accept", content: { approve: true } } },
+    },
+  }, specTypeSchemas.CallToolResult)
+  assert.equal(structuredContent(result).status, "confirmation-invalid")
+  assert.equal(fixture.calls.channelCreationExecute, 0)
+})
+
+test("MCP voice creation prompt preserves strict selected settings without execution", async (context) => {
+  const { client, calls } = await connectedFixture(context)
+  const result = await client.getPrompt({
+    name: "review_channel_creation",
+    arguments: {
+      auditReason: AUDIT_REASON, guildId: GUILD_ID, kind: "voice", name: "voice-review",
+      operationKey: OPERATION_KEY,
+      voiceSettingsJson: JSON.stringify({ userLimit: 3, rtcRegion: null, videoQualityMode: "full" }),
+    },
+  })
+  const text = JSON.stringify(result)
+  assert.ok(text.includes("voiceSettings"))
+  assert.ok(text.includes("userLimit"))
+  assert.ok(text.includes("Stop after reviewing the plan"))
+  assert.equal(calls.channelCreationExecute, 0)
+  await assert.rejects(() => client.getPrompt({
+    name: "review_channel_creation",
+    arguments: {
+      auditReason: AUDIT_REASON, guildId: GUILD_ID, kind: "text", name: "wrong-target",
+      operationKey: OPERATION_KEY, voiceSettingsJson: JSON.stringify({ userLimit: 3 }),
+    },
+  }))
 })
 
 test("MCP channel creation returns an already-current no-op without confirmation", async (context) => {
