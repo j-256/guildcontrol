@@ -74,6 +74,13 @@ import {
 
 const MAX_ACTIVITY_READ_BYTES = 1_048_576
 const CHANNEL_METADATA_ACTIVITY_FIELDS: ReadonlySet<string> = new Set([
+  "bitrate",
+  "rtcRegion",
+  "userLimit",
+  "videoQualityMode",
+  "defaultForumLayout",
+  "defaultReactionEmoji",
+  "defaultSortOrder",
   "defaultAutoArchiveDuration",
   "defaultThreadRateLimitPerUser",
   "name",

@@ -4657,7 +4657,13 @@ test("JSONL activity log keeps channel metadata evidence content-free", async (c
     "private-operation-key",
   ]
 
-  await store.append(channelMetadataChange("1", "pending"))
+  await store.append({
+    ...channelMetadataChange("1", "pending"),
+    requestedFields: [
+      "bitrate", "defaultForumLayout", "defaultReactionEmoji", "defaultSortOrder",
+      "rtcRegion", "userLimit", "videoQualityMode",
+    ],
+  })
   await store.append({
     ...channelMetadataChange("2", "completed"),
     auditReason: privateValues[0],

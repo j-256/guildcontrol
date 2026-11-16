@@ -3563,6 +3563,9 @@ const CHANNEL_METADATA_FIELDS = [
   "topic",
 ] as const
 const CHANNEL_METADATA_REQUEST_FIELDS = [
+  "defaultForumLayout",
+  "defaultReactionEmoji",
+  "defaultSortOrder",
   "bitrate",
   ...CHANNEL_METADATA_FIELDS,
   "rtcRegion",
@@ -3680,6 +3683,9 @@ function channelMetadataPlan(
     : {})
   const desired = channelMetadataView({
     ...baseline,
+    ...(Object.hasOwn(record, "defaultForumLayout") ? { defaultForumLayout: request.defaultForumLayout! } : {}),
+    ...(Object.hasOwn(record, "defaultReactionEmoji") ? { defaultReactionEmoji: request.defaultReactionEmoji! } : {}),
+    ...(Object.hasOwn(record, "defaultSortOrder") ? { defaultSortOrder: request.defaultSortOrder! } : {}),
     ...(Object.hasOwn(record, "bitrate")
       ? { bitrate: request.bitrate as number }
       : {}),
@@ -3711,7 +3717,7 @@ function channelMetadataPlan(
   const changes = requestedFields.flatMap((field) => (
     current[field] === desired[field]
       ? []
-      : [{ after: desired[field], before: current[field], field }]
+      : [{ after: desired[field] ?? null, before: current[field] ?? null, field }]
   ))
   return {
     access: {
@@ -3744,6 +3750,7 @@ function channelMetadataPlan(
     changedFields: changes.map(({ field }) => field),
     changes,
     createdAt: "2026-08-21T00:00:00.000Z",
+    forumEmojiEvidence: null,
     current,
     desired,
     digest,
@@ -29882,6 +29889,59 @@ test("MCP channel metadata confirmation binds reviewed voice evidence and intent
     "CONNECT",
   ]) assert.match(confirmationMessage, new RegExp(value))
   assert.doesNotMatch(confirmationMessage, new RegExp(CHANNEL_METADATA_OPERATION_KEY))
+})
+
+test("MCP forum defaults preserve typed intent and reject raw values", async (context) => {
+  let confirmation = ""
+  const { client, calls } = await connectedFixture(context, {
+    elicitationHandler: async (request) => {
+      confirmation = request.params.message
+      return { action: "accept", content: { approve: true } }
+    },
+  })
+  const request = {
+    auditReason: AUDIT_REASON,
+    channelId: CHANNEL_ID,
+    defaultForumLayout: "gallery",
+    defaultReactionEmoji: { emojiId: null, emojiName: "👍" },
+    defaultSortOrder: null,
+    guildId: GUILD_ID,
+    operationKey: CHANNEL_METADATA_OPERATION_KEY,
+    planDigest: DIGEST,
+  }
+  const result = await client.callTool({ name: "execute_channel_metadata_change", arguments: request })
+  assert.equal(structuredContent(result).status, "completed")
+  for (const value of ["defaultForumLayout", "gallery", "defaultReactionEmoji", "👍", "defaultSortOrder", "null"]) {
+    assert.ok(confirmation.includes(value))
+  }
+  for (const changed of [{ defaultSortOrder: 1 }, { defaultForumLayout: 2 }, { defaultReactionEmoji: { emojiId: null, emojiName: "words" } }, { flags: 16 }]) {
+    const invalid = await client.callTool({ name: "plan_channel_metadata_change", arguments: { ...request, ...changed } })
+    assert.equal(invalid.isError, true)
+  }
+  assert.equal(calls.channelMetadataExecute, 1)
+})
+
+test("MCP forum default signed state rejects changed reaction layout or sort", async (context) => {
+  const fixture = await connectedModernStdioFixture(context)
+  const request = {
+    auditReason: AUDIT_REASON, channelId: CHANNEL_ID, guildId: GUILD_ID,
+    defaultForumLayout: "gallery", defaultReactionEmoji: { emojiId: null, emojiName: "👍" },
+    defaultSortOrder: null, operationKey: CHANNEL_METADATA_OPERATION_KEY, planDigest: DIGEST,
+  }
+  const initial = await fixture.client.request({
+    method: "tools/call", params: { name: "execute_channel_metadata_change", arguments: request },
+  }, withInputRequired(specTypeSchemas.CallToolResult), { allowInputRequired: true })
+  assert.equal(initial.resultType, "input_required")
+  for (const changed of [{ defaultForumLayout: "list" }, { defaultReactionEmoji: null }, { defaultSortOrder: "latest-activity" }]) {
+    const result = await fixture.client.request({
+      method: "tools/call", params: {
+        name: "execute_channel_metadata_change", arguments: { ...request, ...changed }, requestState: initial.requestState,
+        inputResponses: { confirm_channel_metadata_change: { action: "accept", content: { approve: true } } },
+      },
+    }, specTypeSchemas.CallToolResult)
+    assert.equal(structuredContent(result).status, "confirmation-invalid")
+  }
+  assert.equal(fixture.calls.channelMetadataExecute, 0)
 })
 
 test("MCP channel metadata execution binds signed approval to complete reviewed state", async (context) => {

@@ -8,6 +8,8 @@ import type {
 import {
   CHANNEL_DEFAULT_AUTO_ARCHIVE_DURATIONS,
   DISCORD_CHANNEL_TYPES,
+  DISCORD_FORUM_LAYOUTS,
+  DISCORD_FORUM_SORT_ORDERS,
   DISCORD_LIMITS,
   DISCORD_SNOWFLAKE_MAX,
   DISCORD_SNOWFLAKE_PATTERN,
@@ -18,6 +20,7 @@ import {
   encodeDiscordAuditReason,
   type DiscordChannelMetadata,
   type DiscordClient,
+  type DiscordGuildEmojiEligibility,
   type DiscordVoiceRegion,
   type ModifyChannelMetadataInput,
 } from "./discord-client.js"
@@ -29,6 +32,14 @@ import {
   DiscordApiError,
   errorMessage,
 } from "./errors.js"
+import {
+  FORUM_DEFAULT_LAYOUTS,
+  FORUM_DEFAULT_SORT_ORDERS,
+  normalizeForumDefaultReaction,
+  type ForumDefaultLayout,
+  type ForumDefaultReaction,
+  type ForumDefaultSortOrder,
+} from "./forum-defaults.js"
 import { stableString } from "./normalize.js"
 import {
   type OperationReceipt,
@@ -61,6 +72,9 @@ import type {
 export const CHANNEL_METADATA_FIELD_NAMES = [
   "bitrate",
   "defaultAutoArchiveDuration",
+  "defaultForumLayout",
+  "defaultReactionEmoji",
+  "defaultSortOrder",
   "defaultThreadRateLimitPerUser",
   "name",
   "nsfw",
@@ -83,6 +97,9 @@ const CHANNEL_METADATA_REQUEST_KEYS = [
   "bitrate",
   "channelId",
   "defaultAutoArchiveDuration",
+  "defaultForumLayout",
+  "defaultReactionEmoji",
+  "defaultSortOrder",
   "defaultThreadRateLimitPerUser",
   "guildId",
   "name",
@@ -97,6 +114,9 @@ const CHANNEL_METADATA_REQUEST_KEYS = [
 const PROJECTED_METADATA_KEYS = [
   "bitrate",
   "defaultAutoArchiveDuration",
+  "defaultForumLayout",
+  "defaultReactionEmoji",
+  "defaultSortOrder",
   "defaultThreadRateLimitPerUser",
   "guildId",
   "id",
@@ -187,6 +207,9 @@ export interface ChannelMetadataChangeRequest {
   bitrate?: number
   channelId: string
   defaultAutoArchiveDuration?: number
+  defaultForumLayout?: ForumDefaultLayout
+  defaultReactionEmoji?: ForumDefaultReaction | null
+  defaultSortOrder?: ForumDefaultSortOrder | null
   defaultThreadRateLimitPerUser?: number
   guildId: string
   name?: string
@@ -209,6 +232,9 @@ export interface ChannelMetadataView {
   applicableFields: ChannelMetadataFieldName[]
   bitrate: number | null
   defaultAutoArchiveDuration: number | null
+  defaultForumLayout?: ForumDefaultLayout
+  defaultReactionEmoji?: ForumDefaultReaction | null
+  defaultSortOrder?: ForumDefaultSortOrder | null
   defaultThreadRateLimitPerUser: number | null
   guildId: string
   id: string
@@ -271,8 +297,8 @@ export interface ChannelMetadataVoiceSettingsEvidence {
 }
 
 export interface ChannelMetadataChange {
-  after: boolean | number | string | null
-  before: boolean | number | string | null
+  after: boolean | number | string | ForumDefaultReaction | null
+  before: boolean | number | string | ForumDefaultReaction | null
   field: ChannelMetadataFieldName
 }
 
@@ -284,6 +310,7 @@ export interface ChannelMetadataChangePlan {
   changedFields: ChannelMetadataFieldName[]
   changes: ChannelMetadataChange[]
   createdAt: string
+  forumEmojiEvidence: { inventoryCount: number; inventoryDigest: string; selectedId: string } | null
   current: ChannelMetadataView
   desired: ChannelMetadataView
   digest: string
@@ -323,6 +350,7 @@ export interface ChannelMetadataServiceClient extends Pick<
   | "getGuildChannelMetadata"
   | "getGuildMember"
   | "getGuildRoles"
+  | "listGuildEmojiEligibility"
   | "listGuildVoiceRegions"
   | "modifyGuildChannelMetadata"
 > {}
@@ -346,6 +374,7 @@ interface ValidatedGuild extends DiscordGuild {
 interface ChannelMetadataState {
   access: ChannelMetadataAccessEvidence
   botMember: DiscordGuildMember
+  emojis: DiscordGuildEmojiEligibility[] | null
   guild: ValidatedGuild
   metadata: DiscordChannelMetadata
   priorReceipt: OperationReceipt | null
@@ -486,6 +515,15 @@ export function normalizeChannelMetadataChangeRequest(
   if (requestedFields.some((field) => record[field] === undefined)) {
     throw new RangeError("Discord channel metadata fields cannot be undefined")
   }
+  if (Object.hasOwn(record, "defaultReactionEmoji")) normalizeForumDefaultReaction(request.defaultReactionEmoji)
+  if (Object.hasOwn(record, "defaultSortOrder") && request.defaultSortOrder !== null
+    && !(FORUM_DEFAULT_SORT_ORDERS as readonly unknown[]).includes(request.defaultSortOrder)) {
+    throw new RangeError("Discord forum default sort order is unsupported")
+  }
+  if (Object.hasOwn(record, "defaultForumLayout")
+    && !(FORUM_DEFAULT_LAYOUTS as readonly unknown[]).includes(request.defaultForumLayout)) {
+    throw new RangeError("Discord forum default layout is unsupported")
+  }
   if (Object.hasOwn(record, "name")) assertName(request.name)
   if (Object.hasOwn(record, "topic")) assertTopic(request.topic)
   if (Object.hasOwn(record, "nsfw") && typeof request.nsfw !== "boolean") {
@@ -536,6 +574,9 @@ export function normalizeChannelMetadataChangeRequest(
     auditReason: request.auditReason,
     ...(Object.hasOwn(record, "bitrate") ? { bitrate: request.bitrate } : {}),
     channelId: request.channelId,
+    ...(Object.hasOwn(record, "defaultForumLayout") ? { defaultForumLayout: request.defaultForumLayout } : {}),
+    ...(Object.hasOwn(record, "defaultReactionEmoji") ? { defaultReactionEmoji: normalizeForumDefaultReaction(request.defaultReactionEmoji) } : {}),
+    ...(Object.hasOwn(record, "defaultSortOrder") ? { defaultSortOrder: request.defaultSortOrder } : {}),
     ...(Object.hasOwn(record, "defaultAutoArchiveDuration")
       ? { defaultAutoArchiveDuration: request.defaultAutoArchiveDuration }
       : {}),
@@ -564,6 +605,10 @@ export function normalizeChannelMetadataChangeRequest(
 
 function applicableFields(type: number): ChannelMetadataFieldName[] {
   return CHANNEL_METADATA_FIELD_NAMES.filter((field) => {
+    if (field === "defaultForumLayout") return type === DISCORD_CHANNEL_TYPES.forum
+    if (field === "defaultReactionEmoji" || field === "defaultSortOrder") {
+      return type === DISCORD_CHANNEL_TYPES.forum || type === DISCORD_CHANNEL_TYPES.media
+    }
     if (field === "name") return true
     if (field === "topic") return TOPIC_TYPES.has(type)
     if (field === "nsfw") return NSFW_TYPES.has(type)
@@ -647,6 +692,18 @@ function exactMetadata(
       "Discord returned invalid channel name evidence",
       { cause: error },
     )
+  }
+  try {
+    if (value.defaultReactionEmoji !== undefined) normalizeForumDefaultReaction(value.defaultReactionEmoji)
+    if (value.defaultSortOrder !== undefined && value.defaultSortOrder !== null
+      && !Object.values(DISCORD_FORUM_SORT_ORDERS).includes(value.defaultSortOrder as 0 | 1)) throw new RangeError("sort")
+    if (value.defaultForumLayout !== undefined
+      && !Object.values(DISCORD_FORUM_LAYOUTS).includes(value.defaultForumLayout as 0 | 1 | 2)) throw new RangeError("layout")
+    for (const field of ["defaultForumLayout", "defaultReactionEmoji", "defaultSortOrder"] as const) {
+      if (value[field] !== undefined && !applicableFields(value.type).includes(field)) throw new RangeError("type")
+    }
+  } catch (error) {
+    throw new ChannelMetadataEvidenceError("Discord returned invalid forum default metadata", { cause: error })
   }
   const applicable = new Set(applicableFields(value.type))
   if (
@@ -788,6 +845,9 @@ function metadataView(metadata: DiscordChannelMetadata): ChannelMetadataView {
     applicableFields: applicableFields(metadata.type),
     bitrate: metadata.bitrate,
     defaultAutoArchiveDuration: metadata.defaultAutoArchiveDuration,
+    ...(metadata.defaultForumLayout !== undefined ? { defaultForumLayout: FORUM_DEFAULT_LAYOUTS[metadata.defaultForumLayout] as ForumDefaultLayout } : {}),
+    ...(metadata.defaultReactionEmoji !== undefined ? { defaultReactionEmoji: metadata.defaultReactionEmoji } : {}),
+    ...(metadata.defaultSortOrder !== undefined ? { defaultSortOrder: metadata.defaultSortOrder === null ? null : FORUM_DEFAULT_SORT_ORDERS[metadata.defaultSortOrder] as ForumDefaultSortOrder } : {}),
     defaultThreadRateLimitPerUser: metadata.defaultThreadRateLimitPerUser,
     guildId: metadata.guildId,
     id: metadata.id,
@@ -1084,6 +1144,10 @@ function desiredMetadata(
 ): DiscordChannelMetadata {
   const applicable = new Set(applicableFields(current.type))
   for (const field of request.requestedFields) {
+    if (field.startsWith("default") && ["defaultForumLayout", "defaultReactionEmoji", "defaultSortOrder"].includes(field)
+      && current[field] === undefined) {
+      throw new ChannelMetadataEvidenceError(`Discord omitted required ${field} evidence`)
+    }
     if (!applicable.has(field)) {
       throw new RangeError(
         `Discord channel type ${current.type} does not support metadata field ${field}`,
@@ -1104,6 +1168,9 @@ function desiredMetadata(
   }
   return {
     ...current,
+    ...(request.defaultForumLayout !== undefined ? { defaultForumLayout: FORUM_DEFAULT_LAYOUTS.indexOf(request.defaultForumLayout) } : {}),
+    ...(Object.hasOwn(request, "defaultReactionEmoji") ? { defaultReactionEmoji: request.defaultReactionEmoji as ForumDefaultReaction | null } : {}),
+    ...(Object.hasOwn(request, "defaultSortOrder") ? { defaultSortOrder: request.defaultSortOrder === null ? null : FORUM_DEFAULT_SORT_ORDERS.indexOf(request.defaultSortOrder!) } : {}),
     ...(request.bitrate !== undefined ? { bitrate: request.bitrate } : {}),
     ...(request.defaultAutoArchiveDuration !== undefined
       ? { defaultAutoArchiveDuration: request.defaultAutoArchiveDuration }
@@ -1201,7 +1268,10 @@ function voiceSettingsEvidence(options: {
 function fieldValue(
   metadata: DiscordChannelMetadata,
   field: ChannelMetadataFieldName,
-): boolean | number | string | null {
+): boolean | number | string | ForumDefaultReaction | null {
+  if (field === "defaultForumLayout") return metadata.defaultForumLayout === undefined ? null : FORUM_DEFAULT_LAYOUTS[metadata.defaultForumLayout]!
+  if (field === "defaultSortOrder") return metadata.defaultSortOrder == null ? null : FORUM_DEFAULT_SORT_ORDERS[metadata.defaultSortOrder]!
+  if (field === "defaultReactionEmoji") return metadata.defaultReactionEmoji ?? null
   if (field === "videoQualityMode") return videoQualityModeName(metadata.videoQualityMode)
   return metadata[field]
 }
@@ -1227,6 +1297,9 @@ function patchInput(
   const fieldSet = new Set(fields)
   return {
     ...(fieldSet.has("bitrate") ? { bitrate: desired.bitrate as number } : {}),
+    ...(fieldSet.has("defaultForumLayout") ? { defaultForumLayout: desired.defaultForumLayout as number } : {}),
+    ...(fieldSet.has("defaultReactionEmoji") ? { defaultReactionEmoji: desired.defaultReactionEmoji as ForumDefaultReaction | null } : {}),
+    ...(fieldSet.has("defaultSortOrder") ? { defaultSortOrder: desired.defaultSortOrder as number | null } : {}),
     ...(fieldSet.has("defaultAutoArchiveDuration")
       ? { defaultAutoArchiveDuration: desired.defaultAutoArchiveDuration as number }
       : {}),
@@ -1448,12 +1521,15 @@ export class ChannelMetadataService {
     ) {
       throw new ChannelMetadataOperationConflictError(receiptView(existingReceipt))
     }
-    const [guildValue, memberValue, rolesValue, regionsValue] = await Promise.all([
+    const [guildValue, memberValue, rolesValue, regionsValue, emojisValue] = await Promise.all([
       this.#client.getGuild(guildId, options),
       this.#client.getGuildMember(guildId, botId, options),
       this.#client.getGuildRoles(guildId, options),
       VOICE_TYPES.has(metadata.type) && typeof request.rtcRegion === "string"
         ? this.#client.listGuildVoiceRegions(guildId, options)
+        : Promise.resolve(null),
+      request.defaultReactionEmoji?.emojiId
+        ? this.#client.listGuildEmojiEligibility(guildId, options)
         : Promise.resolve(null),
     ])
     const guild = exactGuild(guildValue, guildId)
@@ -1462,12 +1538,41 @@ export class ChannelMetadataService {
     return {
       access: accessEvidence(botId, guild.owner_id, metadata, botMember, roles),
       botMember,
+      emojis: emojisValue,
       guild,
       metadata,
       priorReceipt: existingReceipt ?? null,
       regions: regionsValue === null ? null : exactVoiceRegions(regionsValue),
       roles,
     }
+  }
+
+  #forumEmojiEvidence(state: ChannelMetadataState, request: NormalizedChannelMetadataChangeRequest) {
+    const selectedId = request.defaultReactionEmoji?.emojiId
+    if (!selectedId) return null
+    const inventory = state.emojis
+    if (!Array.isArray(inventory) || inventory.length > DISCORD_LIMITS.guildEmojis) {
+      throw new ChannelMetadataEvidenceError("Discord forum reaction emoji inventory is incomplete")
+    }
+    const seen = new Set<string>()
+    const evidence = inventory.map((emoji) => {
+      if (!emoji || !positiveSnowflake(emoji.id) || seen.has(emoji.id)
+        || typeof emoji.available !== "boolean" || typeof emoji.managed !== "boolean"
+        || !Array.isArray(emoji.roleIds) || emoji.roleIds.length > DISCORD_LIMITS.guildRoles
+        || emoji.roleIds.some((id) => !positiveSnowflake(id)) || new Set(emoji.roleIds).size !== emoji.roleIds.length) {
+        throw new ChannelMetadataEvidenceError("Discord returned invalid forum reaction emoji evidence")
+      }
+      seen.add(emoji.id)
+      return { id: emoji.id, available: emoji.available, managed: emoji.managed, roleIds: [...emoji.roleIds].sort(compareSnowflakes) }
+    }).sort((a, b) => compareSnowflakes(a.id, b.id))
+    const selected = evidence.find(({ id }) => id === selectedId)
+    if (!selected || !selected.available || (selected.roleIds.length > 0
+      && !selected.roleIds.some((id) => id === request.guildId || state.botMember.roles.includes(id)))) {
+      throw new ChannelMetadataEvidenceError("Selected forum reaction emoji is unavailable to this bot in this guild")
+    }
+    return { inventoryCount: evidence.length, inventoryDigest: reviewedPlanDigest(this.#planKey, {
+      kind: "forum-default-reaction-emoji-inventory", guildId: request.guildId, evidence,
+    }), selectedId }
   }
 
   async #buildPlan(
@@ -1486,6 +1591,7 @@ export class ChannelMetadataService {
       allowCompletedReceipt,
     )
     const desired = desiredMetadata(state.metadata, request)
+    const forumEmojiEvidence = this.#forumEmojiEvidence(state, request)
     const voiceSettings = voiceSettingsEvidence({
       guild: state.guild,
       metadata: state.metadata,
@@ -1549,6 +1655,7 @@ export class ChannelMetadataService {
       requestedFields: request.requestedFields,
       roles: roleSnapshot(state.roles),
       voiceSettings,
+      forumEmojiEvidence,
     })
     const plan: ChannelMetadataChangePlan = {
       access: state.access,
@@ -1558,6 +1665,7 @@ export class ChannelMetadataService {
       changedFields,
       changes,
       createdAt: this.#clock().toISOString(),
+      forumEmojiEvidence,
       current: currentView,
       desired: desiredView,
       digest,

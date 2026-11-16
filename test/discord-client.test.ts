@@ -10302,6 +10302,79 @@ test("Discord client projects exact guild channel metadata and counts unknown fi
   assert.equal(records[0]?.operation, "get_channel_metadata")
 })
 
+test("Discord client preserves optional forum default evidence and sends one exact patch", async () => {
+  const requests: unknown[] = []
+  const client = new DiscordClient({
+    apiBaseUrl: API_BASE_URL,
+    fetchImplementation: async (_url, init) => {
+      requests.push(init?.body ? JSON.parse(String(init.body)) : null)
+      return jsonResponse(channelMetadataPayload({
+        default_forum_layout: 2,
+        default_reaction_emoji: { emoji_id: null, emoji_name: "👍" },
+        default_sort_order: 1,
+      }))
+    },
+    token: TOKEN,
+  })
+  const result = await client.modifyGuildChannelMetadata("200", {
+    defaultForumLayout: 2,
+    defaultReactionEmoji: { emojiId: null, emojiName: "👍" },
+    defaultSortOrder: 1,
+  }, "Reviewed defaults")
+  assert.equal(result.defaultForumLayout, 2)
+  assert.equal(result.defaultSortOrder, 1)
+  assert.deepEqual(result.defaultReactionEmoji, { emojiId: null, emojiName: "👍" })
+  assert.deepEqual(requests, [{
+    default_forum_layout: 2,
+    default_reaction_emoji: { emoji_id: null, emoji_name: "👍" },
+    default_sort_order: 1,
+  }])
+})
+
+test("Discord client rejects malformed present forum default evidence", async () => {
+  for (const fields of [
+    { default_forum_layout: 9 },
+    { default_sort_order: false },
+    { default_reaction_emoji: {} },
+    { default_reaction_emoji: { emoji_id: "123", emoji_name: "👍" } },
+    { default_reaction_emoji: { emoji_id: null, emoji_name: "not an emoji" } },
+    { default_forum_layout: 0, type: 16 },
+  ]) {
+    const client = new DiscordClient({
+      apiBaseUrl: API_BASE_URL,
+      fetchImplementation: async () => jsonResponse(channelMetadataPayload(fields)),
+      token: TOKEN,
+    })
+    await assert.rejects(() => client.getGuildChannelMetadata("200"), ChannelMetadataEvidenceError)
+  }
+})
+
+test("Discord client forum emoji eligibility never invents missing permission evidence", async () => {
+  const complete = { id: "123", available: true, managed: false, roles: [] }
+  for (const fields of [
+    { id: "123", name: "private-name" },
+    { ...complete, available: undefined },
+    { ...complete, managed: undefined },
+    { ...complete, roles: undefined },
+    { ...complete, roles: ["124", "124"] },
+  ]) {
+    const client = new DiscordClient({
+      apiBaseUrl: API_BASE_URL,
+      fetchImplementation: async () => jsonResponse([fields]),
+      token: TOKEN,
+    })
+    await assert.rejects(() => client.listGuildEmojiEligibility("100"), ChannelMetadataEvidenceError)
+  }
+  const client = new DiscordClient({
+    apiBaseUrl: API_BASE_URL,
+    fetchImplementation: async () => jsonResponse([{ ...complete, name: "private-name", user: { id: "900" } }]),
+    token: TOKEN,
+  })
+  assert.deepEqual(await client.listGuildEmojiEligibility("100"), [{
+    id: "123", available: true, managed: false, roleIds: [],
+  }])
+})
+
 test("Discord client lists strict global and guild voice-region inventories", async () => {
   const requests: Array<{ method: string | undefined; url: string }> = []
   const records: RecordedObservation[] = []

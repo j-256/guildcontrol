@@ -540,7 +540,12 @@ export type GuildBlueprintPublicationInput =
 
 export type GuildBlueprintChannelMetadataInput = Omit<
   ChannelMetadataChangeRequest,
-  "auditReason" | "guildId" | "operationKey"
+  | "auditReason"
+  | "defaultForumLayout"
+  | "defaultReactionEmoji"
+  | "defaultSortOrder"
+  | "guildId"
+  | "operationKey"
 >
 
 export type GuildBlueprintRoleConfigurationInput = Omit<
