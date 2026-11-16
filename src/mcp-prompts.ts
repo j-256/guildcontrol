@@ -2905,8 +2905,22 @@ const promptChannelNameSchema = z.string()
   .max(DISCORD_LIMITS.channelNameCharacters)
   .refine((value) => value.trim() === value, "name must not have surrounding whitespace")
   .refine((value) => !/[\u0000-\u001F\u007F]/u.test(value), "name must not contain controls")
+function parseThreadTagIds(value: string): string[] {
+  return value === "" ? [] : value.split(",")
+}
+
+const promptThreadAppliedTagIdsSchema = z.string()
+  .max((DISCORD_LIMITS.snowflakeCharacters + 1) * DISCORD_LIMITS.forumAppliedTags)
+  .refine((value) => {
+    const ids = parseThreadTagIds(value)
+    return ids.length <= DISCORD_LIMITS.forumAppliedTags
+      && ids.every((id) => positiveSnowflakeSchema.safeParse(id).success)
+      && new Set(ids).size === ids.length
+  }, "appliedTagIds must contain bounded unique comma-separated exact IDs, or an empty string to clear")
 const reviewThreadChangePromptSchema = z.strictObject({
   action: z.enum(THREAD_CHANGE_ACTIONS).describe("Exact thread-governance action"),
+  appliedTagIds: promptThreadAppliedTagIdsSchema.optional()
+    .describe("For set-applied-tags only, comma-separated exact tag IDs; empty string clears the set"),
   auditReason: promptAuditReasonSchema.describe("Reviewed reason; Discord receives it only for metadata PATCH actions"),
   autoArchiveDuration: z.enum(
     CHANNEL_DEFAULT_AUTO_ARCHIVE_DURATIONS.map(String) as [string, ...string[]],
@@ -2927,18 +2941,21 @@ const reviewThreadChangePromptSchema = z.strictObject({
   threadId: positiveSnowflakeSchema.describe("Exact allowlisted thread ID"),
   userId: positiveSnowflakeSchema.optional().describe("For add-member or remove-member only, exact allowlisted user ID"),
 }).superRefine((input, context) => {
-  const requiredField = input.action === "rename"
-    ? "name"
-    : input.action === "set-auto-archive-duration"
-      ? "autoArchiveDuration"
-      : input.action === "set-invitable"
-        ? "enabled"
-        : input.action === "set-slowmode"
-          ? "rateLimitPerUser"
-          : input.action === "add-member" || input.action === "remove-member"
-            ? "userId"
-            : null
+  const requiredField = input.action === "set-applied-tags"
+    ? "appliedTagIds"
+    : input.action === "rename"
+      ? "name"
+      : input.action === "set-auto-archive-duration"
+        ? "autoArchiveDuration"
+        : input.action === "set-invitable"
+          ? "enabled"
+          : input.action === "set-slowmode"
+            ? "rateLimitPerUser"
+            : input.action === "add-member" || input.action === "remove-member"
+              ? "userId"
+              : null
   for (const field of [
+    "appliedTagIds",
     "autoArchiveDuration",
     "enabled",
     "name",
@@ -4104,6 +4121,7 @@ export function registerDiscordPrompts(
     (input) => {
       const toolInput = {
         action: input.action,
+        ...(input.appliedTagIds === undefined ? {} : { appliedTagIds: parseThreadTagIds(input.appliedTagIds) }),
         auditReason: input.auditReason,
         ...(input.autoArchiveDuration === undefined
           ? {}

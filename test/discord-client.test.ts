@@ -4877,6 +4877,37 @@ test("Discord client validates and redacts voice channel status operations", asy
   )
 })
 
+test("Discord client projects forum post tags and flags and sends exact one-field changes", async () => {
+  const bodies: unknown[] = []
+  const payload = threadStatePayload({
+    applied_tags: ["802", "801"],
+    flags: 2 ** 40,
+    thread_metadata: {
+      archive_timestamp: "2026-08-22T00:00:00.000Z",
+      archived: false,
+      auto_archive_duration: 1_440,
+      locked: false,
+    },
+    type: 11,
+  })
+  const client = new DiscordClient({
+    apiBaseUrl: API_BASE_URL,
+    fetchImplementation: async (_input, init) => {
+      if (init?.body) bodies.push(JSON.parse(String(init.body)))
+      return jsonResponse(payload)
+    },
+    token: TOKEN,
+  })
+  const state = await client.getThreadState("200")
+  assert.deepEqual(state.appliedTagIds, ["801", "802"])
+  assert.equal(state.flags, 2 ** 40)
+  await client.modifyThreadState("200", { appliedTagIds: ["801"] }, "Reviewed tags")
+  await client.modifyThreadState("200", { flags: 2 ** 40 + 2 }, "Reviewed pin")
+  assert.deepEqual(bodies, [{ applied_tags: ["801"] }, { flags: 2 ** 40 + 2 }])
+  await assert.rejects(() => client.modifyThreadState("200", { appliedTagIds: ["801", "801"] }, "Reviewed"), /tag/u)
+  await assert.rejects(() => client.modifyThreadState("200", { flags: Number.MAX_SAFE_INTEGER + 1 }, "Reviewed"), /flag/u)
+})
+
 test("Discord client projects exact thread state and membership with one-field writes", async () => {
   const requests: Array<{
     body: unknown

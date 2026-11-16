@@ -785,13 +785,16 @@ export const THREAD_CHANGE_ACTIONS = [
   "join",
   "leave",
   "lock",
+  "pin",
   "remove-member",
   "rename",
   "set-auto-archive-duration",
+  "set-applied-tags",
   "set-invitable",
   "set-slowmode",
   "unarchive",
   "unlock",
+  "unpin",
 ] as const
 
 export type ThreadChangeAction = typeof THREAD_CHANGE_ACTIONS[number]
@@ -892,6 +895,7 @@ export const DISCORD_CHANNEL_FLAGS = Object.freeze({
   channelObfuscated: 1 << 17,
   hideMediaDownloadOptions: 1 << 15,
   isSpoilerChannel: 1 << 21,
+  pinned: 1 << 1,
   requireTag: 1 << 4,
 })
 

@@ -8,6 +8,7 @@ import type {
 import {
   CHANNEL_DEFAULT_AUTO_ARCHIVE_DURATIONS,
   DISCORD_CHANNEL_TYPES,
+  DISCORD_CHANNEL_FLAGS,
   DISCORD_LIMITS,
   DISCORD_SNOWFLAKE_MAX,
   DISCORD_SNOWFLAKE_PATTERN,
@@ -64,9 +65,7 @@ import type {
 const STATE_UNAVAILABLE = "thread-governance-state-unavailable"
 const TEXT_CONTROL_PATTERN = /[\u0000-\u001F\u007F]/u
 const THREAD_OMITTED_FIELDS = Object.freeze([
-  "applied tags",
   "current-user membership object",
-  "flags",
   "last-message ID",
   "member count",
   "message count",
@@ -126,13 +125,16 @@ export type ThreadChangeRequest = ThreadChangeRequestBase & (
   | { action: "join" }
   | { action: "leave" }
   | { action: "lock" }
+  | { action: "pin" }
   | { action: "remove-member"; userId: string }
   | { action: "rename"; name: string }
   | { action: "set-auto-archive-duration"; autoArchiveDuration: number }
+  | { action: "set-applied-tags"; appliedTagIds: readonly string[] }
   | { action: "set-invitable"; enabled: boolean }
   | { action: "set-slowmode"; rateLimitPerUser: number }
   | { action: "unarchive" }
   | { action: "unlock" }
+  | { action: "unpin" }
 )
 
 interface NormalizedThreadChangeRequestBase {
@@ -149,18 +151,23 @@ export type NormalizedThreadChangeRequest = NormalizedThreadChangeRequestBase & 
   | { action: "join" }
   | { action: "leave" }
   | { action: "lock" }
+  | { action: "pin" }
   | { action: "remove-member"; userId: string }
   | { action: "rename"; name: string }
   | { action: "set-auto-archive-duration"; autoArchiveDuration: number }
+  | { action: "set-applied-tags"; appliedTagIds: string[] }
   | { action: "set-invitable"; enabled: boolean }
   | { action: "set-slowmode"; rateLimitPerUser: number }
   | { action: "unarchive" }
   | { action: "unlock" }
+  | { action: "unpin" }
 )
 
 export interface ThreadStateView {
+  appliedTagIds?: string[]
   archived: boolean
   autoArchiveDuration: number
+  flags?: number
   guildId: string
   id: string
   invitable: boolean | null
@@ -228,13 +235,14 @@ export interface ThreadChangePlan extends Omit<ThreadStateAuditResult, "status">
   authorizationBasis: "already-current" | "connector-owner" | "manage-threads" | "member-send" | "self-membership"
   createdAt: string
   desired: {
-    field: "archived" | "autoArchiveDuration" | "invitable" | "locked" | "membership" | "name" | "rateLimitPerUser"
-    value: boolean | number | string
+    field: "appliedTagIds" | "archived" | "autoArchiveDuration" | "invitable" | "locked" | "membership" | "name" | "pinned" | "rateLimitPerUser"
+    value: boolean | number | string | string[]
   }
   digest: string
   member: { id: string; username: string } | null
   membership: ThreadMembershipView | null
   operationKeyHash: string
+  post?: { availableTags: Array<{ id: string; moderated: boolean }> }
   risks: string[]
   status: "already-current" | "planned"
   targetPermission: ThreadGovernancePermissionEvidence | null
@@ -243,9 +251,11 @@ export interface ThreadChangePlan extends Omit<ThreadStateAuditResult, "status">
 }
 
 export type ThreadGovernanceDriftField =
+  | "applied-tags"
   | "archived"
   | "auto-archive-duration"
   | "invitable"
+  | "flags"
   | "locked"
   | "name"
   | "rate-limit-per-user"
@@ -375,6 +385,12 @@ export function normalizeThreadChangeRequest(
     operationKeyHash: operationKeyHash(record.operationKey as string),
     threadId: record.threadId,
   }
+  if (action === "set-applied-tags") {
+    if (!onlyKeys(record, [...BASE_REQUEST_KEYS, "appliedTagIds"])) {
+      throw new RangeError("Discord applied tag change accepts only exact tag IDs")
+    }
+    return { ...base, action, appliedTagIds: canonicalAppliedTagIds(record.appliedTagIds) }
+  }
   if (action === "rename") {
     if (!onlyKeys(record, [...BASE_REQUEST_KEYS, "name"])) {
       throw new RangeError("Discord thread rename accepts one name field")
@@ -455,6 +471,53 @@ function evidenceError(message: string, cause?: unknown): ThreadGovernanceEviden
     message,
     cause === undefined ? undefined : { cause },
   )
+}
+
+function canonicalAppliedTagIds(value: unknown): string[] {
+  if (!Array.isArray(value)
+    || value.length > DISCORD_LIMITS.forumAppliedTags
+    || value.some((id) => !validSnowflake(id))
+    || new Set(value).size !== value.length) {
+    throw new RangeError("Discord applied tags must be bounded unique exact tag IDs")
+  }
+  return [...value as string[]].sort()
+}
+
+function isPostChange(request: NormalizedThreadChangeRequest): boolean {
+  return request.action === "set-applied-tags" || request.action === "pin" || request.action === "unpin"
+}
+
+function pinnedFlags(flags: number, pinned: boolean): number {
+  const bit = BigInt(DISCORD_CHANNEL_FLAGS.pinned)
+  return Number(pinned ? BigInt(flags) | bit : BigInt(flags) & ~bit)
+}
+
+function sameTagIds(left: readonly string[] | undefined, right: readonly string[]): boolean {
+  return left !== undefined && JSON.stringify([...left].sort()) === JSON.stringify([...right].sort())
+}
+
+function postEvidence(state: ThreadEvidenceState): { availableTags: Array<{ id: string; moderated: boolean }> } {
+  if (state.thread.type !== DISCORD_CHANNEL_TYPES.publicThread
+    || (state.parent.type !== DISCORD_CHANNEL_TYPES.forum && state.parent.type !== DISCORD_CHANNEL_TYPES.media)) {
+    throw evidenceError("Discord post changes require an exact forum or media parent")
+  }
+  if (state.thread.archived) throw evidenceError("Discord forum post must be active before this change")
+  if (state.thread.flags === undefined || state.thread.appliedTagIds === undefined) {
+    throw evidenceError("Discord forum post omitted complete flags or applied tag evidence")
+  }
+  if (!hasPermission(state.connectorPermission, "MANAGE_THREADS")) {
+    throw evidenceError("Discord forum post changes require MANAGE_THREADS")
+  }
+  const tags = state.parent.available_tags
+  if (!Array.isArray(tags) || tags.length > DISCORD_LIMITS.forumAvailableTags
+    || tags.some((tag) => !tag || !validSnowflake(tag.id) || typeof tag.moderated !== "boolean")
+    || new Set(tags.map((tag) => tag.id)).size !== tags.length) {
+    throw evidenceError("Discord forum parent omitted complete available tag evidence")
+  }
+  if (state.thread.appliedTagIds.some((id) => !tags.some((tag) => tag.id === id))) {
+    throw evidenceError("Discord forum post references an unavailable parent tag")
+  }
+  return { availableTags: tags.map(({ id, moderated }) => ({ id, moderated })).sort((a, b) => a.id.localeCompare(b.id)) }
 }
 
 function exactGuild(
@@ -606,6 +669,15 @@ function exactThreadState(
     || value.unknownMetadataFieldCount < 0
   ) {
     throw evidenceError("Discord returned invalid or mismatched thread state")
+  }
+  if (value.flags !== undefined && (!Number.isSafeInteger(value.flags) || value.flags < 0
+    || (BigInt(value.flags) & BigInt(DISCORD_CHANNEL_FLAGS.channelObfuscated)) !== 0n)) {
+    throw evidenceError("Discord returned invalid thread flags")
+  }
+  if (value.appliedTagIds !== undefined) {
+    try { canonicalAppliedTagIds(value.appliedTagIds) } catch (error) {
+      throw evidenceError("Discord returned invalid applied tag evidence", error)
+    }
   }
   return value
 }
@@ -778,8 +850,10 @@ function threadTypeName(type: number): ThreadStateView["type"] {
 
 function threadView(thread: DiscordThreadStateSummary): ThreadStateView {
   return {
+    ...(thread.appliedTagIds === undefined ? {} : { appliedTagIds: [...thread.appliedTagIds].sort() }),
     archived: thread.archived,
     autoArchiveDuration: thread.autoArchiveDuration,
+    ...(thread.flags === undefined ? {} : { flags: thread.flags }),
     guildId: thread.guildId,
     id: thread.id,
     invitable: thread.invitable,
@@ -852,6 +926,8 @@ function membershipUserId(
 }
 
 function desiredState(request: NormalizedThreadChangeRequest): ThreadChangePlan["desired"] {
+  if (request.action === "set-applied-tags") return { field: "appliedTagIds", value: request.appliedTagIds }
+  if (request.action === "pin" || request.action === "unpin") return { field: "pinned", value: request.action === "pin" }
   if (request.action === "rename") return { field: "name", value: request.name }
   if (request.action === "archive") return { field: "archived", value: true }
   if (request.action === "unarchive") return { field: "archived", value: false }
@@ -877,6 +953,10 @@ function writeRequired(
   thread: DiscordThreadStateSummary,
   membership: DiscordThreadMember | null,
 ): boolean {
+  if (request.action === "set-applied-tags") return !sameTagIds(thread.appliedTagIds, request.appliedTagIds)
+  if (request.action === "pin" || request.action === "unpin") {
+    return thread.flags !== pinnedFlags(thread.flags as number, request.action === "pin")
+  }
   if (request.action === "rename") return thread.name !== request.name
   if (request.action === "archive") return !thread.archived
   if (request.action === "unarchive") return thread.archived
@@ -948,6 +1028,7 @@ function authorizationBasis(
     || request.action === "unlock"
     || request.action === "set-slowmode"
     || request.action === "set-invitable"
+    || isPostChange(request)
   ) {
     if (!managesThreads) {
       throw evidenceError("Discord thread change requires MANAGE_THREADS")
@@ -1014,23 +1095,27 @@ function actionRisks(
   write: boolean,
 ): string[] {
   if (!write) return []
-  const effect = request.action === "add-member"
-    ? "The exact member will gain access to and notifications from the reviewed thread"
-    : request.action === "join"
-      ? "The connector bot will gain explicit membership in the reviewed thread"
-      : request.action === "leave"
-        ? "The connector bot will lose explicit membership in the reviewed thread and may receive fewer thread notifications"
-        : request.action === "remove-member"
-          ? "The exact member will lose explicit membership in the reviewed thread"
-          : request.action === "archive"
-            ? "The reviewed thread will become archived and ordinary activity will stop"
-            : request.action === "unarchive"
-              ? "The reviewed thread will become active and resume ordinary activity"
-              : request.action === "lock"
-                ? "The reviewed thread will restrict non-moderator activity"
-                : request.action === "unlock"
-                  ? "The reviewed thread will permit ordinary member activity again"
-                  : "One reviewed thread metadata field will change immediately"
+  const effect = request.action === "set-applied-tags"
+    ? "The complete applied-tag set on the exact forum or media post will be replaced"
+    : request.action === "pin" || request.action === "unpin"
+      ? "The post's pinned flag will change while every other observed flag bit is preserved"
+      : request.action === "add-member"
+        ? "The exact member will gain access to and notifications from the reviewed thread"
+        : request.action === "join"
+          ? "The connector bot will gain explicit membership in the reviewed thread"
+          : request.action === "leave"
+            ? "The connector bot will lose explicit membership in the reviewed thread and may receive fewer thread notifications"
+            : request.action === "remove-member"
+              ? "The exact member will lose explicit membership in the reviewed thread"
+              : request.action === "archive"
+                ? "The reviewed thread will become archived and ordinary activity will stop"
+                : request.action === "unarchive"
+                  ? "The reviewed thread will become active and resume ordinary activity"
+                  : request.action === "lock"
+                    ? "The reviewed thread will restrict non-moderator activity"
+                    : request.action === "unlock"
+                      ? "The reviewed thread will permit ordinary member activity again"
+                      : "One reviewed thread metadata field will change immediately"
   return [
     effect,
     "A transport or readback failure after dispatch creates an uncertain outcome that blocks later same-thread changes in this process",
@@ -1177,7 +1262,9 @@ function operationReceipt(options: {
   }
 }
 
-function mutationInput(request: NormalizedThreadChangeRequest): ModifyThreadStateInput | null {
+function mutationInput(request: NormalizedThreadChangeRequest, before: DiscordThreadStateSummary): ModifyThreadStateInput | null {
+  if (request.action === "set-applied-tags") return { appliedTagIds: request.appliedTagIds }
+  if (request.action === "pin" || request.action === "unpin") return { flags: pinnedFlags(before.flags as number, request.action === "pin") }
   if (request.action === "rename") return { name: request.name }
   if (request.action === "archive") return { archived: true }
   if (request.action === "unarchive") return { archived: false }
@@ -1196,7 +1283,10 @@ function mutationInput(request: NormalizedThreadChangeRequest): ModifyThreadStat
 function controlledStateMatches(
   thread: DiscordThreadStateSummary,
   request: NormalizedThreadChangeRequest,
+  before: DiscordThreadStateSummary,
 ): boolean {
+  if (request.action === "set-applied-tags") return sameTagIds(thread.appliedTagIds, request.appliedTagIds)
+  if (request.action === "pin" || request.action === "unpin") return thread.flags === pinnedFlags(before.flags as number, request.action === "pin")
   if (request.action === "rename") return thread.name === request.name
   if (request.action === "archive") return thread.archived
   if (request.action === "unarchive") return !thread.archived
@@ -1219,6 +1309,10 @@ function threadDrift(
 ): ThreadGovernanceDriftField[] {
   const controlled = desiredState(request).field
   const drift: ThreadGovernanceDriftField[] = []
+  if (controlled !== "appliedTagIds"
+    && !sameTagIds(before.appliedTagIds, after.appliedTagIds ?? [])
+    && !(before.appliedTagIds === undefined && after.appliedTagIds === undefined)) drift.push("applied-tags")
+  if (controlled !== "pinned" && before.flags !== after.flags) drift.push("flags")
   if (controlled !== "name" && before.name !== after.name) drift.push("name")
   if (controlled !== "archived" && before.archived !== after.archived) drift.push("archived")
   if (controlled !== "locked" && before.locked !== after.locked) drift.push("locked")
@@ -1448,6 +1542,11 @@ export class ThreadGovernanceService {
     if (request.action === "set-invitable" && state.thread.type !== DISCORD_CHANNEL_TYPES.privateThread) {
       throw evidenceError("Discord invitation policy is available only on private threads")
     }
+    const post = isPostChange(request) ? postEvidence(state) : undefined
+    if (request.action === "set-applied-tags"
+      && request.appliedTagIds.some((id) => !post?.availableTags.some((tag) => tag.id === id))) {
+      throw evidenceError("Discord applied tag does not belong to the exact forum parent")
+    }
     const membership = request.action === "add-member" || request.action === "remove-member"
       ? state.targetMembership
       : selfMembershipAction(request)
@@ -1509,6 +1608,7 @@ export class ThreadGovernanceService {
       },
       membership: currentMembership,
       parent: parentSnapshot(state.parent),
+      post: post ?? null,
       privacy,
       request,
       risks,
@@ -1546,6 +1646,7 @@ export class ThreadGovernanceService {
       membership: currentMembership,
       operationKeyHash: request.operationKeyHash,
       parent: { id: state.parent.id, name: state.parent.name, type: state.parent.type },
+      ...(post === undefined ? {} : { post }),
       permission: state.connectorPermission,
       privacy,
       risks,
@@ -1645,8 +1746,10 @@ export class ThreadGovernanceService {
       }
     }
     const before = exactThreadState({
+      ...(plan.thread.appliedTagIds === undefined ? {} : { appliedTagIds: plan.thread.appliedTagIds }),
       archived: plan.thread.archived,
       autoArchiveDuration: plan.thread.autoArchiveDuration,
+      ...(plan.thread.flags === undefined ? {} : { flags: plan.thread.flags }),
       guildId: plan.thread.guildId,
       id: plan.thread.id,
       invitable: plan.thread.invitable,
@@ -1716,7 +1819,7 @@ export class ThreadGovernanceService {
     let driftFields: ThreadGovernanceDriftField[] = []
     try {
       mutationStarted = true
-      const input = mutationInput(request)
+      const input = mutationInput(request, before)
       if (input) {
         const response = exactThreadState(
           await this.#client.modifyThreadState(
@@ -1729,10 +1832,11 @@ export class ThreadGovernanceService {
           request.threadId,
         )
         mutationReturned = true
-        if (response.parentId !== before.parentId || response.ownerId !== before.ownerId) {
+        if (response.parentId !== before.parentId || response.ownerId !== before.ownerId
+          || response.type !== before.type) {
           throw evidenceError("Discord thread PATCH response changed immutable identity evidence")
         }
-        if (!controlledStateMatches(response, request)) {
+        if (!controlledStateMatches(response, request, before)) {
           throw evidenceError("Discord thread PATCH response did not prove the controlled state")
         }
         driftFields = threadDrift(before, response, request)
@@ -1763,7 +1867,7 @@ export class ThreadGovernanceService {
         throw evidenceError("Discord thread readback changed identity or introduced unknown lifecycle evidence")
       }
       this.#policy.assertThreadChangeAllowed(request.guildId, request.threadId)
-      if (input && !controlledStateMatches(observedThread, request)) {
+      if (input && !controlledStateMatches(observedThread, request, before)) {
         throw evidenceError("Discord thread readback did not match the controlled state")
       }
       driftFields = [...new Set([

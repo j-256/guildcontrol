@@ -44,6 +44,8 @@ const THREAD_ID = "700000000000000001"
 const OPERATION_KEY = "thread-governance-operation-0001"
 const AUDIT_REASON = "Reviewed thread governance change"
 const NOW = "2026-08-22T14:00:00.000Z"
+const TAG_A_ID = "800000000000000001"
+const TAG_B_ID = "800000000000000002"
 
 function role(
   id: string,
@@ -244,6 +246,7 @@ function fixture(options: {
     ...options.state,
   }
   const events: string[] = []
+  const inputs: ModifyThreadStateInput[] = []
   const activities: ActivityEntry[] = []
   let activityCalls = 0
   let mutations = 0
@@ -323,6 +326,7 @@ function fixture(options: {
       if (state.selfMembershipWriteEffect) state.membership.delete(BOT_ID)
     },
     async modifyThreadState(_threadId, input) {
+      inputs.push(input)
       mutations += 1
       events.push(`write:${Object.keys(input)[0]}`)
       state.mutationStarted?.()
@@ -354,6 +358,7 @@ function fixture(options: {
     activities,
     client,
     events,
+    inputs,
     get mutations() {
       return mutations
     },
@@ -379,8 +384,120 @@ function applyThreadInput(
     state.thread = { ...state.thread, rateLimitPerUser: input.rateLimitPerUser }
   } else if ("invitable" in input) {
     state.thread = { ...state.thread, invitable: input.invitable }
+  } else if ("flags" in input) {
+    state.thread = { ...state.thread, flags: input.flags }
+  } else if ("appliedTagIds" in input) {
+    state.thread = { ...state.thread, appliedTagIds: [...input.appliedTagIds] }
   }
 }
+
+function forumPostFixture() {
+  return fixture({ state: {
+    parent: {
+      available_tags: [
+        { emoji_id: null, emoji_name: null, id: TAG_A_ID, moderated: false, name: "first" },
+        { emoji_id: null, emoji_name: null, id: TAG_B_ID, moderated: true, name: "second" },
+      ],
+      guild_id: GUILD_ID,
+      id: PARENT_ID,
+      name: "forum",
+      permission_overwrites: [],
+      type: DISCORD_CHANNEL_TYPES.forum,
+    },
+    thread: thread({ appliedTagIds: [], flags: 0, invitable: null, type: DISCORD_CHANNEL_TYPES.publicThread }),
+  } })
+}
+
+test("forum post tags are canonical, parent-bound, and changed through one reviewed write", async () => {
+  const target = forumPostFixture()
+  const change = request({ action: "set-applied-tags", appliedTagIds: [TAG_B_ID, TAG_A_ID], name: undefined })
+  const plan = await target.service.plan(APPLICATION_ID, BOT_ID, change)
+  assert.deepEqual(plan.desired, { field: "appliedTagIds", value: [TAG_A_ID, TAG_B_ID] })
+  const result = await target.service.execute(APPLICATION_ID, BOT_ID, change, plan.digest)
+  assert.equal(result.status, "completed")
+  assert.deepEqual(target.inputs, [{ appliedTagIds: [TAG_A_ID, TAG_B_ID] }])
+  assert.deepEqual(result.observedThread.appliedTagIds, [TAG_A_ID, TAG_B_ID])
+  assert.doesNotMatch(JSON.stringify(target.activities), /first|second|"name"|"appliedTagIds"|"flags"/u)
+})
+
+test("forum post pinning preserves high unrelated flag bits and unpin is a no-op when clear", async () => {
+  const target = forumPostFixture()
+  target.state.thread.flags = 2 ** 40
+  const change = request({ action: "pin", name: undefined })
+  const plan = await target.service.plan(APPLICATION_ID, BOT_ID, change)
+  const result = await target.service.execute(APPLICATION_ID, BOT_ID, change, plan.digest)
+  assert.equal(result.status, "completed")
+  assert.deepEqual(target.inputs, [{ flags: 2 ** 40 + 2 }])
+  assert.equal(result.observedThread.flags, 2 ** 40 + 2)
+  const clear = forumPostFixture()
+  const unpin = request({ action: "unpin", name: undefined })
+  const noOp = await clear.service.plan(APPLICATION_ID, BOT_ID, unpin)
+  const noOpResult = await clear.service.execute(APPLICATION_ID, BOT_ID, unpin, noOp.digest)
+  assert.equal(noOpResult.status, "already-current")
+  assert.equal(clear.mutations, 0)
+})
+
+test("forum post changes reject malformed or foreign tags and incomplete, archived, or wrong-parent state", async () => {
+  for (const appliedTagIds of [[TAG_A_ID, TAG_A_ID], ["not-an-id"], Array(6).fill(TAG_A_ID)]) {
+    assert.throws(() => normalizeThreadChangeRequest(request({ action: "set-applied-tags", appliedTagIds, name: undefined })), /tag/u)
+  }
+  const foreign = forumPostFixture()
+  await assert.rejects(() => foreign.service.plan(APPLICATION_ID, BOT_ID, request({
+    action: "set-applied-tags", appliedTagIds: [USER_ID], name: undefined,
+  })), /tag/u)
+  for (const invalid of ["archived", "flags", "tags", "parent", "permission", "obfuscated", "parent-tags"] as const) {
+    const target = forumPostFixture()
+    if (invalid === "archived") target.state.thread.archived = true
+    if (invalid === "flags") delete target.state.thread.flags
+    if (invalid === "tags") delete target.state.thread.appliedTagIds
+    if (invalid === "parent") target.state.parent.type = DISCORD_CHANNEL_TYPES.text
+    if (invalid === "permission") target.state.roles.find((role) => role.id === BOT_ROLE_ID)!.permissions = "0"
+    if (invalid === "obfuscated") target.state.thread.flags = 131_072
+    if (invalid === "parent-tags") target.state.parent.available_tags = Array.from({ length: 21 }, (_, index) => ({
+      emoji_id: null, emoji_name: null, id: String(BigInt(TAG_A_ID) + BigInt(index)), moderated: false, name: "tag",
+    }))
+    await assert.rejects(() => target.service.plan(APPLICATION_ID, BOT_ID, request({ action: "pin", name: undefined })), /active|flag|tag|forum|media/u)
+    assert.equal(target.mutations, 0)
+  }
+})
+
+test("forum post approval binds flags, applied tags, and available-tag moderation", async () => {
+  for (const changed of ["flags", "tags", "parent-tags"] as const) {
+    const target = forumPostFixture()
+    const change = request({ action: "set-applied-tags", appliedTagIds: [TAG_A_ID], name: undefined })
+    const plan = await target.service.plan(APPLICATION_ID, BOT_ID, change)
+    if (changed === "flags") target.state.thread.flags = 2
+    if (changed === "tags") target.state.thread.appliedTagIds = [TAG_B_ID]
+    if (changed === "parent-tags") target.state.parent.available_tags![0]!.moderated = true
+    await assert.rejects(() => target.service.execute(APPLICATION_ID, BOT_ID, change, plan.digest), ThreadGovernancePlanChangedError)
+    assert.equal(target.mutations, 0)
+  }
+})
+
+test("forum post PATCH rejects changed thread type even when independent readback matches", async () => {
+  const target = forumPostFixture()
+  const mutate = target.client.modifyThreadState.bind(target.client)
+  target.client.modifyThreadState = async (...args) => ({
+    ...await mutate(...args),
+    type: DISCORD_CHANNEL_TYPES.announcementThread,
+  })
+  const change = request({ action: "pin", name: undefined })
+  const plan = await target.service.plan(APPLICATION_ID, BOT_ID, change)
+  await assert.rejects(() => target.service.execute(APPLICATION_ID, BOT_ID, change, plan.digest), ThreadGovernanceExecutionError)
+  assert.equal(target.mutations, 1)
+  assert.equal(target.readbacks, 0)
+})
+
+test("forum post pinning refuses a response that drops unrelated flags without retry", async () => {
+  const target = forumPostFixture()
+  target.state.thread.flags = 2 ** 40
+  target.state.responseOverride = { ...target.state.thread, flags: 2 }
+  const change = request({ action: "pin", name: undefined })
+  const plan = await target.service.plan(APPLICATION_ID, BOT_ID, change)
+  await assert.rejects(() => target.service.execute(APPLICATION_ID, BOT_ID, change, plan.digest), ThreadGovernanceExecutionError)
+  assert.equal(target.mutations, 1)
+  assert.equal(target.operationStore.lastReceipt?.status, "uncertain")
+})
 
 function executionResult(error: unknown): Record<string, unknown> {
   assert.ok(error instanceof ThreadGovernanceExecutionError)
