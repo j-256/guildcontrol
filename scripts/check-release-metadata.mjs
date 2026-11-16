@@ -237,6 +237,7 @@ const EXPECTED_PACKAGE_FILES = [
   "guildcontrol.config.schema.json",
   "docs/comparison.md",
   "docs/getting-started.md",
+  "docs/host-task-guidance.md",
   "docs/limitations.md",
   "docs/migration.md",
   "docs/reference.md",
@@ -245,6 +246,9 @@ const EXPECTED_PACKAGE_FILES = [
   "SUPPORT.md",
   "PRIVACY.md",
   "server.json",
+  "skills/manifest.json",
+  "skills/guildcontrol-channel-digest/SKILL.md",
+  "skills/guildcontrol-moderation-review/SKILL.md",
 ]
 
 const OCI_CONFIG_FILE = "/configuration/guildcontrol.json"
@@ -504,6 +508,7 @@ async function checkDocumentationPortal() {
   assertEqual(DOCUMENTATION_CONTENT_PATHS, [
     "README.md",
     "docs/getting-started.md",
+    "docs/host-task-guidance.md",
     "docs/migration.md",
     "docs/limitations.md",
     "PRIVACY.md",

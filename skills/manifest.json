@@ -1,0 +1,35 @@
+{
+  "schemaVersion": 1,
+  "version": "1.0.0",
+  "skills": [
+    {
+      "name": "guildcontrol-channel-digest",
+      "entrypoint": "skills/guildcontrol-channel-digest/SKILL.md",
+      "tools": ["discover_discord_tools", "read_messages", "catch_up_messages"],
+      "prompts": ["summarize_channel", "catch_up_discord_channels"],
+      "handoffs": []
+    },
+    {
+      "name": "guildcontrol-moderation-review",
+      "entrypoint": "skills/guildcontrol-moderation-review/SKILL.md",
+      "tools": ["discover_discord_tools", "read_messages", "get_message", "get_guild_member", "get_guild_ban", "plan_member_moderation", "plan_message_deletion"],
+      "prompts": ["review_member_moderation", "review_message_deletion"],
+      "handoffs": [
+        {
+          "plan": "plan_member_moderation",
+          "execute": "execute_member_moderation",
+          "approval": "host-write-and-signed-interactive",
+          "authorizationEvidence": "fresh-plan-recheck",
+          "automaticExecution": false
+        },
+        {
+          "plan": "plan_message_deletion",
+          "execute": "delete_messages",
+          "approval": "host-write-and-signed-interactive",
+          "authorizationEvidence": "fresh-plan-recheck",
+          "automaticExecution": false
+        }
+      ]
+    }
+  ]
+}

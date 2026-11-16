@@ -38,6 +38,7 @@
     "guildcontrol.config.schema.json",
     "docs/comparison.md",
     "docs/getting-started.md",
+    "docs/host-task-guidance.md",
     "docs/limitations.md",
     "docs/migration.md",
     "docs/reference.md",
@@ -48,7 +49,10 @@
     "README.md",
     "SECURITY.md",
     "SUPPORT.md",
-    "server.json"
+    "server.json",
+    "skills/manifest.json",
+    "skills/guildcontrol-channel-digest/SKILL.md",
+    "skills/guildcontrol-moderation-review/SKILL.md"
   ],
   "publishConfig": {
     "provenance": true

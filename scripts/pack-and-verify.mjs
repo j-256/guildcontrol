@@ -196,6 +196,7 @@ const REQUIRED_FILES = [
   "dist/onboard.js",
   "docs/comparison.md",
   "docs/getting-started.md",
+  "docs/host-task-guidance.md",
   "docs/limitations.md",
   "docs/migration.md",
   "docs/reference.md",
@@ -203,6 +204,9 @@ const REQUIRED_FILES = [
   "docs/safety-usability.md",
   "package.json",
   "server.json",
+  "skills/manifest.json",
+  "skills/guildcontrol-channel-digest/SKILL.md",
+  "skills/guildcontrol-moderation-review/SKILL.md",
   "SUPPORT.md",
 ]
 const STATIC_FILES = new Set([
@@ -213,6 +217,7 @@ const STATIC_FILES = new Set([
   "guildcontrol.config.schema.json",
   "docs/comparison.md",
   "docs/getting-started.md",
+  "docs/host-task-guidance.md",
   "docs/limitations.md",
   "docs/migration.md",
   "docs/reference.md",
@@ -220,6 +225,9 @@ const STATIC_FILES = new Set([
   "docs/safety-usability.md",
   "package.json",
   "server.json",
+  "skills/manifest.json",
+  "skills/guildcontrol-channel-digest/SKILL.md",
+  "skills/guildcontrol-moderation-review/SKILL.md",
   "SUPPORT.md",
 ])
 const DIST_FILE = /^dist\/[a-z0-9-]+\.(?:d\.ts(?:\.map)?|js(?:\.map)?)$/
@@ -318,6 +326,7 @@ async function assertNeutralPackage(packageDirectory, files) {
     "SUPPORT.md",
     "docs/comparison.md",
     "docs/getting-started.md",
+    "docs/host-task-guidance.md",
     "docs/limitations.md",
     "docs/reference.md",
   ])
