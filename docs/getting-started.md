@@ -139,3 +139,7 @@ Send this exact plain-text message to Discord channel YOUR_CHANNEL_ID: Deploymen
 Review the destination and text when the host asks for write approval. GuildControl checks the allowed destination, suppresses mentions by default, and verifies the returned message. This send with no notifications needs no separate signed confirmation. Destructive deletion and administrative changes require a fresh plan, signed confirmation, and a final check before execution. [Safe message interactions](reference.md#safe-message-interactions)
 
 For other workflows, go directly to [channel catch-up](reference.md#caller-retained-multi-channel-message-catch-up), [conversation recall](reference.md#search), [exact attachment reads](reference.md#native-exact-message-attachment-reads), or [managed request Buttons](reference.md#managed-request-buttons). The [operator CLI reference](reference.md#operator-cli) covers unattended onboarding, host detection, recipes, and diagnostics.
+
+## Optional host task skills
+
+Install the versioned [host task guidance](host-task-guidance.md) for deliberate channel digests and moderation review when your host supports skills. The host owns reasoning; the connector supplies scoped reads and reviewed plans. Skills grant no authority and stop before execution.

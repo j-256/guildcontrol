@@ -288,6 +288,11 @@ const FULL_DOCUMENTS = Object.freeze([
     source: "docs/migration.md",
   },
   {
+    description: "Install versioned host task skills for deliberate channel digests and moderation review",
+    route: "start/host-task-guidance",
+    source: "docs/host-task-guidance.md",
+  },
+  {
     description: "Custody, privacy, compatibility, operational constraints, and deliberately unsupported behavior",
     route: "understand/boundaries",
     source: "docs/limitations.md",
@@ -856,6 +861,7 @@ async function main() {
   const fullSources = [
     "README.md",
     "docs/getting-started.md",
+    "docs/host-task-guidance.md",
     "docs/migration.md",
     "docs/limitations.md",
     "docs/safety-usability.md",
