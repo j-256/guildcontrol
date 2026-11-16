@@ -285,6 +285,9 @@ function fixture() {
         assert.ok(found)
         return found
       },
+      async listGuildVoiceRegions() {
+        throw new Error("Scaffolds must not request voice regions")
+      },
       async getGuildRoles() {
         state.guildRolesCalls += 1
         if (state.guildRolesCalls === state.getGuildRolesErrorAt) {

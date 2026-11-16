@@ -1,5 +1,12 @@
 import { randomUUID } from "node:crypto"
 
+import {
+  channelVoiceCreationEvidence,
+  channelVoiceCreationInput,
+  normalizeChannelVoiceCreationSettings,
+  type ChannelVoiceCreationSettings,
+} from "./channel-voice-creation.js"
+
 import type {
   ActivityStore,
   ChannelCreationActivity,
@@ -9,6 +16,7 @@ import {
   CHANNEL_CREATION_KINDS,
   CHANNEL_DEFAULT_AUTO_ARCHIVE_DURATIONS,
   DISCORD_CHANNEL_TYPES,
+  DISCORD_VIDEO_QUALITY_MODES,
   DISCORD_LIMITS,
   DISCORD_SNOWFLAKE_PATTERN,
   SCHEMA_VERSION,
@@ -97,9 +105,10 @@ export interface ChannelCreationRequest {
   parentId?: string
   rateLimitPerUser?: number
   topic?: string
+  voiceSettings?: ChannelVoiceCreationSettings
 }
 
-export type GuildScaffoldChannelCreationRequest = ChannelCreationRequest & {
+export type GuildScaffoldChannelCreationRequest = Omit<ChannelCreationRequest, "voiceSettings"> & {
   kind: ChannelCreationKind
 }
 
@@ -115,6 +124,7 @@ export interface NormalizedChannelCreationRequest {
   parentId: string | null
   rateLimitPerUser: number | null
   topic: string | null
+  voiceSettings?: ChannelVoiceCreationSettings
 }
 
 export interface ObservedCreatedChannel {
@@ -126,6 +136,7 @@ export interface ObservedCreatedChannel {
   rateLimitPerUser: number | null
   topic: string | null
   type: number
+  voiceSettings?: ChannelVoiceCreationSettings
 }
 
 export interface ChannelCreationPlan {
@@ -163,8 +174,10 @@ export interface ChannelCreationPlan {
     parentId: string | null
     rateLimitPerUser: number | null
     topic: string | null
+    voiceSettings?: ChannelVoiceCreationSettings
     type: number
   }
+  voiceSettingsEvidence?: ReturnType<typeof channelVoiceCreationEvidence>
   visibleInventory: {
     guildChannels: number
     guildLimit: number
@@ -181,6 +194,8 @@ export interface ChannelCreationResult {
   observed: ObservedCreatedChannel
   operationKeyHash: string
   planDigest: string
+  responseMatched?: boolean
+  readbackMatched?: boolean
   schemaVersion: number
   status: "already-current" | "completed" | "completed-with-drift"
 }
@@ -195,6 +210,7 @@ export interface ChannelAdministrationServiceOptions {
     | "getGuildChannels"
     | "getGuildMember"
     | "getGuildRoles"
+    | "listGuildVoiceRegions"
   >
   clock?: () => Date
   operationStore: OperationStore
@@ -214,6 +230,7 @@ interface ChannelCreationState {
   parentChildren: string[]
   parentPermissions: BotChannelPermissionResult | null
   roles: DiscordRole[]
+  voiceSettingsEvidence: ReturnType<typeof channelVoiceCreationEvidence> | null
 }
 
 class ChannelCreationStateError extends Error {
@@ -280,6 +297,12 @@ export function normalizeChannelCreationRequest(
   }
   encodeDiscordAuditReason(request.auditReason)
   const keyHash = operationKeyHash(request.operationKey)
+  const voiceSettings = Object.hasOwn(request, "voiceSettings")
+    ? normalizeChannelVoiceCreationSettings(request.voiceSettings)
+    : undefined
+  if (voiceSettings && request.kind !== "voice" && request.kind !== "stage") {
+    throw new RangeError("Only standalone voice and Stage creation accept voice settings")
+  }
 
   if (request.kind === "category") {
     if (
@@ -349,6 +372,7 @@ export function normalizeChannelCreationRequest(
   }
   return {
     auditReason: request.auditReason,
+    ...(voiceSettings ? { voiceSettings } : {}),
     defaultAutoArchiveDuration: voice ? null : defaultAutoArchiveDuration,
     guildId: request.guildId,
     kind: request.kind,
@@ -470,6 +494,42 @@ export function assertGuildChannelInventory(
   }
 }
 
+function observedVoiceSettings(channel: DiscordChannel): ChannelVoiceCreationSettings | undefined {
+  if (channel.type !== DISCORD_CHANNEL_TYPES.voice && channel.type !== DISCORD_CHANNEL_TYPES.stageVoice) return undefined
+  const settings: Record<string, unknown> = {}
+  if (Object.hasOwn(channel, "bitrate")) settings.bitrate = channel.bitrate
+  if (Object.hasOwn(channel, "user_limit")) settings.userLimit = channel.user_limit
+  if (Object.hasOwn(channel, "rtc_region")) settings.rtcRegion = channel.rtc_region
+  if (Object.hasOwn(channel, "video_quality_mode")) {
+    if (channel.video_quality_mode !== DISCORD_VIDEO_QUALITY_MODES.auto
+      && channel.video_quality_mode !== DISCORD_VIDEO_QUALITY_MODES.full) {
+      throw new ChannelCreationResponseIdentityError("Discord returned invalid voice video quality evidence")
+    }
+    settings.videoQualityMode = channel.video_quality_mode === DISCORD_VIDEO_QUALITY_MODES.auto ? "automatic" : "full"
+  }
+  if (Object.keys(settings).length === 0) return undefined
+  try {
+    const normalized = normalizeChannelVoiceCreationSettings(settings)
+    if (channel.type === DISCORD_CHANNEL_TYPES.voice && normalized.userLimit !== undefined
+      && normalized.userLimit > DISCORD_LIMITS.voiceChannelUserLimit) throw new RangeError("voice user limit")
+    if (channel.type === DISCORD_CHANNEL_TYPES.stageVoice && normalized.bitrate !== undefined
+      && normalized.bitrate > DISCORD_LIMITS.stageChannelBitrateMaximum) throw new RangeError("Stage bitrate")
+    return normalized
+  } catch (error) {
+    throw new ChannelCreationResponseIdentityError("Discord returned invalid voice creation settings", { cause: error })
+  }
+}
+
+function voiceSettingsMatch(
+  observed: ChannelVoiceCreationSettings | undefined,
+  requested: ChannelVoiceCreationSettings | undefined,
+): boolean {
+  if (!requested) return true
+  return !!observed && Object.entries(requested).every(([key, value]) => (
+    observed[key as keyof ChannelVoiceCreationSettings] === value
+  ))
+}
+
 function observedChannel(channel: DiscordChannel): ObservedCreatedChannel {
   const category = channel.type === DISCORD_CHANNEL_TYPES.category
   const defaultAutoArchiveDuration = channel.default_auto_archive_duration ?? null
@@ -513,7 +573,9 @@ function observedChannel(channel: DiscordChannel): ObservedCreatedChannel {
       { cause: error },
     )
   }
+  const voiceSettings = observedVoiceSettings(channel)
   return {
+    ...(voiceSettings ? { voiceSettings } : {}),
     defaultAutoArchiveDuration: category
       ? null
       : defaultAutoArchiveDuration,
@@ -541,6 +603,7 @@ export function channelMatchesRequest(
     && observed.nsfw === request.nsfw
     && observed.rateLimitPerUser === request.rateLimitPerUser
     && observed.defaultAutoArchiveDuration === request.defaultAutoArchiveDuration
+    && voiceSettingsMatch(observed.voiceSettings, request.voiceSettings)
 }
 
 function observedMatchesRequest(
@@ -554,6 +617,7 @@ function observedMatchesRequest(
     && observed.nsfw === request.nsfw
     && observed.rateLimitPerUser === request.rateLimitPerUser
     && observed.defaultAutoArchiveDuration === request.defaultAutoArchiveDuration
+    && voiceSettingsMatch(observed.voiceSettings, request.voiceSettings)
 }
 
 function relevantRoleSnapshot(
@@ -664,6 +728,7 @@ function createInput(
   const type = CHANNEL_TYPE_BY_KIND[request.kind]
   if (request.kind === "category") return { name: request.name, type }
   return {
+    ...(request.voiceSettings ? channelVoiceCreationInput(request.voiceSettings) : {}),
     ...(request.defaultAutoArchiveDuration === null
       ? {}
       : { defaultAutoArchiveDuration: request.defaultAutoArchiveDuration }),
@@ -818,6 +883,19 @@ export class ChannelAdministrationService {
     if (requiredFeature !== null && !guild.features?.includes(requiredFeature)) {
       throw new ChannelCreationStateError(`Discord guild lacks the ${requiredFeature} feature required for this channel type`)
     }
+    let voiceSettingsEvidence: ReturnType<typeof channelVoiceCreationEvidence> | null = null
+    if (request.voiceSettings) {
+      const regions = typeof request.voiceSettings.rtcRegion === "string"
+        ? await this.#client.listGuildVoiceRegions(request.guildId, options)
+        : null
+      try {
+        voiceSettingsEvidence = channelVoiceCreationEvidence(
+          request.voiceSettings, request.kind as "voice" | "stage", guild, regions,
+        )
+      } catch (error) {
+        throw new ChannelCreationStateError("Discord voice creation eligibility does not support the requested settings", { cause: error })
+      }
+    }
     assertGuildChannelInventory(channels, request.guildId)
 
     let botPermissions: GuildMemberPermissionResult
@@ -912,6 +990,7 @@ export class ChannelAdministrationService {
       parentChildren,
       parentPermissions,
       roles,
+      voiceSettingsEvidence,
     }
   }
 
@@ -951,6 +1030,7 @@ export class ChannelAdministrationService {
       request,
       roles: relevantRoleSnapshot(state.roles, state.botPermissions.appliedRoleIds),
       visibleGuildChannelCount: state.channels.length,
+      voiceSettingsEvidence: state.voiceSettingsEvidence,
     })
     const existingChannel = state.exactChannel
       ? observedChannel(state.exactChannel)
@@ -990,7 +1070,9 @@ export class ChannelAdministrationService {
       },
       schemaVersion: SCHEMA_VERSION,
       status: action === "create" ? "planned" : "already-current",
+      ...(state.voiceSettingsEvidence ? { voiceSettingsEvidence: state.voiceSettingsEvidence } : {}),
       target: {
+        ...(request.voiceSettings ? { voiceSettings: request.voiceSettings } : {}),
         defaultAutoArchiveDuration: request.defaultAutoArchiveDuration,
         kind: request.kind,
         name: request.name,
@@ -1204,6 +1286,7 @@ export class ChannelAdministrationService {
 
     let channelId: string | null = null
     let observed: ObservedCreatedChannel | null = null
+    let responseMatched = false
     try {
       const created = await this.#client.createGuildChannel(
         normalized.guildId,
@@ -1217,6 +1300,7 @@ export class ChannelAdministrationService {
         && DISCORD_SNOWFLAKE_PATTERN.test(created.id)
       ) channelId = created.id
       assertCreatedStructure(created, normalized)
+      responseMatched = observedMatchesRequest(observedChannel(created), normalized)
       const readback = await this.#client.getChannel(created.id, options)
       assertCreatedStructure(readback, normalized, created.id)
       observed = observedChannel(readback)
@@ -1277,7 +1361,8 @@ export class ChannelAdministrationService {
       )
     }
 
-    const verification = observedMatchesRequest(observed, normalized) ? "match" : "drift"
+    const readbackMatched = observedMatchesRequest(observed, normalized)
+    const verification = responseMatched && readbackMatched ? "match" : "drift"
     const status = verification === "match" ? "completed" : "completed-with-drift"
     const result: ChannelCreationResult = {
       activityId,
@@ -1286,6 +1371,8 @@ export class ChannelAdministrationService {
       observed,
       operationKeyHash: normalized.operationKeyHash,
       planDigest: plan.digest,
+      responseMatched,
+      readbackMatched,
       schemaVersion: SCHEMA_VERSION,
       status,
     }

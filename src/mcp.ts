@@ -135,6 +135,7 @@ import {
   normalizeChannelCreationRequest,
   type ChannelCreationRequest,
 } from "./channel-administration-service.js"
+import { normalizeChannelVoiceCreationSettings } from "./channel-voice-creation.js"
 import { CHANNEL_INVENTORY_DETAILS } from "./channel-inventory-service.js"
 import {
   FORUM_DEFAULT_LAYOUTS,
@@ -4897,6 +4898,16 @@ const channelDefaultAutoArchiveDurationSchema = z.union([
   z.literal(CHANNEL_DEFAULT_AUTO_ARCHIVE_DURATIONS[2]),
   z.literal(CHANNEL_DEFAULT_AUTO_ARCHIVE_DURATIONS[3]),
 ])
+const channelCreationVoiceSettingsSchema = z.strictObject({
+  bitrate: z.number().int().min(DISCORD_LIMITS.channelBitrateMinimum).max(DISCORD_LIMITS.voiceChannelBitrateMaximum).optional(),
+  userLimit: z.number().int().min(0).max(DISCORD_LIMITS.stageChannelUserLimit).optional(),
+  rtcRegion: z.string().min(1).max(DISCORD_LIMITS.voiceRegionIdCharacters).nullable().optional(),
+  videoQualityMode: z.enum(CHANNEL_METADATA_VIDEO_QUALITY_MODES).optional(),
+}).superRefine((value, context) => {
+  try { normalizeChannelVoiceCreationSettings(value) } catch {
+    context.addIssue({ code: "custom", message: "Provide explicit supported voice creation settings" })
+  }
+})
 const channelCreationFields = {
   auditReason: auditReasonSchema,
   defaultAutoArchiveDuration: channelDefaultAutoArchiveDurationSchema.optional(),
@@ -4914,6 +4925,7 @@ const channelCreationFields = {
     .min(0)
     .max(DISCORD_LIMITS.channelRateLimitSeconds)
     .optional(),
+  voiceSettings: channelCreationVoiceSettingsSchema.optional(),
   topic: channelTopicSchema.optional(),
 }
 function channelCreationRules(
@@ -4924,9 +4936,13 @@ function channelCreationRules(
     parentId?: string | undefined
     rateLimitPerUser?: number | undefined
     topic?: string | undefined
+    voiceSettings?: unknown
   },
   context: z.RefinementCtx,
 ): void {
+  if (input.voiceSettings !== undefined && input.kind !== "voice" && input.kind !== "stage") {
+    context.addIssue({ code: "custom", message: "Only voice and Stage creation accept voiceSettings", path: ["voiceSettings"] })
+  }
   const unsupportedFields: readonly (
     "defaultAutoArchiveDuration" | "nsfw" | "parentId" | "rateLimitPerUser" | "topic"
   )[] = input.kind === "category" ? [
@@ -8708,6 +8724,7 @@ const channelCreationRequestStateSchema = z.strictObject({
     .min(0)
     .max(DISCORD_LIMITS.channelRateLimitSeconds)
     .nullable(),
+  voiceSettings: channelCreationVoiceSettingsSchema.optional(),
   topic: channelTopicSchema.nullable(),
 })
 const messagePinRequestStateSchema = z.strictObject({
@@ -17762,6 +17779,7 @@ function channelCreationRequest(
     | z.infer<typeof channelCreationExecuteInputSchema>,
 ): ChannelCreationRequest {
   return {
+    ...(input.voiceSettings ? { voiceSettings: normalizeChannelVoiceCreationSettings(input.voiceSettings) } : {}),
     auditReason: input.auditReason,
     ...(input.defaultAutoArchiveDuration !== undefined
       ? { defaultAutoArchiveDuration: input.defaultAutoArchiveDuration }
@@ -17789,6 +17807,8 @@ function channelCreationConfirmationMessage(
     `Guild name: ${JSON.stringify(plan.guild.name)}`,
     `Guild owner ID: ${plan.guild.ownerId}`,
     `Guild features: ${JSON.stringify(plan.guild.features ?? null)}`,
+    `Voice settings: ${reviewLiteral(plan.target.voiceSettings ?? null)}`,
+    `Voice eligibility evidence: ${reviewLiteral(plan.voiceSettingsEvidence ?? null)}`,
     `Channel kind: ${plan.target.kind}`,
     `Channel type: ${plan.target.type}`,
     `Channel name: ${JSON.stringify(plan.target.name)}`,
