@@ -11,7 +11,10 @@ import type {
   ApplicationEntitlementPageOptions,
   ApplicationSubscriptionPageOptions,
 } from "../src/discord-client.js"
-import { ApplicationMonetizationEvidenceError } from "../src/errors.js"
+import {
+  ApplicationMonetizationEvidenceError,
+  DiscordApiError,
+} from "../src/errors.js"
 import type {
   DiscordApplication,
   DiscordApplicationEntitlement,
@@ -115,6 +118,25 @@ class FixtureClient implements ApplicationMonetizationAuditServiceClient {
     userId: string
   }> = []
   subscriptionResponse: unknown = []
+  subscriptionGetResponse: unknown = subscription()
+  subscriptionGetFailure: Error | null = null
+  subscriptionGetCalls: Array<{
+    options: RequestOptions
+    skuId: string
+    subscriptionId: string
+    userId: string
+  }> = []
+
+  async getApplicationSubscription(
+    skuId: string,
+    subscriptionId: string,
+    userId: string,
+    options: RequestOptions = {},
+  ): Promise<DiscordSkuSubscription> {
+    this.subscriptionGetCalls.push({ options, skuId, subscriptionId, userId })
+    if (this.subscriptionGetFailure) throw this.subscriptionGetFailure
+    return this.subscriptionGetResponse as DiscordSkuSubscription
+  }
 
   async getApplicationEntitlement(
     applicationId: string,
@@ -541,4 +563,318 @@ test("application subscription audit rejects unsafe scope and evidence", async (
     ),
     ApplicationMonetizationEvidenceError,
   )
+})
+
+function inspectSubscription(
+  target: ReturnType<typeof fixture>,
+  options: RequestOptions = {},
+) {
+  return target.service.inspectSubscription(
+    application(),
+    BOT_ID,
+    USER_ID,
+    SUBSCRIPTION_ID,
+    SKU_ID,
+    [SKU_ID],
+    [sku(), sku(OTHER_SKU_ID)],
+    options,
+  )
+}
+
+function auditHistory(
+  target: ReturnType<typeof fixture>,
+  options: ApplicationEntitlementPageOptions = {},
+) {
+  return target.service.auditEntitlements(
+    application(),
+    BOT_ID,
+    { type: "user", userId: USER_ID },
+    [SKU_ID],
+    [sku()],
+    options,
+  )
+}
+
+test("exact subscription inspection minimizes owned lifecycle evidence and binds the selected user and ID", async () => {
+  const target = fixture()
+  target.client.subscriptionGetResponse = subscription({
+    country: "US",
+    future_secret: "private-subscription-value",
+    sku_ids: [SKU_ID, OTHER_SKU_ID],
+    renewal_sku_ids: [OTHER_SKU_ID],
+    status: 99,
+  })
+  const signal = new AbortController().signal
+  const result = await inspectSubscription(target, { signal })
+  assert.deepEqual(result.subject, {
+    accessAuthority: "entitlements-only",
+    skuId: SKU_ID,
+    userId: USER_ID,
+  })
+  assert.deepEqual(result.application, { botId: BOT_ID, id: APPLICATION_ID })
+  assert.equal(result.subscription.id, SUBSCRIPTION_ID)
+  assert.equal(result.subscription.status, "unknown")
+  assert.deepEqual(result.subscription.relatedSkus, { configuredIds: [SKU_ID], omittedUnconfigured: 1 })
+  assert.deepEqual(result.subscription.renewalSkus, { configuredIds: [], omittedUnconfigured: 1 })
+  assert.equal(result.evidence.unknownStatus, true)
+  assert.equal(result.evidence.unknownFields, 1)
+  assert.equal(result.evidence.projectionComplete, false)
+  assert.deepEqual(target.client.subscriptionGetCalls, [{
+    skuId: SKU_ID,
+    subscriptionId: SUBSCRIPTION_ID,
+    userId: USER_ID,
+    options: { signal },
+  }])
+  assert.equal(target.client.subscriptionCalls.length, 0)
+  assert.equal(result.privacy.persistence, "none")
+  assert.doesNotMatch(JSON.stringify(result), new RegExp(`${OTHER_SKU_ID}|${ENTITLEMENT_ID}|private-subscription-value|US|99`, "u"))
+})
+
+test("exact subscription inspection rejects mismatched and malformed nested evidence", async () => {
+  const cases: unknown[] = [
+    null,
+    subscription({ id: "920000000000000002" }),
+    subscription({ user_id: "700000000000000002" }),
+    subscription({ sku_ids: [OTHER_SKU_ID] }),
+    subscription({ sku_ids: [SKU_ID, "900000000000000099"] }),
+    subscription({ sku_ids: [SKU_ID, SKU_ID] }),
+    subscription({ renewal_sku_ids: ["900000000000000099"] }),
+    subscription({ renewal_sku_ids: [OTHER_SKU_ID, OTHER_SKU_ID] }),
+    subscription({ entitlement_ids: [ENTITLEMENT_ID, ENTITLEMENT_ID] }),
+    subscription({ entitlement_ids: new Array(1) }),
+    subscription({ current_period_start: "2026-02-31T00:00:00Z" }),
+    subscription({ current_period_end: "2026-07-01T00:00:00Z" }),
+    subscription({ canceled_at: "private-invalid-timestamp" }),
+    subscription({ status: -1 }),
+    subscription({ status: 0.5 }),
+  ]
+  for (const value of cases) {
+    const target = fixture()
+    target.client.subscriptionGetResponse = value
+    await assert.rejects(() => inspectSubscription(target), ApplicationMonetizationEvidenceError)
+    assert.equal(target.client.subscriptionGetCalls.length, 1)
+  }
+})
+
+test("exact subscription inspection fails before transport for invalid scope and SKU type", async () => {
+  for (const invalid of ["application", "bot", "user", "subscription", "scope", "type"] as const) {
+    const target = fixture()
+    await assert.rejects(() => target.service.inspectSubscription(
+      invalid === "application" ? { ...application(), id: "0" } : application(),
+      invalid === "bot" ? "0" : BOT_ID,
+      invalid === "user" ? "0" : USER_ID,
+      invalid === "subscription" ? "0" : SUBSCRIPTION_ID,
+      SKU_ID,
+      invalid === "scope" ? [OTHER_SKU_ID] : [SKU_ID],
+      [sku(SKU_ID, invalid === "type" ? "durable" : "subscription"), sku(OTHER_SKU_ID)],
+    ))
+    assert.equal(target.client.subscriptionGetCalls.length, 0)
+  }
+})
+
+test("exact subscription inspection includes SKU unknown evidence in projection coverage", async () => {
+  const target = fixture()
+  const selected = sku()
+  selected.unknownFieldCount = 1
+  selected.flags.unknownBitCount = 1
+  const result = await target.service.inspectSubscription(
+    application(), BOT_ID, USER_ID, SUBSCRIPTION_ID, SKU_ID, [SKU_ID], [selected],
+  )
+  assert.deepEqual(result.evidence, {
+    projectionComplete: false,
+    unknownFields: 0,
+    unknownStatus: false,
+    unknownSkuFields: 1,
+    unknownSkuFlagBits: 1,
+    unknownSkuType: false,
+  })
+})
+
+test("exact subscription inspection preserves API errors and cancellation", async () => {
+  const apiFailures = [403, 404].map((status) => new DiscordApiError({
+    message: "Discord request failed",
+    method: "GET",
+    route: "/skus/{sku.id}/subscriptions/{subscription.id}",
+    status,
+  }))
+  for (const failure of [...apiFailures, new DOMException("Canceled", "AbortError")]) {
+    const target = fixture()
+    target.client.subscriptionGetFailure = failure
+    await assert.rejects(() => inspectSubscription(target), (error: unknown) => error === failure)
+    assert.equal(target.client.subscriptionGetCalls.length, 1)
+  }
+})
+
+test("entitlement history independently selects ended and deleted rows without changing the present view", async () => {
+  for (const includeEnded of [false, true]) {
+    for (const includeDeleted of [false, true]) {
+      const target = fixture()
+      target.client.entitlementResponse = [entitlement({ deleted: includeDeleted })]
+      const result = await auditHistory(target, { includeEnded, includeDeleted })
+      const historical = includeEnded || includeDeleted
+      assert.equal(result.inventory.completeness, historical ? "bounded-historical-beneficiary-page" : "bounded-present-access-page")
+      if (historical) {
+        assert.deepEqual(result.inventory.history, { includeEnded, includeDeleted })
+        assert.equal(result.records[0]?.deleted, includeDeleted)
+        assert.match(result.warnings.join(" "), /historical/u)
+        assert.doesNotMatch(result.warnings.join(" "), /filters ended and deleted entitlements out/u)
+      } else {
+        assert.equal(Object.hasOwn(result.inventory, "history"), false)
+        assert.equal(Object.hasOwn(result.records[0]!, "deleted"), false)
+      }
+      assert.deepEqual(target.client.entitlementCalls[0]?.options, { includeEnded, includeDeleted })
+    }
+  }
+  const defaults = fixture()
+  const explicit = fixture()
+  defaults.client.entitlementResponse = [entitlement()]
+  explicit.client.entitlementResponse = [entitlement()]
+  assert.deepEqual(await auditHistory(defaults), await auditHistory(explicit, { includeEnded: false, includeDeleted: false }))
+})
+
+test("historical entitlement evidence retains scope checks and only permits deleted rows when selected", async () => {
+  for (const value of [
+    entitlement({ deleted: true }),
+    entitlement({ application_id: "500000000000000002" }),
+    entitlement({ sku_id: OTHER_SKU_ID }),
+    entitlement({ user_id: "700000000000000002" }),
+  ]) {
+    const target = fixture()
+    target.client.entitlementResponse = [value]
+    await assert.rejects(() => auditHistory(target, { includeEnded: true }), ApplicationMonetizationEvidenceError)
+  }
+  const target = fixture()
+  target.client.entitlementResponse = [entitlement({
+    guild_id: GUILD_ID,
+    user_id: "700000000000000099",
+    deleted: true,
+    type: 10,
+    parent_id: "private-future-value",
+  })]
+  const result = await target.service.auditEntitlements(
+    application(), BOT_ID, { type: "guild", guildId: GUILD_ID }, [SKU_ID], [sku()],
+    { includeDeleted: true },
+  )
+  assert.equal(result.evidence.unknownTypes, 1)
+  assert.equal(result.evidence.unknownFields, 1)
+  assert.equal(result.inventory.projectionComplete, false)
+  assert.doesNotMatch(JSON.stringify(result), /700000000000000099|private-future-value/u)
+})
+
+test("historical entitlement audit rejects invalid runtime selectors and malformed bounded pages", async () => {
+  for (const value of [null, 0, "true"]) {
+    const target = fixture()
+    await assert.rejects(() => auditHistory(target, { includeEnded: value as never }), RangeError)
+    await assert.rejects(() => auditHistory(target, { includeDeleted: value as never }), RangeError)
+    assert.equal(target.client.entitlementCalls.length, 0)
+  }
+  for (const value of [
+    null,
+    {},
+    new Array(1),
+    [entitlement(), entitlement()],
+    [entitlement(), entitlement({ id: "910000000000000002" })],
+  ]) {
+    const target = fixture()
+    target.client.entitlementResponse = value
+    await assert.rejects(() => auditHistory(target, { includeEnded: true, limit: 1 }), ApplicationMonetizationEvidenceError)
+  }
+  const duplicate = fixture()
+  duplicate.client.entitlementResponse = [entitlement(), entitlement()]
+  await assert.rejects(
+    () => auditHistory(duplicate, { includeDeleted: true, limit: 2 }),
+    ApplicationMonetizationEvidenceError,
+  )
+})
+
+test("exact subscription inspection remains optional for existing programmatic audit clients", async () => {
+  const client = {
+    getApplicationEntitlement: async () => entitlement(),
+    listApplicationEntitlements: async () => [],
+    listApplicationSubscriptions: async () => [],
+  }
+  const service = new ApplicationMonetizationAuditService({ client })
+  assert.equal((await service.auditSubscriptions(application(), BOT_ID, USER_ID, SKU_ID, [SKU_ID], [sku()])).records.length, 0)
+  await assert.rejects(() => service.inspectSubscription(application(), BOT_ID, USER_ID, SUBSCRIPTION_ID, SKU_ID, [SKU_ID], [sku()]), (error: unknown) => error instanceof ApplicationMonetizationEvidenceError && error.message === "Discord application subscription inspection is unavailable")
+})
+
+test("exact subscription inspection rejects pre-canceled reads before transport", async () => {
+  const target = fixture()
+  const controller = new AbortController()
+  controller.abort()
+  await assert.rejects(() => inspectSubscription(target, { signal: controller.signal }), { name: "AbortError" })
+  assert.equal(target.client.subscriptionGetCalls.length, 0)
+})
+
+test("exact and listed subscriptions accept null country without returning geography", async () => {
+  const target = fixture()
+  target.client.subscriptionGetResponse = subscription({ country: null })
+  target.client.subscriptionResponse = [subscription({ country: null })]
+  const exact = await inspectSubscription(target)
+  const listed = await target.service.auditSubscriptions(
+    application(), BOT_ID, USER_ID, SKU_ID, [SKU_ID], [sku()],
+  )
+  assert.equal(exact.subscription.id, SUBSCRIPTION_ID)
+  assert.deepEqual(listed.records, [exact.subscription])
+  assert.equal(Object.hasOwn(exact.subscription, "country"), false)
+  assert.equal(Object.hasOwn(listed.records[0]!, "country"), false)
+  assert.equal(exact.evidence.unknownFields, 0)
+  assert.equal(listed.evidence.unknownFields, 0)
+})
+
+test("exact and listed subscriptions reject invalid non-null country evidence", async () => {
+  for (const country of ["us", "USA", "", 12, false, {}]) {
+    const target = fixture()
+    const value = subscription({ country: country as never })
+    target.client.subscriptionGetResponse = value
+    target.client.subscriptionResponse = [value]
+    await assert.rejects(() => inspectSubscription(target), ApplicationMonetizationEvidenceError)
+    await assert.rejects(
+      () => target.service.auditSubscriptions(
+        application(), BOT_ID, USER_ID, SKU_ID, [SKU_ID], [sku()],
+      ),
+      ApplicationMonetizationEvidenceError,
+    )
+  }
+})
+
+test("exact and listed subscriptions require explicit renewal and cancellation observations", async () => {
+  for (const field of ["renewal_sku_ids", "canceled_at"] as const) {
+    for (const missing of ["absent", "undefined"] as const) {
+      const target = fixture()
+      const value: Record<string, unknown> = { ...subscription() }
+      if (missing === "absent") delete value[field]
+      else value[field] = undefined
+      target.client.subscriptionGetResponse = value
+      await assert.rejects(() => inspectSubscription(target), ApplicationMonetizationEvidenceError)
+      target.client.subscriptionResponse = [value]
+      await assert.rejects(
+        () => target.service.auditSubscriptions(
+          application(), BOT_ID, USER_ID, SKU_ID, [SKU_ID], [sku()],
+        ),
+        ApplicationMonetizationEvidenceError,
+      )
+    }
+  }
+})
+
+test("exact and listed subscriptions accept explicitly null renewal and cancellation", async () => {
+  const target = fixture()
+  target.client.subscriptionGetResponse = subscription({
+    canceled_at: null,
+    renewal_sku_ids: null,
+  })
+  target.client.subscriptionResponse = [target.client.subscriptionGetResponse]
+  const result = await inspectSubscription(target)
+  const listed = await target.service.auditSubscriptions(
+    application(), BOT_ID, USER_ID, SKU_ID, [SKU_ID], [sku()],
+  )
+  assert.equal(result.subscription.canceledAt, null)
+  assert.deepEqual(result.subscription.renewalSkus, {
+    configuredIds: null,
+    omittedUnconfigured: 0,
+  })
+  assert.equal(result.evidence.projectionComplete, true)
+  assert.deepEqual(listed.records, [result.subscription])
+  assert.equal(listed.inventory.projectionComplete, true)
 })

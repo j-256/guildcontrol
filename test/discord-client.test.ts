@@ -3800,6 +3800,78 @@ test("Discord client requires exact-user application subscription pages", async 
   )
 })
 
+test("Discord entitlement history flags invert exact exclusion filters and reject nonboolean values before HTTP", async () => {
+  const urls: string[] = []
+  const client = new DiscordClient({ apiBaseUrl: API_BASE_URL, token: TOKEN,
+    fetchImplementation: async (input) => { urls.push(String(input)); return jsonResponse([]) } })
+  for (const includeEnded of [false, true]) {
+    for (const includeDeleted of [false, true]) {
+      await client.listApplicationEntitlements("100", { type: "user", userId: "300" }, ["400"], { includeEnded, includeDeleted })
+      const query = new URL(urls.at(-1)!).searchParams
+      assert.equal(query.get("exclude_ended"), String(!includeEnded))
+      assert.equal(query.get("exclude_deleted"), String(!includeDeleted))
+      assert.equal(query.get("user_id"), "300")
+      assert.equal(query.get("sku_ids"), "400")
+    }
+  }
+  const previous = urls.length
+  for (const value of [null, "true", 1, {}, []]) {
+    for (const field of ["includeEnded", "includeDeleted"]) await assert.rejects(
+      client.listApplicationEntitlements("100", { type: "user", userId: "300" }, ["400"], { [field]: value } as never), RangeError)
+  }
+  assert.equal(urls.length, previous)
+})
+
+test("Discord client fetches exact subscriptions with mandatory user filter and fixed production origin", async () => {
+  const requests: Array<{ url: string; method: string; signal: AbortSignal | null | undefined }> = []
+  const subscription = { id: "600", user_id: "300", sku_ids: ["200"], entitlement_ids: ["500"], status: 0,
+    current_period_start: "2026-08-01T00:00:00Z", current_period_end: "2026-09-01T00:00:00Z" }
+  const signal = new AbortController().signal
+  const client = new DiscordClient({ token: TOKEN, fetchImplementation: async (input, init) => {
+    requests.push({ url: String(input), method: init?.method ?? "GET", signal: init?.signal }); return jsonResponse(subscription)
+  } })
+  assert.deepEqual(await client.getApplicationSubscription("200", "600", "300", { signal }), subscription)
+  assert.equal(requests.length, 1)
+  assert.equal(requests[0]!.url, "https://discord.com/api/v10/skus/200/subscriptions/600?user_id=300")
+  assert.equal(requests[0]!.method, "GET")
+  assert.equal(requests[0]!.signal?.aborted, false)
+  for (const invalid of ["0", "01", "18446744073709551616", "invalid", undefined]) {
+    for (const index of [0, 1, 2]) {
+      const ids = ["200", "600", "300"]; ids[index] = invalid as string
+      await assert.rejects(client.getApplicationSubscription(ids[0]!, ids[1]!, ids[2]!), RangeError)
+    }
+  }
+  assert.equal(requests.length, 1)
+})
+
+test("Discord exact subscription transport rejects non-record and oversized responses", async () => {
+  for (const response of [null, [], "private-response", 1]) {
+    const client = new DiscordClient({ token: TOKEN, fetchImplementation: async () => jsonResponse(response) })
+    await assert.rejects(client.getApplicationSubscription("200", "600", "300"), ApplicationMonetizationEvidenceError)
+  }
+  const client = new DiscordClient({ token: TOKEN, fetchImplementation: async () => new Response("x".repeat(DISCORD_LIMITS.applicationSubscriptionRecordResponseBytes + 1), { status: 200 }) })
+  await assert.rejects(client.getApplicationSubscription("200", "600", "300"), /exceeded its local response bound/u)
+})
+
+test("Discord exact subscription diagnostics redact identifiers, query and server or transport text", async () => {
+  const ids = ["200000000000000001", "600000000000000001", "300000000000000001"] as const
+  for (const failure of ["http", "transport"] as const) {
+    const privateMarker = "private-subscription-detail"
+    const client = new DiscordClient({ token: TOKEN, maxRetries: 0, fetchImplementation: async () => {
+      if (failure === "transport") throw new Error(`${privateMarker} ${ids.join(" ")}`)
+      return jsonResponse({ message: `${privateMarker} ${ids.join(" ")}` }, 403)
+    } })
+    await assert.rejects(client.getApplicationSubscription(...ids), (error: unknown) => {
+      assert.ok(error instanceof Error)
+      assert.match(error.message, /\/skus\/\{sku.id\}\/subscriptions\/\{subscription.id\}/u)
+      assert.equal(error.cause, undefined)
+      for (const value of [privateMarker, ...ids, "user_id", TOKEN]) assert.equal(error.message.includes(value), false)
+      if (error instanceof DiscordApiError) assert.equal(error.route, "/skus/{sku.id}/subscriptions/{subscription.id}")
+      return true
+    })
+  }
+})
+
 test("Discord client never retries or reveals an Interaction token after transport refusal", async () => {
   const interactionToken = "private.interaction-token"
   let requests = 0

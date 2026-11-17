@@ -433,6 +433,7 @@ function guidanceService(options: {
     },
     inspectApplicationActivityInstance: unexpected,
     auditApplicationSubscriptions: unexpected,
+    getApplicationSubscription: unexpected,
     executeBotProfileChange: unexpected,
     getCurrentBotProfile: unexpected,
     planBotProfileChange: unexpected,

@@ -109,7 +109,7 @@ export interface DiscordApplicationSku {
 
 export interface DiscordSkuSubscription {
   canceled_at?: string | null
-  country?: string
+  country?: string | null
   current_period_end: string
   current_period_start: string
   entitlement_ids: string[]
