@@ -7307,6 +7307,7 @@ test("service pins identity through privacy-safe reviewed Stage-instance lifecyc
 
   assert.equal(listed.entries[0]?.instance?.id, STAGE_INSTANCE_ID)
   assert.equal(exact.instance?.topic, "Private planning session")
+  if ("mode" in plan) assert.fail("Omitted association must retain the legacy Stage plan")
   assert.equal(plan.existing?.id, STAGE_INSTANCE_ID)
   assert.deepEqual(plan.permission.requiredPermissions, [
     "VIEW_CHANNEL",

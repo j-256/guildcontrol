@@ -933,3 +933,17 @@ test("Stage operation-receipt failure records uncertainty and quarantines the ch
     /prior same-channel operation ended uncertainly/,
   )
 })
+
+test("legacy Stage normalization refuses inherited association intent without caller callbacks", () => {
+  const base = startRequest()
+  for (const field of ["scheduledEventId", "acknowledgeScheduledEventEffects"]) {
+    const prototype = { [field]: field === "scheduledEventId" ? "500000000000000001" : true }
+    assert.throws(() => normalizeStageInstanceChangeRequest(Object.assign(Object.create(prototype), base)))
+    let callbacks = 0
+    const accessorPrototype = Object.defineProperty({}, field, { enumerable: true, get() { callbacks++; throw new Error("private-selector-marker") } })
+    assert.throws(() => normalizeStageInstanceChangeRequest(Object.assign(Object.create(accessorPrototype), base)))
+    const proxyPrototype = new Proxy({}, { get() { callbacks++; throw new Error("private-selector-marker") }, getOwnPropertyDescriptor() { callbacks++; throw new Error("private-selector-marker") }, getPrototypeOf() { callbacks++; throw new Error("private-selector-marker") } })
+    assert.throws(() => normalizeStageInstanceChangeRequest(Object.create(proxyPrototype, Object.getOwnPropertyDescriptors(base))))
+    assert.equal(callbacks, 0)
+  }
+})

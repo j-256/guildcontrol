@@ -815,6 +815,7 @@ export type StageInstanceActivityStatus =
   | "uncertain"
 
 export interface StageInstanceActivity {
+  scheduledEventId?: string
   action: StageInstanceAction
   channelId: string
   error: string | null
@@ -7326,6 +7327,32 @@ function parseStageInstanceActivity(
   }
 }
 
+const ASSOCIATED_STAGE_ACTIVITY_FIELDS = Object.freeze([
+  "action", "channelId", "error", "guildId", "id", "kind", "operationKeyHash", "planDigest",
+  "scheduledEventId", "schemaVersion", "stageInstanceId", "status", "timestamp", "verification",
+])
+
+function parseAssociatedStageActivity(value: object): StageInstanceActivity | undefined {
+  const prototype = Object.getPrototypeOf(value)
+  if (prototype !== Object.prototype && prototype !== null) return undefined
+  const keys = Reflect.ownKeys(value)
+  if (keys.length !== ASSOCIATED_STAGE_ACTIVITY_FIELDS.length
+    || keys.some(key => typeof key !== "string" || !(ASSOCIATED_STAGE_ACTIVITY_FIELDS as readonly string[]).includes(key))) return undefined
+  const record: Record<string, unknown> = {}
+  for (const key of ASSOCIATED_STAGE_ACTIVITY_FIELDS) {
+    const descriptor = Object.getOwnPropertyDescriptor(value, key)
+    if (!descriptor || !("value" in descriptor) || !descriptor.enumerable
+      || !(descriptor.value === null || ["string", "number"].includes(typeof descriptor.value))) return undefined
+    record[key] = descriptor.value
+  }
+  if (!["pending", "completed", "failed", "uncertain"].includes(record.status as string)
+    || typeof record.timestamp !== "string" || !isExplicitOffsetIso8601Timestamp(record.timestamp)
+    || [record.guildId, record.channelId, record.scheduledEventId, ...(record.stageInstanceId === null ? [] : [record.stageInstanceId])]
+      .some(id => typeof id !== "string" || !positiveActivitySnowflake(id) || BigInt(id).toString() !== id)) return undefined
+  const parsed = parseStageInstanceActivity(record)
+  return parsed ? { ...parsed, scheduledEventId: record.scheduledEventId as string } : undefined
+}
+
 const INITIAL_CHANNEL_OVERWRITE_ACTIVITY_FIELDS = Object.freeze([
   "channelId", "channelKind", "error", "guildId", "id", "initialOverwriteMode", "kind",
   "operationKeyHash", "parentId", "planDigest", "schemaVersion", "status", "timestamp", "verification",
@@ -7387,6 +7414,7 @@ function parseWebhookAvatarActivity(value: object): WebhookCreationActivity | We
 function parseActivityEntry(value: unknown): ActivityEntry | undefined {
   if (value && typeof value === "object") {
     if (utilTypes.isProxy(value)) return undefined
+    if (Object.hasOwn(value, "scheduledEventId")) return parseAssociatedStageActivity(value)
     if (Object.hasOwn(value, "initialOverwriteMode")) return parseInitialChannelOverwriteActivity(value)
     if (Object.hasOwn(value, "avatarAction")) return parseWebhookAvatarActivity(value)
   }
@@ -7470,7 +7498,7 @@ export class JsonlActivityLog implements ActivityStore {
 
   async append(entry: ActivityEntry): Promise<void> {
     const normalized = parseActivityEntry(entry) || (
-      !utilTypes.isProxy(entry) && !Object.hasOwn(entry, "avatarAction") && !Object.hasOwn(entry, "initialOverwriteMode") && entry.kind === "member-verification-change"
+      !utilTypes.isProxy(entry) && !Object.hasOwn(entry, "avatarAction") && !Object.hasOwn(entry, "initialOverwriteMode") && !Object.hasOwn(entry, "scheduledEventId") && entry.kind === "member-verification-change"
         ? parseMemberVerificationActivity({
             desiredBypassesVerification: entry.desiredBypassesVerification,
             error: entry.error,

@@ -3,6 +3,12 @@ import { randomBytes } from "node:crypto"
 import { types as utilTypes } from "node:util"
 import { DISCORD_CHANNEL_PERMISSION_NAMES, DISCORD_PERMISSIONS } from "./permissions.js"
 import { INITIAL_CHANNEL_OVERWRITE_LIMITS } from "./channel-initial-overwrites.js"
+import {
+  captureStageAssociationData,
+  captureStageAssociationRequestOptions,
+  normalizeStageAssociationTopic,
+  STAGE_ASSOCIATION_LIMITS,
+} from "./stage-event-association.js"
 
 import { normalizeForumDefaultReaction, type ForumDefaultReaction } from "./forum-defaults.js"
 
@@ -429,6 +435,50 @@ export interface CreateStageInstanceInput {
 
 export interface ModifyStageInstanceInput {
   topic: string
+}
+
+export interface CreateAssociatedStageInstanceInput extends CreateStageInstanceInput {
+  scheduledEventId: string
+}
+
+export interface ModifyAssociatedStageInstanceInput {
+  topic: string
+}
+
+export type RawStageAssociationObservation =
+  | { kind: "present"; raw: unknown }
+  | { kind: "absent"; status: 404; code: 10067 }
+
+const STAGE_ASSOCIATION_UNKNOWN_INSTANCE_CODE = 10067
+const STAGE_ASSOCIATION_TRANSPORT_EVIDENCE_REASONS = Object.freeze([
+  "stage-response",
+  "event-response",
+  "delete-response",
+  "cancelled-after-response",
+] as const)
+
+export type StageAssociationTransportEvidenceReason =
+  typeof STAGE_ASSOCIATION_TRANSPORT_EVIDENCE_REASONS[number]
+
+export class StageAssociationTransportEvidenceError extends Error {
+  override name = "StageAssociationTransportEvidenceError"
+  readonly reasonCode: StageAssociationTransportEvidenceReason
+  readonly knownStageInstanceId: string | null
+
+  constructor(options: {
+    reasonCode: StageAssociationTransportEvidenceReason
+    knownStageInstanceId: string | null
+  }) {
+    super("Discord Stage association response evidence is unavailable")
+    if (!STAGE_ASSOCIATION_TRANSPORT_EVIDENCE_REASONS.includes(options.reasonCode)) {
+      throw new RangeError("Discord Stage association evidence reason is invalid")
+    }
+    if (options.knownStageInstanceId !== null) {
+      assertCanonicalPositiveSnowflake(options.knownStageInstanceId, "Discord Stage instance ID")
+    }
+    this.reasonCode = options.reasonCode
+    this.knownStageInstanceId = options.knownStageInstanceId
+  }
 }
 
 export interface ModifyChannelMetadataInput {
@@ -1846,6 +1896,11 @@ const DIRECT_STATIC_EMBED_SNAPSHOT_LIMITS = Object.freeze({
 })
 
 const NUMERIC_PROVIDER_CODE_OPERATIONS: ReadonlySet<DiscordRestOperation> = new Set([
+  "get_stage_instance_for_association",
+  "get_stage_association_scheduled_event",
+  "create_associated_stage_instance",
+  "modify_associated_stage_instance",
+  "delete_associated_stage_instance",
   "create_guild_channel_with_initial_overwrites",
   "create_webhook_with_avatar",
   "modify_webhook_avatar",
@@ -1861,6 +1916,11 @@ const NUMERIC_PROVIDER_CODE_OPERATIONS: ReadonlySet<DiscordRestOperation> = new 
 ])
 
 const CONTENT_SENSITIVE_REST_OPERATIONS: ReadonlySet<DiscordRestOperation> = new Set([
+  "get_stage_instance_for_association",
+  "get_stage_association_scheduled_event",
+  "create_associated_stage_instance",
+  "modify_associated_stage_instance",
+  "delete_associated_stage_instance",
   "create_guild_channel_with_initial_overwrites",
   "create_webhook_with_avatar",
   "modify_webhook_avatar",
@@ -4784,6 +4844,86 @@ function stageInstanceEvidenceError(
     message,
     cause === undefined ? undefined : { cause },
   )
+}
+
+function capturedAssociatedStageInput(
+  input: unknown,
+  create: boolean,
+): CreateAssociatedStageInstanceInput | ModifyAssociatedStageInstanceInput {
+  try {
+    const captured = captureStageAssociationData(input)
+    if (!captured || typeof captured !== "object" || Array.isArray(captured)) {
+      throw new RangeError()
+    }
+    const record = captured as Record<string, unknown>
+    const keys = create
+      ? ["channelId", "scheduledEventId", "topic", "sendStartNotification"]
+      : ["topic"]
+    if (Object.keys(record).length !== keys.length || !hasOnlyKeys(record, keys)) {
+      throw new RangeError()
+    }
+    normalizeStageAssociationTopic(record.topic)
+    if (create) {
+      assertCanonicalPositiveSnowflake(record.channelId as string, "Discord Stage channel ID")
+      assertCanonicalPositiveSnowflake(record.scheduledEventId as string, "Discord Stage event ID")
+      if (typeof record.sendStartNotification !== "boolean") throw new RangeError()
+    }
+    return captured as CreateAssociatedStageInstanceInput | ModifyAssociatedStageInstanceInput
+  } catch {
+    throw new RangeError("Discord associated Stage input must contain exact bounded own data")
+  }
+}
+
+function assertStageAssociationAuditReason(value: unknown): asserts value is string {
+  try {
+    if (typeof value !== "string") throw new RangeError()
+    encodeDiscordAuditReason(value)
+  } catch {
+    throw new RangeError("Discord Stage association audit reason must be valid bounded text")
+  }
+}
+
+function stageAssociationKnownId(value: unknown): string | null {
+  if (!value || typeof value !== "object" || utilTypes.isProxy(value)) return null
+  const descriptor = Object.getOwnPropertyDescriptor(value, "id")
+  if (!descriptor || !("value" in descriptor) || !descriptor.enumerable) return null
+  try {
+    assertCanonicalPositiveSnowflake(descriptor.value, "Discord Stage instance ID")
+    return descriptor.value as string
+  } catch { return null }
+}
+
+function assertStageAssociationNotAborted(
+  options: Readonly<RequestOptions>,
+  knownStageInstanceId: string | null = null,
+): void {
+  if (options.signal && NATIVE_CREATION_SIGNAL_ABORTED.call(options.signal)) {
+    throw new StageAssociationTransportEvidenceError({
+      reasonCode: "cancelled-after-response",
+      knownStageInstanceId,
+    })
+  }
+}
+
+function capturedStageAssociationResponse(
+  value: unknown,
+  options: Readonly<RequestOptions>,
+  event: boolean,
+): unknown {
+  const knownStageInstanceId = event ? null : stageAssociationKnownId(value)
+  assertStageAssociationNotAborted(options, knownStageInstanceId)
+  try {
+    const captured = captureStageAssociationData(value)
+    if (!captured || typeof captured !== "object" || Array.isArray(captured)) {
+      throw new RangeError()
+    }
+    return captured
+  } catch {
+    throw new StageAssociationTransportEvidenceError({
+      reasonCode: event ? "event-response" : "stage-response",
+      knownStageInstanceId,
+    })
+  }
 }
 
 function assertStageTopic(value: unknown, description: string): asserts value is string {
@@ -12987,6 +13127,137 @@ export class DiscordClient {
       previousId = userId
     }
     return users
+  }
+
+  async getStageInstanceForAssociation(
+    channelId: string,
+    options: RequestOptions = {},
+  ): Promise<RawStageAssociationObservation> {
+    assertCanonicalPositiveSnowflake(channelId, "Discord Stage channel ID")
+    const captured = captureStageAssociationRequestOptions(options)
+    assertStageAssociationNotAborted(captured)
+    let response: unknown
+    try {
+      response = await this.#request<unknown>(
+        "get_stage_instance_for_association", `/stage-instances/${channelId}`, {
+          ...captured,
+          diagnosticRoute: "/stage-instances/{channel.id}",
+          expectedSuccessStatus: 200,
+          maxResponseBytes: STAGE_ASSOCIATION_LIMITS.stageResponseBytes,
+          suppressFailureCause: true,
+        },
+      )
+    } catch (error) {
+      assertStageAssociationNotAborted(captured)
+      if (error instanceof DiscordApiError && error.status === 404
+        && error.code === STAGE_ASSOCIATION_UNKNOWN_INSTANCE_CODE) {
+        return { kind: "absent", status: 404, code: STAGE_ASSOCIATION_UNKNOWN_INSTANCE_CODE }
+      }
+      throw error
+    }
+    return { kind: "present", raw: capturedStageAssociationResponse(response, captured, false) }
+  }
+
+  async getStageAssociationScheduledEvent(
+    guildId: string,
+    scheduledEventId: string,
+    options: RequestOptions = {},
+  ): Promise<unknown> {
+    assertCanonicalPositiveSnowflake(guildId, "Discord Stage event guild ID")
+    assertCanonicalPositiveSnowflake(scheduledEventId, "Discord Stage event ID")
+    const captured = captureStageAssociationRequestOptions(options)
+    assertStageAssociationNotAborted(captured)
+    const response = await this.#request<unknown>(
+      "get_stage_association_scheduled_event",
+      `/guilds/${guildId}/scheduled-events/${scheduledEventId}`, {
+        ...captured,
+        diagnosticRoute: "/guilds/{guild.id}/scheduled-events/{scheduled_event.id}",
+        expectedSuccessStatus: 200,
+        maxResponseBytes: STAGE_ASSOCIATION_LIMITS.eventResponseBytes,
+        suppressFailureCause: true,
+      },
+    )
+    return capturedStageAssociationResponse(response, captured, true)
+  }
+
+  async createAssociatedStageInstance(
+    input: CreateAssociatedStageInstanceInput,
+    auditReason: string,
+    options: RequestOptions = {},
+  ): Promise<unknown> {
+    const capturedInput = capturedAssociatedStageInput(input, true) as CreateAssociatedStageInstanceInput
+    const captured = captureStageAssociationRequestOptions(options)
+    assertStageAssociationAuditReason(auditReason)
+    assertStageAssociationNotAborted(captured)
+    const response = await this.#request<unknown>(
+      "create_associated_stage_instance", "/stage-instances", {
+        ...captured,
+        auditReason,
+        automaticRateLimitRetry: false,
+        body: {
+          channel_id: capturedInput.channelId,
+          guild_scheduled_event_id: capturedInput.scheduledEventId,
+          privacy_level: DISCORD_STAGE_INSTANCE_PRIVACY_LEVELS.guildOnly,
+          topic: capturedInput.topic,
+          send_start_notification: capturedInput.sendStartNotification,
+        },
+        diagnosticRoute: "/stage-instances",
+        expectedSuccessStatus: 200,
+        maxResponseBytes: STAGE_ASSOCIATION_LIMITS.stageResponseBytes,
+        suppressFailureCause: true,
+      },
+    )
+    return capturedStageAssociationResponse(response, captured, false)
+  }
+
+  async modifyAssociatedStageInstance(
+    channelId: string,
+    input: ModifyAssociatedStageInstanceInput,
+    auditReason: string,
+    options: RequestOptions = {},
+  ): Promise<unknown> {
+    const capturedInput = capturedAssociatedStageInput(input, false)
+    const captured = captureStageAssociationRequestOptions(options)
+    assertCanonicalPositiveSnowflake(channelId, "Discord Stage channel ID")
+    assertStageAssociationAuditReason(auditReason)
+    assertStageAssociationNotAborted(captured)
+    const response = await this.#request<unknown>(
+      "modify_associated_stage_instance", `/stage-instances/${channelId}`, {
+        ...captured,
+        auditReason,
+        automaticRateLimitRetry: false,
+        body: { topic: capturedInput.topic },
+        diagnosticRoute: "/stage-instances/{channel.id}",
+        expectedSuccessStatus: 200,
+        maxResponseBytes: STAGE_ASSOCIATION_LIMITS.stageResponseBytes,
+        suppressFailureCause: true,
+      },
+    )
+    return capturedStageAssociationResponse(response, captured, false)
+  }
+
+  async deleteAssociatedStageInstance(
+    channelId: string,
+    auditReason: string,
+    options: RequestOptions = {},
+  ): Promise<void> {
+    assertCanonicalPositiveSnowflake(channelId, "Discord Stage channel ID")
+    const captured = captureStageAssociationRequestOptions(options)
+    assertStageAssociationAuditReason(auditReason)
+    assertStageAssociationNotAborted(captured)
+    await this.#request<void>(
+      "delete_associated_stage_instance", `/stage-instances/${channelId}`, {
+        ...captured,
+        auditReason,
+        automaticRateLimitRetry: false,
+        diagnosticRoute: "/stage-instances/{channel.id}",
+        expectedSuccessStatus: 204,
+        requireEmptySuccessBody: true,
+        maxResponseBytes: STAGE_ASSOCIATION_LIMITS.stageResponseBytes,
+        suppressFailureCause: true,
+      },
+    )
+    assertStageAssociationNotAborted(captured)
   }
 
   async getStageInstance(

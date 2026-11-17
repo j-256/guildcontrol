@@ -347,6 +347,8 @@ test("configuration strictly parses the MCP tool surface and risk-separated tool
     soundboardPlaybackSourceGuildIds: [],
     soundboardRootCount: 0,
     stageChannelIds: [],
+    stageEventIds: [],
+    stageEventAssociationsEnabled: false,
     stageInstanceAuditEnabled: false,
     stageInstanceChangesEnabled: false,
     stageStartNotificationsEnabled: false,
@@ -1898,6 +1900,8 @@ test("configuration and policy require an exact administration guild and protect
     soundboardPlaybackSourceGuildIds: [],
     soundboardRootCount: 0,
     stageChannelIds: [],
+    stageEventIds: [],
+    stageEventAssociationsEnabled: false,
     stageInstanceAuditEnabled: false,
     stageInstanceChangesEnabled: false,
     stageStartNotificationsEnabled: false,
@@ -5964,6 +5968,8 @@ test("scope policy enforces guild, read channel, and deletion channel allowlists
     soundboardPlaybackSourceGuildIds: [],
     soundboardRootCount: 0,
     stageChannelIds: [],
+    stageEventIds: [],
+    stageEventAssociationsEnabled: false,
     stageInstanceAuditEnabled: false,
     stageInstanceChangesEnabled: false,
     stageStartNotificationsEnabled: false,
@@ -7251,8 +7257,26 @@ test("initial channel overwrite authority has separate exact principal gates", (
   const gateWithoutCreation = new ScopePolicy(loadConnectorConfig({ ...base, capabilities: { channelInitialOverwrites: true } }))
   assert.throws(() => gateWithoutCreation.assertChannelInitialOverwritesAllowed(GUILD_ID), PolicyError)
   assert.equal(gateWithoutCreation.describe().channelInitialOverwritesEnabled, false)
-  for (const id of ["0", `0${GUILD_ID}`]) {
+  for (const id of ["0", `0${GUILD_ID}`, "18446744073709551616", "99999999999999999999"]) {
     assert.throws(() => loadConnectorConfig({ token: TOKEN, scopes: { channelInitialOverwriteRoleIds: [id] } }), /canonical positive/u)
     assert.throws(() => loadConnectorConfig({ token: TOKEN, scopes: { channelInitialOverwriteUserIds: [id] } }), /canonical positive/u)
   }
+})
+
+test("associated Stage changes require independent event scope without borrowing event CRUD authority", () => {
+  const base = { token: TOKEN, readScope: { guildIds: [GUILD_ID] }, capabilities: { stageInstanceAudit: true, stageInstanceChanges: true, scheduledEventAudit: true }, scopes: { stageChannelIds: [CHANNEL_ID], scheduledEventGuildIds: [GUILD_ID] } }
+  const disabled = new ScopePolicy(loadConnectorConfig(base))
+  assert.throws(() => disabled.assertStageEventAssociationAllowed(GUILD_ID, CHANNEL_ID, OTHER_CHANNEL_ID), PolicyError)
+  assert.equal(disabled.describe().stageEventAssociationsEnabled, false)
+  const config = loadConnectorConfig({ ...base, capabilities: { ...base.capabilities, stageEventAssociations: true }, scopes: { ...base.scopes, stageEventIds: [OTHER_CHANNEL_ID] } })
+  const policy = new ScopePolicy(config)
+  assert.doesNotThrow(() => policy.assertStageEventAssociationAllowed(GUILD_ID, CHANNEL_ID, OTHER_CHANNEL_ID))
+  assert.throws(() => policy.assertScheduledEventChangeAllowed(GUILD_ID), PolicyError)
+  assert.throws(() => policy.assertStageEventAssociationAllowed(GUILD_ID, CHANNEL_ID, OTHER_CHANNEL_ID, true), PolicyError)
+  assert.throws(() => policy.assertStageEventAssociationAllowed(GUILD_ID, OTHER_CHANNEL_ID, OTHER_CHANNEL_ID), PolicyError)
+  assert.throws(() => policy.assertStageEventAssociationAllowed(OTHER_GUILD_ID, CHANNEL_ID, OTHER_CHANNEL_ID), PolicyError)
+  assert.throws(() => policy.assertStageEventAssociationAllowed(GUILD_ID, CHANNEL_ID, CHANNEL_ID), PolicyError)
+  assert.equal(policy.describe().stageEventAssociationsEnabled, true)
+  assert.deepEqual(policy.describe().stageEventIds, [OTHER_CHANNEL_ID])
+  for (const id of ["0", `0${OTHER_CHANNEL_ID}`, "18446744073709551616", "99999999999999999999"]) assert.throws(() => loadConnectorConfig({ token: TOKEN, scopes: { stageEventIds: [id] } }), /canonical positive/u)
 })

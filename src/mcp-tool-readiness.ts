@@ -839,6 +839,21 @@ function exactRequirement(
   name: McpToolName,
   toolset: McpToolsetName,
 ): RequirementSource | undefined {
+  if (name === "plan_stage_instance_change" || name === "execute_stage_instance_change") {
+    return channel([
+      "$.capabilities.stageInstanceAudit", "$.capabilities.stageInstanceChanges", "$.capabilities.stageStartNotifications", "$.scopes.stageChannelIds",
+      "$.capabilities.stageEventAssociations", "$.scopes.stageEventIds", "$.capabilities.scheduledEventAudit", "$.scopes.scheduledEventGuildIds",
+      "$.limits.interactionMaxWritesPerMinute", "$.limits.interactionMinWriteIntervalMs",
+    ], ["VIEW_CHANNEL", "CONNECT", "MANAGE_CHANNELS", "MUTE_MEMBERS", "MOVE_MEMBERS"], {
+      conditions: [
+        condition("start-notification", ["MENTION_EVERYONE"]),
+        condition("associated-current-bot-created-event-using-CREATE_EVENTS-local-policy", ["CREATE_EVENTS"]),
+        condition("associated-current-bot-created-event-using-MANAGE_EVENTS-local-policy", ["MANAGE_EVENTS"]),
+        condition("associated-other-or-unknown-creator-local-policy", ["MANAGE_EVENTS"]),
+      ],
+      permissionMode: "conditional",
+    })
+  }
   if (["plan_webhook_creation", "execute_webhook_creation", "plan_webhook_change", "execute_webhook_change"].includes(name)) {
     const creation = name === "plan_webhook_creation" || name === "execute_webhook_creation"
     return channel([

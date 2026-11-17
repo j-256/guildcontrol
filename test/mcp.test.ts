@@ -1,3 +1,4 @@
+import type { StageEventAssociationPlan, StageEventAssociationRequest, StageEventAssociationResult } from "../src/stage-event-association-service.js"
 import { compileInitialChannelOverwrites } from "../src/channel-initial-overwrites.js"
 import { normalizeGuildMediaChangeRequest, type GuildMediaChangePlan, type GuildMediaChangeRequest } from "../src/guild-media-service.js"
 import { GUILD_MEDIA_IMAGE_LIMITS } from "../src/guild-media-file.js"
@@ -5802,6 +5803,41 @@ function stageInstancePlan(
   }
 }
 
+function associatedStagePlan(request: StageEventAssociationRequest, digest = DIGEST, effect: "change" | "none" = "change"): StageEventAssociationPlan {
+  const legacy = stageInstancePlan(request, digest, effect)
+  const { existing: _existing, privacy: _privacy, desired: _desired, ...base } = legacy
+  const eventBefore: StageEventAssociationPlan["eventBefore"] = {
+    id: request.scheduledEventId, guildId: request.guildId, channelId: request.channelId,
+    name: "Untrusted event title", status: request.action === "start" ? 1 : 2, entityType: 1, privacyLevel: 2,
+    entityId: null, scheduledStartTime: "2026-08-21T00:00:00.000Z", scheduledEndTime: { state: "null" },
+    creatorId: BOT_ID, creatorObserved: true, description: { state: "present" }, image: { state: "present" },
+    exceptionsObserved: true, unknownFieldCount: 0, schemaQualifiedOmissions: [], preservationExcludedFields: ["creator", "user_count"], completeSupportedProjection: true,
+  }
+  return {
+    ...base, mode: "scheduled-event", scheduledEventId: request.scheduledEventId,
+    currentStage: request.action === "start" ? null : { ...projectedStageInstance(), privacyLevel: 2, scheduledEventId: request.scheduledEventId },
+    desired: request.action === "end" ? null : { topic: request.topic, privacyLevel: 2, scheduledEventId: request.scheduledEventId },
+    eventBefore, eventEffects: { action: request.action, mutates: effect !== "none", eventId: request.scheduledEventId, guildId: request.guildId, channelId: request.channelId,
+      before: { status: eventBefore.status, name: eventBefore.name, entityId: eventBefore.entityId }, requestedTopic: request.action === "end" ? null : request.topic,
+      permittedStatuses: [eventBefore.status], permittedNames: ["before"], permittedEntityIds: ["before"], returnedStageId: null, times: "exact-before", preservation: "exact-private-remainder" },
+    eventPermission: { creatorObserved: true, creatorId: BOT_ID, authority: "create-events", localPolicy: true }, notificationRequested: request.action === "start" && request.sendStartNotification === true,
+  }
+}
+
+function associatedStageResult(request: StageEventAssociationRequest, digest: string, effect: "change" | "none" = "change"): StageEventAssociationResult {
+  const plan = associatedStagePlan(request, digest, effect)
+  return {
+    mode: "scheduled-event", action: request.action, activityId: plan.writeRequired ? "activity-associated-stage" : null,
+    channelId: request.channelId, guildId: request.guildId, scheduledEventId: request.scheduledEventId, stageInstanceId: STAGE_INSTANCE_ID,
+    observed: request.action === "end" ? null : { ...projectedStageInstance(request.topic), privacyLevel: 2, scheduledEventId: request.scheduledEventId },
+    eventBefore: plan.eventBefore, eventAfter: plan.eventBefore,
+    eventEffectsObserved: { matched: true, status: "preserved", before: plan.eventBefore, after: plan.eventBefore, statusVariant: "preserved", nameVariant: "preserved", entityIdVariant: "preserved" },
+    responseMatched: plan.writeRequired, readbackMatched: true, eventMatched: true, finalStageMatched: true,
+    notificationRequested: plan.notificationRequested, notificationDispatched: plan.writeRequired && plan.notificationRequested, eventCausationVerified: false, atomicCrossResourceSnapshot: false,
+    operationKeyHash: OPERATION_KEY_HASH, planDigest: digest, schemaVersion: 1, status: plan.writeRequired ? "completed" : "already-current",
+  }
+}
+
 function permissionOverwritePlan(
   request: ChannelPermissionOverwriteRequest,
   digest = DIGEST,
@@ -9707,6 +9743,8 @@ function fixturePolicy(): PolicyDescription {
     soundboardPlaybackSourceGuildIds: [],
     soundboardRootCount: 0,
     stageChannelIds: [],
+    stageEventIds: [],
+    stageEventAssociationsEnabled: false,
     stageInstanceAuditEnabled: false,
     stageInstanceChangesEnabled: false,
     stageStartNotificationsEnabled: false,
@@ -12495,6 +12533,7 @@ function serviceFixture(overrides: {
     async executeStageInstanceChange(request, planDigest) {
       if (overrides.stageInstanceError) throw overrides.stageInstanceError
       calls.stageInstanceExecute += 1
+      if (request.scheduledEventId !== undefined) return associatedStageResult(request as StageEventAssociationRequest, planDigest, overrides.stageInstanceEffect)
       const planned = stageInstancePlan(
         request,
         planDigest,
@@ -12579,6 +12618,7 @@ function serviceFixture(overrides: {
     },
     async planStageInstanceChange(request) {
       calls.stageInstancePlan += 1
+      if (request.scheduledEventId !== undefined) return associatedStagePlan(request as StageEventAssociationRequest, overrides.stageInstancePlanDigest || DIGEST, overrides.stageInstanceEffect)
       return stageInstancePlan(
         request,
         overrides.stageInstancePlanDigest || DIGEST,
@@ -44553,4 +44593,57 @@ test("MCP initial overwrite prompt is strict and remains plan-only", async conte
   for (const value of ["null", "{}", JSON.stringify({ ...selection, connectorView: "deny" }), JSON.stringify({ ...selection, base: "parent" }), JSON.stringify({ ...selection, acknowledgeParentReplacement: true })]) {
     await assert.rejects(target.client.getPrompt({ name: "review_channel_creation", arguments: { ...input, initialOverwritesJson: value } }))
   }
+})
+
+test("MCP associated Stage selection has strict paired event acknowledgement and action schemas", async context => {
+  const target = await connectedFixture(context)
+  const base = { guildId: GUILD_ID, channelId: CHANNEL_ID, auditReason: AUDIT_REASON, operationKey: OPERATION_KEY, scheduledEventId: MESSAGE_ID, acknowledgeScheduledEventEffects: true }
+  for (const fields of [{ action: "start", topic: "Reviewed associated Stage", sendStartNotification: false }, { action: "update", topic: "Reviewed topic" }, { action: "end" }]) {
+    const plan = structuredContent(await target.client.callTool({ name: "plan_stage_instance_change", arguments: { ...base, ...fields } }))
+    assert.equal(plan.mode, "scheduled-event")
+    assert.equal(plan.scheduledEventId, MESSAGE_ID)
+  }
+  const before = target.calls.stageInstancePlan
+  for (const change of [{ scheduledEventId: null }, { scheduledEventId: `0${MESSAGE_ID}` }, { acknowledgeScheduledEventEffects: false }, { acknowledgeScheduledEventEffects: undefined }, { topic: "a".repeat(101) }, { eventEffects: {} }]) {
+    const result = await target.client.callTool({ name: "plan_stage_instance_change", arguments: { ...base, action: "start", topic: "Reviewed Stage", ...change } })
+    assert.equal(result.isError, true)
+  }
+  assert.equal(target.calls.stageInstancePlan, before)
+})
+
+test("MCP associated Stage signed state binds exact event consent and legacy mode", async context => {
+  const target = await connectedModernStdioFixture(context)
+  const input = { action: "start", guildId: GUILD_ID, channelId: CHANNEL_ID, scheduledEventId: MESSAGE_ID, acknowledgeScheduledEventEffects: true, topic: "Reviewed associated Stage", sendStartNotification: false, auditReason: AUDIT_REASON, operationKey: OPERATION_KEY }
+  const initial = await target.client.request({ method: "tools/call", params: { name: "execute_stage_instance_change", arguments: input } }, withInputRequired(specTypeSchemas.CallToolResult), { allowInputRequired: true })
+  assert.equal(initial.resultType, "input_required")
+  assert.match(JSON.stringify(initial), /permitted.*effect|effect.*matrix/iu)
+  assert.match(JSON.stringify(initial), /causation/iu)
+  assert.match(JSON.stringify(initial), /non-atomic|atomicCrossResourceSnapshot/iu)
+  assert.doesNotMatch(JSON.stringify(initial), new RegExp(OPERATION_KEY))
+  const { scheduledEventId: _event, acknowledgeScheduledEventEffects: _ack, ...legacy } = input
+  for (const argumentsValue of [legacy, { ...input, scheduledEventId: CHANNEL_ID }, { ...input, topic: "Changed Stage topic" }, { ...input, channelId: PARENT_ID }, { ...input, guildId: USER_ID }, { ...input, operationKey: "changed-stage-association-key" }, { ...input, sendStartNotification: true }, { ...input, auditReason: "Changed reason" }, { ...input, planDigest: DIFFERENT_DIGEST }]) {
+    const result = await target.client.request({ method: "tools/call", params: { name: "execute_stage_instance_change", arguments: argumentsValue, requestState: initial.requestState, inputResponses: { confirm_stage_instance_change: { action: "accept", content: { approve: true } } } } }, specTypeSchemas.CallToolResult)
+    assert.equal(structuredContent(result).status, "confirmation-invalid")
+  }
+  const oldInitial = await target.client.request({ method: "tools/call", params: { name: "execute_stage_instance_change", arguments: legacy } }, withInputRequired(specTypeSchemas.CallToolResult), { allowInputRequired: true })
+  const switched = await target.client.request({ method: "tools/call", params: { name: "execute_stage_instance_change", arguments: input, requestState: oldInitial.requestState, inputResponses: { confirm_stage_instance_change: { action: "accept", content: { approve: true } } } } }, specTypeSchemas.CallToolResult)
+  assert.equal(structuredContent(switched).status, "confirmation-invalid")
+  assert.equal(target.calls.stageInstanceExecute, 0)
+  const accepted = await target.client.request({ method: "tools/call", params: { name: "execute_stage_instance_change", arguments: input, requestState: initial.requestState, inputResponses: { confirm_stage_instance_change: { action: "accept", content: { approve: true } } } } }, specTypeSchemas.CallToolResult)
+  assert.equal(structuredContent(accepted).status, "completed")
+  assert.equal(target.calls.stageInstanceExecute, 1)
+})
+
+test("MCP associated Stage prompt keeps paired effects consent and performs no operations", async context => {
+  const target = await connectedFixture(context)
+  const input = { action: "start", guildId: GUILD_ID, channelId: CHANNEL_ID, scheduledEventId: MESSAGE_ID, acknowledgeScheduledEventEffects: "true", topic: "Review linked Stage", auditReason: AUDIT_REASON, operationKey: OPERATION_KEY }
+  const result = await target.client.getPrompt({ name: "review_stage_instance_change", arguments: input })
+  const text = JSON.stringify(result)
+  assert.match(text, /scheduledEventId/u)
+  assert.match(text, /permitted-effect matrix/u)
+  assert.match(text, /non-atomic/u)
+  assert.match(text, /no notification on a no-op/u)
+  assert.equal(target.calls.stageInstancePlan, 0)
+  assert.equal(target.calls.stageInstanceExecute, 0)
+  for (const change of [{ scheduledEventId: "0" }, { scheduledEventId: `0${MESSAGE_ID}` }, { acknowledgeScheduledEventEffects: "false" }, { topic: "a".repeat(101) }]) await assert.rejects(target.client.getPrompt({ name: "review_stage_instance_change", arguments: { ...input, ...change } }))
 })

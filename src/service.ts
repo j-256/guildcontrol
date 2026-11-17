@@ -1,3 +1,5 @@
+import { StageEventAssociationService, normalizeStageEventAssociationRequest, type StageEventAssociationRequest, type StageEventAssociationPlan, type StageEventAssociationResult, type StageEventAssociationServiceOptions } from "./stage-event-association-service.js"
+import { captureStageAssociationData, captureStageAssociationRequestOptions } from "./stage-event-association.js"
 import { captureInitialChannelOverwriteValue, captureInitialChannelOverwriteRequestOptions } from "./channel-initial-overwrites.js"
 import {
   WebhookAvatarService,
@@ -837,6 +839,7 @@ import type {
 } from "./stage-instance-service.js"
 import {
   normalizeStageInstanceChangeRequest,
+  hasStageEventAssociationSelection,
   StageInstanceService,
 } from "./stage-instance-service.js"
 import type {
@@ -1138,6 +1141,11 @@ export interface DiscordServiceClient {
   getGuildSoundboardSound: DiscordClient["getGuildSoundboardSound"]
   getGuildSticker: DiscordClient["getGuildSticker"]
   getStageInstance: DiscordClient["getStageInstance"]
+  getStageInstanceForAssociation?: DiscordClient["getStageInstanceForAssociation"]
+  getStageAssociationScheduledEvent?: DiscordClient["getStageAssociationScheduledEvent"]
+  createAssociatedStageInstance?: DiscordClient["createAssociatedStageInstance"]
+  modifyAssociatedStageInstance?: DiscordClient["modifyAssociatedStageInstance"]
+  deleteAssociatedStageInstance?: DiscordClient["deleteAssociatedStageInstance"]
   getMessage: DiscordClient["getMessage"]
   getDirectMessage?: DiscordClient["getDirectMessage"]
   getDirectMessageChannel?: DiscordClient["getDirectMessageChannel"]
@@ -1502,6 +1510,7 @@ export interface ConnectorServiceOptions {
     SoundboardPlaybackServiceOptions,
     "clock" | "randomId"
   >
+  stageEventAssociationOptions?: Pick<StageEventAssociationServiceOptions, "clock" | "planKey" | "randomId">
   stageInstanceOptions?: Pick<
     StageInstanceServiceOptions,
     "clock" | "planKey" | "randomId"
@@ -1638,6 +1647,21 @@ function snapshotAttachmentPublicationRequest(request: AttachmentPublicationRequ
     throw new RangeError("Discord attachment request must contain only structured data")
   }
   normalizeAttachmentMessageRequest(captured)
+  return captured
+}
+
+function stageEventAssociationRuntimeOptions(options: ConnectorServiceOptions["stageEventAssociationOptions"]) {
+  const { clock, planKey, randomId } = options ?? {}
+  return {
+    ...(clock === undefined ? {} : { clock }),
+    ...(planKey === undefined ? {} : { planKey }),
+    ...(randomId === undefined ? {} : { randomId }),
+  }
+}
+
+function snapshotStageEventAssociationRequest(request: StageInstanceChangeRequest): StageEventAssociationRequest {
+  const captured = captureStageAssociationData(request) as StageEventAssociationRequest
+  normalizeStageEventAssociationRequest(captured)
   return captured
 }
 
@@ -1847,6 +1871,7 @@ export class ConnectorService {
   readonly #soundboardService: SoundboardService
   readonly #soundboardPlaybackService: SoundboardPlaybackService
   readonly #stageInstanceService: StageInstanceService
+  readonly #stageEventAssociationService: StageEventAssociationService
   readonly #threadCreationService: ThreadCreationService
   readonly #finiteReadsAbort = new AbortController()
   readonly #voiceDirectoryService: VoiceDirectoryService | undefined
@@ -2437,6 +2462,16 @@ export class ConnectorService {
       operationStore,
       policy: this.#policy,
       ...options.soundboardPlaybackOptions,
+    })
+    this.#stageEventAssociationService = new StageEventAssociationService({
+      activityStore: this.#activityStore,
+      client: this.#client,
+      limiter: interactionLimiter,
+      operationStore,
+      policy: this.#policy,
+      ...stageEventAssociationRuntimeOptions(options.stageEventAssociationOptions),
+      ...(options.config.expectedApplicationId === undefined ? {} : { expectedApplicationId: options.config.expectedApplicationId }),
+      ...(options.config.expectedBotId === undefined ? {} : { expectedBotId: options.config.expectedBotId }),
     })
     this.#stageInstanceService = new StageInstanceService({
       activityStore: this.#activityStore,
@@ -4839,7 +4874,12 @@ export class ConnectorService {
   async planStageInstanceChange(
     request: StageInstanceChangeRequest,
     options: RequestOptions = {},
-  ): Promise<StageInstancePlan> {
+  ): Promise<StageInstancePlan | StageEventAssociationPlan> {
+    if (hasStageEventAssociationSelection(request)) {
+      const captured = snapshotStageEventAssociationRequest(request)
+      const capturedOptions = captureStageAssociationRequestOptions(options)
+      return this.#stageEventAssociationService.plan(this.#config.expectedApplicationId ?? "", this.#config.expectedBotId ?? "", captured, capturedOptions)
+    }
     normalizeStageInstanceChangeRequest(request)
     const identity = await this.#verifyIdentity(options)
     return this.#stageInstanceService.plan(
@@ -7698,9 +7738,17 @@ export class ConnectorService {
     request: StageInstanceChangeRequest,
     planDigest: string,
     options: RequestOptions = {},
-  ): Promise<StageInstanceResult> {
+  ): Promise<StageInstanceResult | StageEventAssociationResult> {
+    if (hasStageEventAssociationSelection(request)) {
+      const captured = snapshotStageEventAssociationRequest(request)
+      const capturedOptions = captureStageAssociationRequestOptions(options)
+      if (typeof planDigest !== "string" || !REVIEWED_PLAN_DIGEST_PATTERN.test(planDigest)) throw new RangeError("Discord associated Stage plan digest is invalid")
+      return this.#coordinateWrite("stage-instance-change", captured.operationKey, planDigest,
+        [writeResourceTarget("channel", captured.channelId), writeGuildCollectionTarget("scheduled-events", captured.guildId)],
+        () => this.#stageEventAssociationService.execute(this.#config.expectedApplicationId ?? "", this.#config.expectedBotId ?? "", captured, planDigest, capturedOptions))
+    }
     normalizeStageInstanceChangeRequest(request)
-    if (!REVIEWED_PLAN_DIGEST_PATTERN.test(planDigest)) {
+    if (typeof planDigest !== "string" || !REVIEWED_PLAN_DIGEST_PATTERN.test(planDigest)) {
       throw new RangeError("Discord Stage-instance plan digest is invalid")
     }
     const identity = await this.#verifyIdentity(options)

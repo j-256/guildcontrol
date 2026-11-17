@@ -373,6 +373,8 @@ function status(
       soundboardPlaybackSourceGuildIds: [],
       soundboardRootCount: 0,
       stageChannelIds: [],
+      stageEventIds: [],
+      stageEventAssociationsEnabled: false,
       stageInstanceAuditEnabled: false,
       stageInstanceChangesEnabled: false,
       stageStartNotificationsEnabled: false,

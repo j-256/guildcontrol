@@ -567,3 +567,19 @@ test("audited initial permission migration preserves scope and provider qualific
     assert.doesNotMatch(mapping.instruction, /Create-with-overwrites.*not reproduced/u)
   }
 })
+
+test("audited associated Stage migration states observed effects and separate authority", async () => {
+  for (const [source, name] of [["cappyeo@0.34.1", "stage_instances_create"], ["orygn@2.0.0", "start_stage"], ["pr5ias@1.1.1", "start_stage"]] as const) {
+    const plan = await createMigrationPlan(source, { checkCatalog: checkDiscordCatalog })
+    const mapping = plan.mappings.find(row => row.sourceTools.includes(name))
+    assert.ok(mapping, source)
+    assert.ok(mapping.targetTools.includes("plan_stage_instance_change"))
+    assert.ok(mapping.targetTools.includes("execute_stage_instance_change"))
+    assert.match(mapping.instruction, /scheduledEventId.*acknowledgeScheduledEventEffects/u)
+    assert.match(mapping.instruction, /independent Stage event-ID authority/u)
+    assert.match(mapping.instruction, /notification capability and budget remain separate/u)
+    assert.match(mapping.instruction, /without promising automatic activation.*causation/u)
+    assert.match(mapping.instruction, /no-op sends no notification and selected absent end refuses/u)
+    assert.match(mapping.instruction, /schema\/prose omission conflicts remain qualified/u)
+  }
+})

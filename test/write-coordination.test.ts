@@ -2797,3 +2797,63 @@ test("pending or uncertain webhook disk receipts retain every intersecting claim
     }
   }
 })
+
+test("Stage coordination requires an exact channel and optional scheduled-event collection", async context => {
+  const channel = writeResourceTarget("channel", CHANNEL_ID)
+  const events = writeGuildCollectionTarget("scheduled-events", GUILD_ID)
+  for (const targets of [[], [events], [writeResourceTarget("member", MESSAGE_ID)], [channel, channel], [channel, writeGuildCollectionTarget("channels", GUILD_ID)], [channel, events, writeResourceTarget("channel", OTHER_CHANNEL_ID)], [writeResourceTarget("channel", "0200")]]) {
+    const target = await fixture(context)
+    await assert.rejects(target.coordinator.run(intent(targets, { kind: "stage-instance-change" }), async () => assert.fail("Malformed Stage scope must refuse before operation")), WriteCoordinationStateError)
+  }
+})
+
+test("associated Stage coordination rejects unreadable terminal receipts and preserves both claims", async context => {
+  let callbacks = 0
+  for (const change of [
+    (value: StandardOperationReceipt) => ({ ...value, guildId: OTHER_CHANNEL_ID }),
+    (value: StandardOperationReceipt) => ({ ...value, kind: "scheduled-event-change" }),
+    (value: StandardOperationReceipt) => ({ ...value, resourceId: null }),
+    (value: StandardOperationReceipt) => ({ ...value, extra: "private-event-marker" }),
+    (value: StandardOperationReceipt) => Object.defineProperty({ ...value }, "status", { enumerable: true, get() { callbacks++; throw new Error("private-stage-marker") } }),
+    (value: StandardOperationReceipt) => new Proxy(value, { get(_target, key) { if (key === "then") return undefined; callbacks++; throw new Error("private-stage-marker") }, ownKeys() { callbacks++; throw new Error("private-stage-marker") } }),
+  ]) {
+    const target = await fixture(context)
+    const disk = new FileOperationStore(join(target.root, "operations"))
+    const store: OperationStore = { reserve: value => disk.reserve(value), finish: value => disk.finish(value), async get(kind, key) {
+      const value = await disk.get(kind, key)
+      return value ? change(value as StandardOperationReceipt) as OperationReceipt : undefined
+    } }
+    const coordinator = new FileWriteCoordinator(target.directory, store, { ownerPid: DEAD_PID, processAlive: () => false })
+    const selected = [writeResourceTarget("channel", CHANNEL_ID), writeGuildCollectionTarget("scheduled-events", GUILD_ID)]
+    await assert.rejects(coordinator.run(intent(selected, { kind: "stage-instance-change" }), async () => {
+      await disk.reserve(receipt("pending", { kind: "stage-instance-change" }))
+      await disk.finish(receipt("completed", { kind: "stage-instance-change" }))
+      return "done"
+    }), WriteCoordinationQuarantinedError)
+    assert.equal((await claimFiles(target.directory)).length, 2)
+    const restarted = new FileWriteCoordinator(target.directory, store, { processAlive: () => false })
+    for (const scope of selected) await assert.rejects(restarted.run(intent([scope], { operationKey: OTHER_OPERATION_KEY }), async () => assert.fail("Unreadable Stage receipt must retain every intersecting claim")), WriteCoordinationQuarantinedError)
+  }
+  assert.equal(callbacks, 0)
+})
+
+test("associated Stage settlement requires match while legacy drift keeps its standard boundary", async context => {
+  for (const associated of [false, true]) {
+    const target = await fixture(context)
+    const disk = new FileOperationStore(join(target.root, "operations"))
+    const coordinator = new FileWriteCoordinator(target.directory, disk)
+    const selected = [writeResourceTarget("channel", CHANNEL_ID), ...(associated ? [writeGuildCollectionTarget("scheduled-events", GUILD_ID)] : [])]
+    const operation = () => coordinator.run(intent(selected, { kind: "stage-instance-change" }), async () => {
+      await disk.reserve(receipt("pending", { kind: "stage-instance-change" }))
+      await disk.finish({ ...receipt("completed", { kind: "stage-instance-change" }), verification: "drift" })
+      return "legacy drift"
+    })
+    if (associated) {
+      await assert.rejects(operation(), WriteCoordinationQuarantinedError)
+      assert.equal((await claimFiles(target.directory)).length, 2)
+    } else {
+      assert.equal(await operation(), "legacy drift")
+      assert.deepEqual(await claimFiles(target.directory), [])
+    }
+  }
+})

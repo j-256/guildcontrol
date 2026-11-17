@@ -775,7 +775,7 @@ export const MCP_TOOL_CATALOG = Object.freeze({
     workflow: "scheduled-event-change",
   },
   execute_stage_instance_change: {
-    keywords: ["end", "execute", "live", "stage", "start", "topic", "update"],
+    keywords: ["association", "end", "event", "execute", "live", "scheduled event", "stage", "start", "topic", "update"],
     toolset: "stage-instances",
     workflow: "stage-instance-change",
   },
@@ -1456,7 +1456,7 @@ export const MCP_TOOL_CATALOG = Object.freeze({
     workflow: "scheduled-event-change",
   },
   plan_stage_instance_change: {
-    keywords: ["end", "live", "plan", "review", "stage", "start", "topic", "update"],
+    keywords: ["association", "end", "event", "live", "plan", "review", "scheduled event", "stage", "start", "topic", "update"],
     toolset: "stage-instances",
     workflow: "stage-instance-change",
   },
