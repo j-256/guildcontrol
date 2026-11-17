@@ -8,6 +8,8 @@ import {
 
 import {
   DISCORD_LIMITS,
+  DISCORD_LOCALES,
+  GUILD_SETTINGS_FIELDS,
   MCP_TOOLSET_NAMES,
   ONBOARDING_LIMITS,
   WELCOME_SCREEN_LIMITS,
@@ -1509,6 +1511,7 @@ function guidanceService(options: {
           explicitContentFilter: "all-members" as const,
           issues: [],
           premiumProgressBarEnabled: false,
+          preferredLocaleAvailability: "missing" as const,
           suppressedSystemNotifications: ["guild-reminders" as const],
           systemChannel: {
             channelId: CHANNEL_ID,
@@ -1539,16 +1542,9 @@ function guidanceService(options: {
           defaultMessageNotifications: ["all-messages", "only-mentions"] as Array<"all-messages" | "only-mentions">,
           explicitContentFilters: ["disabled", "members-without-roles", "all-members"] as Array<"disabled" | "members-without-roles" | "all-members">,
           guildAllowlist: 100,
-          supportedFields: [
-            "afkChannelId",
-            "afkTimeoutSeconds",
-            "defaultMessageNotifications",
-            "explicitContentFilter",
-            "premiumProgressBarEnabled",
-            "suppressedSystemNotifications",
-            "systemChannelId",
-            "verificationLevel",
-          ] as Array<"afkChannelId" | "afkTimeoutSeconds" | "defaultMessageNotifications" | "explicitContentFilter" | "premiumProgressBarEnabled" | "suppressedSystemNotifications" | "systemChannelId" | "verificationLevel">,
+          preferredLocaleCommunityPolicy: "local-community-only-provider-prerequisite-unverified" as const,
+          preferredLocaleSupportedValues: [...DISCORD_LOCALES],
+          supportedFields: [...GUILD_SETTINGS_FIELDS],
           systemChannelTypes: [0, 5],
           systemNotificationSuppressions: [
             "guild-reminders",

@@ -45,6 +45,7 @@ import {
   CONNECTOR_WEBSITE_URL,
   DISCORD_CHANNEL_TYPES,
   DISCORD_LIMITS,
+  DISCORD_LOCALES,
   DISCORD_MESSAGE_FLAGS,
   GUILD_COMMUNITY_CHANGE_FIELDS,
   GUILD_PROFILE_FIELDS,
@@ -2983,6 +2984,8 @@ function guildSettingsConfiguration(
     explicitContentFilter: "members-without-roles",
     issues: [],
     premiumProgressBarEnabled: false,
+    preferredLocale: "en-US",
+    preferredLocaleAvailability: "available",
     suppressedSystemNotifications: [],
     systemChannel: {
       channelId: CHANNEL_ID,
@@ -3023,6 +3026,7 @@ function guildSettingsConfiguration(
       ?? base.explicitContentFilter,
     premiumProgressBarEnabled: request.premiumProgressBarEnabled
       ?? base.premiumProgressBarEnabled,
+    preferredLocale: request.preferredLocale ?? base.preferredLocale!,
     suppressedSystemNotifications: request.suppressedSystemNotifications === undefined
       ? base.suppressedSystemNotifications
       : [...request.suppressedSystemNotifications].sort(),
@@ -3065,6 +3069,8 @@ function guildSettingsLocalConstraints(): GuildSettingsAuditResult["localConstra
       "all-members",
     ],
     guildAllowlist: 100,
+    preferredLocaleCommunityPolicy: "local-community-only-provider-prerequisite-unverified",
+    preferredLocaleSupportedValues: [...DISCORD_LOCALES],
     supportedFields: [...GUILD_SETTINGS_FIELDS],
     systemChannelTypes: [
       DISCORD_CHANNEL_TYPES.text,
@@ -3121,6 +3127,7 @@ function guildSettingsPlan(
     defaultMessageNotifications: "noise-reducing",
     explicitContentFilter: "strengthening",
     premiumProgressBarEnabled: "presentation-change",
+    preferredLocale: "locale-change",
     suppressedSystemNotifications: "suppression-increase",
     systemChannelId: "routing-change",
     verificationLevel: "strengthening",
@@ -29125,6 +29132,64 @@ test("MCP guild-settings execution binds approval to exact sparse intent", async
   assert.match(confirmationMessage, /untrusted data/)
   assert.doesNotMatch(confirmationMessage, new RegExp(GUILD_SETTINGS_OPERATION_KEY))
   assert.doesNotMatch(JSON.stringify(serverMessages), new RegExp(GUILD_SETTINGS_OPERATION_KEY))
+})
+
+test("MCP guild-settings locale is exact named intent and appears in approval", async (context) => {
+  let confirmation = ""
+  const { client, guildSettingsCalls } = await connectedFixture(context, {
+    elicitationHandler: async (request) => {
+      confirmation = request.params.message
+      return { action: "accept", content: { approve: true } }
+    },
+  })
+  const request = {
+    auditReason: AUDIT_REASON,
+    guildId: GUILD_ID,
+    operationKey: GUILD_SETTINGS_OPERATION_KEY,
+    preferredLocale: "es-419",
+  }
+  const planned = await client.callTool({ name: "plan_guild_settings_change", arguments: request })
+  assert.equal(planned.isError, undefined)
+  assert.deepEqual(structuredContent(planned).requestedFields, ["preferredLocale"])
+  assert.equal((structuredContent(planned).desired as Record<string, unknown>).preferredLocale, "es-419")
+  const executed = await client.callTool({
+    name: "execute_guild_settings_change", arguments: { ...request, planDigest: DIGEST },
+  })
+  assert.equal(structuredContent(executed).status, "completed")
+  assert.equal(guildSettingsCalls.execute, 1)
+  assert.match(confirmation, /preferredLocale/u)
+  assert.match(confirmation, /en-US/u)
+  assert.match(confirmation, /es-419/u)
+  for (const preferredLocale of [null, "", "EN-us", "en_US", "ar", "he", "future-locale"]) {
+    const invalid = await client.callTool({
+      name: "plan_guild_settings_change", arguments: { ...request, preferredLocale },
+    })
+    assert.equal(invalid.isError, true)
+  }
+  assert.equal(guildSettingsCalls.plan, 2)
+})
+
+test("MCP guild-settings locale signed approval preserves the exact selected locale", async (context) => {
+  for (const tamper of ["accept", "change", "omit"]) {
+    const signed = await connectedModernStdioFixture(context)
+    const argumentsValue = {
+      ...guildSettingsRequest(), preferredLocale: "fr", planDigest: DIGEST,
+    }
+    const initial = await signed.client.request({ method: "tools/call", params: {
+      name: "execute_guild_settings_change", arguments: argumentsValue,
+    } }, withInputRequired(specTypeSchemas.CallToolResult), { allowInputRequired: true })
+    assert.equal(initial.resultType, "input_required")
+    const modified: Record<string, unknown> = { ...argumentsValue }
+    if (tamper === "change") modified.preferredLocale = "de"
+    if (tamper === "omit") delete modified.preferredLocale
+    const result = await signed.client.request({ method: "tools/call", params: {
+      name: "execute_guild_settings_change", arguments: modified,
+      inputResponses: { confirm_guild_settings_change: { action: "accept", content: { approve: true } } },
+      requestState: initial.requestState,
+    } }, specTypeSchemas.CallToolResult)
+    assert.equal(structuredContent(result).status, tamper === "accept" ? "completed" : "confirmation-invalid")
+    assert.equal(signed.guildSettingsCalls.execute, tamper === "accept" ? 1 : 0)
+  }
 })
 
 test("MCP guild-settings execution stops on no-op, refusal, drift, or changed signed intent", async (context) => {

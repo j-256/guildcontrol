@@ -5,6 +5,8 @@ import {
   DISCORD_APPLICATION_FLAGS,
   DISCORD_CHANNEL_TYPES,
   DISCORD_LIMITS,
+  DISCORD_LOCALES,
+  GUILD_SETTINGS_FIELDS,
   DISCORD_MESSAGE_FLAGS,
   DISCORD_MESSAGE_REFERENCE_TYPES,
 } from "../src/constants.js"
@@ -11505,5 +11507,71 @@ test("Discord guild bot profile transport redacts HTTP network and cancellation 
       return true
     })
     assert.equal(calls, 1)
+  }
+})
+
+test("Discord preferred guild locale uses canonical literals and one sparse fixed-origin PATCH", async () => {
+  assert.equal(GUILD_SETTINGS_FIELDS.filter((field) => field === "preferredLocale").length, 1)
+  assert.equal((DISCORD_LOCALES as readonly string[]).includes("ar"), false)
+  assert.equal((DISCORD_LOCALES as readonly string[]).includes("he"), false)
+  const calls: unknown[] = []
+  const client = new DiscordClient({ token: TOKEN, fetchImplementation: async (input, init) => {
+    const body = JSON.parse(init?.body as string)
+    assert.equal(String(input), "https://discord.com/api/v10/guilds/100")
+    assert.equal(init?.method, "PATCH")
+    assert.equal(new Headers(init?.headers).get("X-Audit-Log-Reason"), "Reviewed%20%2F%20locale")
+    calls.push(body)
+    return jsonResponse({ id: "100", name: "Private guild", preferred_locale: body.preferred_locale })
+  } })
+  for (const preferredLocale of DISCORD_LOCALES) {
+    const response = await client.modifyGuildSettings("100", { preferredLocale }, "Reviewed / locale")
+    assert.deepEqual(calls.at(-1), { preferred_locale: preferredLocale })
+    assert.equal(response.preferred_locale, preferredLocale)
+  }
+  await client.modifyGuildSettings("100", { preferredLocale: "fr", verificationLevel: 2 }, "Reviewed / locale")
+  assert.deepEqual(calls.at(-1), { preferred_locale: "fr", verification_level: 2 })
+  await client.modifyGuildSettings("100", { verificationLevel: 2 }, "Reviewed / locale")
+  assert.deepEqual(calls.at(-1), { verification_level: 2 })
+})
+
+test("Discord preferred guild locale rejects reset aliases missing values and raw expansion before HTTP", async () => {
+  let calls = 0
+  const client = new DiscordClient({ token: TOKEN, fetchImplementation: async () => { calls += 1; return jsonResponse({}) } })
+  for (const preferredLocale of [null, undefined, "", "fr ", " en-US", "en_US", "en-us", "EN-US", "en", "ar", "he", "unknown", 1, false, {}, []]) {
+    await assert.rejects(client.modifyGuildSettings("100", { preferredLocale } as never, "Reviewed"), RangeError)
+  }
+  for (const extra of [{ features: ["COMMUNITY"] }, { icon: "data:private" }, { banner: null }, { preferred_locale: "fr" }, { future: true }]) {
+    await assert.rejects(client.modifyGuildSettings("100", { preferredLocale: "fr", ...extra } as never, "Reviewed"), RangeError)
+  }
+  assert.equal(calls, 0)
+})
+
+test("Discord raw guild locale keeps observed null missing and unsupported strings without defaulting", async () => {
+  for (const fields of [{}, { preferred_locale: null }, { preferred_locale: "fr" }, { preferred_locale: "not-supported" }]) {
+    const raw = { id: "100", name: "Private guild", ...fields }
+    const client = new DiscordClient({ token: TOKEN, fetchImplementation: async () => jsonResponse(raw) })
+    const response = await client.getGuild("100")
+    assert.deepEqual(response, raw)
+    assert.equal(Object.hasOwn(response, "preferred_locale"), Object.hasOwn(fields, "preferred_locale"))
+  }
+})
+
+test("Discord preferred guild locale dispatches once for refusal ambiguity server and transport failures without causes", async () => {
+  for (const status of [403, 408, 429, 503, null]) {
+    let calls = 0
+    let sleeps = 0
+    const client = new DiscordClient({ token: TOKEN, maxRetries: 3, sleep: async () => { sleeps += 1 }, fetchImplementation: async () => {
+      calls += 1
+      if (status === null) throw new Error("private underlying failure", { cause: new Error("private nested cause") })
+      return jsonResponse({ message: "private refusal", retry_after: 0.001 }, status)
+    } })
+    await assert.rejects(client.modifyGuildSettings("100", { preferredLocale: "fr" }, "Reviewed"), (error: unknown) => {
+      assert.ok(error instanceof Error)
+      assert.equal(error.cause, undefined)
+      if (status !== null) { assert.ok(error instanceof DiscordApiError); assert.equal(error.status, status) }
+      return true
+    })
+    assert.equal(calls, 1)
+    assert.equal(sleeps, 0)
   }
 })

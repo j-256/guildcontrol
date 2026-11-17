@@ -4479,6 +4479,22 @@ test("JSONL activity log accepts only exact content-free guild-settings evidence
   assert.doesNotMatch(persisted, /private-audit-reason|private-channel-id|private-setting-value/)
 })
 
+test("JSONL guild-settings locale records retain only the selected field name", async (context) => {
+  const root = await mkdtemp(join(tmpdir(), "guildcontrol-activity-"))
+  context.after(() => rm(root, { force: true, recursive: true }))
+  const file = join(root, "activity.jsonl")
+  const store = new JsonlActivityLog(file)
+  await store.append({ ...guildSettingsChange("1", "completed"), requestedFields: ["preferredLocale"] })
+  await assert.rejects(store.append({
+    ...guildSettingsChange("2", "completed"), requestedFields: ["preferredLocale"], preferredLocale: "es-419",
+  } as GuildSettingsActivity), /invalid content-free shape/u)
+  const result = await store.list()
+  assert.equal(result.skippedLines, 0)
+  assert.equal(result.entries.length, 1)
+  assert.deepEqual((result.entries[0] as GuildSettingsActivity).requestedFields, ["preferredLocale"])
+  assert.doesNotMatch(await readFile(file, "utf8"), /es-419/u)
+})
+
 test("JSONL activity log accepts only exact content-free guild Community evidence", async (context) => {
   const root = await mkdtemp(join(tmpdir(), "guildcontrol-activity-"))
   context.after(() => rm(root, { force: true, recursive: true }))

@@ -1294,6 +1294,14 @@ function executors(calls: string[]): GuildBlueprintExecutors {
   }
 }
 
+test("guild blueprint rejects standalone-only preferred locale settings", () => {
+  for (const settings of [{ preferredLocale: "fr" }, { preferredLocale: "fr", verificationLevel: "high" }]) {
+    assert.throws(() => normalizeGuildBlueprintRequest(request({
+      settings: settings as unknown as NonNullable<GuildBlueprintRequest["settings"]>,
+    })), /settings must be an exact object/u)
+  }
+})
+
 test("guild blueprint validation is strict and binds deterministic phase identities", () => {
   const normalized = normalizeGuildBlueprintRequest(request())
   assert.equal(normalized.operationKeyHash, operationKeyHash(OPERATION_KEY))

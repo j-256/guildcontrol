@@ -9,6 +9,7 @@ import {
   CONNECTOR_LIMITS,
   DISCORD_CHANNEL_TYPES,
   DISCORD_LIMITS,
+  DISCORD_LOCALES,
   DISCORD_SNOWFLAKE_MAX,
   DISCORD_SNOWFLAKE_PATTERN,
   GUILD_AFK_TIMEOUT_SECONDS,
@@ -19,6 +20,7 @@ import {
   GUILD_SYSTEM_NOTIFICATION_SUPPRESSIONS,
   GUILD_VERIFICATION_LEVELS,
   SCHEMA_VERSION,
+  type DiscordLocale,
   type GuildAfkTimeoutSeconds,
   type GuildDefaultMessageNotifications,
   type GuildExplicitContentFilter,
@@ -37,6 +39,7 @@ import {
   GuildSettingsExecutionError,
   GuildSettingsOperationConflictError,
   GuildSettingsPlanChangedError,
+  PolicyError,
 } from "./errors.js"
 import type { GatewayChannelLayoutSource } from "./gateway-channel-layout.js"
 import {
@@ -59,6 +62,7 @@ import {
   type GuildMemberPermissionResult,
 } from "./permissions.js"
 import type { ScopePolicy } from "./policy.js"
+import { stableString } from "./normalize.js"
 import {
   createReviewedPlanKey,
   REVIEWED_PLAN_DIGEST_PATTERN,
@@ -83,6 +87,7 @@ const REQUEST_KEYS = [
   "guildId",
   "operationKey",
   "premiumProgressBarEnabled",
+  "preferredLocale",
   "suppressedSystemNotifications",
   "systemChannelId",
   "verificationLevel",
@@ -109,6 +114,8 @@ const LOCAL_CONSTRAINTS = Object.freeze({
   explicitContentFilters: [...GUILD_EXPLICIT_CONTENT_FILTERS],
   guildAllowlist: CONNECTOR_LIMITS.guildSettingsGuildAllowlist,
   supportedFields: [...GUILD_SETTINGS_FIELDS],
+  preferredLocaleSupportedValues: [...DISCORD_LOCALES],
+  preferredLocaleCommunityPolicy: "local-community-only-provider-prerequisite-unverified",
   systemChannelTypes: [...SYSTEM_CHANNEL_TYPES].sort((left, right) => left - right),
   systemNotificationSuppressions: [...GUILD_SYSTEM_NOTIFICATION_SUPPRESSIONS],
   verificationLevels: [...GUILD_VERIFICATION_LEVELS],
@@ -125,6 +132,7 @@ export interface GuildSettingsChangeRequest {
   explicitContentFilter?: GuildExplicitContentFilter
   guildId: string
   operationKey: string
+  preferredLocale?: DiscordLocale
   premiumProgressBarEnabled?: boolean
   suppressedSystemNotifications?: readonly GuildSystemNotificationSuppression[]
   systemChannelId?: string | null
@@ -139,6 +147,7 @@ export interface NormalizedGuildSettingsChangeRequest {
   explicitContentFilter?: GuildExplicitContentFilter
   guildId: string
   operationKeyHash: string
+  preferredLocale?: DiscordLocale
   premiumProgressBarEnabled?: boolean
   requestedFields: GuildSettingsField[]
   suppressedSystemNotifications?: GuildSystemNotificationSuppression[]
@@ -169,6 +178,8 @@ export interface GuildSettingsChannelReferenceView {
   type: number | null
 }
 
+export type GuildPreferredLocaleAvailability = "available" | "missing" | "null" | "unsupported"
+
 export interface GuildSettingsConfigurationView {
   afkChannel: GuildSettingsChannelReferenceView | null
   afkChannelId: string | null
@@ -176,6 +187,8 @@ export interface GuildSettingsConfigurationView {
   defaultMessageNotifications: GuildDefaultMessageNotifications
   explicitContentFilter: GuildExplicitContentFilter
   issues: string[]
+  preferredLocale?: DiscordLocale
+  preferredLocaleAvailability: GuildPreferredLocaleAvailability
   premiumProgressBarEnabled: boolean
   suppressedSystemNotifications: GuildSystemNotificationSuppression[]
   systemChannel: GuildSettingsChannelReferenceView | null
@@ -195,6 +208,7 @@ export interface GuildSettingsPrivacyProjection {
 }
 
 export type GuildSettingsEffect =
+  | "locale-change"
   | "noise-increasing"
   | "noise-reducing"
   | "presentation-change"
@@ -312,6 +326,8 @@ interface ValidatedRole {
 
 interface ValidatedBotMember {
   roles: string[]
+  pending?: false
+  system?: false
 }
 
 interface ValidatedChannel {
@@ -323,6 +339,8 @@ interface ValidatedChannel {
 }
 
 interface GuildSettingsSnapshot {
+  preferredLocale?: DiscordLocale
+  preferredLocaleAvailability: GuildPreferredLocaleAvailability
   afkChannelId: string | null
   afkTimeoutSeconds: GuildAfkTimeoutSeconds
   defaultMessageNotifications: 0 | 1
@@ -350,6 +368,57 @@ interface BuiltGuildSettingsPlan {
   state: GuildSettingsState
 }
 
+interface ReservedGuildLocaleProof {
+  readonly applicationId: string
+  readonly botId: string
+  readonly activityId: string
+  readonly guildId: string
+  readonly operationKeyHash: string
+  readonly planDigest: string
+  readonly requestDigest: string
+  readonly receipt: Readonly<OperationReceipt>
+}
+
+const LOCALE_PENDING_REQUEST_DOMAIN = "guildcontrol-guild-settings-locale-pending-request.v1"
+
+function localeSelected(request: NormalizedGuildSettingsChangeRequest): boolean {
+  return Object.hasOwn(request, "preferredLocale")
+}
+
+function localeObservation(value: DiscordGuild): Pick<GuildSettingsSnapshot, "preferredLocale" | "preferredLocaleAvailability"> {
+  if (!Object.hasOwn(value, "preferred_locale")) return { preferredLocaleAvailability: "missing" }
+  if (value.preferred_locale === null) return { preferredLocaleAvailability: "null" }
+  if (!(DISCORD_LOCALES as readonly unknown[]).includes(value.preferred_locale)) return { preferredLocaleAvailability: "unsupported" }
+  return { preferredLocale: value.preferred_locale as DiscordLocale, preferredLocaleAvailability: "available" }
+}
+
+function exactLocaleState(guild: ValidatedGuildSettings): void {
+  if (guild.settings.preferredLocaleAvailability !== "available") throw evidenceError("Discord guild-settings selected locale lacks supported observed evidence")
+  if (!guild.features.includes("COMMUNITY")) throw evidenceError("Local Community-only locale policy requires observed Community; the provider prerequisite is unverified")
+}
+
+function assertSameLocaleResult(observed: ValidatedGuildSettings, expected: BuiltGuildSettingsPlan): void {
+  exactLocaleState(observed)
+  if (observed.id !== expected.state.guild.id || observed.ownerId !== expected.state.guild.ownerId
+    || stableString(observed.features) !== stableString(expected.state.guild.features)
+    || stableString(observed.settings) !== stableString(expected.desiredSnapshot)) {
+    throw evidenceError("Discord guild-settings locale outcome changed reviewed guild identity, features or modeled settings")
+  }
+}
+
+function assertOwnedLocaleReceipt(receipt: OperationReceipt | null, proof: ReservedGuildLocaleProof): void {
+  const keys = receipt && Reflect.ownKeys(receipt)
+  if (!receipt || !keys || keys.some(key => typeof key !== "string")
+    || stableString([...keys].sort()) !== stableString(Object.keys(proof.receipt).sort())
+    || stableString(receipt) !== stableString(proof.receipt)
+    || receipt.kind !== "guild-settings-change" || receipt.status !== "pending"
+    || receipt.activityId !== proof.activityId || receipt.guildId !== proof.guildId
+    || receipt.operationKeyHash !== proof.operationKeyHash || receipt.planDigest !== proof.planDigest
+    || receipt.resourceId !== null || receipt.schemaVersion !== 1 || receipt.error !== null || receipt.verification !== null) {
+    throw evidenceError("Discord guild-settings locale final review lacks its exact owned pending receipt")
+  }
+}
+
 function evidenceError(
   message: string,
   options?: ErrorOptions,
@@ -366,6 +435,10 @@ function positiveSnowflake(value: unknown): value is string {
     && DISCORD_SNOWFLAKE_PATTERN.test(value)
     && BigInt(value) >= 1n
     && BigInt(value) <= DISCORD_SNOWFLAKE_MAX
+}
+
+function canonicalId(value: unknown): value is string {
+  return positiveSnowflake(value) && BigInt(value).toString() === value
 }
 
 function assertPositiveSnowflake(value: unknown, name: string): asserts value is string {
@@ -405,6 +478,8 @@ export function normalizeGuildSettingsChangeRequest(
     throw new RangeError("Discord guild-settings change request is invalid")
   }
   assertPositiveSnowflake(request.guildId, "Discord guild-settings guild ID")
+  const strictLocale = Object.hasOwn(record, "preferredLocale")
+  if (strictLocale && !canonicalId(request.guildId)) throw new RangeError("Discord guild-settings locale guild ID must be canonical")
   const fields = requestedFields(record)
   if (fields.length < 1) {
     throw new RangeError("Discord guild-settings change request must select at least one field")
@@ -417,6 +492,7 @@ export function normalizeGuildSettingsChangeRequest(
     }
     if (typeof value === "string") {
       assertPositiveSnowflake(value, `Discord guild-settings ${field}`)
+      if (strictLocale && !canonicalId(value)) throw new RangeError("Discord guild-settings locale channel ID must be canonical")
     }
   }
   if (
@@ -469,6 +545,9 @@ export function normalizeGuildSettingsChangeRequest(
   ) {
     throw new RangeError("Discord guild-settings verification level is invalid")
   }
+  if (Object.hasOwn(record, "preferredLocale") && !(DISCORD_LOCALES as readonly unknown[]).includes(request.preferredLocale)) {
+    throw new RangeError("Discord guild-settings preferred locale is invalid")
+  }
   encodeDiscordAuditReason(request.auditReason)
   return {
     ...(Object.hasOwn(record, "afkChannelId")
@@ -489,6 +568,7 @@ export function normalizeGuildSettingsChangeRequest(
     ...(Object.hasOwn(record, "premiumProgressBarEnabled")
       ? { premiumProgressBarEnabled: request.premiumProgressBarEnabled }
       : {}),
+    ...(Object.hasOwn(record, "preferredLocale") ? { preferredLocale: request.preferredLocale } : {}),
     requestedFields: fields,
     ...(suppressions ? { suppressedSystemNotifications: suppressions } : {}),
     ...(Object.hasOwn(record, "systemChannelId")
@@ -500,25 +580,26 @@ export function normalizeGuildSettingsChangeRequest(
   }
 }
 
-function exactNullableSnowflake(value: unknown, label: string): string | null {
+function exactNullableSnowflake(value: unknown, label: string, strictLocale = false): string | null {
   if (value === null) return null
-  if (!positiveSnowflake(value)) {
+  if (!positiveSnowflake(value) || strictLocale && !canonicalId(value)) {
     throw evidenceError(`Discord returned invalid ${label} evidence`)
   }
   return value
 }
 
-function exactGuildSettings(value: DiscordGuild, guildId: string): ValidatedGuildSettings {
+function exactGuildSettings(value: DiscordGuild, guildId: string, strictLocale = false): ValidatedGuildSettings {
   if (
     !value
     || typeof value !== "object"
     || Array.isArray(value)
     || value.id !== guildId
     || !positiveSnowflake(value.owner_id)
+    || strictLocale && !canonicalId(value.owner_id)
     || !Array.isArray(value.features)
     || value.features.length > DISCORD_LIMITS.guildFeatures
     || new Set(value.features).size !== value.features.length
-    || value.features.some((feature) => (
+    || (strictLocale ? Array.from(value.features) : value.features).some((feature) => (
       typeof feature !== "string"
       || feature.length < 1
       || feature.length > DISCORD_LIMITS.guildFeatureCharacters
@@ -539,9 +620,11 @@ function exactGuildSettings(value: DiscordGuild, guildId: string): ValidatedGuil
     id: guildId,
     ownerId: value.owner_id,
     settings: {
+      ...localeObservation(value),
       afkChannelId: exactNullableSnowflake(
         value.afk_channel_id,
         "guild-settings AFK channel",
+        strictLocale,
       ),
       afkTimeoutSeconds: value.afk_timeout as GuildAfkTimeoutSeconds,
       defaultMessageNotifications: value.default_message_notifications as 0 | 1,
@@ -551,6 +634,7 @@ function exactGuildSettings(value: DiscordGuild, guildId: string): ValidatedGuil
       systemChannelId: exactNullableSnowflake(
         value.system_channel_id,
         "guild-settings system channel",
+        strictLocale,
       ),
       verificationLevel: value.verification_level as 0 | 1 | 2 | 3 | 4,
     },
@@ -561,6 +645,7 @@ function exactBotMember(
   value: DiscordGuildMember,
   guildId: string,
   botId: string,
+  strictLocale = false,
 ): ValidatedBotMember {
   if (
     !value
@@ -569,15 +654,21 @@ function exactBotMember(
     || !value.user
     || value.user.id !== botId
     || value.user.bot !== true
+    || strictLocale && Object.hasOwn(value, "pending") && value.pending !== false
+    || strictLocale && Object.hasOwn(value.user, "system") && value.user.system !== false
     || !Array.isArray(value.roles)
     || value.roles.length > DISCORD_LIMITS.guildRoles
     || value.roles.includes(guildId)
-    || value.roles.some((roleId) => !positiveSnowflake(roleId))
+    || (strictLocale ? Array.from(value.roles) : value.roles).some((roleId) => !(strictLocale ? canonicalId(roleId) : positiveSnowflake(roleId)))
     || new Set(value.roles).size !== value.roles.length
   ) {
     throw evidenceError("Discord returned incomplete or mismatched guild-settings bot evidence")
   }
-  return { roles: [...value.roles].sort(compareSnowflakes) }
+  return {
+    roles: [...value.roles].sort(compareSnowflakes),
+    ...(strictLocale && Object.hasOwn(value, "pending") ? { pending: false as const } : {}),
+    ...(strictLocale && Object.hasOwn(value.user, "system") ? { system: false as const } : {}),
+  }
 }
 
 function validRoleName(value: unknown): value is string {
@@ -587,17 +678,17 @@ function validRoleName(value: unknown): value is string {
     && !/[\u0000-\u001F\u007F]/u.test(value)
 }
 
-function exactRoles(value: readonly DiscordRole[], guildId: string): ValidatedRole[] {
+function exactRoles(value: readonly DiscordRole[], guildId: string, strictLocale = false): ValidatedRole[] {
   if (!Array.isArray(value) || value.length < 1 || value.length > DISCORD_LIMITS.guildRoles) {
     throw evidenceError("Discord returned an invalid bounded guild-settings role inventory")
   }
   const ids = new Set<string>()
-  const roles = value.map((role) => {
+  const roles = (strictLocale ? Array.from(value) : value).map((role) => {
     if (
       !role
       || typeof role !== "object"
       || Array.isArray(role)
-      || !positiveSnowflake(role.id)
+      || !(strictLocale ? canonicalId(role.id) : positiveSnowflake(role.id))
       || !validRoleName(role.name)
       || typeof role.managed !== "boolean"
       || !Number.isInteger(role.position)
@@ -633,23 +724,24 @@ function exactRoles(value: readonly DiscordRole[], guildId: string): ValidatedRo
 function exactChannels(
   value: readonly DiscordChannel[],
   guildId: string,
+  strictLocale = false,
 ): ValidatedChannel[] {
   if (!Array.isArray(value) || value.length > DISCORD_LIMITS.guildChannels) {
     throw evidenceError("Discord returned an invalid bounded guild-settings channel inventory")
   }
   const ids = new Set<string>()
-  return value.map((channel) => {
+  return (strictLocale ? Array.from(value) : value).map((channel) => {
     if (
       !channel
       || typeof channel !== "object"
       || Array.isArray(channel)
-      || !positiveSnowflake(channel.id)
+      || !(strictLocale ? canonicalId(channel.id) : positiveSnowflake(channel.id))
       || channel.guild_id !== guildId
       || !Number.isSafeInteger(channel.type)
       || channel.type < 0
       || !Number.isSafeInteger(channel.position)
       || (channel.position as number) < 0
-      || !(channel.parent_id === null || positiveSnowflake(channel.parent_id))
+      || !(channel.parent_id === null || (strictLocale ? canonicalId(channel.parent_id) : positiveSnowflake(channel.parent_id)))
       || ids.has(channel.id)
     ) {
       throw evidenceError("Discord returned invalid or duplicate guild-settings channel evidence")
@@ -796,6 +888,8 @@ function configurationView(
       GUILD_DEFAULT_MESSAGE_NOTIFICATIONS[snapshot.defaultMessageNotifications],
     explicitContentFilter: GUILD_EXPLICIT_CONTENT_FILTERS[snapshot.explicitContentFilter],
     issues,
+    preferredLocaleAvailability: snapshot.preferredLocaleAvailability,
+    ...(snapshot.preferredLocaleAvailability === "available" ? { preferredLocale: snapshot.preferredLocale } : {}),
     premiumProgressBarEnabled: snapshot.premiumProgressBarEnabled,
     suppressedSystemNotifications: knownSuppressions(snapshot.suppressedSystemNotifications),
     systemChannel,
@@ -832,6 +926,7 @@ function desiredSnapshot(
   desired: NormalizedGuildSettingsChangeRequest,
 ): GuildSettingsSnapshot {
   return {
+    ...(desired.preferredLocale !== undefined ? { preferredLocale: desired.preferredLocale, preferredLocaleAvailability: "available" as const } : { preferredLocaleAvailability: current.preferredLocaleAvailability, ...(current.preferredLocale !== undefined ? { preferredLocale: current.preferredLocale } : {}) }),
     afkChannelId: desired.afkChannelId !== undefined
       ? desired.afkChannelId
       : current.afkChannelId,
@@ -910,6 +1005,7 @@ function effects(
   fields: readonly GuildSettingsField[],
 ): GuildSettingsFieldEffect[] {
   return fields.map((field): GuildSettingsFieldEffect => {
+    if (field === "preferredLocale") return { effect: "locale-change", field }
     if (field === "verificationLevel" || field === "explicitContentFilter") {
       return {
         effect: desired[field] > current[field] ? "strengthening" : "weakening",
@@ -947,7 +1043,9 @@ function effects(
 function planRisks(fieldEffects: readonly GuildSettingsFieldEffect[]): string[] {
   const risks = new Set<string>()
   for (const { effect } of fieldEffects) {
-    if (effect === "weakening") {
+    if (effect === "locale-change") {
+      risks.add("Guild locale affects Discord-managed discovery and notices; user delivery and UI language are not verified")
+    } else if (effect === "weakening") {
       risks.add("One or more requested fields reduce guild verification or content filtering")
     } else if (effect === "noise-increasing") {
       risks.add("The default notification policy will expose members to more message notifications")
@@ -999,6 +1097,7 @@ function transportInput(
     ...(selected.has("explicitContentFilter")
       ? { explicitContentFilter: desired.explicitContentFilter }
       : {}),
+    ...(selected.has("preferredLocale") ? { preferredLocale: desired.preferredLocale } : {}),
     ...(selected.has("premiumProgressBarEnabled")
       ? { premiumProgressBarEnabled: desired.premiumProgressBarEnabled }
       : {}),
@@ -1028,11 +1127,17 @@ function driftFields(
 
 function safeErrorCode(error: unknown): string {
   if (error instanceof DiscordApiError) {
-    return `DiscordApiError.${error.status}.${error.code ?? "unknown"}`
+    const status = Number.isSafeInteger(error.status) && error.status >= 100 && error.status <= 599 ? error.status : "unknown"
+    const code = Number.isSafeInteger(error.code) && (error.code as number) >= 0 ? error.code : "unknown"
+    return `DiscordApiError.${status}.${code}`
   }
-  const name = error instanceof Error ? error.name : "UnknownError"
-  const normalized = name.replace(/[^A-Za-z0-9._:-]/g, "").slice(0, 128)
-  return normalized || "UnknownError"
+  if (error instanceof GuildSettingsEvidenceError) return "GuildSettingsEvidenceError"
+  if (error instanceof GuildSettingsExecutionError) return "GuildSettingsExecutionError"
+  if (error instanceof GuildSettingsOperationConflictError) return "GuildSettingsOperationConflictError"
+  if (error instanceof GuildSettingsPlanChangedError) return "GuildSettingsPlanChangedError"
+  if (error instanceof PolicyError) return "PolicyError"
+  if (error instanceof DOMException && error.name === "AbortError") return "AbortError"
+  return "UnexpectedError"
 }
 
 function receiptView(receipt: OperationReceipt) {
@@ -1165,7 +1270,10 @@ export class GuildSettingsService {
     options: RequestOptions,
     operationKeyHashValue?: string,
     allowCompletedReceipt = false,
+    localeReview?: { request: NormalizedGuildSettingsChangeRequest; proof?: ReservedGuildLocaleProof },
   ): Promise<GuildSettingsState> {
+    const strictLocale = localeReview !== undefined && localeSelected(localeReview.request)
+    if (strictLocale && ![applicationId, botId, guildId].every(canonicalId)) throw new RangeError("Discord guild-settings locale identities must be canonical")
     assertPositiveSnowflake(applicationId, "Discord connector application ID")
     assertPositiveSnowflake(botId, "Discord connector bot ID")
     assertPositiveSnowflake(guildId, "Discord guild-settings guild ID")
@@ -1177,6 +1285,10 @@ export class GuildSettingsService {
         "guild-settings-change",
         operationKeyHashValue,
       ) ?? null
+      if (localeReview?.proof) {
+        assertOwnedLocaleReceipt(priorReceipt, localeReview.proof)
+        priorReceipt = null
+      }
       if (
         priorReceipt
         && !(
@@ -1222,10 +1334,10 @@ export class GuildSettingsService {
     if (!supportingEvidence) {
       throw evidenceError("Discord guild-settings supporting evidence is unavailable")
     }
-    const guild = exactGuildSettings(supportingEvidence.guild, guildId)
-    const botMember = exactBotMember(supportingEvidence.member, guildId, botId)
-    const roles = exactRoles(supportingEvidence.roles, guildId)
-    const channels = exactChannels(rawChannelEvidence.channels, guildId)
+    const guild = exactGuildSettings(supportingEvidence.guild, guildId, strictLocale)
+    const botMember = exactBotMember(supportingEvidence.member, guildId, botId, strictLocale)
+    const roles = exactRoles(supportingEvidence.roles, guildId, strictLocale)
+    const channels = exactChannels(rawChannelEvidence.channels, guildId, strictLocale)
     const channelEvidence: GuildChannelEvidence<ValidatedChannel> = {
       channels,
       layout: rawChannelEvidence.layout,
@@ -1233,6 +1345,10 @@ export class GuildSettingsService {
     }
     const permissions = completePermissions(botMember, guildId, roles)
     const access = accessEvidence(permissions, guild.ownerId === botId)
+    if (strictLocale) {
+      exactLocaleState(guild)
+      if (access.unknownPermissionBits !== "0") throw evidenceError("Discord guild-settings locale authority contains unknown permission bits")
+    }
     if (!access.authorizedForChange) {
       throw evidenceError(
         "Discord connector bot requires guild ownership or complete MANAGE_GUILD authority for guild settings",
@@ -1278,7 +1394,14 @@ export class GuildSettingsService {
     desiredRequest: NormalizedGuildSettingsChangeRequest,
     options: RequestOptions,
     allowCompletedReceipt = false,
+    reservedProof?: ReservedGuildLocaleProof,
   ): Promise<BuiltGuildSettingsPlan> {
+    if (reservedProof && (!localeSelected(desiredRequest) || reservedProof.applicationId !== applicationId
+      || reservedProof.botId !== botId || reservedProof.guildId !== desiredRequest.guildId
+      || reservedProof.operationKeyHash !== desiredRequest.operationKeyHash
+      || reservedProof.requestDigest !== reviewedPlanDigest(this.#planKey, { domain: LOCALE_PENDING_REQUEST_DOMAIN, request: desiredRequest }))) {
+      throw evidenceError("Discord guild-settings locale final review changed the reserved request")
+    }
     const state = await this.#state(
       applicationId,
       botId,
@@ -1287,6 +1410,7 @@ export class GuildSettingsService {
       options,
       desiredRequest.operationKeyHash,
       allowCompletedReceipt,
+      { request: desiredRequest, ...(reservedProof ? { proof: reservedProof } : {}) },
     )
     const desiredState = desiredSnapshot(state.guild.settings, desiredRequest)
     const desiredView = configurationView(desiredState, state.channelEvidence)
@@ -1306,9 +1430,17 @@ export class GuildSettingsService {
           "The requested guild-settings fields already match Discord",
         ]
       : planWarnings(desiredView, changed)
+    if (localeSelected(desiredRequest)) {
+      warnings.push("Community-only locale eligibility is a conservative local policy; a universal provider prerequisite is unverified")
+      warnings.push("Locale null reset, non-Community writes and preview-only ar/he values are not supported; omitted fields are preserved")
+    }
     const evidence = {
       access: state.access,
       botMemberRoleIds: [...state.botMember.roles],
+      ...(localeSelected(desiredRequest) ? { botMemberPosture: {
+        ...(Object.hasOwn(state.botMember, "pending") ? { pending: state.botMember.pending } : {}),
+        ...(Object.hasOwn(state.botMember, "system") ? { system: state.botMember.system } : {}),
+      } } : {}),
       channels: state.channelEvidence.channels.map((channel) => ({
         id: channel.id,
         parentId: channel.parent_id,
@@ -1474,16 +1606,23 @@ export class GuildSettingsService {
       }
     }
     const activityId = this.#randomId()
-    const reservation = await this.#operationStore.reserve(operationReceipt({
+    const pendingTimestamp = this.#clock().toISOString()
+    const pendingReceipt = operationReceipt({ activityId, plan, request: desired, status: "pending", timestamp: pendingTimestamp })
+    const localeProof: ReservedGuildLocaleProof | undefined = localeSelected(desired) ? Object.freeze({
+      applicationId,
+      botId,
       activityId,
-      plan,
-      request: desired,
-      status: "pending",
-      timestamp: this.#clock().toISOString(),
-    }))
+      guildId: desired.guildId,
+      operationKeyHash: desired.operationKeyHash,
+      planDigest: expectedDigest,
+      requestDigest: reviewedPlanDigest(this.#planKey, { domain: LOCALE_PENDING_REQUEST_DOMAIN, request: desired }),
+      receipt: Object.freeze(structuredClone(pendingReceipt)),
+    }) : undefined
+    const reservation = await this.#operationStore.reserve(structuredClone(pendingReceipt))
     if (!reservation.created) {
       throw new GuildSettingsOperationConflictError(receiptView(reservation.receipt))
     }
+    if (localeProof) assertOwnedLocaleReceipt(reservation.receipt, localeProof)
     try {
       await this.#activityStore.append(activityEntry({
         activityId,
@@ -1523,25 +1662,39 @@ export class GuildSettingsService {
     let responseSnapshot: GuildSettingsSnapshot | null = null
     let readbackSnapshot: GuildSettingsSnapshot | null = null
     try {
+      if (localeProof) {
+        const fresh = await this.#buildPlan(applicationId, botId, desired, options, false, localeProof)
+        if (fresh.plan.digest !== expectedDigest) throw new GuildSettingsPlanChangedError(expectedDigest, fresh.plan.digest)
+        built = fresh
+        assertOwnedLocaleReceipt(await this.#operationStore.get("guild-settings-change", desired.operationKeyHash) ?? null, localeProof)
+        options.signal?.throwIfAborted()
+      }
       mutationStarted = true
-      responseSnapshot = exactGuildSettings(
+      const response = exactGuildSettings(
         await this.#client.modifyGuildSettings(
           desired.guildId,
-          transportInput(built.desiredSnapshot, plan.changedFields),
+          transportInput(built.desiredSnapshot, built.plan.changedFields),
           desired.auditReason,
           options,
         ),
         desired.guildId,
-      ).settings
+        localeProof !== undefined,
+      )
+      responseSnapshot = response.settings
       mutationReturned = true
+      if (localeProof) assertSameLocaleResult(response, built)
       const readback = await this.#state(
         applicationId,
         botId,
         desired.guildId,
         "audit",
         options,
+        undefined,
+        false,
+        localeProof ? { request: desired } : undefined,
       )
       readbackSnapshot = readback.guild.settings
+      if (localeProof) assertSameLocaleResult(readback.guild, built)
       const desiredView = configurationView(
         built.desiredSnapshot,
         readback.channelEvidence,
@@ -1551,8 +1704,11 @@ export class GuildSettingsService {
       const definiteMutationRefusal = mutationStarted
         && !mutationReturned
         && error instanceof DiscordApiError
+        && Number.isSafeInteger(error.status)
         && error.status >= 400
         && error.status < 500
+        && error.status !== 408
+        && error.status !== 429
       const status = mutationStarted && !definiteMutationRefusal
         ? "uncertain"
         : "failed"

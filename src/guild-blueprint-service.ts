@@ -466,6 +466,7 @@ export type GuildBlueprintSettingsInput = Omit<
   | "auditReason"
   | "guildId"
   | "operationKey"
+  | "preferredLocale"
   | "systemChannelId"
 > & {
   afkChannel?: GuildBlueprintExactChannelReference | null
