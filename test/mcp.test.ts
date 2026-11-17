@@ -6579,7 +6579,22 @@ function forumPostPlan(
   request: ForumPostRequest,
   digest = DIGEST,
 ): ForumPostPlan {
+  const attachmentBytes = 3
+  const files = request.files ?? []
   return {
+    attachments: files.length === 0 ? null : {
+      files: files.map((file) => ({
+        contentDigest: DIGEST,
+        description: file.description ?? null,
+        filename: file.filename ?? file.filePath.split("/").at(-1)!,
+        localFile: { canonicalPath: file.filePath, containedByConfiguredRoot: true as const,
+          ownerMatchesProcess: true as const, regularFile: true as const,
+          singleLink: true as const, sizeBytes: attachmentBytes, stableRead: true as const },
+      })),
+      maximumBytes: attachmentBytes * files.length,
+      totalBytes: attachmentBytes * files.length,
+      verification: "metadata-only" as const,
+    },
     application: { id: APPLICATION_ID, botId: BOT_ID },
     createdAt: "2026-08-20T00:00:00.000Z",
     digest,
@@ -6631,7 +6646,7 @@ function forumPostPlan(
       appliedTagIds: [...(request.appliedTagIds || [])].sort(),
       auditReason: request.auditReason,
       autoArchiveDuration: request.autoArchiveDuration ?? null,
-      content: request.content,
+      content: request.content ?? null,
       name: request.name,
       notificationUserIds: [...(request.notifyUserIds || [])].sort(),
       rateLimitPerUser: request.rateLimitPerUser ?? null,
@@ -35164,6 +35179,87 @@ test("MCP forum posts plan exact tags, settings, notifications, and content", as
   assert.equal(duplicateTags.isError, true)
   assert.equal(invalidContent.isError, true)
   assert.equal(calls.forumPostPlan, 1)
+})
+
+test("MCP forum file starters preserve exact ordered inputs through signed review", async (context) => {
+  let confirmationMessage = ""
+  const { calls, client } = await connectedFixture(context, {
+    elicitationHandler: async (request) => {
+      confirmationMessage = request.params.message
+      return { action: "accept", content: { approve: true } }
+    },
+  })
+  const files = [
+    { filePath: "/owned/first.txt", filename: "first.txt", description: "First file" },
+    { filePath: "/owned/second.txt", filename: "second.txt" },
+  ]
+  const input = {
+    auditReason: AUDIT_REASON, channelId: CHANNEL_ID, files,
+    name: "Reviewed file starter", operationKey: FORUM_POST_OPERATION_KEY,
+  }
+  const planned = await client.callTool({ name: "plan_forum_post", arguments: input })
+  assert.notEqual(planned.isError, true)
+  assert.equal((structuredContent(planned).target as Record<string, unknown>).content, null)
+  assert.equal(((structuredContent(planned).attachments as Record<string, unknown>).files as unknown[]).length, files.length)
+  const executed = await client.callTool({ name: "execute_forum_post", arguments: { ...input, planDigest: DIGEST } })
+  assert.notEqual(executed.isError, true)
+  assert.equal(calls.forumPostExecute, 1)
+  assert.match(confirmationMessage, /first.txt/u)
+  assert.match(confirmationMessage, /second.txt/u)
+  assert.match(confirmationMessage, /metadata/u)
+  const noStarter = await client.callTool({ name: "plan_forum_post", arguments: {
+    auditReason: AUDIT_REASON, channelId: CHANNEL_ID, name: "No starter", operationKey: FORUM_POST_OPERATION_KEY,
+  } })
+  assert.equal(noStarter.isError, true)
+  for (const invalidFiles of [[], [{ filePath: "/owned/file", url: "https://example.invalid/file" }]]) {
+    assert.equal((await client.callTool({ name: "plan_forum_post", arguments: { ...input, files: invalidFiles } })).isError, true)
+  }
+})
+
+test("MCP forum file signed state rejects changed file order and metadata", async (context) => {
+  const fixture = await connectedModernStdioFixture(context)
+  const files = [
+    { filePath: "/owned/first.txt", filename: "first.txt", description: "First" },
+    { filePath: "/owned/second.txt", filename: "second.txt" },
+  ]
+  const input = { auditReason: AUDIT_REASON, channelId: CHANNEL_ID, files,
+    name: "Reviewed file starter", operationKey: FORUM_POST_OPERATION_KEY, planDigest: DIGEST }
+  const initial = await fixture.client.request({ method: "tools/call", params: {
+    name: "execute_forum_post", arguments: input,
+  } }, withInputRequired(specTypeSchemas.CallToolResult), { allowInputRequired: true })
+  assert.equal(initial.resultType, "input_required")
+  assert.ok(typeof initial.requestState === "string")
+  const payload = signedRequestStatePayload(initial.requestState!)
+  assert.deepEqual(payload.files, [
+    files[0], { ...files[1], description: null },
+  ])
+  assert.equal(payload.content, null)
+  for (const changed of [
+    { files: [...files].reverse() },
+    { files: [{ ...files[0], filePath: "/owned/other.txt" }, files[1]] },
+    { files: [{ ...files[0], filename: "other.txt" }, files[1]] },
+    { files: [{ ...files[0], description: "Changed" }, files[1]] },
+    { content: "A new caption" },
+  ]) {
+    const result: { structuredContent?: unknown } = await fixture.client.request({ method: "tools/call", params: {
+      name: "execute_forum_post", arguments: { ...input, ...changed }, requestState: initial.requestState,
+      inputResponses: { confirm_forum_post: { action: "accept", content: { approve: true } } },
+    } }, specTypeSchemas.CallToolResult)
+    assert.equal(structuredContent(result).status, "confirmation-invalid")
+    assert.equal(fixture.calls.forumPostExecute, 0)
+  }
+  const declined = await fixture.client.request({ method: "tools/call", params: {
+    name: "execute_forum_post", arguments: input, requestState: initial.requestState,
+    inputResponses: { confirm_forum_post: { action: "decline" } },
+  } }, specTypeSchemas.CallToolResult)
+  assert.equal(structuredContent(declined).status, "confirmation-declined")
+  assert.equal(fixture.calls.forumPostExecute, 0)
+  const accepted = await fixture.client.request({ method: "tools/call", params: {
+    name: "execute_forum_post", arguments: input, requestState: initial.requestState,
+    inputResponses: { confirm_forum_post: { action: "accept", content: { approve: true } } },
+  } }, specTypeSchemas.CallToolResult)
+  assert.equal(structuredContent(accepted).status, "completed")
+  assert.equal(fixture.calls.forumPostExecute, 1)
 })
 
 test("MCP forum posts bind signed approval to the exact reviewed request", async (context) => {

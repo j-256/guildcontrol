@@ -373,7 +373,9 @@ test("migration distinguishes reviewed media text starters from unfinished rich 
     const mapping = plan.mappings.find(({ sourceTools }) => sourceTools.includes(tool!))
     assert.ok(mapping, tool!)
     assert.match(mapping.instruction, /observed forum or media parent/u)
-    assert.match(mapping.instruction, /Files, authored embeds, components, stickers.*unfinished/u)
+    assert.match(mapping.instruction, /Authored embeds, components, stickers.*unfinished/u)
     assert.match(mapping.instruction, /matching response and independent thread.*starter/u)
+    assert.match(mapping.instruction, /Owned local-file starters require.*independent attachment scope/u)
+    assert.match(mapping.instruction, /not remote byte hashes/u)
   }
 })

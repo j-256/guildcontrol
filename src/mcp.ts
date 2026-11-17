@@ -5326,12 +5326,18 @@ const forumPostTagIdsSchema = z.array(snowflakeSchema)
     { message: "appliedTagIds must be unique" },
   )
   .default([])
+const forumPostLocalFileSchema = z.strictObject({
+  description: attachmentDescriptionSchema.optional(),
+  filePath: attachmentPathSchema,
+  filename: attachmentFilenameSchema.optional(),
+})
 const forumPostFields = {
   appliedTagIds: forumPostTagIdsSchema,
   auditReason: auditReasonSchema,
   autoArchiveDuration: channelDefaultAutoArchiveDurationSchema.optional(),
   channelId: snowflakeSchema,
-  content: messageContentSchema,
+  content: messageContentSchema.optional(),
+  files: z.array(forumPostLocalFileSchema).min(1).max(DISCORD_LIMITS.forumPostFiles).optional(),
   name: channelNameSchema,
   notifyUserIds: notificationUserIdsSchema,
   operationKey: z.string()
@@ -5344,11 +5350,15 @@ const forumPostFields = {
     .max(DISCORD_LIMITS.channelRateLimitSeconds)
     .optional(),
 }
+const hasForumPostStarter = (value: { content?: string | undefined; files?: unknown[] | undefined }) => (
+  value.content !== undefined || value.files !== undefined
+)
 const forumPostPlanInputSchema = z.strictObject(forumPostFields)
+  .refine(hasForumPostStarter, { message: "A forum starter requires content or owned local files" })
 const forumPostExecuteInputSchema = z.strictObject({
   ...forumPostFields,
   planDigest: z.string().regex(REVIEWED_PLAN_DIGEST_PATTERN).optional(),
-})
+}).refine(hasForumPostStarter, { message: "A forum starter requires content or owned local files" })
 const threadCreationBaseFields = {
   auditReason: auditReasonSchema,
   autoArchiveDuration: channelDefaultAutoArchiveDurationSchema.optional(),
@@ -7492,7 +7502,7 @@ const forumPostConfirmationRequestSchema: {
 } = {
   properties: {
     approve: {
-      description: "Set true only after reviewing the exact application, bot, guild, forum or media parent and type, title, starter content, tags, thread settings, notifications, reason, permission evidence, one-shot operation key hash, warnings, and plan digest",
+      description: "Set true only after reviewing the exact application, bot, guild, forum or media parent and type, title, starter content, ordered local-file paths, upload names, descriptions, bytes and disclosure, tags, thread settings, notifications, reason, permission evidence, one-shot operation key hash, warnings, and plan digest",
       title: "Approve forum post",
       type: "boolean",
     },
@@ -9572,7 +9582,12 @@ const forumPostRequestStateSchema = z.strictObject({
   auditReason: auditReasonSchema,
   autoArchiveDuration: channelDefaultAutoArchiveDurationSchema.nullable(),
   channelId: snowflakeSchema,
-  content: messageContentSchema,
+  content: messageContentSchema.nullable(),
+  files: z.array(z.strictObject({
+    description: attachmentDescriptionSchema.nullable(),
+    filePath: attachmentPathSchema,
+    filename: attachmentFilenameSchema,
+  })).max(DISCORD_LIMITS.forumPostFiles),
   name: channelNameSchema,
   notifyUserIds: z.array(snowflakeSchema)
     .max(CONNECTOR_LIMITS.interactionNotificationUsers)
@@ -9583,7 +9598,7 @@ const forumPostRequestStateSchema = z.strictObject({
     .min(0)
     .max(DISCORD_LIMITS.channelRateLimitSeconds)
     .nullable(),
-})
+}).refine((value) => value.content !== null || value.files.length > 0)
 const threadCreationRequestStateSchema = z.strictObject({
   auditReason: auditReasonSchema,
   autoArchiveDuration: channelDefaultAutoArchiveDurationSchema.nullable(),
@@ -18070,7 +18085,8 @@ function forumPostRequest(
       ? { autoArchiveDuration: input.autoArchiveDuration }
       : {}),
     channelId: input.channelId,
-    content: input.content,
+    ...(input.content === undefined ? {} : { content: input.content }),
+    ...(input.files === undefined ? {} : { files: input.files }),
     name: input.name,
     notifyUserIds: input.notifyUserIds,
     operationKey: input.operationKey,
@@ -18101,7 +18117,19 @@ function forumPostConfirmationMessage(
     `Parent REQUIRE_TAG: ${plan.parent.requireTag}`,
     `Available parent tags: ${plan.parent.availableTagCount}`,
     `Post title: ${JSON.stringify(plan.target.name)}`,
-    `Starter content: ${JSON.stringify(plan.target.content)}`,
+    `Starter content: ${plan.target.content === null ? "(file-only starter)" : JSON.stringify(plan.target.content)}`,
+    ...(plan.attachments ? [
+      `Attachment total bytes: ${plan.attachments.totalBytes}; aggregate maximum: ${plan.attachments.maximumBytes}`,
+      ...plan.attachments.files.flatMap((file, index) => [
+        `Attachment ${index + 1} local path: ${JSON.stringify(file.localFile.canonicalPath)}`,
+        `Attachment ${index + 1} upload filename: ${JSON.stringify(file.filename)}`,
+        `Attachment ${index + 1} description: ${JSON.stringify(file.description)}`,
+        `Attachment ${index + 1} bytes: ${file.localFile.sizeBytes}`,
+        `Attachment ${index + 1} reviewed input digest: ${file.contentDigest}`,
+      ]),
+      "Readback verifies attachment identifiers and metadata; it does not establish a remote byte hash",
+      "Approving uploads the selected owned local files to Discord",
+    ] : []),
     `Applied tag IDs: ${plan.target.appliedTagIds.join(", ") || "none"}`,
     "Selected tags:",
     ...selectedTags,
@@ -31446,7 +31474,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "plan_forum_post",
     {
       annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
-      description: "Prepare a process-bound keyed plan for one public post in one exact allowlisted Discord forum or media channel. Verifies pinned application and bot identity, complete forum permission and overwrite evidence, exact available tag IDs, required and moderated tag rules, thread settings, notifications, and a unique one-shot operation key without writing or persisting Discord content.",
+      description: "Prepare a process-bound keyed plan for one public post with text or bounded owned local files in one exact allowlisted Discord forum or media channel. File starters additionally require independent attachment scope, owned roots, aggregate byte limits and ATTACH_FILES. Verifies pinned application and bot identity, complete forum permission and overwrite evidence, exact available tag IDs, required and moderated tag rules, thread settings, notifications, and a unique one-shot operation key without writing or persisting Discord content.",
       inputSchema: forumPostPlanInputSchema,
       outputSchema: toolOutputSchema,
       title: "Plan reviewed Discord forum post",
@@ -31470,7 +31498,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "execute_forum_post",
     {
       annotations: NON_IDEMPOTENT_WRITE_ANNOTATIONS,
-      description: "Create one reviewed public Discord forum or media post and plain-text starter message after a fresh matching plan, signed interactive approval, unique one-shot operation-key reservation, pending content-free audit records, a final matching plan after pending audit, one non-retried write, and matching response plus independent exact thread and message readback. Never edits, deletes, retries, or rolls back the post.",
+      description: "Create one reviewed public Discord forum or media starter with text or bounded owned local files after a fresh matching plan, signed interactive approval, unique one-shot operation-key reservation, pending content-free audit records, a final matching plan after pending audit, one non-retried write, and matching response plus independent exact thread and message readback. Never edits, deletes, retries, or rolls back the post.",
       inputSchema: forumPostExecuteInputSchema,
       outputSchema: toolOutputSchema,
       title: "Execute reviewed Discord forum post",
@@ -31499,7 +31527,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
             request,
             planDigest,
             "confirmation-invalid",
-            "Signed confirmation state does not match the exact forum, title, content, tags, settings, notifications, audit reason, one-shot operation key, or plan digest",
+            "Signed confirmation state does not match the exact parent, title, content, ordered files and metadata, tags, settings, notifications, audit reason, one-shot operation key, or plan digest",
           )
           return toolResult(result, result.reason, { isError: true })
         }

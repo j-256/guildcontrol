@@ -1,5 +1,8 @@
 import assert from "node:assert/strict"
 import test from "node:test"
+import { chmod, link, mkdtemp, realpath, rename, rm, symlink, writeFile } from "node:fs/promises"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
 
 import type { ActivityEntry, ActivityStore } from "../src/activity-log.js"
 import {
@@ -180,6 +183,8 @@ function policy(options: {
   enabled?: boolean
   notifyIds?: readonly string[]
   userMentionMode?: "allowlist" | "disabled" | "reviewed"
+  attachmentsEnabled?: boolean
+  attachmentIds?: readonly string[]
 } = {}): ScopePolicy {
   return new ScopePolicy({
     adminGuildIds: new Set(),
@@ -188,6 +193,8 @@ function policy(options: {
     allowAdministration: false,
     allowDeletions: false,
     allowForumPosts: options.enabled ?? true,
+    allowAttachments: options.attachmentsEnabled ?? false,
+    attachmentChannelIds: new Set(options.attachmentIds || [FORUM_ID]),
     allowInteractions: false,
     deleteChannelIds: new Set(),
     forumPostChannelIds: new Set(options.allowedForumIds || [FORUM_ID]),
@@ -252,13 +259,15 @@ interface FixtureState {
   guild: DiscordGuild
   message: DiscordMessage
   operationStore: MemoryOperationStore
-  pendingEffect: (() => void) | null
+  pendingEffect: (() => void | Promise<void>) | null
   readback: DiscordChannel
   roles: DiscordRole[]
 }
 
 function fixture(options: {
   client?: Partial<ForumPostServiceOptions["client"]>
+  attachmentMaxBytes?: number
+  attachmentRoots?: readonly string[]
   policy?: ScopePolicy
   state?: Partial<FixtureState>
 } = {}): {
@@ -303,7 +312,7 @@ function fixture(options: {
         && activities.length === state.activityFailureAt
       ) throw new Error("activity unavailable")
       activities.push(entry)
-      if (entry.status === "pending") state.pendingEffect?.()
+      if (entry.status === "pending") await state.pendingEffect?.()
     },
     async list() {
       return { entries: [...activities], file: "/test/activity.jsonl", skippedLines: 0 }
@@ -350,6 +359,8 @@ function fixture(options: {
   return {
     service: new ForumPostService({
       activityStore,
+      ...(options.attachmentMaxBytes !== undefined ? { attachmentMaxBytes: options.attachmentMaxBytes } : {}),
+      ...(options.attachmentRoots !== undefined ? { attachmentRoots: options.attachmentRoots } : {}),
       client,
       clock: () => new Date(NOW),
       limiter: new InteractionLimiter({
@@ -861,7 +872,7 @@ test("forum/media text plans require explicit safe flags and dense known authori
     await assert.rejects(() => target.service.plan(APPLICATION_ID, BOT_ID, input))
     assert.equal(target.state.createInput, null)
   }
-  for (const field of ["files", "embeds", "flags", "message"] as const) {
+  for (const field of ["embeds", "flags", "message"] as const) {
     assert.throws(() => normalizeForumPostRequest({ ...request(), [field]: [] } as ForumPostRequest))
   }
 })
@@ -1170,4 +1181,237 @@ test("forum/media plain starter accepts only schema-backed empty and null decora
     const plan = await target.service.plan(APPLICATION_ID, BOT_ID, input)
     await assert.rejects(() => target.service.execute(APPLICATION_ID, BOT_ID, input, plan.digest), ForumPostExecutionError)
   }
+})
+
+async function localFileFixture(t: { after: (callback: () => Promise<void>) => void }) {
+  const root = await realpath(await mkdtemp(join(tmpdir(), "forum-starter-files-")))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const files = [
+    { filePath: join(root, "first.txt"), filename: "first.txt", description: "First accessible description" },
+    { filePath: join(root, "second.txt"), filename: "second.txt" },
+  ]
+  await writeFile(files[0]!.filePath, "alpha bytes")
+  await writeFile(files[1]!.filePath, "beta bytes")
+  const target = fixture({
+    attachmentMaxBytes: 64,
+    attachmentRoots: [root],
+    policy: policy({ attachmentsEnabled: true }),
+  })
+  target.state.roles[1]!.permissions = (BASE_PERMISSIONS | DISCORD_PERMISSIONS.ATTACH_FILES).toString()
+  const attachments = files.map((file, index) => ({
+    id: `91000000000000000${index + 1}`,
+    filename: file.filename,
+    description: file.description ?? null,
+    size: index === 0 ? 11 : 10,
+    url: "https://cdn.discordapp.com/private-fixture-image",
+    proxy_url: "https://media.discordapp.net/private-fixture-image",
+  }))
+  target.state.created.message!.attachments = structuredClone(attachments)
+  target.state.message.attachments = structuredClone(attachments).reverse()
+  return { ...target, attachments, files, root }
+}
+
+test("forum/media file starter normalization preserves exact ordered files and optional text", () => {
+  const files = [{ filePath: "/test/first.txt", description: "Description" }, { filePath: "/test/second.txt", filename: "Second.txt" }]
+  const normalized = normalizeForumPostRequest({ ...request(), files })
+  assert.deepEqual(normalized.files, [
+    { filePath: "/test/first.txt", filename: "first.txt", description: "Description" },
+    { filePath: "/test/second.txt", filename: "Second.txt", description: null },
+  ])
+  const fileOnly = { ...request(), files, notifyUserIds: [] }
+  delete fileOnly.content
+  assert.equal(normalizeForumPostRequest(fileOnly).content, null)
+  for (const value of [
+    { ...fileOnly, files: [] }, { ...fileOnly, files: new Array(1) },
+    { ...fileOnly, files: Array.from({ length: 11 }, () => files[0]) },
+    { ...fileOnly, content: null }, { ...fileOnly, content: " " },
+    { ...fileOnly, files: [{ filePath: "relative.txt" }] },
+    { ...fileOnly, files: [{ ...files[0], url: "https://example.com/file" }] },
+    { ...fileOnly, files: [{ filePath: "/test/first.txt", filename: "../bad.txt" }] },
+    { ...fileOnly, files: [{ filePath: "/test/first.txt", description: "" }] },
+    { ...fileOnly, files: [{ filePath: "/test/first.txt", filename: "First.txt" }, { filePath: "/test/second.txt", filename: "first.txt" }] },
+    { ...fileOnly, files: [{ filePath: "/test/first.txt", filename: "①.txt" }, { filePath: "/test/second.txt", filename: "1.txt" }] },
+    { ...fileOnly, files: [{ filePath: "/test/first.txt" }, { filePath: "/test/./first.txt", filename: "unique.txt" }] },
+  ]) assert.throws(() => normalizeForumPostRequest(value as ForumPostRequest))
+})
+
+test("forum/media file starters create text-plus-multiple and files-only with final reviewed snapshots", async (t) => {
+  for (const withText of [true, false]) {
+    const target = await localFileFixture(t)
+    target.state.forum.type = DISCORD_CHANNEL_TYPES.media
+    const input = request({ files: target.files })
+    if (!withText) {
+      delete input.content
+      input.notifyUserIds = []
+      target.state.created.message!.content = ""
+      target.state.message.content = ""
+      target.state.created.message!.mentions = []
+      target.state.message.mentions = []
+    }
+    const plan = await target.service.plan(APPLICATION_ID, BOT_ID, input)
+    assert.equal(plan.attachments?.verification, "metadata-only")
+    assert.equal(plan.attachments?.totalBytes, 21)
+    assert.equal(plan.attachments?.maximumBytes, 64)
+    assert.deepEqual(plan.attachments?.files.map((file) => file.filename), ["first.txt", "second.txt"])
+    assert.match(plan.attachments!.files[0]!.contentDigest, /^hmac-sha256:/u)
+    assert.equal(plan.target.content, withText ? CONTENT : null)
+    const result = await target.service.execute(APPLICATION_ID, BOT_ID, input, plan.digest)
+    assert.equal(result.status, "completed")
+    assert.equal(target.state.events.filter((event) => event === "discord:create").length, 1)
+    assert.equal(new TextDecoder().decode(target.state.createInput?.files?.[0]?.bytes), "alpha bytes")
+    assert.equal(target.state.createInput?.files?.length, 2)
+    assert.equal(target.state.createInput?.content, withText ? CONTENT : undefined)
+    const persisted = JSON.stringify({ result, activity: target.state.activities, receipt: target.state.operationStore.receipt })
+    for (const privateValue of [target.root, "first.txt", "second.txt", "alpha bytes", "First accessible description", "private-fixture-image", AUDIT_REASON]) {
+      assert.equal(persisted.includes(privateValue), false)
+    }
+  }
+})
+
+test("forum file reads require both exact capabilities and ATTACH_FILES first", async (t) => {
+  for (const denied of ["forum", "attachment", "scope", "permission"] as const) {
+    const target = fixture({
+      attachmentMaxBytes: 64,
+      attachmentRoots: ["/nonexistent-root"],
+      policy: policy({ enabled: denied !== "forum", attachmentsEnabled: denied !== "attachment", attachmentIds: denied === "scope" ? [THREAD_ID] : [FORUM_ID] }),
+    })
+    if (denied !== "permission") target.state.roles[1]!.permissions = (BASE_PERMISSIONS | DISCORD_PERMISSIONS.ATTACH_FILES).toString()
+    await assert.rejects(
+      () => target.service.plan(APPLICATION_ID, BOT_ID, request({ files: [{ filePath: "/nonexistent-file" }] })),
+      denied === "permission" ? /ATTACH_FILES/u : /disabled|scope/u,
+    )
+    assert.equal(target.state.activities.length, 0)
+  }
+  const target = await localFileFixture(t)
+  const noRoots = fixture({ attachmentMaxBytes: 64, attachmentRoots: [], policy: policy({ attachmentsEnabled: true }), state: { roles: target.state.roles } })
+  await assert.rejects(() => noRoots.service.plan(APPLICATION_ID, BOT_ID, request({ files: target.files })))
+})
+
+test("forum file starter enforces aggregate limits and owned root/link boundaries", async (t) => {
+  const target = await localFileFixture(t)
+  const bounded = fixture({ attachmentMaxBytes: 20, attachmentRoots: [target.root], policy: policy({ attachmentsEnabled: true }), state: { roles: target.state.roles } })
+  await assert.rejects(() => bounded.service.plan(APPLICATION_ID, BOT_ID, request({ files: target.files })))
+  const linked = join(target.root, "linked.txt")
+  await symlink(target.files[0]!.filePath, linked)
+  await assert.rejects(() => target.service.plan(APPLICATION_ID, BOT_ID, request({ files: [{ filePath: linked }] })))
+  const hardLinked = join(target.root, "hard.txt")
+  await link(target.files[1]!.filePath, hardLinked)
+  await assert.rejects(() => target.service.plan(APPLICATION_ID, BOT_ID, request({ files: [{ filePath: hardLinked }] })))
+  const outside = fixture({ attachmentMaxBytes: 64, attachmentRoots: [join(target.root, "other")], policy: policy({ attachmentsEnabled: true }), state: { roles: target.state.roles } })
+  await assert.rejects(() => outside.service.plan(APPLICATION_ID, BOT_ID, request({ files: target.files })))
+})
+
+test("forum file starter detects post-pending local bytes and authority drift without POST", async (t) => {
+  for (const drift of ["bytes", "mode", "replacement", "symlink", "permission", "scope"] as const) {
+    const target = await localFileFixture(t)
+    const input = request({ files: target.files })
+    const plan = await target.service.plan(APPLICATION_ID, BOT_ID, input)
+    target.state.pendingEffect = async () => {
+      if (drift === "bytes") await writeFile(target.files[0]!.filePath, "delta bytes")
+      if (drift === "mode") await chmod(target.files[0]!.filePath, 0o600)
+      if (drift === "replacement") {
+        const replacement = join(target.root, "replacement.txt")
+        await writeFile(replacement, "alpha bytes")
+        await rename(replacement, target.files[0]!.filePath)
+      }
+      if (drift === "symlink") {
+        const replacement = join(target.root, "replacement.txt")
+        await rename(target.files[0]!.filePath, replacement)
+        await symlink(replacement, target.files[0]!.filePath)
+      }
+      if (drift === "permission") target.state.roles[1]!.permissions = BASE_PERMISSIONS.toString()
+      if (drift === "scope") target.state.forum.id = THREAD_ID
+    }
+    await assert.rejects(
+      () => target.service.execute(APPLICATION_ID, BOT_ID, input, plan.digest),
+      (error: unknown) => error instanceof ForumPostExecutionError && (error.result as { status: string }).status === "failed",
+    )
+    assert.equal(target.state.createInput, null)
+    assert.equal(target.state.operationStore.receipt?.status, "failed")
+  }
+})
+
+test("forum file starter independently verifies complete unique attachment metadata and returned IDs", async (t) => {
+  for (const fromResponse of [true, false]) {
+    for (const changed of ["extra", "missing", "filename", "size", "description", "id", "duplicate-id", "duplicate-name", "sparse"] as const) {
+      const target = await localFileFixture(t)
+      const input = request({ files: target.files })
+      const plan = await target.service.plan(APPLICATION_ID, BOT_ID, input)
+      const selected = fromResponse ? target.state.created.message! : target.state.message
+      if (changed === "extra") selected.attachments!.push({ ...target.attachments[0]!, id: OWNER_ID, filename: "extra.txt" })
+      if (changed === "missing") selected.attachments!.pop()
+      if (changed === "filename") selected.attachments![0]!.filename = "unexpected.txt"
+      if (changed === "size") selected.attachments![0]!.size += 1
+      if (changed === "description") selected.attachments![0]!.description = "Unexpected description"
+      if (changed === "id") selected.attachments![0]!.id = OWNER_ID
+      if (changed === "duplicate-id") selected.attachments![0]!.id = selected.attachments![1]!.id
+      if (changed === "duplicate-name") selected.attachments![0]!.filename = selected.attachments![1]!.filename
+      if (changed === "sparse") selected.attachments = new Array(2)
+      await assert.rejects(
+        () => target.service.execute(APPLICATION_ID, BOT_ID, input, plan.digest),
+        (error: unknown) => error instanceof ForumPostExecutionError && (error.result as { status: string }).status === "uncertain",
+      )
+      assert.equal(target.state.events.filter((event) => event === "discord:create").length, 1)
+    }
+  }
+})
+
+test("forum file starter supports one or ten files inside the aggregate allowance", async (t) => {
+  for (const count of [1, 10]) {
+    const target = await localFileFixture(t)
+    const files = []
+    for (let index = 0; index < count; index += 1) {
+      const filename = `bounded-${index}.txt`
+      const filePath = join(target.root, filename)
+      await writeFile(filePath, "x")
+      files.push({ filePath, filename })
+    }
+    const attachments = files.map((file, index) => ({ id: `9200000000000000${index.toString().padStart(2, "0")}`, filename: file.filename, size: 1, url: "https://cdn.discordapp.com/discarded-generated-preview", content_type: "text/plain", height: null, width: null }))
+    target.state.created.message!.attachments = structuredClone(attachments)
+    target.state.message.attachments = structuredClone(attachments).reverse()
+    const input = request({ files })
+    const plan = await target.service.plan(APPLICATION_ID, BOT_ID, input)
+    assert.equal(plan.attachments?.files.length, count)
+    assert.equal(plan.attachments?.totalBytes, count)
+    assert.equal((await target.service.execute(APPLICATION_ID, BOT_ID, input, plan.digest)).status, "completed")
+    assert.equal(target.state.createInput?.files?.length, count)
+  }
+})
+
+test("forum file proof binds ordered filename and description intent without exposing filesystem causes", async (t) => {
+  const target = await localFileFixture(t)
+  const input = request({ files: target.files })
+  const plan = await target.service.plan(APPLICATION_ID, BOT_ID, input)
+  for (const files of [
+    [...target.files].reverse(),
+    [{ ...target.files[0]!, filename: "different.txt" }, target.files[1]!],
+    [{ ...target.files[0]!, description: "Different description" }, target.files[1]!],
+  ]) {
+    await assert.rejects(
+      () => target.service.execute(APPLICATION_ID, BOT_ID, request({ files }), plan.digest),
+      ForumPostPlanChangedError,
+    )
+  }
+  await assert.rejects(
+    () => target.service.plan(APPLICATION_ID, BOT_ID, request({ files: [{ filePath: join(target.root, "private-missing-file.txt") }] })),
+    (error: unknown) => error instanceof ForumPostEvidenceError && error.cause === undefined
+      && !error.message.includes(target.root) && !error.message.includes("private-missing-file"),
+  )
+  assert.equal(target.state.createInput, null)
+})
+
+test("forum file starter uploads reviewed memory bytes if disk changes after the final snapshot", async (t) => {
+  const target = await localFileFixture(t)
+  let receiptReads = 0
+  const originalGet = target.state.operationStore.get.bind(target.state.operationStore)
+  target.state.operationStore.get = async (kind, hash) => {
+    receiptReads += 1
+    if (receiptReads === 4) await writeFile(target.files[0]!.filePath, "delta bytes")
+    return originalGet(kind, hash)
+  }
+  const input = request({ files: target.files })
+  const plan = await target.service.plan(APPLICATION_ID, BOT_ID, input)
+  const result = await target.service.execute(APPLICATION_ID, BOT_ID, input, plan.digest)
+  assert.equal(result.status, "completed")
+  assert.equal(new TextDecoder().decode(target.state.createInput?.files?.[0]?.bytes), "alpha bytes")
 })

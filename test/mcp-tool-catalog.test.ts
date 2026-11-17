@@ -836,3 +836,18 @@ test("tool discovery returns the canonical access contract in compact results", 
     mcpToolAccessContract("execute_role_order"),
   )
 })
+
+test("forum starter readiness separates file and moderated-tag authority", () => {
+  const requirements = mcpToolStaticRequirements("plan_forum_post", "forum-posts")
+  assert.deepEqual(requirements.discord.intents, [])
+  assert.deepEqual(mcpToolStaticRequirements("execute_forum_post", "forum-posts").discord.intents, [])
+  assert.equal(requirements.discord.permissions.includes("ATTACH_FILES"), false)
+  assert.equal(requirements.discord.permissionMode, "conditional")
+  assert.ok(requirements.discord.conditions.some(({ case: selected, permissions }) =>
+    selected === "file-starter" && permissions.includes("ATTACH_FILES")))
+  assert.ok(requirements.discord.conditions.some(({ case: selected, permissions }) =>
+    selected === "moderated-tag" && permissions.includes("MANAGE_THREADS")))
+  for (const path of ["$.capabilities.attachments", "$.scopes.attachmentChannelIds", "$.storage.attachmentRoots", "$.limits.attachmentMaxBytes"]) {
+    assert.ok(requirements.configuration.policyPaths.includes(path))
+  }
+})

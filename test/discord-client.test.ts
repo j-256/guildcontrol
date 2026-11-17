@@ -5569,6 +5569,85 @@ test("Discord bounded forum post verification reads suppress private HTTP, trans
   }
 })
 
+test("Discord forum starter files use one exact multipart body for file-only and text-plus-file variants", async () => {
+  for (const count of [1, 2, DISCORD_LIMITS.forumPostFiles]) {
+    let calls = 0
+    const files = Array.from({ length: count }, (_, index) => ({ bytes: Uint8Array.of(index, 255, 42), filename: `report-${index}.bin`,
+      ...(index === 0 ? { description: "Accessible private description" } : {}) }))
+    const client = new DiscordClient({ token: TOKEN, fetchImplementation: async (input, init) => {
+      calls += 1
+      assert.equal(String(input), "https://discord.com/api/v10/channels/200/threads")
+      assert.equal(init?.method, "POST")
+      assert.equal(new Headers(init?.headers).get("Content-Type"), null)
+      assert.ok(init?.body instanceof FormData)
+      const form = init.body
+      assert.deepEqual([...form.keys()], ["payload_json", ...files.map((_, index) => `files[${index}]`)])
+      const payload = JSON.parse(form.get("payload_json") as string)
+      assert.deepEqual(payload, { name: "Reviewed post", applied_tags: ["600"], auto_archive_duration: 1_440, rate_limit_per_user: 15,
+        message: { allowed_mentions: { parse: [], replied_user: false }, ...(count === 2 ? { content: "Reviewed body" } : {}),
+          attachments: files.map((file, index) => ({ id: String(index), filename: file.filename,
+            ...(file.description === undefined ? {} : { description: file.description }) })) } })
+      for (const [index, expected] of files.entries()) {
+        const part = form.get(`files[${index}]`)
+        assert.ok(part instanceof File)
+        assert.equal(part.name, expected.filename)
+        assert.deepEqual(new Uint8Array(await part.arrayBuffer()), expected.bytes)
+      }
+      return jsonResponse({ id: "300" })
+    } })
+    await client.createForumPost("200", { allowedMentions: { parse: [], replied_user: false }, appliedTagIds: ["600"], autoArchiveDuration: 1_440,
+      name: "Reviewed post", rateLimitPerUser: 15, files, ...(count === 2 ? { content: "Reviewed body" } : {}) }, "Reviewed upload")
+    assert.equal(calls, 1)
+  }
+})
+
+test("Discord forum starter files reject unsupported, sparse, duplicate and over-budget inputs before HTTP", () => {
+  let calls = 0
+  const client = new DiscordClient({ token: TOKEN, fetchImplementation: async () => { calls += 1; return jsonResponse({}) } })
+  const valid = { allowedMentions: { parse: [], replied_user: false }, name: "Reviewed post", content: "Reviewed body", files: [{ bytes: Uint8Array.of(1), filename: "report.bin" }] }
+  const malformedFiles = [
+    [], new Array(1), null, undefined, [{ bytes: new Uint8Array(), filename: "empty" }],
+    [{ bytes: "private bytes", filename: "wrong" }], [{ bytes: Uint8Array.of(1), filename: "../secret" }],
+    [{ bytes: Uint8Array.of(1), filename: "bad\ud800" }], [{ bytes: Uint8Array.of(1), filename: "report", description: "\u0000" }],
+    [{ bytes: Uint8Array.of(1), filename: "report", description: " " }], [{ bytes: Uint8Array.of(1), filename: "report", description: undefined }],
+    [{ bytes: Uint8Array.of(1), filename: "report", id: "0" }],
+    [{ bytes: Uint8Array.of(1), filename: "report", url: "https://private.example/file" }],
+    [{ bytes: Uint8Array.of(1), filename: "Report" }, { bytes: Uint8Array.of(2), filename: "report" }],
+    [{ bytes: new Uint8Array(DISCORD_LIMITS.attachmentBytes + 1), filename: "oversized" }],
+    [{ bytes: new Uint8Array(DISCORD_LIMITS.attachmentBytes / 2 + 1), filename: "first" }, { bytes: new Uint8Array(DISCORD_LIMITS.attachmentBytes / 2), filename: "second" }],
+    Array.from({ length: DISCORD_LIMITS.forumPostFiles + 1 }, (_, index) => ({ bytes: Uint8Array.of(index), filename: String(index) })),
+  ]
+  for (const files of malformedFiles) assert.throws(() => client.createForumPost("200", { ...valid, files } as unknown as CreateForumPostInput, "Reviewed upload"), RangeError)
+  for (const content of ["", " ", null, undefined]) assert.throws(() => client.createForumPost("200", { ...valid, content } as unknown as CreateForumPostInput, "Reviewed upload"), RangeError)
+  for (const extra of [{ embeds: [] }, { attachments: [] }, { message: {} }, { flags: 0 }]) assert.throws(() => client.createForumPost("200", { ...valid, ...extra } as unknown as CreateForumPostInput, "Reviewed upload"), RangeError)
+  const inheritedFiles = Object.assign(Object.create({ files: valid.files }), { allowedMentions: valid.allowedMentions, name: valid.name, content: valid.content })
+  assert.throws(() => client.createForumPost("200", inheritedFiles, "Reviewed upload"), RangeError)
+  const inheritedContent = Object.assign(Object.create({ content: "\u0000" }), { allowedMentions: valid.allowedMentions, name: valid.name, files: valid.files })
+  assert.throws(() => client.createForumPost("200", inheritedContent, "Reviewed upload"), RangeError)
+  assert.equal(calls, 0)
+})
+
+test("Discord forum multipart starters retain non-retried private failures and bounded responses", async () => {
+  const request = { allowedMentions: { parse: [], replied_user: false }, name: "Private file starter", files: [{ bytes: Uint8Array.of(1), filename: "private-file.bin" }] } as const
+  for (const status of [408, 429, null]) {
+    let calls = 0
+    const client = new DiscordClient({ token: TOKEN, maxRetries: 3, sleep: async () => assert.fail("No mutation retry"), fetchImplementation: async () => {
+      calls += 1
+      if (status === null) throw new Error("private file path and bytes")
+      return jsonResponse({ message: "private file path and bytes", retry_after: 0.001 }, status)
+    } })
+    await assert.rejects(client.createForumPost("200", request, "Private upload reason"), (error: unknown) => {
+      assert.ok(error instanceof Error)
+      assert.equal(error.cause, undefined)
+      assert.equal(error.message.includes("private"), false)
+      return true
+    })
+    assert.equal(calls, 1)
+  }
+  const bounded = new DiscordClient({ token: TOKEN, fetchImplementation: async () => new Response("x".repeat(DISCORD_LIMITS.forumPostResponseBytes + 1), { status: 200 }) })
+  await assert.rejects(bounded.createForumPost("200", request, "Private upload reason"), /exceeded its local response bound/u)
+})
+
 test("Discord client never retries a rate-limited forum post", async () => {
   let requests = 0
   let sleeps = 0

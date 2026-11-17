@@ -347,8 +347,16 @@ const MCP_TOOLSET_REQUIREMENTS = Object.freeze({
     "$.capabilities.forumPosts",
     "$.scopes.forumPostChannelIds",
     "$.scopes.mentionUserIds",
+    "$.capabilities.attachments",
+    "$.scopes.attachmentChannelIds",
+    "$.storage.attachmentRoots",
+    "$.limits.attachmentMaxBytes",
   ], ["VIEW_CHANNEL", "READ_MESSAGE_HISTORY", "SEND_MESSAGES"], {
-    intents: [intent("MESSAGE_CONTENT", "required")],
+    conditions: [
+      condition("file-starter", ["ATTACH_FILES"]),
+      condition("moderated-tag", ["MANAGE_THREADS"]),
+    ],
+    permissionMode: "conditional",
   }),
   "forum-tags": channel([
     "$.capabilities.forumTagAudit",
