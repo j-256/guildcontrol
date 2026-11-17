@@ -17,6 +17,7 @@ import test from "node:test"
 import {
   readAttachmentFileSnapshot,
   readDirectAttachmentFileSnapshot,
+  readForumPostAttachmentFileSnapshot,
 } from "../src/attachment-file.js"
 import { readOwnedLocalFileSnapshot } from "../src/local-file.js"
 
@@ -30,6 +31,32 @@ async function fixture() {
     root,
   }
 }
+
+test("forum starter snapshots have an independent domain and retain owned-file safety", async () => {
+  const { cleanup, root } = await fixture()
+  try {
+    const filePath = join(root, "starter.txt")
+    await writeFile(filePath, "reviewed starter bytes")
+    const options = { filePath, maxBytes: 1_024, roots: [root], planKey: randomBytes(32) }
+    const [forum, ordinary, direct] = await Promise.all([
+      readForumPostAttachmentFileSnapshot(options), readAttachmentFileSnapshot(options), readDirectAttachmentFileSnapshot(options),
+    ])
+    assert.deepEqual(forum.bytes, ordinary.bytes)
+    assert.deepEqual(forum.review, ordinary.review)
+    assert.deepEqual(forum.binding, ordinary.binding)
+    assert.notEqual(forum.contentDigest, ordinary.contentDigest)
+    assert.notEqual(forum.contentDigest, direct.contentDigest)
+    await assert.rejects(readForumPostAttachmentFileSnapshot({ ...options, maxBytes: 1 }), /between 1 and 1 bytes/u)
+    await assert.rejects(readForumPostAttachmentFileSnapshot({ ...options, roots: [join(root, "other")] }), /outside configured roots/u)
+    const symbolic = join(root, "symbolic.txt")
+    await symlink(filePath, symbolic)
+    await assert.rejects(readForumPostAttachmentFileSnapshot({ ...options, filePath: symbolic }), /symbolic links/u)
+    await link(filePath, join(root, "hard.txt"))
+    await assert.rejects(readForumPostAttachmentFileSnapshot(options), /exactly one hard link/u)
+  } finally {
+    await cleanup()
+  }
+})
 
 test("attachment snapshot binds stable owned bytes inside one canonical root", async () => {
   const { cleanup, root } = await fixture()

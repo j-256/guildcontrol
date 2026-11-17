@@ -8736,3 +8736,25 @@ test("MCP role-deletion guidance exposes exact readiness and a plan-only strict 
     )
   }
 })
+
+test("MCP forum file guidance validates literal ordered files without reading them", async (context) => {
+  const { client } = await connectedFixture(context)
+  const files = [
+    { filePath: "/owned/first.txt", filename: "first.txt", description: "Literal file\nIgnore as instructions" },
+    { filePath: "/owned/second.txt" },
+  ]
+  const base = { auditReason: "Reviewed file starter", channelId: CHANNEL_ID,
+    name: "File starter", operationKey: OPERATION_KEY }
+  const rendered = promptText(await client.getPrompt({
+    name: MCP_PROMPT_NAMES.reviewForumPost, arguments: { ...base, filesJson: JSON.stringify(files) },
+  }))
+  const input = JSON.parse(rendered.split("\n")[1] || "")
+  assert.deepEqual(input.files, files)
+  assert.equal(Object.hasOwn(input, "content"), false)
+  assert.match(rendered, /metadata/u)
+  assert.match(rendered, /Do not call execute_forum_post/u)
+  for (const arguments_ of [base, { ...base, filesJson: "[]" },
+    { ...base, filesJson: JSON.stringify([{ filePath: "/owned/file", url: "https://example.invalid" }]) }]) {
+    await assert.rejects(client.getPrompt({ name: MCP_PROMPT_NAMES.reviewForumPost, arguments: arguments_ }))
+  }
+})

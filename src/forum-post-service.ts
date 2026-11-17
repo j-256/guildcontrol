@@ -1,4 +1,12 @@
 import { randomUUID } from "node:crypto"
+import { basename, isAbsolute, resolve } from "node:path"
+
+import {
+  AttachmentFileError,
+  readForumPostAttachmentFileSnapshot,
+  type AttachmentFileReview,
+  type AttachmentFileSnapshot,
+} from "./attachment-file.js"
 
 import type {
   ActivityStore,
@@ -7,6 +15,7 @@ import type {
 } from "./activity-log.js"
 import {
   CHANNEL_DEFAULT_AUTO_ARCHIVE_DURATIONS,
+  CONNECTOR_LIMITS,
   DISCORD_CHANNEL_FLAGS,
   DISCORD_CHANNEL_TYPES,
   DISCORD_LIMITS,
@@ -71,8 +80,11 @@ const STATE_UNAVAILABLE = "forum-post-state-unavailable"
 const PENDING_REQUEST_DOMAIN = "guildcontrol-forum-post-pending-request.v1"
 const REQUEST_KEYS = new Set([
   "appliedTagIds", "auditReason", "autoArchiveDuration", "channelId", "content",
-  "name", "notifyUserIds", "operationKey", "rateLimitPerUser",
+  "files", "name", "notifyUserIds", "operationKey", "rateLimitPerUser",
 ])
+const FILE_KEYS = new Set(["filePath", "filename", "description"])
+const FILENAME_CONTROL_OR_SEPARATOR_PATTERN = /[\\/\u0000-\u001F\u007F]/u
+const DESCRIPTION_CONTROL_PATTERN = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/u
 const TAG_KEYS = new Set(["id", "name", "moderated", "emoji_id", "emoji_name"])
 const OVERWRITE_KEYS = new Set(["id", "type", "allow", "deny"])
 const UNREQUESTED_STARTER_FIELDS = Object.freeze([
@@ -93,11 +105,24 @@ export interface ForumPostRequest {
   auditReason: string
   autoArchiveDuration?: number
   channelId: string
-  content: string
+  content?: string
+  files?: readonly ForumPostLocalFileInput[]
   name: string
   notifyUserIds?: readonly string[]
   operationKey: string
   rateLimitPerUser?: number
+}
+
+export interface ForumPostLocalFileInput {
+  description?: string | undefined
+  filename?: string | undefined
+  filePath: string
+}
+
+export interface NormalizedForumPostLocalFile {
+  description: string | null
+  filename: string
+  filePath: string
 }
 
 export interface NormalizedForumPostRequest {
@@ -105,7 +130,8 @@ export interface NormalizedForumPostRequest {
   auditReason: string
   autoArchiveDuration: number | null
   channelId: string
-  content: string
+  content: string | null
+  files: readonly NormalizedForumPostLocalFile[]
   name: string
   notifyUserIds: string[]
   operationKey: string
@@ -118,6 +144,17 @@ export interface ForumPostPlan {
     botId: string
     id: string
   }
+  attachments: {
+    files: Array<{
+      contentDigest: string
+      description: string | null
+      filename: string
+      localFile: AttachmentFileReview
+    }>
+    maximumBytes: number
+    totalBytes: number
+    verification: "metadata-only"
+  } | null
   createdAt: string
   digest: string
   guild: {
@@ -156,7 +193,7 @@ export interface ForumPostPlan {
     appliedTagIds: string[]
     auditReason: string
     autoArchiveDuration: number | null
-    content: string
+    content: string | null
     name: string
     notificationUserIds: string[]
     rateLimitPerUser: number | null
@@ -189,6 +226,8 @@ export interface ForumPostResult {
 
 export interface ForumPostServiceOptions {
   activityStore: ActivityStore
+  attachmentMaxBytes?: number
+  attachmentRoots?: readonly string[]
   client: Pick<
     DiscordClient,
     | "createForumPost"
@@ -207,6 +246,7 @@ export interface ForumPostServiceOptions {
 }
 
 interface ForumPostState {
+  files: AttachmentFileSnapshot[]
   guild: DiscordGuild
   guildId: string
   member: DiscordGuildMember
@@ -218,6 +258,7 @@ interface ForumPostState {
 }
 
 interface ObservedForumPost {
+  attachments: Array<{ description: string | null; filename: string; id: string; size: number }>
   appliedTagIds: string[]
   archived: boolean
   autoArchiveDuration: number
@@ -229,6 +270,43 @@ interface ObservedForumPost {
   notificationUserIds: string[]
   rateLimitPerUser: number
   threadId: string
+}
+
+function normalizedFiles(value: readonly ForumPostLocalFileInput[] | undefined): NormalizedForumPostLocalFile[] {
+  if (value === undefined) return []
+  if (!Array.isArray(value) || value.length < 1 || value.length > DISCORD_LIMITS.forumPostFiles) {
+    throw new RangeError("Discord forum starter files must contain one through ten local files")
+  }
+  const files = Array.from(value).map((file) => {
+    if (!file || typeof file !== "object" || Array.isArray(file)
+      || Object.keys(file).some((key) => !FILE_KEYS.has(key))
+      || typeof file.filePath !== "string" || !isAbsolute(file.filePath)
+      || file.filePath.length > CONNECTOR_LIMITS.attachmentPathCharacters
+      || file.filePath.trim() !== file.filePath || file.filePath.includes("\0")) {
+      throw new RangeError("Discord forum starter file must contain an exact absolute local path")
+    }
+    assertValidUnicode(file.filePath, "Discord forum starter file path")
+    const filename = file.filename === undefined ? basename(file.filePath) : file.filename
+    if (typeof filename !== "string" || filename.length < 1
+      || filename.length > DISCORD_LIMITS.attachmentFilenameCharacters
+      || filename.trim() !== filename || filename === "." || filename === ".."
+      || FILENAME_CONTROL_OR_SEPARATOR_PATTERN.test(filename)) {
+      throw new RangeError("Discord forum starter upload filename is invalid")
+    }
+    assertValidUnicode(filename, "Discord forum starter upload filename")
+    if (file.description !== undefined && (typeof file.description !== "string"
+      || !file.description.trim() || file.description.length > DISCORD_LIMITS.attachmentDescriptionCharacters
+      || DESCRIPTION_CONTROL_PATTERN.test(file.description))) {
+      throw new RangeError("Discord forum starter attachment description is invalid")
+    }
+    if (file.description !== undefined) assertValidUnicode(file.description, "Discord forum starter attachment description")
+    return { filePath: file.filePath, filename: filename.normalize("NFC"), description: file.description ?? null }
+  })
+  if (new Set(files.map((file) => resolve(file.filePath))).size !== files.length
+    || new Set(files.map((file) => file.filename.normalize("NFKC").toLocaleLowerCase("en-US"))).size !== files.length) {
+    throw new RangeError("Discord forum starter files must have unique paths and upload filenames")
+  }
+  return files
 }
 
 interface ReservedForumPostProof {
@@ -314,7 +392,12 @@ export function normalizeForumPostRequest(
     )
   }
   assertValidUnicode(request.name, "Discord forum-post name")
-  assertDiscordMessageContent(request.content)
+  const files = normalizedFiles(request.files)
+  const content = request.content === undefined ? null : request.content
+  if (content !== null) assertDiscordMessageContent(content)
+  else if (request.content !== undefined || files.length === 0) {
+    throw new RangeError("Discord forum starter requires nonempty text or local files")
+  }
   const appliedTagIds = canonicalTagIds(request.appliedTagIds)
   if (
     request.autoArchiveDuration !== undefined
@@ -338,10 +421,11 @@ export function normalizeForumPostRequest(
     auditReason: request.auditReason,
     autoArchiveDuration: request.autoArchiveDuration ?? null,
     channelId: request.channelId,
-    content: request.content,
+    content,
+    files,
     name: request.name,
     notifyUserIds: canonicalDiscordNotificationUserIds(
-      request.content,
+      content ?? "",
       request.notifyUserIds,
     ),
     operationKey: request.operationKey,
@@ -631,6 +715,7 @@ function assertExactForum(
 function assertPermission(
   permission: BotChannelPermissionResult,
   moderatedTagSelected: boolean,
+  withFiles = false,
 ): DiscordPermissionName[] {
   if (permission.confidence !== "complete") {
     throw new ForumPostEvidenceError(
@@ -639,6 +724,7 @@ function assertPermission(
   }
   const required: DiscordPermissionName[] = [
     ...REQUIRED_PERMISSIONS,
+    ...(withFiles ? ["ATTACH_FILES" as const] : []),
     ...(moderatedTagSelected ? ["MANAGE_THREADS" as const] : []),
   ]
   const effective = BigInt(permission.effectivePermissions)
@@ -766,7 +852,7 @@ function operationReceipt(options: {
   }
 }
 
-function createInput(request: NormalizedForumPostRequest): CreateForumPostInput {
+function createInput(request: NormalizedForumPostRequest, state: ForumPostState): CreateForumPostInput {
   return {
     allowedMentions: discordAllowedMentions(request.notifyUserIds, false),
     ...(request.appliedTagIds.length > 0
@@ -775,7 +861,12 @@ function createInput(request: NormalizedForumPostRequest): CreateForumPostInput 
     ...(request.autoArchiveDuration !== null
       ? { autoArchiveDuration: request.autoArchiveDuration }
       : {}),
-    content: request.content,
+    ...(request.content !== null ? { content: request.content } : {}),
+    ...(request.files.length > 0 ? { files: request.files.map((file, index) => ({
+      bytes: state.files[index]!.bytes,
+      filename: file.filename,
+      ...(file.description !== null ? { description: file.description } : {}),
+    })) } : {}),
     name: request.name,
     ...(request.rateLimitPerUser !== null
       ? { rateLimitPerUser: request.rateLimitPerUser }
@@ -802,7 +893,7 @@ function observedThread(
   guildId: string,
   parentChannelId: string,
   expectedThreadId?: string,
-): Omit<ObservedForumPost, "content" | "flags" | "messageId" | "notificationUserIds"> {
+): Omit<ObservedForumPost, "attachments" | "content" | "flags" | "messageId" | "notificationUserIds"> {
   const metadata = thread?.thread_metadata
   if (
     !thread || typeof thread !== "object" || Array.isArray(thread)
@@ -849,7 +940,7 @@ function observedStarterMessage(
   botId: string,
   guildId: string,
   threadId: string,
-): Pick<ObservedForumPost, "content" | "flags" | "messageId" | "notificationUserIds"> {
+): Pick<ObservedForumPost, "attachments" | "content" | "flags" | "messageId" | "notificationUserIds"> {
   if (
     !message
     || typeof message !== "object"
@@ -863,7 +954,7 @@ function observedStarterMessage(
     || message.webhook_id !== undefined
     || message.type !== 0
     || typeof message.content !== "string"
-    || !Array.isArray(message.attachments) || message.attachments.length !== 0
+    || !Array.isArray(message.attachments) || message.attachments.length > DISCORD_LIMITS.forumPostFiles
     || !Array.isArray(message.components) || message.components.length !== 0
     || (message.flags !== 0 && message.flags !== DISCORD_MESSAGE_FLAGS.hasThread)
     || message.tts !== false || message.mention_everyone !== false
@@ -893,6 +984,15 @@ function observedStarterMessage(
     throw new ForumPostEvidenceError("Discord returned invalid starter notification evidence")
   }
   return {
+    attachments: Array.from(message.attachments).map((attachment) => {
+      if (!attachment || typeof attachment !== "object" || Array.isArray(attachment)
+        || !validSnowflake(attachment.id) || typeof attachment.filename !== "string"
+        || !Number.isSafeInteger(attachment.size) || attachment.size < 1
+        || !(attachment.description === undefined || attachment.description === null || typeof attachment.description === "string")) {
+        throw new ForumPostEvidenceError("Discord returned invalid starter attachment verification metadata")
+      }
+      return { id: attachment.id, filename: attachment.filename, description: attachment.description ?? null, size: attachment.size }
+    }).sort((left, right) => left.filename.localeCompare(right.filename)),
     content: message.content,
     flags: message.flags as number,
     messageId: message.id,
@@ -927,7 +1027,7 @@ function driftFields(
 ): ForumPostDriftField[] {
   const drift: ForumPostDriftField[] = []
   if (observed.name !== request.name) drift.push("name")
-  if (observed.content !== request.content) drift.push("content")
+  if (observed.content !== (request.content ?? "")) drift.push("content")
   if (observed.appliedTagIds.join("\0") !== request.appliedTagIds.join("\0")) {
     drift.push("applied-tags")
   }
@@ -943,15 +1043,28 @@ function driftFields(
   return drift
 }
 
-function assertMatchedPost(observed: ObservedForumPost, request: NormalizedForumPostRequest): void {
+function assertMatchedPost(observed: ObservedForumPost, request: NormalizedForumPostRequest, state: ForumPostState): void {
   if (driftFields(observed, request).length > 0
     || observed.notificationUserIds.join("\0") !== request.notifyUserIds.join("\0")) {
     throw new ForumPostEvidenceError("Discord forum/media post evidence differs from the reviewed text intent")
+  }
+  if (observed.attachments.length !== request.files.length
+    || new Set(observed.attachments.map((file) => file.id)).size !== observed.attachments.length
+    || new Set(observed.attachments.map((file) => file.filename)).size !== observed.attachments.length) {
+    throw new ForumPostEvidenceError("Discord forum/media post differs from the complete reviewed attachment set")
+  }
+  for (const [index, requested] of request.files.entries()) {
+    const actual = observed.attachments.find((file) => file.filename === requested.filename)
+    if (!actual || actual.size !== state.files[index]!.review.sizeBytes || actual.description !== requested.description) {
+      throw new ForumPostEvidenceError("Discord forum/media attachment metadata differs from the reviewed upload")
+    }
   }
 }
 
 export class ForumPostService {
   readonly #activityStore: ActivityStore
+  readonly #attachmentMaxBytes: number
+  readonly #attachmentRoots: readonly string[]
   readonly #client: ForumPostServiceOptions["client"]
   readonly #clock: () => Date
   readonly #limiter: InteractionLimiter
@@ -962,6 +1075,12 @@ export class ForumPostService {
 
   constructor(options: ForumPostServiceOptions) {
     this.#activityStore = options.activityStore
+    this.#attachmentMaxBytes = options.attachmentMaxBytes ?? 0
+    this.#attachmentRoots = [...(options.attachmentRoots ?? [])]
+    if (!Number.isSafeInteger(this.#attachmentMaxBytes) || this.#attachmentMaxBytes < 0
+      || this.#attachmentMaxBytes > DISCORD_LIMITS.attachmentBytes) {
+      throw new RangeError("Discord forum starter attachment byte limit is invalid")
+    }
     this.#client = options.client
     this.#clock = options.clock || (() => new Date())
     this.#limiter = options.limiter
@@ -1002,6 +1121,9 @@ export class ForumPostService {
       request.channelId,
     )
     const guildId = this.#policy.assertForumPostAllowed(parent)
+    if (request.files.length > 0 && this.#policy.assertChannelAttachmentAllowed(parent) !== guildId) {
+      throw new ForumPostEvidenceError("Discord forum starter attachment policy changed exact guild identity")
+    }
     if (reserved && reserved.receipt.guildId !== guildId) {
       throw new ForumPostEvidenceError("Discord forum-post final review changed reserved guild identity")
     }
@@ -1041,12 +1163,46 @@ export class ForumPostService {
       permissionChannel: parent,
       roles,
     })
-    assertPermission(permission, selectedTags.some((tag) => tag.moderated))
+    assertPermission(permission, selectedTags.some((tag) => tag.moderated), request.files.length > 0)
     const notificationAuthorization = discordReviewedNotificationAuthorization(
       request.notifyUserIds,
       this.#policy,
     )
+    const files: AttachmentFileSnapshot[] = []
+    if (request.files.length > 0) {
+      if (this.#attachmentRoots.length === 0 || this.#attachmentMaxBytes < 1) {
+        throw new ForumPostEvidenceError("Discord forum starter attachment roots and positive byte allowance are required")
+      }
+      let remaining = this.#attachmentMaxBytes
+      const canonicalPaths = new Set<string>()
+      for (const file of request.files) {
+        options.signal?.throwIfAborted()
+        if (remaining < 1) throw new ForumPostEvidenceError("Discord forum starter attachments exceed the configured aggregate allowance")
+        let snapshot: AttachmentFileSnapshot
+        try {
+          snapshot = await readForumPostAttachmentFileSnapshot({
+            filePath: file.filePath,
+            maxBytes: remaining,
+            planKey: this.#planKey,
+            roots: this.#attachmentRoots,
+          })
+        } catch (error) {
+          if (error instanceof AttachmentFileError) {
+            throw new ForumPostEvidenceError("Discord forum starter local file failed owned bounded snapshot verification")
+          }
+          throw error
+        }
+        if (canonicalPaths.has(snapshot.review.canonicalPath)) {
+          throw new ForumPostEvidenceError("Discord forum starter attachments repeat the same canonical local file")
+        }
+        canonicalPaths.add(snapshot.review.canonicalPath)
+        files.push(snapshot)
+        remaining -= snapshot.review.sizeBytes
+      }
+    }
+    options.signal?.throwIfAborted()
     return {
+      files,
       guild,
       guildId,
       member,
@@ -1067,9 +1223,15 @@ export class ForumPostService {
     const requiredPermissionNames = assertPermission(
       state.permission,
       state.selectedTags.some((tag) => tag.moderated),
+      request.files.length > 0,
     )
     const digest = reviewedPlanDigest(this.#planKey, {
       applicationId,
+      attachments: state.files.length > 0 ? {
+        maximumBytes: this.#attachmentMaxBytes,
+        roots: this.#attachmentRoots,
+        files: state.files.map((file) => ({ binding: file.binding, contentDigest: file.contentDigest, review: file.review })),
+      } : null,
       botId,
       guild: {
         id: state.guild.id,
@@ -1093,6 +1255,7 @@ export class ForumPostService {
         autoArchiveDuration: request.autoArchiveDuration,
         channelId: request.channelId,
         content: request.content,
+        files: request.files,
         name: request.name,
         notifyUserIds: request.notifyUserIds,
         operationKeyHash: request.operationKeyHash,
@@ -1106,6 +1269,17 @@ export class ForumPostService {
     })
     return {
       application: { id: applicationId, botId },
+      attachments: state.files.length > 0 ? {
+        files: state.files.map((file, index) => ({
+          contentDigest: file.contentDigest,
+          filename: request.files[index]!.filename,
+          description: request.files[index]!.description,
+          localFile: file.review,
+        })),
+        maximumBytes: this.#attachmentMaxBytes,
+        totalBytes: state.files.reduce((total, file) => total + file.review.sizeBytes, 0),
+        verification: "metadata-only",
+      } : null,
       createdAt: this.#clock().toISOString(),
       digest,
       guild: {
@@ -1154,9 +1328,13 @@ export class ForumPostService {
           : []),
         "The operation key is one-shot and cannot be retried after reservation, including after an uncertain outcome",
         "Same-target serialization is process-local; do not run multiple connector processes with overlapping forum-post scope",
-        "Execution creates one public forum/media thread and text starter without automatic retry, edit, deletion, or rollback",
+        "Execution creates one public forum/media thread and starter without automatic retry, edit, deletion, or rollback",
+        ...(request.files.length > 0 ? [
+          "Local file bytes are uploaded in the same single creation POST; attachment readback verifies metadata and association, not a remote content hash",
+          "File paths, upload filenames, descriptions, bytes, and attachment URLs are never persisted in activity or operation records",
+        ] : []),
         ...(state.parent.type === DISCORD_CHANNEL_TYPES.media ? [
-          "Media text starters are documented in developer prose while the retained OpenAPI omits media type 16; target-specific live eligibility remains unverified",
+          "Media starters are documented in developer prose while the retained OpenAPI omits media type 16; target-specific live eligibility remains unverified",
         ] : []),
         "The activity log and operation receipt never store the title, content, tags, notification users, audit reason, or raw operation key",
       ],
@@ -1244,6 +1422,7 @@ export class ForumPostService {
     if (plan.digest !== expectedDigest) {
       throw new ForumPostPlanChangedError(expectedDigest, plan.digest)
     }
+    prepared.state.files.length = 0
 
     this.#limiter.reserve(normalized.channelId)
     const activityId = this.#randomId()
@@ -1325,7 +1504,7 @@ export class ForumPostService {
       mutationStarted = true
       const created: DiscordCreatedForumPost = await this.#client.createForumPost(
         normalized.channelId,
-        createInput(normalized),
+        createInput(normalized, fresh.state),
         normalized.auditReason,
         options,
       )
@@ -1343,7 +1522,7 @@ export class ForumPostService {
         plan.guild.id,
         normalized.channelId,
       )
-      assertMatchedPost(responseObserved, normalized)
+      assertMatchedPost(responseObserved, normalized, fresh.state)
       const [thread, message, parent] = await Promise.all([
         this.#client.getForumPostThread
           ? this.#client.getForumPostThread(created.id, options)
@@ -1365,7 +1544,7 @@ export class ForumPostService {
         normalized.channelId,
         created.id,
       )
-      assertMatchedPost(observed, normalized)
+      assertMatchedPost(observed, normalized, fresh.state)
       if (JSON.stringify(observed) !== JSON.stringify(responseObserved)) {
         throw new ForumPostEvidenceError("Discord forum/media post response and independent readback disagree")
       }

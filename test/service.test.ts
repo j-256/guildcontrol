@@ -10980,6 +10980,75 @@ for (const parentType of [15, 16]) test(`service pins identity through reviewed 
   }
 })
 
+for (const parentType of [15, 16]) test(`service atomically creates owned file starters ${parentType} with independent scopes`, async (context) => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), "guildcontrol-forum-files-")))
+  context.after(() => rm(root, { recursive: true, force: true }))
+  const firstPath = join(root, "first.txt")
+  const secondPath = join(root, "second.txt")
+  await writeFile(firstPath, "one")
+  await writeFile(secondPath, "two")
+  const operationStore = new MemoryOperationStore()
+  const parent = channel({ available_tags: [], flags: 0, permission_overwrites: [], type: parentType,
+    default_auto_archive_duration: 1440, default_thread_rate_limit_per_user: 0 })
+  const createdThread = thread(THREAD_ID, CHANNEL_ID, { applied_tags: [], name: "File starter",
+    owner_id: BOT_ID, rate_limit_per_user: 0 })
+  const starter = message({ attachments: [
+    { id: "700000000000000001", filename: "first.txt", size: 3, description: "First file", url: "https://private.invalid/first" },
+    { id: "700000000000000002", filename: "second.txt", size: 3, url: "https://private.invalid/second" },
+  ], author: bot(), channel_id: THREAD_ID, components: [], content: "", flags: 0,
+    mention_everyone: false, mention_roles: [], mentions: [], tts: false, id: THREAD_ID })
+  const options = {
+    client: {
+      async getChannel() { return parent },
+      async getGuildMember() { return { roles: [], user: bot() } },
+      async getGuildRoles() { return [role(GUILD_ID, DISCORD_PERMISSIONS.VIEW_CHANNEL
+        | DISCORD_PERMISSIONS.READ_MESSAGE_HISTORY | DISCORD_PERMISSIONS.SEND_MESSAGES
+        | DISCORD_PERMISSIONS.ATTACH_FILES, "@everyone")] },
+      async getForumPostThread() { return createdThread },
+      async getForumPostStarterMessage() { return starter },
+      async createForumPost(channelId: string, input: Parameters<DiscordServiceClient["createForumPost"]>[1]) {
+        assert.equal(channelId, CHANNEL_ID)
+        assert.equal(input.content, undefined)
+        assert.deepEqual(input.files?.map(({ bytes, filename, description }) => ({
+          text: Buffer.from(bytes).toString(), filename, description,
+        })), [
+          { text: "one", filename: "first.txt", description: "First file" },
+          { text: "two", filename: "second.txt", description: undefined },
+        ])
+        return { ...createdThread, message: starter }
+      },
+    },
+    configOverrides: {
+      capabilities: { forumPosts: true, attachments: true },
+      limits: { attachmentMaxBytes: 1024, interactionMinWriteIntervalMs: 0 },
+      readScope: { channelIds: [CHANNEL_ID], guildIds: [GUILD_ID] },
+      scopes: { forumPostChannelIds: [CHANNEL_ID], attachmentChannelIds: [CHANNEL_ID] },
+      storage: { attachmentRoots: [root] },
+    },
+    operationStore,
+  }
+  const request = { auditReason: "Private upload review", channelId: CHANNEL_ID,
+    files: [{ filePath: firstPath, description: "First file" }, { filePath: secondPath }],
+    name: "File starter", operationKey: "forum-files-facade-attempt-0001" }
+  const denied = serviceFixture({ ...options, configOverrides: {
+    ...options.configOverrides, capabilities: { forumPosts: true, attachments: false },
+  } })
+  await assert.rejects(denied.service.planForumPost(request), PolicyError)
+  assert.equal(Boolean(operationStore.receipt), false)
+  const { calls, service } = serviceFixture(options)
+  const plan = await service.planForumPost(request)
+  assert.equal(plan.attachments?.totalBytes, 6)
+  assert.equal(plan.attachments?.verification, "metadata-only")
+  const result = await service.executeForumPost(request, plan.digest)
+  assert.equal(result.status, "completed")
+  assert.equal(result.verification, "match")
+  assert.equal(operationStore.receipt?.status, "completed")
+  const persisted = JSON.stringify({ activity: calls.activityEntries, receipt: operationStore.receipt })
+  for (const secret of [root, "first.txt", "second.txt", "First file", "private.invalid", request.auditReason]) {
+    assert.equal(persisted.includes(secret), false)
+  }
+})
+
 test("service pins identity through reviewed anchored thread creation", async () => {
   const operationStore = new MemoryOperationStore()
   const name = "Private reviewed thread name"

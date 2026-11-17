@@ -2283,6 +2283,8 @@ export class ConnectorService {
     })
     this.#forumPostService = new ForumPostService({
       activityStore: this.#activityStore,
+      attachmentMaxBytes: options.config.attachmentMaxBytes,
+      attachmentRoots: options.config.attachmentRoots,
       client: this.#client,
       limiter: interactionLimiter,
       operationStore,

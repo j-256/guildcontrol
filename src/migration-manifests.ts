@@ -1,7 +1,7 @@
 import type { ConfigRecipeName } from "./config-recipes.js"
 import type { McpToolName } from "./observability-catalog.js"
 import type { SetupPresetName } from "./setup-presets.js"
-import { AUDITED_MIGRATION_SOURCE_DEFINITIONS, FORUM_MEDIA_TEXT_POST_MIGRATION_INSTRUCTION } from "./migration-audited-releases.js"
+import { AUDITED_MIGRATION_SOURCE_DEFINITIONS, FORUM_MEDIA_STARTER_MIGRATION_INSTRUCTION } from "./migration-audited-releases.js"
 
 export const MIGRATION_SOURCE_IDS = Object.freeze([
   "cappyeo@0.25.0",
@@ -799,7 +799,7 @@ const CAPPYEO_GROUPS = Object.freeze([
   {
     disposition: "review-required",
     id: "channels-and-threads",
-    instruction: "Start with channel-reader scope, then enable only the exact channel or thread workflow needed through the config workbench. A source move-and-sync requires separately reviewed placement and a fresh permission-sync plan for the resulting parent." + FORUM_MEDIA_TEXT_POST_MIGRATION_INSTRUCTION,
+    instruction: "Start with channel-reader scope, then enable only the exact channel or thread workflow needed through the config workbench. A source move-and-sync requires separately reviewed placement and a fresh permission-sync plan for the resulting parent." + FORUM_MEDIA_STARTER_MIGRATION_INSTRUCTION,
     outcome: "Channel, forum, thread, permission, and typing operations",
     recipes: [],
     sourcePrefixes: ["channels_", "threads_"],
@@ -1005,7 +1005,7 @@ const WILLUHM_GROUPS = Object.freeze([
   {
     disposition: "review-required",
     id: "forums",
-    instruction: "Inspect exact forum channels, posts, threads, and tags, then select the reviewed forum-post, tag, or channel workflow." + FORUM_MEDIA_TEXT_POST_MIGRATION_INSTRUCTION,
+    instruction: "Inspect exact forum channels, posts, threads, and tags, then select the reviewed forum-post, tag, or channel workflow." + FORUM_MEDIA_STARTER_MIGRATION_INSTRUCTION,
     outcome: "Forum channels, posts, and tags",
     recipes: [],
     sourceNames: ["create_forum_channel", "create_forum_post", "create_forum_tag", "delete_forum_tag", "edit_forum_channel", "edit_forum_tag", "get_forum_channel_info", "list_forum_channels", "list_forum_posts", "list_forum_tags", "modify_forum_post"],
@@ -1188,7 +1188,7 @@ const PASYMPA_GROUPS = Object.freeze([
   {
     disposition: "review-required",
     id: "forums",
-    instruction: "Inspect exact forum channels, posts, threads, and tags, then select the reviewed forum-post or tag workflow." + FORUM_MEDIA_TEXT_POST_MIGRATION_INSTRUCTION,
+    instruction: "Inspect exact forum channels, posts, threads, and tags, then select the reviewed forum-post or tag workflow." + FORUM_MEDIA_STARTER_MIGRATION_INSTRUCTION,
     outcome: "Forum channels, posts, threads, replies, and tags",
     recipes: [],
     sourceNames: ["discord_create_forum_channel", "discord_create_forum_post", "discord_get_forum_channels", "discord_get_forum_post", "discord_get_forum_tags", "discord_list_forum_threads", "discord_reply_to_forum", "discord_set_forum_tags", "discord_update_forum_post"],

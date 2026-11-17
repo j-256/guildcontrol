@@ -356,6 +356,7 @@ export const DISCORD_LIMITS = Object.freeze({
   guildMessageSearch: 25,
   guildApplicationCommandPermissions: 262,
   forumAppliedTags: 5,
+  forumPostFiles: 10,
   forumPostResponseBytes: 65_536,
   forumAvailableTags: 20,
   forumTagNameCharacters: 20,

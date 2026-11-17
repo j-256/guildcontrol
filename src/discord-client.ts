@@ -1094,6 +1094,10 @@ const WEBHOOK_REPEATED_WHITESPACE_PATTERN = /\s{2,}/u
 const CREATE_WEBHOOK_INPUT_KEYS = ["name"] as const
 const MODIFY_WEBHOOK_INPUT_KEYS = ["channelId", "name"] as const
 const CREATE_POLL_INPUT_KEYS: ReadonlySet<string> = new Set(["allowMultiselect", "answers", "durationHours", "nonce", "question"])
+const CREATE_FORUM_POST_INPUT_KEYS: ReadonlySet<string> = new Set([
+  "allowedMentions", "appliedTagIds", "autoArchiveDuration", "content", "files", "name", "rateLimitPerUser",
+])
+const FORUM_POST_FILE_KEYS: ReadonlySet<string> = new Set(["bytes", "filename", "description"])
 const CREATE_POLL_ANSWER_KEYS: ReadonlySet<string> = new Set(["text", "emoji", "customEmojiId"])
 const POLL_TEXT_CONTROL_PATTERN = /[\u0000-\u001F\u007F]/u
 const VOICE_CHANNEL_STATUS_CONTROL_PATTERN = /[\u0000-\u001F\u007F]/u
@@ -1488,7 +1492,12 @@ export interface CreateForumPostInput {
   allowedMentions: DiscordAllowedMentions
   appliedTagIds?: readonly string[]
   autoArchiveDuration?: number
-  content: string
+  content?: string
+  files?: readonly {
+    bytes: Uint8Array
+    filename: string
+    description?: string
+  }[]
   name: string
   rateLimitPerUser?: number
 }
@@ -7378,6 +7387,9 @@ function assertCreateForumPostInput(input: CreateForumPostInput): void {
   if (!input || typeof input !== "object" || Array.isArray(input)) {
     throw new RangeError("Discord forum-post input must be an object")
   }
+  if (Object.keys(input).some((key) => !CREATE_FORUM_POST_INPUT_KEYS.has(key))) throw new RangeError("Discord forum-post input contains unsupported fields")
+  if (input.files !== undefined && !Object.hasOwn(input, "files")
+    || input.content !== undefined && !Object.hasOwn(input, "content")) throw new RangeError("Discord forum-post starter fields must be explicit own properties")
   if (
     typeof input.name !== "string"
     || input.name.length < 1
@@ -7390,11 +7402,37 @@ function assertCreateForumPostInput(input: CreateForumPostInput): void {
     )
   }
   assertValidUnicode(input.name, "Discord forum-post name")
-  assertMessageContent(input.content)
-  if (CHANNEL_TOPIC_CONTROL_PATTERN.test(input.content)) {
-    throw new RangeError("Discord forum-post content contains unsupported control characters")
+  if (Object.hasOwn(input, "content") || !Object.hasOwn(input, "files")) {
+    assertMessageContent(input.content as string)
+    if (CHANNEL_TOPIC_CONTROL_PATTERN.test(input.content!)) throw new RangeError("Discord forum-post content contains unsupported control characters")
+    assertValidUnicode(input.content!, "Discord forum-post content")
   }
-  assertValidUnicode(input.content, "Discord forum-post content")
+  if (Object.hasOwn(input, "files")) {
+    if (!Array.isArray(input.files) || input.files.length < 1 || input.files.length > DISCORD_LIMITS.forumPostFiles) {
+      throw new RangeError("Discord forum-post files exceed the bounded file count")
+    }
+    let totalBytes = 0
+    const filenames = new Set<string>()
+    for (const file of Array.from(input.files)) {
+      if (!file || typeof file !== "object" || Array.isArray(file)
+        || Object.keys(file).some((key) => !FORUM_POST_FILE_KEYS.has(key) || (file as Record<string, unknown>)[key] === undefined)
+        || !(file.bytes instanceof Uint8Array) || file.bytes.byteLength < 1
+        || file.bytes.byteLength > DISCORD_LIMITS.attachmentBytes) throw new RangeError("Discord forum-post file evidence is invalid")
+      totalBytes += file.bytes.byteLength
+      if (totalBytes > DISCORD_LIMITS.attachmentBytes) throw new RangeError("Discord forum-post files exceed the aggregate byte bound")
+      assertAttachmentFilename(file.filename)
+      const filenameKey = file.filename.normalize("NFKC").toLocaleLowerCase("en-US")
+      if (filenames.has(filenameKey)) throw new RangeError("Discord forum-post upload filenames must be unique")
+      filenames.add(filenameKey)
+      if (file.description !== undefined) {
+        if (typeof file.description !== "string" || !file.description.trim()
+          || file.description.length > DISCORD_LIMITS.attachmentDescriptionCharacters || CHANNEL_TOPIC_CONTROL_PATTERN.test(file.description)) {
+          throw new RangeError("Discord forum-post file description is invalid")
+        }
+        assertValidUnicode(file.description, "Discord forum-post file description")
+      }
+    }
+  }
   if (
     input.autoArchiveDuration !== undefined
     && !(CHANNEL_DEFAULT_AUTO_ARCHIVE_DURATIONS as readonly number[])
@@ -10489,6 +10527,26 @@ export class DiscordClient {
       throw new RangeError("Discord forum-post audit reason must be a string")
     }
     encodeDiscordAuditReason(auditReason)
+    const payload = {
+      ...(input.appliedTagIds !== undefined ? { applied_tags: input.appliedTagIds } : {}),
+      ...(input.autoArchiveDuration !== undefined ? { auto_archive_duration: input.autoArchiveDuration } : {}),
+      message: {
+        allowed_mentions: input.allowedMentions,
+        ...(input.content !== undefined ? { content: input.content } : {}),
+        ...(input.files === undefined ? {} : { attachments: input.files.map((file, index) => ({
+          id: String(index), filename: file.filename,
+          ...(file.description === undefined ? {} : { description: file.description }),
+        })) }),
+      },
+      name: input.name,
+      ...(input.rateLimitPerUser !== undefined ? { rate_limit_per_user: input.rateLimitPerUser } : {}),
+    }
+    let multipartBody: FormData | undefined
+    if (input.files !== undefined) {
+      multipartBody = new FormData()
+      multipartBody.set("payload_json", JSON.stringify(payload))
+      for (const [index, file] of input.files.entries()) multipartBody.set(`files[${index}]`, new Blob([Uint8Array.from(file.bytes)]), file.filename)
+    }
     return this.#request("create_forum_post", `/channels/${channelId}/threads`, {
       ...options,
       auditReason,
@@ -10496,22 +10554,7 @@ export class DiscordClient {
       diagnosticRoute: "/channels/{channel.id}/threads",
       maxResponseBytes: DISCORD_LIMITS.forumPostResponseBytes,
       suppressFailureCause: true,
-      body: {
-        ...(input.appliedTagIds !== undefined
-          ? { applied_tags: input.appliedTagIds }
-          : {}),
-        ...(input.autoArchiveDuration !== undefined
-          ? { auto_archive_duration: input.autoArchiveDuration }
-          : {}),
-        message: {
-          allowed_mentions: input.allowedMentions,
-          content: input.content,
-        },
-        name: input.name,
-        ...(input.rateLimitPerUser !== undefined
-          ? { rate_limit_per_user: input.rateLimitPerUser }
-          : {}),
-      },
+      ...(multipartBody === undefined ? { body: payload } : { multipartBody }),
     })
   }
 
