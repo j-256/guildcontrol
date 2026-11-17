@@ -173,6 +173,7 @@ const REFERENCE_GROUPS = Object.freeze([
       "Reviewed bulk member-role changes",
       "Exact member voice-state audit and reviewed changes",
       "Reviewed Stage participant suppression",
+      "Reviewed pinned-bot self Stage state",
       "Member moderation workflow",
       "Fixed absolute timeout deadlines",
       "Reviewed native bulk guild-ban workflow",

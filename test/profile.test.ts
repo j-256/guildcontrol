@@ -665,3 +665,14 @@ test("portable profiles select Stage participant read policy without write autho
   assert.throws(() => profile({ capabilities: { stageParticipantChanges: true } }), /outside portable profiles/u)
   await assert.rejects(activateProfile("support-bot", { directory, environment: { [ALIAS]: TOKEN, GUILDCONTROL_STAGE_PARTICIPANT_CHANGES: "true" } }), /undeclared environment variables/u)
 })
+
+test("portable profiles select self Stage reads without portable or ambient writes", async context => {
+  const directory = await profileRoot(context)
+  await saveProfile(profile({ capabilities: { memberVoiceAudit: true, stageSelfAudit: true }, scopes: { memberVoiceGuildIds: [GUILD_ID], memberVoiceChannelIds: [CHANNEL_ID] } }), { directory })
+  const active = await activateProfile("support-bot", { directory, environment: { [ALIAS]: TOKEN } })
+  assert.equal(active.config.allowStageSelfAudit, true)
+  assert.equal(active.config.allowStageSelfChanges, false)
+  assert.equal(active.config.allowMemberVoiceChanges, false)
+  assert.throws(() => profile({ capabilities: { stageSelfChanges: true } }), /outside portable profiles/u)
+  await assert.rejects(activateProfile("support-bot", { directory, environment: { [ALIAS]: TOKEN, GUILDCONTROL_STAGE_SELF_CHANGES: "true" } }), /undeclared environment variables/u)
+})

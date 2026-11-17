@@ -328,3 +328,47 @@ test("Stage participant qualified guild and self stream observations are not def
     assert.equal(result.status, "completed")
   }
 })
+
+test("shared Stage authority parsers preserve current evidence and close every exported own-data boundary", async () => {
+  const authority = await import("../src/stage-voice-authority.js").catch(() => null)
+  assert.ok(authority, "shared closed Stage authority parsers must exist")
+  const f = await fixture(); let callbacks = 0
+  const roleIds = [GUILD, BOT_ROLE, TARGET_ROLE]
+  const parsedRoles = authority.parseStageVoiceRoles(f.state.roles, GUILD)
+  const parsedMember = authority.parseStageVoiceMember(f.state.bot, BOT, roleIds, GUILD, true)
+  const parsedChannel = authority.parseStageVoiceChannel(f.state.channel, GUILD, CHANNEL, 13, roleIds)
+  assert.deepEqual(parsedRoles, f.state.roles); assert.deepEqual(parsedMember.raw, f.state.bot); assert.deepEqual(parsedChannel, f.state.channel)
+  assert.deepEqual(parsedMember.witness, { userId: BOT, bot: { state: "reported", value: true }, roles: [BOT_ROLE], pending: false, timeoutUntil: null })
+  assert.equal(Object.isFrozen(parsedMember.raw), true)
+  const proxy = new Proxy(f.state.roles as object, { getPrototypeOf() { callbacks++; return Array.prototype } })
+  assert.throws(() => authority.parseStageVoiceRoles(proxy, GUILD))
+  const memberGetter = Object.defineProperty({ ...(f.state.bot as object) }, "roles", { enumerable: true, get() { callbacks++; return [] } })
+  assert.throws(() => authority.parseStageVoiceMember(memberGetter, BOT, roleIds, GUILD, true))
+  const idsGetter = [GUILD, BOT_ROLE, TARGET_ROLE]; Object.defineProperty(idsGetter, "1", { enumerable: true, get() { callbacks++; return BOT_ROLE } })
+  assert.throws(() => authority.parseStageVoiceChannel(f.state.channel, GUILD, CHANNEL, 13, idsGetter))
+  assert.throws(() => authority.parseStageVoiceMember(f.state.bot, BOT, new Set(roleIds) as never, GUILD, true))
+  assert.equal(callbacks, 0)
+})
+
+test("shared Stage authority parser extraction retains nullable and optional observations with legacy malformed refusals", async () => {
+  const authority = await import("../src/stage-voice-authority.js").catch(() => null); assert.ok(authority)
+  const f = await fixture(), roleIds = [GUILD, BOT_ROLE, TARGET_ROLE]
+  const target = structuredClone(f.state.target) as any; delete target.user.bot; delete target.pending
+  assert.deepEqual(authority.parseStageVoiceMember(target, TARGET, roleIds, GUILD, false).witness, { userId: TARGET, bot: { state: "omitted" }, roles: [TARGET_ROLE], pending: null, timeoutUntil: null })
+  for (const mode of ["missing-timeout", "foreign-guild", "unknown-role", "sparse-role", "pending-null", "bot-missing", "system"]) {
+    const value = structuredClone(f.state.bot) as any
+    if (mode === "missing-timeout") delete value.communication_disabled_until
+    if (mode === "foreign-guild") value.guild_id = "999"
+    if (mode === "unknown-role") value.roles = ["999"]
+    if (mode === "sparse-role") delete value.roles[0]
+    if (mode === "pending-null") value.pending = null
+    if (mode === "bot-missing") delete value.user.bot
+    if (mode === "system") value.user.system = true
+    assert.throws(() => authority.parseStageVoiceMember(value, BOT, roleIds, GUILD, true), mode)
+  }
+  const channel = structuredClone(f.state.channel) as any
+  channel.permission_overwrites = [{ id: GUILD, type: 0, allow: "1024", deny: "1024" }]
+  assert.throws(() => authority.parseStageVoiceChannel(channel, GUILD, CHANNEL, 13, roleIds))
+  const roles = structuredClone(f.state.roles) as any[]; delete roles[1]
+  assert.throws(() => authority.parseStageVoiceRoles(roles, GUILD))
+})

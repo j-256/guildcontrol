@@ -119,6 +119,7 @@ export type McpToolWorkflow =
   | "role-deletion"
   | "role-ordering"
   | "scheduled-event-change"
+  | "stage-self-change"
   | "stage-participant-change"
   | "stage-instance-change"
   | "thread-creation"
@@ -871,6 +872,18 @@ export const MCP_TOOL_CATALOG = Object.freeze({
   get_guild_member: {
     keywords: ["directory", "exact", "member", "profile", "user"],
     toolset: "members",
+  },
+  get_current_stage_state: {
+    keywords: ["stage", "self", "pinned bot", "suppression", "request to speak", "voice", "audit"],
+    toolset: "stage-self",
+  },
+  plan_current_stage_state_change: {
+    keywords: ["stage", "self", "pinned bot", "suppression", "request to speak", "voice", "review"],
+    toolset: "stage-self", workflow: "stage-self-change",
+  },
+  execute_current_stage_state_change: {
+    keywords: ["stage", "self", "pinned bot", "suppression", "request to speak", "voice", "execute"],
+    toolset: "stage-self", workflow: "stage-self-change",
   },
   get_stage_participant: {
     keywords: ["stage", "participant", "suppressed", "request to speak", "voice", "audit"],

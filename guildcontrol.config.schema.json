@@ -427,6 +427,14 @@
           "type": "boolean",
           "description": "Enable exact-scope guarded soundboard playback with live voice-state and permission proof"
         },
+        "stageSelfAudit": {
+          "type": "boolean",
+          "description": "Allow finite exact already-joined pinned-bot self Stage observations within member voice read scope"
+        },
+        "stageSelfChanges": {
+          "type": "boolean",
+          "description": "Allow separately reviewed pinned-bot self Stage suppression and fixed request-to-speak state without other-member write authority"
+        },
         "stageParticipantAudit": {
           "type": "boolean",
           "description": "Allow finite exact Stage participant suppression and request-state observations within member voice read scope"
@@ -2979,7 +2987,7 @@
         },
         "toolsets": {
           "minItems": 1,
-          "maxItems": 80,
+          "maxItems": 81,
           "type": "array",
           "items": {
             "type": "string",
@@ -3054,6 +3062,7 @@
               "soundboard",
               "stage-instances",
               "stage-participants",
+              "stage-self",
               "sticker-catalog",
               "thread-governance",
               "thread-member-directory",

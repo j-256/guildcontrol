@@ -315,7 +315,7 @@ const CAPPYEO_GROUPS = Object.freeze([
   {
     disposition: "review-required",
     id: "reviewed-other-stage-participant",
-    instruction: "Use get_stage_participant, plan_stage_participant_change and execute_stage_participant_change for an exact other member already in the selected Stage channel. Separate stageParticipantAudit/Changes intersect memberVoiceAudit/Changes and exact guild/channel scope. Review local VIEW_CHANNEL/CONNECT/MUTE_MEMBERS, protected/owner/admin/strict-hierarchy restrictions, private session/remainder freshness and explicit bot-kind timestamp rules. Missing bot identity stays unknown with a reviewed preservation-or-reported-time union; no human/server-now/audio claim is inferred. The bot need not be joined for this other-member route. One exact channel_id+suppress PATCH needs empty204 acknowledgement plus independent matching state readback, full one-shot ownership and signed consent. The reason stays local; source audit-header behavior is not promised. Self controls, joining, empty/channel-only requests and arbitrary payloads remain unclaimed.",
+    instruction: "Use get_stage_participant, plan_stage_participant_change and execute_stage_participant_change for an exact other member already in the selected Stage channel. Separate stageParticipantAudit/Changes intersect memberVoiceAudit/Changes and exact guild/channel scope. Review local VIEW_CHANNEL/CONNECT/MUTE_MEMBERS, protected/owner/admin/strict-hierarchy restrictions, private session/remainder freshness and explicit bot-kind timestamp rules. Missing bot identity stays unknown with a reviewed preservation-or-reported-time union; no human/server-now/audio claim is inferred. The bot need not be joined for this other-member route. One exact channel_id+suppress PATCH needs empty204 acknowledgement plus independent matching state readback, full one-shot ownership and signed consent. The reason stays local; source audit-header behavior is not promised. Self controls use their separate pinned-bot reviewed mapping. Joining, empty/channel-only requests and arbitrary payloads remain unclaimed.",
     outcome: "Reviewed exact other-member Stage suppression and unsuppression",
     recipes: [],
     sourceNames: ["guild_modify_user_voice_state"],
@@ -323,14 +323,14 @@ const CAPPYEO_GROUPS = Object.freeze([
     trustChange: "Immediate source mutation becomes an independently scoped exact-member reviewed operation with private finite evidence, explicit unknowns and uncertain-outcome quarantine; no raw payload or full projection equivalence is claimed.",
   },
   {
-    disposition: "intentionally-excluded",
+    disposition: "review-required",
     id: "stage-speaking-state",
-    instruction: "Other-member Stage suppression has a separate reviewed mapping. Self suppression and set/clear request-to-speak remain unfinished management outcomes requiring an already-joined pinned bot; no voice join, audio runtime or compound self payload is supplied. Do not treat every finite self REST action as an automatic runtime fit exclusion.",
-    outcome: "Self Stage suppression and request-to-speak state",
+    instruction: "Use get_current_stage_state, plan_current_stage_state_change and execute_current_stage_state_change for the already-joined pinned bot in one exact Stage. Separate stageSelfAudit/Changes intersect member-voice read scope without granting other-member changes or inheriting a protected-self deny. Reauthor optional suppress and nullable request_to_speak_timestamp as at least one typed suppressed/requestToSpeakTimestamp selection, including both together. Self unsuppression requires MUTE_MEMBERS and nonnull request time requires REQUEST_TO_SPEAK; suppress and clear do not require those unrelated grants. Exact selected fields must match and omitted fields must be preserved under explicit local acceptance. Fixed present/future instants retain lossless precision with no moderation horizon or rebasing; review/native predispatch checks do not impose future status on later readback. Strict empty204 then independent self GET, signed consent, fresh identity/authority/session, full own pending proof and shared voice quarantine apply. No-op is desired-state semantics; source always-PATCH collateral, omission-only/channel-only payloads, joining, external runtime ownership, provider precision/compound precedence and audio guarantees remain unclaimed.",
+    outcome: "Reviewed pinned-bot self Stage suppression and fixed request state",
     recipes: [],
     sourceNames: ["guild_modify_current_voice_state"],
-    targetTools: [],
-    trustChange: "No complete target equivalent is offered; manual adjacent operations do not preserve the source authority or execution contract.",
+    targetTools: ["execute_current_stage_state_change", "get_current_stage_state", "plan_current_stage_state_change"],
+    trustChange: "Immediate self mutation becomes independently scoped pinned-bot desired-state review with exact selected and locally preserved evidence, fixed time and uncertain-outcome quarantine; no full provider or always-PATCH equivalence is claimed.",
   },
   {
     disposition: "review-required",
