@@ -1165,6 +1165,10 @@ const guildIncidentInputSchema = z.strictObject({
 const guildProfileInputSchema = z.strictObject({
   guildId: positiveSnowflakeSchema.describe("Exact separately allowlisted guild profile guild ID"),
 })
+const guildAuditCursorSchema = snowflakeSchema.refine(
+  (value) => DISCORD_SNOWFLAKE_PATTERN.test(value) && BigInt(value) <= DISCORD_SNOWFLAKE_MAX && BigInt(value).toString() === value,
+  "Audit cursor must be a canonical unsigned 64-bit decimal string",
+)
 const guildAuditListInputSchema = z.strictObject({
   actionType: z.number()
     .int()
@@ -1175,6 +1179,9 @@ const guildAuditListInputSchema = z.strictObject({
   actorUserId: snowflakeSchema
     .optional()
     .describe("Optional exact executor user ID filter"),
+  afterEntryId: guildAuditCursorSchema
+    .optional()
+    .describe("Exact cursor for the next ascending newer page; 0 explicitly starts from the oldest available entry; excludes beforeEntryId"),
   beforeEntryId: snowflakeSchema
     .optional()
     .describe("Optional exact audit entry cursor for the next older page"),
@@ -1188,6 +1195,12 @@ const guildAuditListInputSchema = z.strictObject({
     .max(AUDIT_LOG_LIMITS.entryPage)
     .default(AUDIT_LOG_LIMITS.entryPageDefault)
     .describe("Maximum privacy-minimized entries to return"),
+  targetId: guildAuditCursorSchema.refine((value) => value !== "0", "Audit target ID must be positive")
+    .optional()
+    .describe("Exact positive affected-entity target_id filter, checked on every returned row; grants no target-object read access"),
+}).refine((value) => value.afterEntryId === undefined || value.beforeEntryId === undefined, {
+  message: "Choose beforeEntryId or afterEntryId, not both",
+  path: ["afterEntryId"],
 })
 const guildAuditEntryInputSchema = z.strictObject({
   entryId: snowflakeSchema.describe("Exact Discord audit entry ID"),
@@ -22820,7 +22833,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "list_guild_audit_entries",
     {
       annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
-      description: "List a bounded newest-to-oldest page of privacy-minimized Discord guild audit entries with exact actor, action, and before-entry filters. Embedded objects, change and option values, and non-snowflake targets are omitted; reasons require explicit opt-in.",
+      description: "List one bounded privacy-minimized guild audit page with exact actor, action and affected-entity target filters. Default and before pages descend; after pages ascend, with afterEntryId 0 starting at the oldest available entry. Before and after are mutually exclusive. Every returned and lookahead row must match ordering, cursor and selected filters. Continuation uses the last returned row only when lookahead proves more observations; an empty or short page proves no complete history or target absence. Embedded objects, change/option values and non-snowflake targets stay omitted; reasons require opt-in. Target filtering has official OpenAPI support but live behavior is unverified; no fallback scan or target-object fetch occurs.",
       inputSchema: guildAuditListInputSchema,
       outputSchema: toolOutputSchema,
       title: "List privacy-safe Discord guild audit entries",
@@ -22832,7 +22845,9 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
       const result = await service.listGuildAuditEntries(input.guildId, {
         ...(input.actionType !== undefined ? { actionType: input.actionType } : {}),
         ...(input.actorUserId ? { actorUserId: input.actorUserId } : {}),
+        ...(input.afterEntryId !== undefined ? { afterEntryId: input.afterEntryId } : {}),
         ...(input.beforeEntryId ? { beforeEntryId: input.beforeEntryId } : {}),
+        ...(input.targetId !== undefined ? { targetId: input.targetId } : {}),
         includeReasons: input.includeReasons,
         limit: input.limit,
         signal: context.mcpReq.signal,

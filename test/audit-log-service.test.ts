@@ -4,6 +4,7 @@ import test from "node:test"
 import {
   GuildAuditLogService,
   type GuildAuditLogClient,
+  type ListGuildAuditEntriesOptions,
 } from "../src/audit-log-service.js"
 import { AUDIT_LOG_LIMITS } from "../src/constants.js"
 import type { GuildAuditLogPageOptions } from "../src/discord-client.js"
@@ -89,9 +90,13 @@ test("guild audit-log list returns bounded structural summaries with exact looka
   assert.equal(calls[0]?.guildId, GUILD_ID)
   assert.deepEqual(calls[0]?.options, { limit: 3 })
   assert.equal(result.entries.length, 2)
+  assert.deepEqual(result.filters, { actionType: null, actorUserId: null, targetId: null })
   assert.deepEqual(result.page, {
+    afterEntryId: null,
     beforeEntryId: null,
+    direction: "descending",
     hasMore: true,
+    nextAfterEntryId: null,
     nextBeforeEntryId: ENTRY_IDS[1],
     requestedLimit: 2,
     returned: 2,
@@ -145,6 +150,7 @@ test("guild audit-log list forwards exact filters and includes reasons only by o
     beforeEntryId: ENTRY_IDS[2],
     includeReasons: true,
     limit: 5,
+    targetId: TARGET_ID,
   })
 
   assert.deepEqual(calls[0]?.options, {
@@ -152,7 +158,9 @@ test("guild audit-log list forwards exact filters and includes reasons only by o
     actorUserId: ACTOR_ID,
     before: ENTRY_IDS[2],
     limit: 6,
+    targetId: TARGET_ID,
   })
+  assert.deepEqual(result.filters, { actionType: 22, actorUserId: ACTOR_ID, targetId: TARGET_ID })
   assert.equal(result.entries[0]?.reason, SECRET_REASON)
   assert.equal(result.privacy.reasons, "included")
   assert.equal(result.page.hasMore, false)
@@ -291,6 +299,219 @@ test("guild audit-log service rejects malformed, excessive, and contradictory ev
         () => item.invoke?.(service) ?? service.list(GUILD_ID),
         DiscordAuditEvidenceError,
       )
+    })
+  }
+})
+
+
+test("guild audit forward pages retain visible continuation and complete selected filters", async () => {
+  const calls: Array<{ guildId: string; options: GuildAuditLogPageOptions }> = []
+  const pages = [
+    response([
+      entry(ENTRY_IDS[0], { reason: SECRET_REASON }),
+      entry(ENTRY_IDS[1]),
+      entry(ENTRY_IDS[2]),
+    ]),
+    response([entry(ENTRY_IDS[2])]),
+  ]
+  const service = new GuildAuditLogService({ client: {
+    async getGuildAuditLog(guildId, options = {}) {
+      calls.push({ guildId, options })
+      const page = pages.shift()
+      if (!page) throw new Error("Unexpected additional audit request")
+      return page
+    },
+  } })
+
+  const first = await service.list(GUILD_ID, {
+    actionType: 11,
+    actorUserId: ACTOR_ID,
+    afterEntryId: "0",
+    limit: 2,
+    targetId: TARGET_ID,
+  })
+  assert.deepEqual(first.entries.map(({ id }) => id), [ENTRY_IDS[0], ENTRY_IDS[1]])
+  assert.deepEqual(first.filters, { actionType: 11, actorUserId: ACTOR_ID, targetId: TARGET_ID })
+  assert.deepEqual(first.page, {
+    afterEntryId: "0",
+    beforeEntryId: null,
+    direction: "ascending",
+    hasMore: true,
+    nextAfterEntryId: ENTRY_IDS[1],
+    nextBeforeEntryId: null,
+    requestedLimit: 2,
+    returned: 2,
+  })
+  assert.equal(JSON.stringify(first).includes(SECRET_REASON), false)
+  assert.deepEqual(calls[0], { guildId: GUILD_ID, options: {
+    actionType: 11,
+    actorUserId: ACTOR_ID,
+    after: "0",
+    limit: 3,
+    targetId: TARGET_ID,
+  } })
+
+  const next = await service.list(GUILD_ID, {
+    afterEntryId: first.page.nextAfterEntryId as string,
+    limit: 2,
+    targetId: TARGET_ID,
+  })
+  assert.deepEqual(next.entries.map(({ id }) => id), [ENTRY_IDS[2]])
+  assert.deepEqual(next.page, {
+    afterEntryId: ENTRY_IDS[1],
+    beforeEntryId: null,
+    direction: "ascending",
+    hasMore: false,
+    nextAfterEntryId: null,
+    nextBeforeEntryId: null,
+    requestedLimit: 2,
+    returned: 1,
+  })
+  assert.equal(calls.length, 2)
+})
+
+test("guild audit empty forward pages never invent target absence or continuation", async () => {
+  const { calls, service } = fixture(response([]))
+  const result = await service.list(GUILD_ID, { afterEntryId: "0", targetId: TARGET_ID })
+  assert.deepEqual(result.entries, [])
+  assert.deepEqual(result.filters, { actionType: null, actorUserId: null, targetId: TARGET_ID })
+  assert.deepEqual(result.page, {
+    afterEntryId: "0",
+    beforeEntryId: null,
+    direction: "ascending",
+    hasMore: false,
+    nextAfterEntryId: null,
+    nextBeforeEntryId: null,
+    requestedLimit: 25,
+    returned: 0,
+  })
+  assert.equal(result.status, "ok")
+  assert.equal(Object.hasOwn(result, "found"), false)
+  assert.equal(calls.length, 1)
+})
+
+test("guild audit new selectors reject invalid inputs before any request", async (context) => {
+  const cases: Array<{ name: string; options: ListGuildAuditEntriesOptions }> = [
+    { name: "both cursors including zero", options: { afterEntryId: "0", beforeEntryId: ENTRY_IDS[2] } },
+    ...["", "00", "01", "-1", "+1", " 1", "1 ", "1e2", "18446744073709551616", null, 0].map((value) => ({
+      name: `invalid after ${String(value)}`,
+      options: { afterEntryId: value } as ListGuildAuditEntriesOptions,
+    })),
+    ...["", "0", "00", "01", "-1", "+1", " 1", "1 ", "invite-code", "18446744073709551616", null, 1].map((value) => ({
+      name: `invalid target ${String(value)}`,
+      options: { targetId: value } as ListGuildAuditEntriesOptions,
+    })),
+  ]
+  for (const item of cases) {
+    await context.test(item.name, async () => {
+      const { calls, service } = fixture(response([]))
+      await assert.rejects(() => service.list(GUILD_ID, item.options), RangeError)
+      assert.equal(calls.length, 0)
+    })
+  }
+})
+
+test("guild audit forward evidence rejects range order and filter violations including lookahead", async (context) => {
+  const options = { afterEntryId: ENTRY_IDS[0], targetId: TARGET_ID, actionType: 11, actorUserId: ACTOR_ID, limit: 1 }
+  const cases: Array<{ name: string; value: unknown }> = [
+    { name: "descending page", value: response([entry(ENTRY_IDS[2]), entry(ENTRY_IDS[1])]) },
+    { name: "duplicate entry", value: response([entry(ENTRY_IDS[1]), entry(ENTRY_IDS[1])]) },
+    { name: "cursor equality", value: response([entry(ENTRY_IDS[0])]) },
+    { name: "cursor predecessor", value: response([entry("1")]) },
+    { name: "wrong target visible", value: response([entry(ENTRY_IDS[1], { target_id: ACTOR_ID })]) },
+    { name: "wrong target lookahead", value: response([entry(ENTRY_IDS[1]), entry(ENTRY_IDS[2], { target_id: ACTOR_ID })]) },
+    { name: "wrong actor lookahead", value: response([entry(ENTRY_IDS[1]), entry(ENTRY_IDS[2], { user_id: TARGET_ID })]) },
+    { name: "wrong action lookahead", value: response([entry(ENTRY_IDS[1]), entry(ENTRY_IDS[2], { action_type: 22 })]) },
+    { name: "excessive response", value: response([entry(ENTRY_IDS[1]), entry(ENTRY_IDS[2]), entry("500000000000000001")]) },
+    ...[null, undefined, 7, "invite-secret", "0", `0${TARGET_ID}`].map((target) => ({
+      name: `unproved target ${String(target)}`,
+      value: response([entry(ENTRY_IDS[1], { target_id: target } as Partial<DiscordGuildAuditLogEntry>)]),
+    })),
+  ]
+  for (const item of cases) {
+    await context.test(item.name, async () => {
+      const { calls, service } = fixture(item.value)
+      await assert.rejects(() => service.list(GUILD_ID, options), DiscordAuditEvidenceError)
+      assert.equal(calls.length, 1)
+    })
+  }
+})
+
+test("guild audit requires dense own collection and explicit own entry identity", async (context) => {
+  const missingTarget = entry(ENTRY_IDS[0])
+  Reflect.deleteProperty(missingTarget, "target_id")
+  const sparse = new Array<DiscordGuildAuditLogEntry>(2)
+  sparse[1] = entry(ENTRY_IDS[1])
+  const inheritedSlot = new Array<DiscordGuildAuditLogEntry>(1)
+  Object.setPrototypeOf(inheritedSlot, Object.assign(Object.create(Array.prototype), { 0: entry(ENTRY_IDS[0]) }))
+  const cases: Array<{ name: string; value: unknown }> = [
+    { name: "missing target", value: response([missingTarget]) },
+    { name: "sparse entries", value: response(sparse) },
+    { name: "inherited entry slot", value: response(inheritedSlot) },
+    { name: "inherited collection", value: Object.create({ audit_log_entries: [entry(ENTRY_IDS[0])] }) },
+    ...["id", "action_type", "user_id", "target_id"].map((field) => {
+      const row = entry(ENTRY_IDS[0]) as unknown as Record<string, unknown>
+      const inherited = Object.create({ [field]: row[field] }) as Record<string, unknown>
+      for (const [key, value] of Object.entries(row)) if (key !== field) inherited[key] = value
+      return { name: `inherited ${field}`, value: response([inherited as unknown as DiscordGuildAuditLogEntry]) }
+    }),
+  ]
+  for (const item of cases) {
+    await context.test(item.name, async () => {
+      const { calls, service } = fixture(item.value)
+      await assert.rejects(() => service.list(GUILD_ID, { afterEntryId: "0", targetId: TARGET_ID }), DiscordAuditEvidenceError)
+      assert.equal(calls.length, 1)
+    })
+  }
+})
+
+test("guild audit selected filters cannot change during an in-flight request", async () => {
+  const options: ListGuildAuditEntriesOptions = { afterEntryId: "0", targetId: TARGET_ID, includeReasons: false }
+  const service = new GuildAuditLogService({ client: {
+    async getGuildAuditLog() {
+      options.targetId = ACTOR_ID
+      options.afterEntryId = ENTRY_IDS[2]
+      options.includeReasons = true
+      return response([entry(ENTRY_IDS[0], { reason: SECRET_REASON })])
+    },
+  } })
+  const result = await service.list(GUILD_ID, options)
+  assert.deepEqual(result.filters, { actionType: null, actorUserId: null, targetId: TARGET_ID })
+  assert.equal(result.page.afterEntryId, "0")
+  assert.equal(JSON.stringify(result).includes(SECRET_REASON), false)
+})
+
+test("guild audit unfiltered nullable targets remain visible only as nullable identifiers", async () => {
+  const { service } = fixture(response([entry(ENTRY_IDS[0], { target_id: null, user_id: null })]))
+  const result = await service.list(GUILD_ID)
+  assert.equal(result.entries[0]?.targetId, null)
+  assert.equal(result.entries[0]?.targetIdentifierRedacted, false)
+  assert.equal(result.entries[0]?.actorUserId, null)
+})
+
+test("guild audit exact smallest entry lookup keeps its zero predecessor without list filters", async () => {
+  const { calls, service } = fixture(response([entry("1")]))
+  const result = await service.get(GUILD_ID, "1")
+  assert.deepEqual(calls, [{ guildId: GUILD_ID, options: { after: "0", limit: 1 } }])
+  assert.equal(result.found, true)
+  assert.equal(Object.hasOwn(result, "filters"), false)
+  assert.equal(Object.hasOwn(result, "page"), false)
+})
+
+
+test("guild audit forward pages reject noncanonical observed IDs before creating unusable cursors", async (context) => {
+  const cases = [
+    { name: "visible noncanonical ID", ids: ["01", "2"] },
+    { name: "lookahead noncanonical ID", ids: ["1", "02"] },
+  ]
+  for (const item of cases) {
+    await context.test(item.name, async () => {
+      const { calls, service } = fixture(response(item.ids.map((id) => entry(id))))
+      await assert.rejects(
+        () => service.list(GUILD_ID, { afterEntryId: "0", targetId: TARGET_ID, limit: 1 }),
+        DiscordAuditEvidenceError,
+      )
+      assert.equal(calls.length, 1)
     })
   }
 })

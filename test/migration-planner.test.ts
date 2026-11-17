@@ -432,3 +432,16 @@ test("migration separates server media authority and does not import remote imag
     assert.match(mapping.instruction, /remote byte equality.*home_header remain unclaimed/u)
   }
 })
+
+test("audited source audit tools map to bounded forward and target-filtered reads", async () => {
+  const targetCatalog = await checkDiscordCatalog()
+  for (const [source, name] of [["cappyeo@0.34.1", "audit_log_get"], ["orygn@2.0.0", "get_audit_log"], ["qungtai@0.2.0", "discord_list_guild_audit_log_entries"], ["thestreamcode@0.2.0", "discord_list_audit_log"]]) {
+    const plan = await createMigrationPlan(source!, { checkCatalog: async () => targetCatalog })
+    const mapping = plan.mappings.find(({ sourceTools }) => sourceTools.includes(name!))
+    assert.ok(mapping)
+    assert.ok(mapping.targetTools.includes("list_guild_audit_entries"))
+    assert.match(mapping.instruction, /ascending afterEntryId.*exact targetId/u)
+    assert.match(mapping.instruction, /schema-only.*live honoring unverified/u)
+    assert.match(mapping.instruction, /bounded observation.*absence/u)
+  }
+})

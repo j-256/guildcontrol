@@ -14281,6 +14281,7 @@ function serviceFixture(overrides: {
     async listGuildAuditEntries(guildId, options) {
       const includeReasons = options?.includeReasons ?? false
       return {
+        filters: { actionType: options?.actionType ?? null, actorUserId: options?.actorUserId ?? null, targetId: options?.targetId ?? null },
         entries: [{
           actionName: "MEMBER_BAN_ADD",
           actionType: 22,
@@ -14299,8 +14300,11 @@ function serviceFixture(overrides: {
         }],
         guildId,
         page: {
+          afterEntryId: options?.afterEntryId ?? null,
           beforeEntryId: options?.beforeEntryId ?? null,
+          direction: options?.afterEntryId !== undefined ? "ascending" as const : "descending" as const,
           hasMore: false,
+          nextAfterEntryId: null,
           nextBeforeEntryId: null,
           requestedLimit: options?.limit ?? 25,
           returned: 1,
@@ -20233,6 +20237,29 @@ test("MCP guild audit-log tools enforce bounded privacy tiers and exact IDs", as
   assert.equal(structuredContent(exact).found, true)
   assert.equal(JSON.stringify(exact).includes(AUDIT_REASON), true)
   assert.equal(invalid.isError, true)
+})
+
+test("MCP guild audit-log queries forward canonical oldest-start and exact target filters", async (context) => {
+  const { client } = await connectedFixture(context)
+  const listed = await client.callTool({ name: "list_guild_audit_entries", arguments: {
+    guildId: GUILD_ID, afterEntryId: "0", targetId: USER_ID, actorUserId: USER_ID, actionType: 22, limit: 1,
+  } })
+  assert.equal(listed.isError, undefined)
+  assert.deepEqual(structuredContent(listed).filters, { targetId: USER_ID, actorUserId: USER_ID, actionType: 22 })
+  const page = structuredContent(listed).page as Record<string, unknown>
+  assert.equal(page.afterEntryId, "0")
+  assert.equal(page.direction, "ascending")
+  assert.equal(page.nextBeforeEntryId, null)
+  assert.equal(page.beforeEntryId, null)
+  assert.doesNotMatch(JSON.stringify(listed), new RegExp(AUDIT_REASON, "u"))
+  const tools = (await client.listTools()).tools
+  assert.equal(listedTool(tools, "list_guild_audit_entries").annotations?.readOnlyHint, true)
+  for (const fields of [{ beforeEntryId: AUDIT_ENTRY_ID, afterEntryId: "0" }, { afterEntryId: "00" }, { afterEntryId: "-1" },
+    { afterEntryId: "18446744073709551616" }, { targetId: "0" }, { targetId: "01" }, { targetId: "invite-code" }, { targetId: null },
+    { target_id: USER_ID }, { includeChangeValues: true }, { includeTarget: true }]) {
+    const rejected = await client.callTool({ name: "list_guild_audit_entries", arguments: { guildId: GUILD_ID, ...fields } })
+    assert.equal(rejected.isError, true)
+  }
 })
 
 test("progressive audit-log discovery reveals only the requested exact read", async (context) => {

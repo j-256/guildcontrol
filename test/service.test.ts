@@ -11390,6 +11390,65 @@ test("service verifies identity and guild scope before privacy-safe audit-log re
   assert.equal(calls.guildAuditLog, 2)
 })
 
+test("service forwards bounded audit target queries without fetching target resources or retaining content", async () => {
+  const entryId = "800000000000000001"
+  const requests: unknown[] = []
+  let mismatch = false
+  const { calls, service } = serviceFixture({
+    client: {
+      async getGuildAuditLog(guildId, options) {
+        requests.push({ guildId, ...options })
+        return { audit_log_entries: [{ id: entryId, action_type: 22, user_id: BOT_ID,
+          target_id: mismatch ? OTHER_GUILD_ID : MEMBER_USER_ID, reason: "Private audit reason", changes: [{ key: "nick", new_value: "Private nickname" }],
+        }], users: [{ id: MEMBER_USER_ID, username: "Private embedded profile" }] }
+      },
+      async getGuildMember() { assert.fail("Target filtering cannot fetch member profiles") },
+      async getChannel() { assert.fail("Target filtering cannot fetch channel contents") },
+    },
+    configOverrides: { readScope: { guildIds: [GUILD_ID] } },
+  })
+  const page = await service.listGuildAuditEntries(GUILD_ID, { afterEntryId: "0", targetId: MEMBER_USER_ID, actorUserId: BOT_ID, actionType: 22, limit: 1 })
+  assert.deepEqual(requests, [{ guildId: GUILD_ID, after: "0", targetId: MEMBER_USER_ID, actorUserId: BOT_ID, actionType: 22, limit: 2 }])
+  assert.equal(page.page.direction, "ascending")
+  assert.equal(page.page.afterEntryId, "0")
+  assert.deepEqual(page.filters, { targetId: MEMBER_USER_ID, actorUserId: BOT_ID, actionType: 22 })
+  assert.doesNotMatch(JSON.stringify(page), /Private audit|Private nickname|Private embedded/u)
+  await assert.rejects(() => service.listGuildAuditEntries(OTHER_GUILD_ID, { targetId: MEMBER_USER_ID }))
+  assert.equal(requests.length, 1)
+  mismatch = true
+  await assert.rejects(() => service.listGuildAuditEntries(GUILD_ID, { targetId: MEMBER_USER_ID }))
+  assert.equal(requests.length, 2)
+  assert.equal(calls.activityAppends, 0)
+})
+
+test("service snapshots audit selectors and reason consent before identity verification", async () => {
+  let releaseIdentity!: () => void
+  const identityGate = new Promise<void>((resolve) => { releaseIdentity = resolve })
+  const requests: unknown[] = []
+  const { service } = serviceFixture({
+    client: {
+      async getCurrentApplication() {
+        await identityGate
+        return application()
+      },
+      async getGuildAuditLog(guildId, options) {
+        requests.push({ guildId, ...options })
+        return { audit_log_entries: [{ id: "800000000000000001", action_type: 22, user_id: BOT_ID, target_id: MEMBER_USER_ID, reason: "Unapproved private reason" }] }
+      },
+    },
+    configOverrides: { readScope: { guildIds: [GUILD_ID] } },
+  })
+  const options = { afterEntryId: "0", targetId: MEMBER_USER_ID, actorUserId: BOT_ID, actionType: 22, limit: 1, includeReasons: false }
+  const pending = service.listGuildAuditEntries(GUILD_ID, options)
+  options.afterEntryId = "1"
+  options.targetId = OTHER_GUILD_ID
+  options.includeReasons = true
+  releaseIdentity()
+  const page = await pending
+  assert.deepEqual(requests, [{ guildId: GUILD_ID, after: "0", targetId: MEMBER_USER_ID, actorUserId: BOT_ID, actionType: 22, limit: 2 }])
+  assert.doesNotMatch(JSON.stringify(page), /Unapproved private reason/u)
+})
+
 test("service verifies identity before reviewed additive role creation", async () => {
   const operationStore = new MemoryOperationStore()
   const botRoleId = "600000000000000001"
