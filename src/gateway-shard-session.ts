@@ -47,7 +47,7 @@ export interface GatewayShardSessionOptions {
   botId: string
   clock?: () => number
   gatewayUrl: string
-  identifyCoordinator: GatewayIdentifyCoordinator
+  identifyCoordinator: Pick<GatewayIdentifyCoordinator, "request">
   intents: number
   onContinuityGap: (shardId: number) => void
   onDispatch: (dispatch: GatewayShardDispatch) => void
@@ -60,6 +60,7 @@ export interface GatewayShardSessionOptions {
     errorCategory?: GatewayErrorCategory,
   ) => void
   random?: () => number
+  reconnectPolicy?: "automatic" | "forbidden"
   scheduler?: GatewayScheduler
   shardCount: number
   shardId: number
@@ -202,7 +203,7 @@ export class GatewayShardSession {
   #cancelIdentify: (() => void) | undefined
   #heartbeatIntervalMs: number | undefined
   #heartbeatTimer: unknown
-  readonly #identifyCoordinator: GatewayIdentifyCoordinator
+  readonly #identifyCoordinator: GatewayShardSessionOptions["identifyCoordinator"]
   readonly #intents: number
   readonly #onContinuityGap: GatewayShardSessionOptions["onContinuityGap"]
   readonly #onDispatch: GatewayShardSessionOptions["onDispatch"]
@@ -214,6 +215,7 @@ export class GatewayShardSession {
   #pendingReconnect: PendingReconnect | undefined
   #phaseTimer: unknown
   readonly #random: () => number
+  readonly #reconnectPolicy: "automatic" | "forbidden"
   #reconnectAttempt = 0
   #reconnectTimer: unknown
   #resumeUrl: string | undefined
@@ -244,6 +246,7 @@ export class GatewayShardSession {
       || !positiveSnowflake(options.botId)
       || !options.token.trim()
       || (options.clock !== undefined && typeof options.clock !== "function")
+      || (options.reconnectPolicy !== undefined && !["automatic", "forbidden"].includes(options.reconnectPolicy))
     ) {
       throw new RangeError("Gateway shard session options are invalid")
     }
@@ -262,6 +265,7 @@ export class GatewayShardSession {
     this.#onResume = options.onResume
     this.#onState = options.onState
     this.#random = options.random || Math.random
+    this.#reconnectPolicy = options.reconnectPolicy ?? "automatic"
     this.#scheduler = options.scheduler || defaultScheduler()
     this.#outboundBudget = new GatewayOutboundBudget({
       ...(options.clock ? { clock: options.clock } : {}),
@@ -414,6 +418,10 @@ export class GatewayShardSession {
     }
     socket.onclose = (event) => {
       if (this.#socket !== socket) return
+      socket.onclose = null
+      socket.onerror = null
+      socket.onmessage = null
+      socket.onopen = null
       this.#socket = undefined
       this.#outboundBudget.reset()
       this.#cancelPendingIdentify()
@@ -486,6 +494,10 @@ export class GatewayShardSession {
     )
     this.#setState(this.#reconnectAttempt > 0 ? "reconnecting" : "authenticating")
     if (this.#sessionId && this.#sequence !== null && this.#resumeUrl) {
+      if (this.#reconnectPolicy === "forbidden") {
+        this.#fail("protocol-error")
+        return
+      }
       this.#resuming = true
       try {
         this.#onResume(this.#shardId)
@@ -685,6 +697,10 @@ export class GatewayShardSession {
 
   #requestReconnect(options: PendingReconnect): void {
     if (!this.#running || this.#terminal || this.#pendingReconnect) return
+    if (this.#reconnectPolicy === "forbidden") {
+      this.#fail(options.errorCategory ?? "protocol-error")
+      return
+    }
     this.#cancelPendingIdentify()
     this.#outboundBudget.reset()
     this.#pendingReconnect = options
@@ -720,6 +736,10 @@ export class GatewayShardSession {
 
   #scheduleReconnect(options: PendingReconnect): void {
     if (!this.#running || this.#terminal || this.#reconnectTimer !== undefined) return
+    if (this.#reconnectPolicy === "forbidden") {
+      this.#fail(options.errorCategory ?? "protocol-error")
+      return
+    }
     if (options.clearSession) this.#clearSession(true)
     this.#reconnectAttempt += 1
     try {

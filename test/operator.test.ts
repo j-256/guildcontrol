@@ -442,6 +442,9 @@ function status(
       threadChangesEnabled: false,
       threadRetirementEnabled: false,
       threadRetirementIds: [],
+      voiceDirectoryEnabled: false,
+      voiceDirectoryGuildIds: [],
+      voiceDirectoryChannelIds: [],
       threadMemberDirectoryEnabled: false,
       threadMemberDirectoryIds: [],
       roleNotificationsEnabled: false,
@@ -511,6 +514,7 @@ function toolService(
   return {
     planBroadcastMessage: unexpected,
     executeBroadcastMessage: unexpected,
+    listVoiceMembers: async () => { throw new Error("Unexpected finite voice read") },
     listThreadMembers: unexpected,
     messageNotificationAuthorization: unexpectedSync,
     addReaction: unexpected,

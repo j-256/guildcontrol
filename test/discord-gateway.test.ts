@@ -14,6 +14,8 @@ import {
   type GatewayScheduler,
   type GatewaySocket,
 } from "../src/discord-gateway.js"
+import { GatewayIdentifyBudget } from "../src/gateway-identify-budget.js"
+import type { DiscordGatewayOptions } from "../src/discord-gateway.js"
 import type { GatewayBotDiscovery } from "../src/gateway-discovery.js"
 import { GatewayEventStore } from "../src/gateway-events.js"
 import {
@@ -133,6 +135,17 @@ function payloads(socket: FakeSocket): Array<Record<string, unknown>> {
   return socket.sent.map((value) => JSON.parse(value) as Record<string, unknown>)
 }
 
+function createTestGateway(options: DiscordGatewayOptions): DiscordGateway {
+  return new DiscordGateway({
+    ...options,
+    identifyBudget: options.identifyBudget ?? new GatewayIdentifyBudget({
+      ...(options.clock ? { clock: options.clock } : {}),
+      ...(options.scheduler ? { scheduler: options.scheduler } : {}),
+      discoverGateway: ({ signal }) => options.discoverGateway(signal ?? new AbortController().signal),
+    }),
+  })
+}
+
 function fixture(options: {
   discovery?: (signal: AbortSignal) => Promise<GatewayBotDiscovery>
   random?: number
@@ -153,7 +166,7 @@ function fixture(options: {
     cursorNamespace: "gatewaytest1",
     enabled: true,
   })
-  const gateway = new DiscordGateway({
+  const gateway = createTestGateway({
     applicationId: APPLICATION_ID,
     clock: () => scheduler.now,
     config: {
@@ -242,7 +255,7 @@ function shardedFixture(options: {
     cursorNamespace: "shardedgateway1",
     enabled: true,
   })
-  const gateway = new DiscordGateway({
+  const gateway = createTestGateway({
     applicationId: APPLICATION_ID,
     clock: () => scheduler.now,
     config: {
@@ -286,7 +299,7 @@ function shardedFixture(options: {
 
 test("Gateway construction independently enforces scope and enabled-state invariants", () => {
   assert.throws(
-    () => new DiscordGateway({
+    () => createTestGateway({
       applicationId: APPLICATION_ID,
       config: {
         allowedChannelIds: new Set([CHANNEL_ID]),
@@ -302,7 +315,7 @@ test("Gateway construction independently enforces scope and enabled-state invari
     /bot ID must be a Discord snowflake/,
   )
   assert.throws(
-    () => new DiscordGateway({
+    () => createTestGateway({
       applicationId: APPLICATION_ID,
       config: {
         allowedChannelIds: new Set(),
@@ -324,7 +337,7 @@ test("Gateway construction independently enforces scope and enabled-state invari
     enabled: false,
   })
   assert.throws(
-    () => new DiscordGateway({
+    () => createTestGateway({
       applicationId: APPLICATION_ID,
       config: {
         allowedChannelIds: new Set([CHANNEL_ID]),
@@ -341,7 +354,7 @@ test("Gateway construction independently enforces scope and enabled-state invari
     /enabled states must match/,
   )
 
-  const channelOnlyGateway = new DiscordGateway({
+  const channelOnlyGateway = createTestGateway({
     applicationId: APPLICATION_ID,
     config: {
       allowedChannelIds: new Set([CHANNEL_ID]),
@@ -464,8 +477,10 @@ test("Gateway stop aborts pending discovery and ignores its late completion", as
   })
 
   const starting = gateway.start()
+  await Promise.resolve()
+  assert.ok(discoverySignal)
   await gateway.stop()
-  assert.equal(discoverySignal?.aborted, true)
+  assert.equal(discoverySignal.aborted, true)
   resolveDiscovery?.(GATEWAY_DISCOVERY)
   await starting
 
@@ -776,7 +791,7 @@ test("Interaction-only Gateway uses zero intents and routes payloads outside the
     enabled: true,
     eventFeedEnabled: false,
   })
-  const gateway = new DiscordGateway({
+  const gateway = createTestGateway({
     applicationId: APPLICATION_ID,
     clock: () => scheduler.now,
     config: {
@@ -856,7 +871,7 @@ test("Layout-only Gateway requests only GUILDS and ingests a content-free seed",
     eventFeedEnabled: false,
     layoutGuildIds: new Set([GUILD_ID]),
   })
-  const gateway = new DiscordGateway({
+  const gateway = createTestGateway({
     applicationId: APPLICATION_ID,
     clock: () => scheduler.now,
     config: {
@@ -928,7 +943,7 @@ test("Voice-status-only Gateway serializes exact guild queries and discards non-
     eventFeedEnabled: false,
     voiceChannelStatusChannelCount: statusIds.size,
   })
-  const gateway = new DiscordGateway({
+  const gateway = createTestGateway({
     applicationId: APPLICATION_ID,
     clock: () => scheduler.now,
     config: {
@@ -1039,7 +1054,7 @@ test("Soundboard-playback-only Gateway corroborates one exact bot effect without
     eventFeedEnabled: false,
     soundboardPlaybackChannelCount: 1,
   })
-  const gateway = new DiscordGateway({
+  const gateway = createTestGateway({
     applicationId: APPLICATION_ID,
     clock: () => scheduler.now,
     config: {
@@ -1194,7 +1209,7 @@ test("Gateway routes voice evidence through the exact resolved shard", async () 
     eventFeedEnabled: false,
     voiceChannelStatusChannelCount: statusIds.size,
   })
-  const gateway = new DiscordGateway({
+  const gateway = createTestGateway({
     applicationId: APPLICATION_ID,
     clock: () => scheduler.now,
     config: {
@@ -1281,7 +1296,7 @@ test("Gateway voice status evidence rejects cancellation, timeout, and continuit
     eventFeedEnabled: false,
     voiceChannelStatusChannelCount: 1,
   })
-  const gateway = new DiscordGateway({
+  const gateway = createTestGateway({
     applicationId: APPLICATION_ID,
     clock: () => scheduler.now,
     config: {
@@ -1345,7 +1360,7 @@ test("Gateway applies per-shard backpressure before starting Discord evidence ti
     eventFeedEnabled: false,
     voiceChannelStatusChannelCount: 1,
   })
-  const gateway = new DiscordGateway({
+  const gateway = createTestGateway({
     applicationId: APPLICATION_ID,
     clock: () => scheduler.now,
     config: {
@@ -1463,7 +1478,7 @@ test("Gateway layout scope unions every enabled channel-completeness feature", a
     TEMPLATE_GUILD_ID,
     BULK_MEMBER_ROLE_GUILD_ID,
   ]
-  const gateway = new DiscordGateway({
+  const gateway = createTestGateway({
     applicationId: APPLICATION_ID,
     clock: () => scheduler.now,
     config: {
@@ -1919,7 +1934,10 @@ test("Gateway stop closes the socket, cancels timers, and prevents reconnection"
   const restarted = sockets[1]
   assert.ok(restarted)
   hello(restarted)
-  assert.deepEqual(payloads(restarted).map((payload) => payload.op), [2])
+  assert.deepEqual(payloads(restarted), [])
+  while (scheduler.now < GATEWAY_DEFAULTS.identifyMinimumIntervalMs) scheduler.runNext()
+  assert.equal(scheduler.now, GATEWAY_DEFAULTS.identifyMinimumIntervalMs)
+  assert.equal(payloads(restarted).filter((payload) => payload.op === 2).length, 1)
   await gateway.stop()
 })
 

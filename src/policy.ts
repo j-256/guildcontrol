@@ -227,6 +227,9 @@ export interface PolicyDescription {
   threadCreationEnabled: boolean
   threadAuditEnabled: boolean
   threadChangesEnabled: boolean
+  voiceDirectoryEnabled: boolean
+  voiceDirectoryGuildIds: string[]
+  voiceDirectoryChannelIds: string[]
   threadMemberDirectoryEnabled: boolean
   threadMemberDirectoryIds: string[]
   threadRetirementEnabled: boolean
@@ -401,6 +404,9 @@ export class ScopePolicy {
   readonly #allowThreadCreation: boolean
   readonly #allowThreadAudit: boolean
   readonly #allowThreadChanges: boolean
+  readonly #allowVoiceDirectory: boolean
+  readonly #voiceDirectoryGuildIds: ReadonlySet<string>
+  readonly #voiceDirectoryChannelIds: ReadonlySet<string>
   readonly #allowThreadMemberDirectory: boolean
   readonly #threadMemberDirectoryIds: ReadonlySet<string>
   readonly #allowThreadRetirement: boolean
@@ -645,6 +651,7 @@ export class ScopePolicy {
     | "allowThreadChanges"
     | "allowThreadRetirement"
     | "allowThreadMemberDirectory"
+    | "allowVoiceDirectory"
     | "allowRoleNotifications"
     | "allowBroadcastNotifications"
     | "allowWelcomeScreenAudit"
@@ -759,6 +766,8 @@ export class ScopePolicy {
     | "threadIds"
     | "threadRetirementIds"
     | "threadMemberDirectoryIds"
+    | "voiceDirectoryGuildIds"
+    | "voiceDirectoryChannelIds"
     | "roleNotificationGuildIds"
     | "roleNotificationChannelIds"
     | "roleNotificationRoleIds"
@@ -890,6 +899,9 @@ export class ScopePolicy {
     this.#allowThreadAudit = config.allowThreadAudit ?? false
     this.#allowThreadChanges = config.allowThreadChanges ?? false
     this.#allowThreadRetirement = config.allowThreadRetirement ?? false
+    this.#allowVoiceDirectory = config.allowVoiceDirectory ?? false
+    this.#voiceDirectoryGuildIds = config.voiceDirectoryGuildIds ?? new Set()
+    this.#voiceDirectoryChannelIds = config.voiceDirectoryChannelIds ?? new Set()
     this.#allowThreadMemberDirectory = config.allowThreadMemberDirectory ?? false
     this.#threadMemberDirectoryIds = config.threadMemberDirectoryIds ?? new Set()
     this.#allowRoleNotifications = config.allowRoleNotifications ?? false
@@ -1428,6 +1440,9 @@ export class ScopePolicy {
       threadRetirementEnabled: this.#allowThreadAudit && this.#allowThreadRetirement
         && this.#threadGuildIds.size > 0 && this.#threadIds.size > 0 && this.#threadRetirementIds.size > 0,
       threadRetirementIds: [...this.#threadRetirementIds].sort(),
+      voiceDirectoryEnabled: this.#allowVoiceDirectory && this.#voiceDirectoryGuildIds.size > 0 && this.#voiceDirectoryChannelIds.size > 0,
+      voiceDirectoryGuildIds: [...this.#voiceDirectoryGuildIds].sort(),
+      voiceDirectoryChannelIds: [...this.#voiceDirectoryChannelIds].sort(),
       threadMemberDirectoryEnabled: this.#allowThreadAudit && this.#allowThreadMemberDirectory && this.#threadMemberDirectoryIds.size > 0 && this.#threadGuildIds.size > 0,
       threadMemberDirectoryIds: [...this.#threadMemberDirectoryIds].sort(),
       roleNotificationGuildIds: [...this.#roleNotificationGuildIds].sort(),
@@ -3333,6 +3348,14 @@ export class ScopePolicy {
     }
     if (!this.#threadMemberUserIds.has(userId)) {
       throw new PolicyError(`Discord user ${userId} is outside the thread-membership scope`)
+    }
+  }
+
+  assertVoiceDirectoryAllowed(guildId: string, channelId: string): void {
+    if (!this.#allowVoiceDirectory) throw new PolicyError("Discord voice directory is disabled")
+    if (!this.#voiceDirectoryGuildIds.has(guildId) || !this.guildAllowed(guildId)
+      || !this.#voiceDirectoryChannelIds.has(channelId) || !this.channelIdReadable(channelId)) {
+      throw new PolicyError("Discord voice directory target is outside the exact discovery scope")
     }
   }
 

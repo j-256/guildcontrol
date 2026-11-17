@@ -335,3 +335,18 @@ test("migration offers exact bounded thread-member pages without importing riche
     assert.match(mapping.trustChange, /no write authority/u)
   }
 })
+
+test("migration offers finite voice baselines without importing cached rosters or subscription control", async () => {
+  const plan = await createMigrationPlan("orygn@2.0.0", { checkCatalog: checkDiscordCatalog })
+  const directory = plan.mappings.find((mapping) => mapping.sourceTools.includes("list_voice_members"))
+  assert.ok(directory)
+  assert.equal(directory.disposition, "review-required")
+  assert.deepEqual(directory.targetTools, ["list_voice_members"])
+  assert.match(directory.instruction, /finite Gateway baseline/u)
+  assert.match(directory.instruction, /no persistent roster/u)
+  for (const name of ["find", "subscribe_events", "unsubscribe_events", "list_event_subscriptions"]) {
+    const excluded = plan.mappings.find((mapping) => mapping.sourceTools.includes(name))
+    assert.equal(excluded?.disposition, "intentionally-excluded")
+    assert.deepEqual(excluded?.targetTools, [])
+  }
+})

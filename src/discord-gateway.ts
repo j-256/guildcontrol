@@ -26,6 +26,7 @@ import {
   type GatewayEventSource,
   type GatewayStatusSnapshot,
 } from "./gateway-events.js"
+import { getProcessGatewayIdentifyBudget, type GatewayIdentifyBudget } from "./gateway-identify-budget.js"
 import { GatewayIdentifyCoordinator } from "./gateway-identify-coordinator.js"
 import type { GatewayCommandSendOutcome } from "./gateway-outbound-budget.js"
 import {
@@ -122,6 +123,7 @@ export interface DiscordGatewayOptions {
     signal: AbortSignal,
   ) => Promise<GatewayChannelRoute>
   eventStore?: GatewayEventStore
+  identifyBudget?: GatewayIdentifyBudget
   interactionHandler?: GatewayInteractionHandler
   logger?: (message: string) => void
   random?: () => number
@@ -301,7 +303,7 @@ export class DiscordGateway implements GatewayRuntime {
   readonly #botId: string
   readonly #channelGuildIds = new Map<string, string>()
   readonly #clock: () => number
-  readonly #discoverGateway: (signal: AbortSignal) => Promise<GatewayBotDiscovery>
+  readonly #identifyBudget: GatewayIdentifyBudget
   readonly #discoverGatewayChannel: DiscordGatewayOptions["discoverGatewayChannel"]
   readonly #eventFeedEnabled: boolean
   readonly #eventStore: GatewayEventStore
@@ -405,7 +407,10 @@ export class DiscordGateway implements GatewayRuntime {
     this.#applicationId = options.applicationId
     this.#botId = botId
     this.#clock = options.clock || Date.now
-    this.#discoverGateway = options.discoverGateway
+    this.#identifyBudget = options.identifyBudget ?? getProcessGatewayIdentifyBudget({
+      applicationId: options.applicationId, botId,
+      discoverGateway: ({ signal }) => options.discoverGateway(signal ?? new AbortController().signal),
+    })
     this.#discoverGatewayChannel = options.discoverGatewayChannel
     this.#eventFeedEnabled = options.config.allowGateway
     this.#eventStore = options.eventStore || new GatewayEventStore({
@@ -625,7 +630,7 @@ export class DiscordGateway implements GatewayRuntime {
 
     let discovery: GatewayBotDiscovery
     try {
-      const response = await this.#discoverGateway(controller.signal)
+      const response = await this.#identifyBudget.discovery({ signal: controller.signal })
       if (!this.#startupActive(generation)) return
       discovery = validateGatewayBotDiscovery(response)
     } catch (error) {
@@ -665,7 +670,7 @@ export class DiscordGateway implements GatewayRuntime {
     }
     if (!this.#startupActive(generation)) return
     this.#startupAbort = undefined
-    if (discovery.sessionStartLimit.remaining < topology.activeShardIds.length) {
+    if (this.#identifyBudget.remaining < topology.activeShardIds.length) {
       this.#fail("session-start-limit-insufficient")
       return
     }
@@ -676,6 +681,7 @@ export class DiscordGateway implements GatewayRuntime {
       this.#channelGuildIds.set(channelId, guildId)
     }
     const identifyCoordinator = new GatewayIdentifyCoordinator({
+      budget: this.#identifyBudget,
       clock: this.#clock,
       maxConcurrency: discovery.sessionStartLimit.maxConcurrency,
       onFailure: (category) => this.#fail(category),

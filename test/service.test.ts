@@ -361,6 +361,7 @@ function role(
 }
 
 function serviceFixture(overrides: {
+  voiceDirectoryCollector?: ConnectorServiceOptions["voiceDirectoryCollector"]
   application?: DiscordApplication
   applicationEmojiOptions?: ConnectorServiceOptions["applicationEmojiOptions"]
   applicationEntitlementOptions?: ConnectorServiceOptions["applicationEntitlementOptions"]
@@ -1154,6 +1155,7 @@ function serviceFixture(overrides: {
   return {
     calls,
     service: new ConnectorService({
+      ...(overrides.voiceDirectoryCollector ? { voiceDirectoryCollector: overrides.voiceDirectoryCollector } : {}),
       activityStore,
       client,
       config,
@@ -12677,4 +12679,94 @@ test("service verifies identity once before principal explanation and role audit
   assert.equal(audit.summary["view-channel"]?.allowed, 1)
   assert.equal(calls.application, 1)
   assert.equal(calls.user, 1)
+})
+
+function voiceDirectoryFacadeFixture(options: { enabled?: boolean; drift?: boolean; botId?: string } = {}) {
+  const events: string[] = []
+  let collected = false
+  let stopped = false
+  const target = serviceFixture({
+    currentUser: bot(options.botId ?? BOT_ID),
+    configOverrides: {
+      capabilities: { voiceDirectory: options.enabled ?? true },
+      readScope: { guildIds: [GUILD_ID], channelIds: [CHANNEL_ID, OTHER_CHANNEL_ID] },
+      scopes: { voiceDirectoryGuildIds: [GUILD_ID], voiceDirectoryChannelIds: [CHANNEL_ID] },
+    },
+    client: {
+      async getChannel() {
+        events.push("channel")
+        return channel({ type: DISCORD_CHANNEL_TYPES.voice, parent_id: null, flags: 0, permission_overwrites: [] })
+      },
+      async getGuildMember(guildId, userId) {
+        events.push("member")
+        assert.equal(guildId, GUILD_ID)
+        assert.equal(userId, BOT_ID)
+        return { user: bot(), roles: [] }
+      },
+      async getGuildRoles() {
+        events.push("roles")
+        return [role(GUILD_ID, DISCORD_PERMISSIONS.VIEW_CHANNEL | (collected && options.drift ? 0n : DISCORD_PERMISSIONS.CONNECT), "@everyone")]
+      },
+    },
+    voiceDirectoryCollector: {
+      async collect(input) {
+        events.push("collect")
+        assert.equal(input.applicationId, APPLICATION_ID)
+        assert.equal(input.botId, BOT_ID)
+        assert.equal(input.channelId, CHANNEL_ID)
+        assert.equal(input.channelType, DISCORD_CHANNEL_TYPES.voice)
+        assert.equal(input.parentId, null)
+        collected = true
+        return {
+          guildId: GUILD_ID, channelId: CHANNEL_ID, source: "discord-gateway-guild-create", coverage: "finite-gateway-baseline",
+          currentOccupancyVerified: false, baselineSequence: 2, receivedAt: "2026-11-17T00:00:00.000Z",
+          occupants: [{ userId: MEMBER_USER_ID, serverMute: null, serverDeaf: null, selfMute: null, selfDeaf: null, suppressed: null }],
+        }
+      },
+      stop() { stopped = true },
+    },
+    writeCoordinator: { async run() { assert.fail("Voice directory must not coordinate writes") } },
+  })
+  return { ...target, events, stopped: () => stopped }
+}
+
+test("service finite voice directory pins identity, brackets collection, and persists no roster", async () => {
+  const target = voiceDirectoryFacadeFixture()
+  const result = await target.service.listVoiceMembers(GUILD_ID, CHANNEL_ID)
+  assert.equal(result.currentOccupancyVerified, false)
+  assert.equal(result.occupants[0]?.userId, MEMBER_USER_ID)
+  assert.deepEqual(target.events, ["member", "roles", "channel", "collect", "member", "roles", "channel"])
+  assert.equal(target.calls.activityAppends, 0)
+  assert.doesNotMatch(JSON.stringify(result), /private-voice-role|username|session_id|permission_overwrites/u)
+  target.service.stopFiniteReads()
+  assert.equal(target.stopped(), true)
+})
+
+test("service finite voice directory rejects scopes and pinned identity before any collection", async () => {
+  for (const target of [voiceDirectoryFacadeFixture({ enabled: false }), voiceDirectoryFacadeFixture({ botId: MEMBER_USER_ID })]) {
+    await assert.rejects(() => target.service.listVoiceMembers(GUILD_ID, CHANNEL_ID))
+    assert.deepEqual(target.events, [])
+    assert.equal(target.calls.activityAppends, 0)
+  }
+  const scoped = voiceDirectoryFacadeFixture()
+  await assert.rejects(() => scoped.service.listVoiceMembers(GUILD_ID, OTHER_CHANNEL_ID), PolicyError)
+  assert.deepEqual(scoped.events, [])
+})
+
+test("service finite voice directory withholds all occupant rows after authority loss", async () => {
+  const target = voiceDirectoryFacadeFixture({ drift: true })
+  await assert.rejects(() => target.service.listVoiceMembers(GUILD_ID, CHANNEL_ID), (error: unknown) =>
+    error instanceof Error && "reasonCode" in error && error.reasonCode === "permission-denied")
+  assert.equal(target.events.filter((event) => event === "collect").length, 1)
+  assert.equal(target.calls.activityAppends, 0)
+})
+
+test("service finite voice shutdown prevents admitted preflight work from opening a session", async () => {
+  const target = voiceDirectoryFacadeFixture()
+  const pending = target.service.listVoiceMembers(GUILD_ID, CHANNEL_ID)
+  target.service.stopFiniteReads()
+  await assert.rejects(() => pending)
+  assert.equal(target.events.includes("collect"), false)
+  await assert.rejects(() => target.service.listVoiceMembers(GUILD_ID, CHANNEL_ID))
+  assert.equal(target.events.includes("collect"), false)
 })

@@ -50,6 +50,7 @@ export type McpToolHierarchyMode = typeof MCP_TOOL_HIERARCHY_MODES[number]
 export const MCP_TOOL_GATEWAY_INTENTS = Object.freeze([
   "GUILDS",
   "GUILD_MEMBERS",
+  "GUILD_VOICE_STATES",
   "MESSAGE_CONTENT",
 ] as const)
 
@@ -163,6 +164,9 @@ const channel = (
 })
 
 const MCP_TOOLSET_REQUIREMENTS = Object.freeze({
+  "voice-directory": channel([
+    "$.capabilities.voiceDirectory", "$.scopes.voiceDirectoryGuildIds", "$.scopes.voiceDirectoryChannelIds",
+  ], ["VIEW_CHANNEL", "CONNECT"], { intents: [intent("GUILDS", "required"), intent("GUILD_VOICE_STATES", "required")] }),
   "thread-member-directory": channel([
     "$.capabilities.threadAudit", "$.capabilities.threadMemberDirectory", "$.scopes.threadGuildIds", "$.scopes.threadIds", "$.scopes.threadMemberDirectoryIds",
   ], ["VIEW_CHANNEL"], {

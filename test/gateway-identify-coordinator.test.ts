@@ -1,6 +1,7 @@
 import assert from "node:assert/strict"
 import test from "node:test"
 
+import { GatewayIdentifyBudget } from "../src/gateway-identify-budget.js"
 import { GATEWAY_DEFAULTS } from "../src/constants.js"
 import {
   GatewayIdentifyCoordinator,
@@ -188,4 +189,60 @@ test("Gateway Identify coordinator validates its topology", () => {
     }),
     /unique and ascending/,
   )
+})
+
+
+test("Gateway Identify coordinators share quota, bucket spacing, and same-shard history independently", () => {
+  const scheduler = new FakeScheduler()
+  const budget = new GatewayIdentifyBudget({ clock: () => scheduler.now, scheduler, maxConcurrency: 1, remaining: 3 })
+  const failures: string[] = []
+  const one = new GatewayIdentifyCoordinator({ budget, onFailure: (value) => failures.push(value), shardCount: 1, shardIds: [0] })
+  const two = new GatewayIdentifyCoordinator({ budget, onFailure: (value) => failures.push(value), shardCount: 1, shardIds: [0] })
+  const sent: string[] = []
+  one.request(0, () => { sent.push("one-initial"); return true })
+  one.request(0, () => { sent.push("one-again"); return true })
+  two.request(0, () => { sent.push("two-initial"); return true })
+  scheduler.runNext()
+  assert.deepEqual(sent, ["one-initial", "one-again"])
+  one.stop()
+  scheduler.runNext()
+  assert.deepEqual(sent, ["one-initial", "one-again", "two-initial"])
+  assert.equal(two.remaining, 0)
+  two.request(0, () => { sent.push("overspend"); return true })
+  scheduler.runNext()
+  assert.deepEqual(failures, ["session-start-limit-exhausted"])
+})
+
+test("Gateway Identify stopping one coordinator cancels only its requests and never refunds sent starts", () => {
+  const scheduler = new FakeScheduler()
+  const budget = new GatewayIdentifyBudget({ clock: () => scheduler.now, scheduler, maxConcurrency: 1, remaining: 10 })
+  const one = new GatewayIdentifyCoordinator({ budget, onFailure() {}, shardCount: 1, shardIds: [0] })
+  const two = new GatewayIdentifyCoordinator({ budget, onFailure() {}, shardCount: 1, shardIds: [0] })
+  const sent: string[] = []
+  one.request(0, () => { sent.push("one"); return true })
+  one.request(0, () => { sent.push("cancel"); return true })
+  two.request(0, () => { sent.push("two"); return true })
+  one.stop()
+  assert.equal(budget.remaining, 9)
+  assert.equal(scheduler.jobs.size, 1)
+  scheduler.runNext()
+  assert.deepEqual(sent, ["one", "two"])
+  assert.equal(budget.remaining, 8)
+  two.stop()
+  assert.equal(scheduler.jobs.size, 0)
+})
+
+test("Gateway Identify consumers preserve cohort order without blocking another cohort", () => {
+  const scheduler = new FakeScheduler()
+  const budget = new GatewayIdentifyBudget({ clock: () => scheduler.now, scheduler, maxConcurrency: 1, remaining: 10 })
+  const cohort = new GatewayIdentifyCoordinator({ budget, onFailure() {}, shardCount: 3, shardIds: [0, 1] })
+  const finite = new GatewayIdentifyCoordinator({ budget, onFailure() {}, shardCount: 3, shardIds: [2] })
+  const sent: number[] = []
+  cohort.request(1, () => { sent.push(1); return true })
+  finite.request(2, () => { sent.push(2); return true })
+  cohort.request(0, () => { sent.push(0); return true })
+  assert.deepEqual(sent, [2])
+  scheduler.runNext()
+  scheduler.runNext()
+  assert.deepEqual(sent, [2, 0, 1])
 })
