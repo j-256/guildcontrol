@@ -77,6 +77,7 @@ export const MCP_TOOL_SURFACES = [
 export type McpToolSurface = typeof MCP_TOOL_SURFACES[number]
 
 export const MCP_TOOLSET_NAMES = [
+  "broadcast-messages",
   "activity",
   "application-commands",
   "application-emojis",
@@ -606,6 +607,7 @@ export const CONNECTOR_LIMITS = Object.freeze({
   interactionMinWriteIntervalMs: 60_000,
   typingIndicatorTtlMs: 10_000,
   interactionNotificationUsers: 10,
+  broadcastNotificationRoles: 10,
   integrationGuildAllowlist: 100,
   integrationIdAllowlist: 100,
   integrationObjectFields: 100,

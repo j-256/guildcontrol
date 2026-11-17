@@ -163,6 +163,14 @@ const channel = (
 })
 
 const MCP_TOOLSET_REQUIREMENTS = Object.freeze({
+  "broadcast-messages": channel([
+    "$.capabilities.roleNotifications", "$.capabilities.broadcastNotifications",
+    "$.scopes.roleNotificationGuildIds", "$.scopes.roleNotificationChannelIds", "$.scopes.roleNotificationRoleIds",
+    "$.scopes.broadcastNotificationGuildIds", "$.scopes.broadcastNotificationChannelIds",
+  ], ["VIEW_CHANNEL", "SEND_MESSAGES", "READ_MESSAGE_HISTORY"], {
+    conditions: [condition("everyone-here-or-nonmentionable-role", ["MENTION_EVERYONE"])],
+    permissionMode: "conditional",
+  }),
   activity: local(["$.storage.auditFile"]),
   "announcement-crossposts": channel([
     "$.capabilities.announcementCrossposts",

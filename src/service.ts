@@ -1,3 +1,11 @@
+import {
+  BroadcastMessageService,
+  normalizeBroadcastMessageRequest,
+  type BroadcastMessageRequest,
+  type BroadcastMessagePlan,
+  type BroadcastMessageResult,
+  type BroadcastMessageServiceOptions,
+} from "./broadcast-message-service.js"
 import type {
   ActivityList,
   ActivityStore,
@@ -980,6 +988,7 @@ export interface DiscordServiceClient {
   createAttachmentMessage: DiscordClient["createAttachmentMessage"]
   createComponentMessage: DiscordClient["createComponentMessage"]
   createEmbedMessage: DiscordClient["createEmbedMessage"]
+  createBroadcastMessage: DiscordClient["createBroadcastMessage"]
   createMessage: DiscordClient["createMessage"]
   createMessageForward: DiscordClient["createMessageForward"]
   createDirectAttachmentMessage?: DiscordClient["createDirectAttachmentMessage"]
@@ -1202,6 +1211,7 @@ export interface ConnectorServiceOptions {
     GlobalApplicationCommandServiceOptions,
     "clock" | "planKey" | "randomId"
   >
+  broadcastMessageOptions?: Pick<BroadcastMessageServiceOptions, "clock" | "planKey" | "randomId">
   announcementCrosspostOptions?: Pick<
     AnnouncementCrosspostServiceOptions,
     "clock" | "planKey" | "randomId"
@@ -1594,6 +1604,7 @@ export const CONNECTOR_STATUS_PRIVACY = Object.freeze({
 export class ConnectorService {
   readonly #administrationService: AdministrationService
   readonly #activityStore: ActivityStore
+  readonly #broadcastMessageService: BroadcastMessageService
   readonly #announcementCrosspostService: AnnouncementCrosspostService
   readonly #announcementSubscriptionService: AnnouncementSubscriptionService
   readonly #attachmentMessageService: AttachmentMessageService
@@ -1747,6 +1758,14 @@ export class ConnectorService {
       clock: () => interactionClock().getTime(),
       maxWritesPerMinute: options.config.interactionMaxWritesPerMinute,
       minWriteIntervalMs: options.config.interactionMinWriteIntervalMs,
+    })
+    this.#broadcastMessageService = new BroadcastMessageService({
+      activityStore: this.#activityStore,
+      client: this.#client,
+      limiter: interactionLimiter,
+      operationStore,
+      policy: this.#policy,
+      ...options.broadcastMessageOptions,
     })
     this.#announcementCrosspostService = new AnnouncementCrosspostService({
       activityStore: this.#activityStore,
@@ -3541,6 +3560,30 @@ export class ConnectorService {
       identity.bot.id,
       request,
       options,
+    )
+  }
+
+  async planBroadcastMessage(
+    request: BroadcastMessageRequest,
+    options: RequestOptions = {},
+  ): Promise<BroadcastMessagePlan> {
+    normalizeBroadcastMessageRequest(request)
+    const identity = await this.#verifyIdentity(options)
+    return this.#broadcastMessageService.plan(identity.application.id, identity.bot.id, request, options)
+  }
+
+  async executeBroadcastMessage(
+    request: BroadcastMessageRequest,
+    planDigest: string,
+    options: RequestOptions = {},
+  ): Promise<BroadcastMessageResult> {
+    normalizeBroadcastMessageRequest(request)
+    if (!REVIEWED_PLAN_DIGEST_PATTERN.test(planDigest)) throw new RangeError("Discord broadcast message plan digest is invalid")
+    const identity = await this.#verifyIdentity(options)
+    return this.#coordinateWrite(
+      "broadcast-message", request.operationKey, planDigest,
+      [writeResourceTarget("channel", request.channelId), writeResourceTarget("member", identity.bot.id), writeGuildCollectionTarget("roles", request.guildId)],
+      () => this.#broadcastMessageService.execute(identity.application.id, identity.bot.id, request, planDigest, options),
     )
   }
 

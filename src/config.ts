@@ -47,6 +47,13 @@ import {
 } from "./observability-config.js"
 
 export interface ConnectorConfig {
+  allowRoleNotifications: boolean
+  allowBroadcastNotifications: boolean
+  roleNotificationGuildIds: ReadonlySet<string>
+  roleNotificationChannelIds: ReadonlySet<string>
+  roleNotificationRoleIds: ReadonlySet<string>
+  broadcastNotificationGuildIds: ReadonlySet<string>
+  broadcastNotificationChannelIds: ReadonlySet<string>
   adminGuildIds: ReadonlySet<string>
   announcementCrosspostChannelIds: ReadonlySet<string>
   announcementSubscriptionSourceChannelIds: ReadonlySet<string>
@@ -603,6 +610,11 @@ export function loadConnectorConfigDocument(
     CONNECTOR_LIMITS.directMessageUserAllowlist,
   )
   const embedMessageChannelIds = configScope(document, "embedMessageChannelIds")
+  const roleNotificationGuildIds = configScope(document, "roleNotificationGuildIds")
+  const roleNotificationChannelIds = configScope(document, "roleNotificationChannelIds")
+  const roleNotificationRoleIds = configScope(document, "roleNotificationRoleIds")
+  const broadcastNotificationGuildIds = configScope(document, "broadcastNotificationGuildIds")
+  const broadcastNotificationChannelIds = configScope(document, "broadcastNotificationChannelIds")
   const interactionChannelIds = configScope(document, "interactionChannelIds")
   const inviteCreationChannelIds = configScope(document, "inviteCreationChannelIds")
   const inviteRoleIds = configScope(document, "inviteRoleIds")
@@ -758,6 +770,8 @@ export function loadConnectorConfigDocument(
     [configPolicyPath("memberVerificationGuildIds"), memberVerificationGuildIds],
     [configPolicyPath("memberVoiceGuildIds"), memberVoiceGuildIds],
     [configPolicyPath("nativeInteractionGuildIds"), nativeInteractionGuildIds],
+    [configPolicyPath("roleNotificationGuildIds"), roleNotificationGuildIds],
+    [configPolicyPath("broadcastNotificationGuildIds"), broadcastNotificationGuildIds],
     [configPolicyPath("threadGuildIds"), threadGuildIds],
     [configPolicyPath("roleCreationGuildIds"), roleCreationGuildIds],
     [configPolicyPath("roleOrderingGuildIds"), roleOrderingGuildIds],
@@ -812,6 +826,8 @@ export function loadConnectorConfigDocument(
     ],
     [configPolicyPath("stageChannelIds"), stageChannelIds],
     [configPolicyPath("threadParentIds"), threadParentIds],
+    [configPolicyPath("roleNotificationChannelIds"), roleNotificationChannelIds],
+    [configPolicyPath("broadcastNotificationChannelIds"), broadcastNotificationChannelIds],
     [configPolicyPath("threadIds"), threadIds],
     [configPolicyPath("threadRetirementIds"), threadRetirementIds],
     [configPolicyPath("webhookChannelIds"), webhookChannelIds],
@@ -1542,6 +1558,8 @@ export function loadConnectorConfigDocument(
     allowThreadAudit,
     allowThreadChanges,
     allowThreadRetirement,
+    allowRoleNotifications: configCapability(document, "roleNotifications"),
+    allowBroadcastNotifications: configCapability(document, "broadcastNotifications"),
     allowWelcomeScreenAudit,
     allowWelcomeScreenChanges,
     allowWebhookAudit,
@@ -1730,6 +1748,11 @@ export function loadConnectorConfigDocument(
     threadGuildIds,
     threadIds,
     threadRetirementIds,
+    roleNotificationGuildIds,
+    roleNotificationChannelIds,
+    roleNotificationRoleIds,
+    broadcastNotificationGuildIds,
+    broadcastNotificationChannelIds,
     threadMemberUserIds,
     welcomeScreenGuildIds,
     webhookChannelIds,

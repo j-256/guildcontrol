@@ -175,6 +175,8 @@ function humanizeConfigKey(value: string): string {
 }
 
 export const CONFIG_CAPABILITY_NAMES = Object.freeze([
+  "roleNotifications",
+  "broadcastNotifications",
   "administration",
   "applicationCommandChanges",
   "globalApplicationCommandChanges",
@@ -295,6 +297,11 @@ export const CONFIG_CAPABILITY_NAMES = Object.freeze([
 ] as const)
 
 export const CONFIG_SCOPE_NAMES = Object.freeze([
+  "roleNotificationGuildIds",
+  "roleNotificationChannelIds",
+  "roleNotificationRoleIds",
+  "broadcastNotificationGuildIds",
+  "broadcastNotificationChannelIds",
   "adminGuildIds",
   "applicationCommandGuildIds",
   "applicationConsumableEntitlementSkuIds",
@@ -432,6 +439,8 @@ export interface ConnectorConfigDocumentScopeGroups {
 }
 
 const GUILD_SCOPE_NAMES = Object.freeze([
+  "roleNotificationGuildIds",
+  "broadcastNotificationGuildIds",
   "adminGuildIds",
   "applicationCommandGuildIds",
   "applicationEntitlementGuildIds",
@@ -473,6 +482,8 @@ const GUILD_SCOPE_NAMES = Object.freeze([
 ] satisfies readonly ConnectorConfigScopeName[])
 
 const CHANNEL_SCOPE_NAMES = Object.freeze([
+  "roleNotificationChannelIds",
+  "broadcastNotificationChannelIds",
   "announcementCrosspostChannelIds",
   "announcementSubscriptionSourceChannelIds",
   "announcementSubscriptionTargetChannelIds",
@@ -506,6 +517,7 @@ const CHANNEL_SCOPE_NAMES = Object.freeze([
 ] satisfies readonly ConnectorConfigScopeName[])
 
 const ROLE_SCOPE_NAMES = Object.freeze([
+  "roleNotificationRoleIds",
   "bulkMemberRoleIds",
   "guildPruneIncludeRoleIds",
   "inviteRoleIds",

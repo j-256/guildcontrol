@@ -1062,6 +1062,10 @@ const POLL_EMOJI_CONTROL_OR_SPACE_PATTERN = /[\u0000-\u0020\u007F]/u
 const POLL_EMOJI_CODE_POINT_PATTERN = /(?:\p{Extended_Pictographic}|\p{Regional_Indicator}|\u20E3)/u
 const ALLOWED_MENTION_PARSE_KEYS = ["parse", "replied_user"] as const
 const ALLOWED_MENTION_USER_KEYS = ["replied_user", "users"] as const
+const BROADCAST_MESSAGE_INPUT_KEYS = ["audience", "content", "nonce"] as const
+const BROADCAST_MESSAGE_ROLE_AUDIENCE_KEYS = ["kind", "roleIds"] as const
+const BROADCAST_MESSAGE_BROAD_AUDIENCE_KEYS = ["kind"] as const
+const BROADCAST_MESSAGE_BODY_MENTION_PATTERN = /<@|@everyone|@here/iu
 const EMOJI_FORMAT_MEDIA_TYPES: Readonly<Record<EmojiFileFormat, string>> = Object.freeze({
   avif: "image/avif",
   gif: "image/gif",
@@ -1194,6 +1198,17 @@ export interface CreateMessageInput {
     guildId: string
     messageId: string
   }
+}
+
+export type BroadcastMessageAudience =
+  | { kind: "roles"; roleIds: readonly string[] }
+  | { kind: "everyone" }
+  | { kind: "here" }
+
+export interface CreateBroadcastMessageInput {
+  audience: BroadcastMessageAudience
+  content: string
+  nonce: string
 }
 
 export interface CreateDirectMessageInput {
@@ -6568,6 +6583,58 @@ function assertMessageContent(content: string): void {
       `Discord message content must not exceed ${DISCORD_LIMITS.messageContentCharacters} characters`,
     )
   }
+}
+
+function broadcastMessageAllowedMentions(input: CreateBroadcastMessageInput) {
+  if (!input || typeof input !== "object" || Array.isArray(input)
+    || !hasOnlyKeys(input as unknown as Record<string, unknown>, BROADCAST_MESSAGE_INPUT_KEYS)) {
+    throw new RangeError("Discord broadcast message input must be an exact object")
+  }
+  assertMessageContent(input.content)
+  assertValidUnicode(input.content, "Discord broadcast message content")
+  if (typeof input.nonce !== "string" || !input.nonce.trim()
+    || input.nonce.length > DISCORD_LIMITS.messageNonceCharacters) {
+    throw new RangeError("Discord broadcast message nonce is invalid")
+  }
+  assertValidUnicode(input.nonce, "Discord broadcast message nonce")
+  const audience = input.audience
+  if (!audience || typeof audience !== "object" || Array.isArray(audience)) {
+    throw new RangeError("Discord broadcast audience must be an exact object")
+  }
+  let prefix: string
+  let roleIds: string[] | undefined
+  if (audience.kind === "roles") {
+    if (!hasOnlyKeys(audience as unknown as Record<string, unknown>, BROADCAST_MESSAGE_ROLE_AUDIENCE_KEYS)
+      || !Array.isArray(audience.roleIds) || audience.roleIds.length < 1
+      || audience.roleIds.length > CONNECTOR_LIMITS.broadcastNotificationRoles
+      || new Set(audience.roleIds).size !== audience.roleIds.length) {
+      throw new RangeError("Discord broadcast role audience is invalid")
+    }
+    for (const roleId of audience.roleIds) {
+      assertPositiveSnowflake(roleId, "Discord broadcast role ID")
+      if (roleId.startsWith("0")) throw new RangeError("Discord broadcast role ID must be canonical")
+    }
+    roleIds = [...audience.roleIds].sort((left, right) => (
+      BigInt(left) < BigInt(right) ? -1 : BigInt(left) > BigInt(right) ? 1 : 0
+    ))
+    prefix = roleIds.map((roleId) => `<@&${roleId}>`).join(" ")
+  } else if (audience.kind === "everyone" || audience.kind === "here") {
+    if (!hasOnlyKeys(audience as unknown as Record<string, unknown>, BROADCAST_MESSAGE_BROAD_AUDIENCE_KEYS)) {
+      throw new RangeError("Discord broadcast audience contains unsupported fields")
+    }
+    prefix = `@${audience.kind}`
+  } else {
+    throw new RangeError("Discord broadcast audience kind is invalid")
+  }
+  const separator = input.content.indexOf("\n")
+  const body = input.content.slice(separator + 1)
+  if (separator < 0 || input.content.slice(0, separator) !== prefix
+    || !body.trim() || BROADCAST_MESSAGE_BODY_MENTION_PATTERN.test(body)) {
+    throw new RangeError("Discord broadcast content must have its canonical audience prefix and mention-free body")
+  }
+  return roleIds === undefined
+    ? { parse: ["everyone"], replied_user: false }
+    : { parse: [], roles: roleIds, replied_user: false }
 }
 
 const DIRECT_MESSAGE_USER_FIELDS = new Set([
@@ -13548,6 +13615,26 @@ export class DiscordClient {
         automaticRateLimitRetry: false,
       },
     )
+  }
+
+  createBroadcastMessage(
+    channelId: string,
+    input: CreateBroadcastMessageInput,
+    options: RequestOptions = {},
+  ): Promise<DiscordMessage> {
+    assertPositiveSnowflake(channelId, "Discord broadcast message channel ID")
+    if (channelId.startsWith("0")) throw new RangeError("Discord broadcast message channel ID must be canonical")
+    const allowedMentions = broadcastMessageAllowedMentions(input)
+    return this.#request("create_message", `/channels/${channelId}/messages`, {
+      ...options,
+      automaticRateLimitRetry: false,
+      body: {
+        allowed_mentions: allowedMentions,
+        content: input.content,
+        enforce_nonce: true,
+        nonce: input.nonce,
+      },
+    })
   }
 
   createMessage(

@@ -29,6 +29,7 @@ export const OPERATION_KEY_HASH_PATTERN = /^sha256:[a-f0-9]{64}$/
 export const ENTITLEMENT_FULFILLMENT_REFERENCE_HASH_PATTERN = /^sha256:[a-f0-9]{64}$/
 
 export const OPERATION_KINDS = [
+  "broadcast-message",
   "announcement-crosspost",
   "announcement-subscription",
   "application-emoji-change",

@@ -11,6 +11,7 @@ import { join } from "node:path"
 import test from "node:test"
 
 import type { ActivityEntry, ActivityStore } from "../src/activity-log.js"
+import type { BroadcastAudience, BroadcastMessageRequest } from "../src/broadcast-message-service.js"
 import type { ConnectorConfig } from "../src/config.js"
 import {
   COORDINATION_ADDRESS_PATTERN,
@@ -445,6 +446,7 @@ function serviceFixture(overrides: {
   }
   const ownReactions = new Set<string>()
   const client: DiscordServiceClient = {
+    async createBroadcastMessage() { throw new Error("Unexpected deliberate notification send") },
     async addThreadMember() {
       throw new Error("Unexpected thread-member add")
     },
@@ -8645,6 +8647,214 @@ test("service pins identity through privacy-safe reviewed member voice changes",
   )
   assert.equal(calls.activityEntries.length, 2)
   assert.equal(calls.activityEntries.every((entry) => entry.kind === "member-voice-change"), true)
+})
+
+function broadcastFacadeFixture(options: {
+  audience?: BroadcastAudience
+  roleCapability?: boolean
+  broadcastCapability?: boolean
+  outsideScope?: "guild" | "channel" | "role"
+  writeError?: Error
+  readbackDrift?: boolean
+} = {}) {
+  const botRoleId = "800000000000000031"
+  const firstRoleId = "800000000000000032"
+  const secondRoleId = "800000000000000033"
+  const operationStore = new MemoryOperationStore()
+  const intents: WriteCoordinationIntent[] = []
+  const sent: Array<{ audience: BroadcastAudience; content: string; nonce: string }> = []
+  const events: string[] = []
+  const state = {
+    channel: channel({ name: "private-broadcast-channel", parent_id: null }),
+    roles: [
+      role(GUILD_ID, DISCORD_PERMISSIONS.VIEW_CHANNEL | DISCORD_PERMISSIONS.SEND_MESSAGES | DISCORD_PERMISSIONS.READ_MESSAGE_HISTORY, "@everyone"),
+      { ...role(botRoleId, DISCORD_PERMISSIONS.MENTION_EVERYONE, "private-connector-role"), managed: true, position: 10, tags: { bot_id: BOT_ID } },
+      { ...role(firstRoleId, 0n, "private-first-audience"), mentionable: true, position: 1 },
+      { ...role(secondRoleId, 0n, "private-second-audience"), mentionable: true, position: 2 },
+    ],
+  }
+  let created: DiscordMessage | null = null
+  let exactReads = 0
+  const target = serviceFixture({
+    client: {
+      async getChannel(channelId) {
+        assert.equal(channelId, CHANNEL_ID)
+        return structuredClone(state.channel)
+      },
+      async getGuild(guildId) {
+        assert.equal(guildId, GUILD_ID)
+        return { ...guild(), name: "private-broadcast-guild", owner_id: "700000000000000001" }
+      },
+      async getGuildMember(guildId, userId) {
+        assert.equal(guildId, GUILD_ID)
+        assert.equal(userId, BOT_ID)
+        return { roles: [botRoleId], user: bot() }
+      },
+      async getGuildRoles(guildId) {
+        assert.equal(guildId, GUILD_ID)
+        return structuredClone(state.roles)
+      },
+      async createBroadcastMessage(channelId, input) {
+        assert.equal(channelId, CHANNEL_ID)
+        assert.equal(operationStore.receipt?.status, "pending")
+        assert.equal(target.calls.activityEntries[0]?.status, "pending")
+        sent.push(structuredClone(input))
+        events.push("message:post")
+        if (options.writeError) throw options.writeError
+        created = message({
+          application_id: APPLICATION_ID,
+          author: bot(),
+          components: [],
+          content: input.content,
+          edited_timestamp: null,
+          flags: 0,
+          mention_everyone: input.audience.kind !== "roles",
+          mention_roles: input.audience.kind === "roles" ? [...input.audience.roleIds] : [],
+          mentions: [],
+          nonce: input.nonce,
+          pinned: false,
+          tts: false,
+        })
+        return structuredClone(created)
+      },
+      async getMessage(channelId, messageId) {
+        assert.equal(channelId, CHANNEL_ID)
+        assert.equal(messageId, MESSAGE_ID)
+        assert.ok(created)
+        exactReads += 1
+        events.push("message:get-exact")
+        return { ...structuredClone(created), ...(options.readbackDrift ? { content: "mismatching independent readback" } : {}) }
+      },
+    },
+    configOverrides: {
+      capabilities: {
+        roleNotifications: options.roleCapability ?? true,
+        broadcastNotifications: options.broadcastCapability ?? true,
+      },
+      limits: { interactionMinWriteIntervalMs: 0 },
+      readScope: { channelIds: [CHANNEL_ID, OTHER_CHANNEL_ID], guildIds: [GUILD_ID, OTHER_GUILD_ID] },
+      scopes: {
+        roleNotificationGuildIds: [options.outsideScope === "guild" ? OTHER_GUILD_ID : GUILD_ID],
+        roleNotificationChannelIds: [options.outsideScope === "channel" ? OTHER_CHANNEL_ID : CHANNEL_ID],
+        roleNotificationRoleIds: options.outsideScope === "role" ? [botRoleId] : [firstRoleId, secondRoleId],
+        broadcastNotificationGuildIds: [options.outsideScope === "guild" ? OTHER_GUILD_ID : GUILD_ID],
+        broadcastNotificationChannelIds: [options.outsideScope === "channel" ? OTHER_CHANNEL_ID : CHANNEL_ID],
+      },
+    },
+    operationStore,
+    writeCoordinator: {
+      async run(intent, operation) {
+        intents.push(intent)
+        events.push("coordination:acquired")
+        return operation()
+      },
+    },
+  })
+  const request: BroadcastMessageRequest = {
+    acknowledgeAudienceImpact: true,
+    audience: options.audience ?? { kind: "roles", roleIds: [secondRoleId, firstRoleId] },
+    channelId: CHANNEL_ID,
+    content: "Private reviewed broadcast body",
+    guildId: GUILD_ID,
+    operationKey: "broadcast-facade-attempt-0001",
+  }
+  return { ...target, events, intents, operationStore, request, sent, state, get exactReads() { return exactReads } }
+}
+
+test("service broadcast facade pins identity, composes canonical audiences, and coordinates exact authority", async () => {
+  const cases: Array<{ audience: BroadcastAudience; content: string }> = [
+    { audience: { kind: "roles", roleIds: ["800000000000000033", "800000000000000032"] }, content: "<@&800000000000000032> <@&800000000000000033>\nPrivate reviewed broadcast body" },
+    { audience: { kind: "everyone" }, content: "@everyone\nPrivate reviewed broadcast body" },
+    { audience: { kind: "here" }, content: "@here\nPrivate reviewed broadcast body" },
+  ]
+  for (const item of cases) {
+    const target = broadcastFacadeFixture({ audience: item.audience })
+    const plan = await target.service.planBroadcastMessage(target.request)
+    assert.equal(plan.applicationId, APPLICATION_ID)
+    assert.equal(plan.botId, BOT_ID)
+    assert.equal(plan.content, item.content)
+    const result = await target.service.executeBroadcastMessage(target.request, plan.digest)
+    assert.equal(result.status, "completed")
+    assert.equal(result.delivery, "unverified")
+    assert.equal(result.responseMatched, true)
+    assert.equal(result.readbackMatched, true)
+    assert.equal(result.messageId, MESSAGE_ID)
+    assert.equal(target.calls.application, 1)
+    assert.equal(target.calls.user, 1)
+    assert.equal(target.sent.length, 1)
+    assert.equal(target.sent[0]?.content, item.content)
+    assert.deepEqual(target.sent[0]?.audience, item.audience.kind === "roles" ? { kind: "roles", roleIds: ["800000000000000032", "800000000000000033"] } : item.audience)
+    assert.equal(target.exactReads, 1)
+    assert.deepEqual(target.events, ["coordination:acquired", "message:post", "message:get-exact"])
+    assert.deepEqual(target.intents, [{
+      kind: "broadcast-message",
+      operationKeyHash: operationKeyHash(target.request.operationKey),
+      planDigest: plan.digest,
+      targets: [
+        { id: CHANNEL_ID, kind: "channel" },
+        { id: BOT_ID, kind: "member" },
+        { collection: "roles", guildId: GUILD_ID, kind: "guild-collection" },
+      ],
+    }])
+    assert.equal(target.operationStore.receipt?.status, "completed")
+    assert.equal(target.calls.activityEntries.length, 2)
+    assert.equal(target.calls.activityEntries.every((entry) => entry.kind === "broadcast-message"), true)
+    assert.doesNotMatch(JSON.stringify([target.operationStore.receipt, target.calls.activityEntries]), /Private reviewed|private-broadcast|private-first|private-second|connector-bot|broadcast-facade-attempt|<@|@everyone|@here|roleIds/u)
+  }
+})
+
+test("service broadcast facade denies disabled and out-of-scope audiences before reservation", async () => {
+  const cases: Parameters<typeof broadcastFacadeFixture>[0][] = [
+    { roleCapability: false },
+    { broadcastCapability: false, audience: { kind: "everyone" } },
+    { broadcastCapability: false, audience: { kind: "here" } },
+    { outsideScope: "guild" },
+    { outsideScope: "channel" },
+    { outsideScope: "role" },
+    { outsideScope: "guild", audience: { kind: "everyone" } },
+    { outsideScope: "channel", audience: { kind: "here" } },
+  ]
+  for (const item of cases) {
+    const target = broadcastFacadeFixture(item)
+    await assert.rejects(() => target.service.planBroadcastMessage(target.request), /disabled|outside the exact scope/u)
+    assert.equal(target.sent.length, 0)
+    assert.equal(target.calls.activityEntries.length, 0)
+    assert.equal(target.operationStore.receipt, undefined)
+  }
+})
+
+test("service broadcast facade rejects incomplete roles or overwrites and stale authority evidence", async () => {
+  for (const item of ["roles", "overwrites", "stale-role", "stale-overwrite"] as const) {
+    const target = broadcastFacadeFixture()
+    if (item === "roles") target.state.roles.shift()
+    if (item === "overwrites") delete target.state.channel.permission_overwrites
+    if (item === "roles" || item === "overwrites") {
+      await assert.rejects(() => target.service.planBroadcastMessage(target.request), /broadcast message evidence/u)
+    } else {
+      const plan = await target.service.planBroadcastMessage(target.request)
+      if (item === "stale-role") target.state.roles[2]!.mentionable = false
+      else target.state.channel.permission_overwrites = [{ id: BOT_ID, type: 1, allow: "0", deny: DISCORD_PERMISSIONS.SEND_MESSAGES.toString() }]
+      await assert.rejects(() => target.service.executeBroadcastMessage(target.request, plan.digest), /review changed/u)
+    }
+    assert.equal(target.sent.length, 0)
+    assert.equal(target.calls.activityEntries.length, 0)
+    assert.equal(target.operationStore.receipt, undefined)
+  }
+})
+
+test("service broadcast facade never retries an uncertain POST or mismatching exact readback", async () => {
+  for (const item of [
+    { writeError: new DiscordApiError({ message: "Discord request failed", method: "POST", route: "/channels/{channel.id}/messages", status: 429 }) },
+    { readbackDrift: true },
+  ]) {
+    const target = broadcastFacadeFixture(item)
+    const plan = await target.service.planBroadcastMessage(target.request)
+    await assert.rejects(() => target.service.executeBroadcastMessage(target.request, plan.digest), /did not complete/u)
+    assert.equal(target.sent.length, 1)
+    assert.equal(target.exactReads, item.writeError ? 0 : 1)
+    assert.equal(target.operationStore.receipt?.status, "uncertain")
+    assert.doesNotMatch(JSON.stringify([target.operationStore.receipt, target.calls.activityEntries]), /Private reviewed|broadcast-facade-attempt|mismatching independent readback/u)
+  }
 })
 
 test("service pins identity through privacy-safe reviewed thread governance", async () => {

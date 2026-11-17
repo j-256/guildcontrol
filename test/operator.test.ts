@@ -442,6 +442,13 @@ function status(
       threadChangesEnabled: false,
       threadRetirementEnabled: false,
       threadRetirementIds: [],
+      roleNotificationsEnabled: false,
+      broadcastNotificationsEnabled: false,
+      roleNotificationGuildIds: [],
+      roleNotificationChannelIds: [],
+      roleNotificationRoleIds: [],
+      broadcastNotificationGuildIds: [],
+      broadcastNotificationChannelIds: [],
       threadGuildIds: [],
       threadIds: [],
       threadMemberUserIds: [],
@@ -500,6 +507,8 @@ function toolService(
     throw new Error("Unexpected smoke service call")
   }
   return {
+    planBroadcastMessage: unexpected,
+    executeBroadcastMessage: unexpected,
     messageNotificationAuthorization: unexpectedSync,
     addReaction: unexpected,
     addReactions: unexpected,
@@ -6462,6 +6471,7 @@ test("MCP smoke negotiates the adapter, validates risk annotations, and calls st
     "execute_application_test_entitlement_change",
     "execute_automod_change",
     "execute_bot_profile_change",
+    "execute_broadcast_message",
     "execute_bulk_guild_ban",
     "execute_bulk_member_role_change",
     "execute_channel_clone",

@@ -11,6 +11,13 @@ import { PolicyError } from "./errors.js"
 import type { DiscordChannel, DiscordGuild } from "./types.js"
 
 export interface PolicyDescription {
+  roleNotificationsEnabled: boolean
+  broadcastNotificationsEnabled: boolean
+  roleNotificationGuildIds: string[]
+  roleNotificationChannelIds: string[]
+  roleNotificationRoleIds: string[]
+  broadcastNotificationGuildIds: string[]
+  broadcastNotificationChannelIds: string[]
   administrationEnabled: boolean
   administrationGuildIds: string[]
   applicationCommandChangesEnabled: boolean
@@ -276,6 +283,13 @@ const THREAD_CHANNEL_TYPES: ReadonlySet<number> = new Set([
 ])
 
 export class ScopePolicy {
+  readonly #allowRoleNotifications: boolean
+  readonly #allowBroadcastNotifications: boolean
+  readonly #roleNotificationGuildIds: ReadonlySet<string>
+  readonly #roleNotificationChannelIds: ReadonlySet<string>
+  readonly #roleNotificationRoleIds: ReadonlySet<string>
+  readonly #broadcastNotificationGuildIds: ReadonlySet<string>
+  readonly #broadcastNotificationChannelIds: ReadonlySet<string>
   readonly #adminGuildIds: ReadonlySet<string>
   readonly #allowedChannelIds: ReadonlySet<string>
   readonly #allowedGuildIds: ReadonlySet<string>
@@ -626,6 +640,8 @@ export class ScopePolicy {
     | "allowThreadAudit"
     | "allowThreadChanges"
     | "allowThreadRetirement"
+    | "allowRoleNotifications"
+    | "allowBroadcastNotifications"
     | "allowWelcomeScreenAudit"
     | "allowWelcomeScreenChanges"
     | "allowWebhookAudit"
@@ -737,6 +753,11 @@ export class ScopePolicy {
     | "threadGuildIds"
     | "threadIds"
     | "threadRetirementIds"
+    | "roleNotificationGuildIds"
+    | "roleNotificationChannelIds"
+    | "roleNotificationRoleIds"
+    | "broadcastNotificationGuildIds"
+    | "broadcastNotificationChannelIds"
     | "threadMemberUserIds"
     | "welcomeScreenGuildIds"
     | "webhookChannelIds"
@@ -863,6 +884,8 @@ export class ScopePolicy {
     this.#allowThreadAudit = config.allowThreadAudit ?? false
     this.#allowThreadChanges = config.allowThreadChanges ?? false
     this.#allowThreadRetirement = config.allowThreadRetirement ?? false
+    this.#allowRoleNotifications = config.allowRoleNotifications ?? false
+    this.#allowBroadcastNotifications = config.allowBroadcastNotifications ?? false
     this.#allowWelcomeScreenAudit = config.allowWelcomeScreenAudit ?? false
     this.#allowWelcomeScreenChanges = config.allowWelcomeScreenChanges ?? false
     this.#allowWebhookAudit = config.allowWebhookAudit ?? false
@@ -987,6 +1010,11 @@ export class ScopePolicy {
     this.#threadGuildIds = config.threadGuildIds ?? new Set()
     this.#threadIds = config.threadIds ?? new Set()
     this.#threadRetirementIds = config.threadRetirementIds ?? new Set()
+    this.#roleNotificationGuildIds = config.roleNotificationGuildIds ?? new Set()
+    this.#roleNotificationChannelIds = config.roleNotificationChannelIds ?? new Set()
+    this.#roleNotificationRoleIds = config.roleNotificationRoleIds ?? new Set()
+    this.#broadcastNotificationGuildIds = config.broadcastNotificationGuildIds ?? new Set()
+    this.#broadcastNotificationChannelIds = config.broadcastNotificationChannelIds ?? new Set()
     this.#threadMemberUserIds = config.threadMemberUserIds ?? new Set()
     this.#welcomeScreenGuildIds = config.welcomeScreenGuildIds ?? new Set()
     this.#webhookChannelIds = config.webhookChannelIds ?? new Set()
@@ -1392,6 +1420,13 @@ export class ScopePolicy {
       threadRetirementEnabled: this.#allowThreadAudit && this.#allowThreadRetirement
         && this.#threadGuildIds.size > 0 && this.#threadIds.size > 0 && this.#threadRetirementIds.size > 0,
       threadRetirementIds: [...this.#threadRetirementIds].sort(),
+      roleNotificationGuildIds: [...this.#roleNotificationGuildIds].sort(),
+      roleNotificationChannelIds: [...this.#roleNotificationChannelIds].sort(),
+      roleNotificationRoleIds: [...this.#roleNotificationRoleIds].sort(),
+      broadcastNotificationGuildIds: [...this.#broadcastNotificationGuildIds].sort(),
+      broadcastNotificationChannelIds: [...this.#broadcastNotificationChannelIds].sort(),
+      roleNotificationsEnabled: this.#allowRoleNotifications && this.#roleNotificationGuildIds.size > 0 && this.#roleNotificationChannelIds.size > 0 && this.#roleNotificationRoleIds.size > 0,
+      broadcastNotificationsEnabled: this.#allowBroadcastNotifications && this.#broadcastNotificationGuildIds.size > 0 && this.#broadcastNotificationChannelIds.size > 0,
       threadMemberUserIds: [...this.#threadMemberUserIds].sort(),
       threadMessageWriteMode: this.#threadMessageWriteMode,
       threadParentIds: [...this.#threadParentIds].sort(),
@@ -3305,6 +3340,29 @@ export class ScopePolicy {
     if (!this.#allowThreadChanges) {
       throw new PolicyError("Discord thread changes are disabled by connector configuration")
     }
+  }
+
+  assertBroadcastMessageAllowed(
+    channel: DiscordChannel,
+    audience: { kind: "roles"; roleIds: readonly string[] } | { kind: "everyone" | "here" },
+  ): string {
+    const guildId = this.assertChannelReadable(channel)
+    if (channel.type !== DISCORD_CHANNEL_TYPES.text && channel.type !== DISCORD_CHANNEL_TYPES.announcement) {
+      throw new PolicyError("Deliberate notifications require a direct text or announcement channel type")
+    }
+    if (audience.kind === "roles") {
+      if (!this.#allowRoleNotifications) throw new PolicyError("Discord role notifications are disabled")
+      if (!this.#roleNotificationGuildIds.has(guildId) || !this.#roleNotificationChannelIds.has(channel.id)
+        || audience.roleIds.length === 0 || audience.roleIds.some((id) => id === guildId || !this.#roleNotificationRoleIds.has(id))) {
+        throw new PolicyError("Discord role notification audience is outside the exact scope")
+      }
+    } else {
+      if (!this.#allowBroadcastNotifications) throw new PolicyError("Discord everyone/here notifications are disabled")
+      if (!this.#broadcastNotificationGuildIds.has(guildId) || !this.#broadcastNotificationChannelIds.has(channel.id)) {
+        throw new PolicyError("Discord everyone/here notification audience is outside the exact scope")
+      }
+    }
+    return guildId
   }
 
   notificationAuthorization(

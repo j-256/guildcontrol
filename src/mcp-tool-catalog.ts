@@ -57,6 +57,7 @@ const MCP_DISCOVERY_DETAILS = [
 
 type McpDiscoveryDetail = typeof MCP_DISCOVERY_DETAILS[number]
 export type McpToolWorkflow =
+  | "broadcast-message"
   | "announcement-crosspost"
   | "announcement-subscription"
   | "application-emoji-change"
@@ -317,6 +318,16 @@ export function isMcpToolName(value: string): value is McpToolName {
 }
 
 export const MCP_TOOL_CATALOG = Object.freeze({
+  plan_broadcast_message: {
+    keywords: ["audience", "broadcast", "everyone", "here", "mention", "notification", "plan", "role"],
+    toolset: "broadcast-messages",
+    workflow: "broadcast-message",
+  },
+  execute_broadcast_message: {
+    keywords: ["audience", "broadcast", "everyone", "execute", "here", "mention", "notification", "role"],
+    toolset: "broadcast-messages",
+    workflow: "broadcast-message",
+  },
   check_soundboard_playback: {
     keywords: ["audio", "check", "permission", "play", "readiness", "sound", "soundboard", "voice"],
     toolset: "soundboard",
