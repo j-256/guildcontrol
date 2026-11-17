@@ -149,6 +149,7 @@ import {
   type ChannelCreationRequest,
 } from "./channel-administration-service.js"
 import { normalizeChannelVoiceCreationSettings } from "./channel-voice-creation.js"
+import { FORUM_DEFAULT_TAG_FILTERS } from "./forum-posting-policy.js"
 import { CHANNEL_INVENTORY_DETAILS } from "./channel-inventory-service.js"
 import {
   FORUM_DEFAULT_LAYOUTS,
@@ -5039,6 +5040,8 @@ const channelMetadataFields = {
     .min(0)
     .max(DISCORD_LIMITS.channelRateLimitSeconds)
     .optional(),
+  requireTag: z.boolean().optional(),
+  defaultTagFilter: z.enum(FORUM_DEFAULT_TAG_FILTERS).optional(),
   defaultForumLayout: z.enum(FORUM_DEFAULT_LAYOUTS).optional(),
   defaultReactionEmoji: forumDefaultReactionSchema.optional(),
   defaultSortOrder: z.enum(FORUM_DEFAULT_SORT_ORDERS).nullable().optional(),
@@ -5069,6 +5072,8 @@ const channelMetadataFields = {
 function channelMetadataRules(
   input: {
     bitrate?: number | undefined
+    requireTag?: boolean | undefined
+    defaultTagFilter?: string | undefined
     defaultForumLayout?: string | undefined
     defaultReactionEmoji?: unknown
     defaultSortOrder?: string | null | undefined
@@ -5085,6 +5090,8 @@ function channelMetadataRules(
   context: z.RefinementCtx,
 ): void {
   if ([
+    input.requireTag,
+    input.defaultTagFilter,
     input.defaultForumLayout,
     input.defaultReactionEmoji,
     input.defaultSortOrder,
@@ -9474,6 +9481,8 @@ const channelMetadataRequestStateSchema = z.strictObject({
     .min(0)
     .max(DISCORD_LIMITS.channelRateLimitSeconds)
     .optional(),
+  requireTag: z.boolean().optional(),
+  defaultTagFilter: z.enum(FORUM_DEFAULT_TAG_FILTERS).optional(),
   defaultForumLayout: z.enum(FORUM_DEFAULT_LAYOUTS).optional(),
   defaultReactionEmoji: forumDefaultReactionSchema.optional(),
   defaultSortOrder: z.enum(FORUM_DEFAULT_SORT_ORDERS).nullable().optional(),
@@ -17342,6 +17351,8 @@ function channelMetadataRequest(
   return {
     auditReason: input.auditReason,
     ...(Object.hasOwn(record, "bitrate") ? { bitrate: input.bitrate } : {}),
+    ...(Object.hasOwn(record, "requireTag") ? { requireTag: input.requireTag } : {}),
+    ...(Object.hasOwn(record, "defaultTagFilter") ? { defaultTagFilter: input.defaultTagFilter } : {}),
     ...(Object.hasOwn(record, "defaultForumLayout") ? { defaultForumLayout: input.defaultForumLayout } : {}),
     ...(Object.hasOwn(record, "defaultReactionEmoji") ? { defaultReactionEmoji: input.defaultReactionEmoji } : {}),
     ...(Object.hasOwn(record, "defaultSortOrder") ? { defaultSortOrder: input.defaultSortOrder } : {}),
@@ -17413,6 +17424,8 @@ function channelMetadataRequestStatePayload(request: ChannelMetadataChangeReques
   return {
     auditReason: normalized.auditReason,
     ...(fieldSet.has("bitrate") ? { bitrate: normalized.bitrate } : {}),
+    ...(fieldSet.has("requireTag") ? { requireTag: normalized.requireTag } : {}),
+    ...(fieldSet.has("defaultTagFilter") ? { defaultTagFilter: normalized.defaultTagFilter } : {}),
     ...(fieldSet.has("defaultForumLayout") ? { defaultForumLayout: normalized.defaultForumLayout } : {}),
     ...(fieldSet.has("defaultReactionEmoji") ? { defaultReactionEmoji: normalized.defaultReactionEmoji } : {}),
     ...(fieldSet.has("defaultSortOrder") ? { defaultSortOrder: normalized.defaultSortOrder } : {}),
@@ -21120,9 +21133,9 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
       "Channel permission overwrites use bounded read-only inventory and separate exact direct-channel scopes. For one role or member overwrite, call plan_channel_permission_overwrite with named allow, deny, or inherit deltas or an explicit delete, review the exact target, effective-access impact, lockout checks, and keyed digest, then call execute_channel_permission_overwrite with identical inputs and the digest. To make one exact direct child inherit its parent category's complete overwrite set and future changes, call plan_channel_permission_sync with all three literal acknowledgments, review the complete structural delta, protected-member boundary, child, parent, and prospective bot authority, then call execute_channel_permission_sync with identical inputs and the digest. Raw bitfields, arbitrary copy sources, category or thread targets, best-effort bulk reset, retry after reservation or uncertainty, and rollback are not supported.",
       "Message deletion uses an exact reviewed workflow: call plan_message_deletion with exact IDs, a Discord audit-log reason, and a unique one-shot key; review identity, transient previews, permissions, strategy, warnings, key hash, and keyed digest; then call delete_messages with identical inputs and the digest. Execution requires signed interactive approval, durable exact-message coordination, pending content-free evidence, one non-retried mutation sequence, and exact absence readback. Never retry a reserved key or an uncertain outcome.",
       "Channel creation is additive-only and exact-guild scoped: call plan_channel_creation, review visibility-bounded collision, capacity, parent, and permission evidence plus the one-shot operation key hash and keyed digest, then call execute_channel_creation with identical inputs and the digest. Never retry with the same operation key after reservation or an uncertain outcome.",
-      "Channel metadata reads return one strict exact non-thread guild-channel projection and persist nothing. Changes use a separate exact channel scope: call plan_channel_metadata_change, review the exact application, bot, guild, channel, current and desired type-applicable settings including forum defaults and custom-emoji evidence, requested and changed fields, complete VIEW_CHANNEL and MANAGE_CHANNELS evidence, type-required CONNECT evidence for voice and stage targets, audit reason, risks, warnings, one-shot operation key hash, and keyed digest, then call execute_channel_metadata_change with identical inputs and the digest. Omitted fields are preserved; null or empty topic clears it. Deletion, moves, reordering, type conversion, overwrite replacement, forum-tag replacement, thread mutation, retries, and rollback are not supported.",
+      "Channel metadata reads return one strict exact non-thread guild-channel projection and persist nothing. Changes use a separate exact channel scope: call plan_channel_metadata_change, review the exact application, bot, guild, channel, current and desired type-applicable settings including forum defaults, named requireTag and defaultTagFilter intent, and custom-emoji evidence, requested and changed fields, complete VIEW_CHANNEL and MANAGE_CHANNELS evidence, type-required CONNECT evidence for voice and stage targets, audit reason, risks, warnings, one-shot operation key hash, and keyed digest, then call execute_channel_metadata_change with identical inputs and the digest. Omitted fields are preserved; null or empty topic clears it. Deletion, moves, reordering, type conversion, overwrite replacement, forum-tag replacement, thread mutation, retries, and rollback are not supported.",
       "Voice channel statuses use the existing exact channel-metadata scope and a privacy-minimized Gateway source. Call get_voice_channel_status for one exact ordinary voice channel, or call plan_voice_channel_status_change and review the exact identity, channel, current and desired transient status, bot connection class, complete VIEW_CHANNEL and SET_VOICE_CHANNEL_STATUS evidence, conditional MANAGE_CHANNELS authority, Gateway freshness, privacy boundary, audit reason, risks, warnings, one-shot operation key hash, and keyed digest before execute_voice_channel_status_change. Execution requires signed interactive approval, one non-retried exact PUT, optional exact-channel event settling, and an authoritative fresh exact-channel query. Stage channels, status enumeration, history, retries, rollback, and status-text persistence are unsupported.",
-      "Forum-tag audit and changes use a separate exact stable-forum scope. Call audit_forum_tags for the complete ordered transient inventory, or call plan_forum_tag_change and review the exact current and desired tags, target ID, full-inventory replacement boundary, unknown deletion usage, VIEW_CHANNEL and MANAGE_CHANNELS evidence, audit reason, risks, warnings, one-shot operation key hash, and keyed digest before execute_forum_tag_change. Execution requires signed interactive approval, sends one non-retried full available_tags PATCH, and verifies the exact response plus fresh readback. Existing custom emoji IDs are preserved. New customEmojiId selections require complete same-guild emoji eligibility, availability, unmanaged status, and bot role eligibility bound into fresh review. Reorder accepts only the complete exact existing tag-ID permutation and preserves every tag field. Media channels, fuzzy names, raw replacement, retries, and rollback are unsupported.",
+      "Forum-tag audit and changes use a separate exact forum/media scope. Call audit_forum_tags for the complete ordered transient inventory, or call plan_forum_tag_change and review the exact current and desired tags, target ID, full-inventory replacement boundary, unknown deletion usage, VIEW_CHANNEL and MANAGE_CHANNELS evidence, audit reason, risks, warnings, one-shot operation key hash, and keyed digest before execute_forum_tag_change. Execution requires signed interactive approval, sends one non-retried full available_tags PATCH, and verifies the exact response plus fresh readback. Existing custom emoji IDs are preserved. New customEmojiId selections require complete same-guild emoji eligibility, availability, unmanaged status, and bot role eligibility bound into fresh review. Reorder accepts only the complete exact existing tag-ID permutation and preserves every tag field. Every tag mutation repeats the full keyed plan after pending audit, and required-tag policy protects the last unmoderated tag when one exists. Fuzzy names, raw replacement, retries, and rollback are unsupported.",
       "Thread creation uses a separate exact parent-channel scope: call plan_thread_creation for a message-anchored, standalone public, or standalone private thread, review the exact source preview when present, resolved settings, complete permission evidence, audit reason, one-shot operation key hash, warnings, and keyed digest, then call execute_thread_creation with identical inputs and the digest. A source message that already owns a thread produces a no-op without approval or durable records. Writes are never automatically retried, and forum or media parents, lifecycle changes, membership changes, and starter messages are excluded.",
       "Voice-directory reads use separate voiceDirectory capability and exact voiceDirectoryGuildIds and voiceDirectoryChannelIds. Call list_voice_members for one finite baseline through a short-lived bot Gateway connection with fixed GUILDS and GUILD_VOICE_STATES intents. Complete exact VIEW_CHANNEL and CONNECT proof brackets collection; socket closure is initiated before the result is exposed. It consumes shared process Identify budget, receives incidental shard data transiently, and retains no roster. Missing flags remain unknown. An observed baseline is not current-occupancy proof, a frozen empty-channel guarantee, or authority for a later write.",
       "Thread-member discovery uses separate threadMemberDirectory capability and exact threadMemberDirectoryIds within existing audited/readable thread scope. It requires usable application GUILD_MEMBERS capability. Call list_thread_members for one bounded page; retain its cursor explicitly and never treat a short or empty page as atomic complete membership. The v10 paginated endpoint receives embedded guild-member data, which is immediately discarded; output contains only membership IDs, timestamps and flags. Each page is bracketed by fresh exact thread/access proof, is not cached or persisted, and grants no write or notification authority. Existing exact thread lookup paths never request member expansion and never enumerate users.",
@@ -30390,7 +30403,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "execute_channel_metadata_change",
     {
       annotations: EDIT_ANNOTATIONS,
-      description: "Apply one exact reviewed partial Discord channel metadata, forum-default, or voice-setting change only after a fresh matching keyed plan and signed interactive approval. Reserves a one-shot key, records pending content-free evidence, performs one non-retried PATCH, validates the complete response, and performs one fresh complete GET readback. Never deletes, moves, reorders, converts, replaces overwrites or forum tags, mutates threads, retries, or rolls back.",
+      description: "Apply one exact reviewed partial Discord channel metadata, forum-default, named tag requirement/search policy, or voice-setting change only after a fresh matching keyed plan and signed interactive approval. Reserves a one-shot key, records pending content-free evidence, performs one non-retried PATCH, validates the complete response, and performs one fresh complete GET readback. Never deletes, moves, reorders, converts, replaces overwrites or forum tags, mutates threads, retries, or rolls back.",
       inputSchema: channelMetadataExecuteInputSchema,
       outputSchema: toolOutputSchema,
       title: "Execute reviewed Discord channel metadata change",
@@ -30705,7 +30718,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "plan_forum_tag_change",
     {
       annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
-      description: "Prepare a process-bound keyed plan to create one forum tag, update one exact tag's name, moderation state, Unicode emoji, or eligible custom emoji, reorder the complete existing ID set, or delete one exact tag in a separately allowlisted stable Discord forum. Binds the complete ordered tag inventory, flags, overwrites, guild, member, roles, VIEW_CHANNEL, and MANAGE_CHANNELS evidence without writing or persisting tag text. Existing custom emoji IDs are preserved; new customEmojiId selections bind complete same-guild availability, unmanaged status, and bot role eligibility into fresh review.",
+      description: "Prepare a process-bound keyed plan to create one forum tag, update one exact tag's name, moderation state, Unicode emoji, or eligible custom emoji, reorder the complete existing ID set, or delete one exact tag in a separately allowlisted Discord forum or media channel. Binds the complete ordered tag inventory, flags, overwrites, guild, member, roles, VIEW_CHANNEL, and MANAGE_CHANNELS evidence without writing or persisting tag text. Existing custom emoji IDs are preserved; new customEmojiId selections bind complete same-guild availability, unmanaged status, and bot role eligibility into fresh review.",
       inputSchema: forumTagPlanInputSchema,
       outputSchema: toolOutputSchema,
       title: "Plan exact Discord forum-tag change",
@@ -30729,7 +30742,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "execute_forum_tag_change",
     {
       annotations: NON_IDEMPOTENT_DESTRUCTIVE_ANNOTATIONS,
-      description: "Execute one reviewed exact Discord forum-tag create, metadata update, or deletion only after a fresh matching keyed plan and signed interactive approval. Reserves a one-shot key, records pending content-free evidence, sends one non-retried full available_tags PATCH, validates the exact ordered response, and performs one fresh exact readback. Custom emoji selection requires exact same-guild eligibility review. Reordering preserves complete tag metadata and accepts only a permutation of exact existing IDs. Never accepts media channels, fuzzy names, raw replacement, retries, or rollback.",
+      description: "Execute one reviewed exact Discord forum-tag create, metadata update, or deletion only after a fresh matching keyed plan and signed interactive approval. Reserves a one-shot key, records pending content-free evidence, sends one non-retried full available_tags PATCH, validates the exact ordered response, and performs one fresh exact readback. Custom emoji selection requires exact same-guild eligibility review. Reordering preserves complete tag metadata and accepts only a permutation of exact existing IDs. Never accepts fuzzy names, raw replacement, retries, or rollback.",
       inputSchema: forumTagExecuteInputSchema,
       outputSchema: toolOutputSchema,
       title: "Execute reviewed Discord forum-tag change",

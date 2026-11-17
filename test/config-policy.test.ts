@@ -4873,13 +4873,14 @@ test("configuration and policy separate exact stable-forum tag audit from change
     },
   }, { homeDirectory: "/test/home" }))
   assert.equal(auditOnly.assertForumTagAuditable(forum), GUILD_ID)
+  assert.equal(auditOnly.assertForumTagAuditable(channel({ type: 16 })), GUILD_ID)
   assert.throws(
     () => auditOnly.assertForumTagChangeable(forum),
     /forum-tag changes are disabled/,
   )
   assert.throws(
-    () => auditOnly.assertForumTagAuditable(channel({ type: 16 })),
-    /requires an exact forum channel/,
+    () => auditOnly.assertForumTagAuditable(channel({ type: 14 })),
+    /requires an exact forum or media channel/,
   )
 
   const enabledConfig = loadConnectorConfig({

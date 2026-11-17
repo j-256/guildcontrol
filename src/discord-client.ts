@@ -12,6 +12,7 @@ import {
   DISCORD_APPLICATION_FLAGS,
   DISCORD_CHANNEL_FLAGS,
   DISCORD_CHANNEL_TYPES,
+  DISCORD_FORUM_TAG_FILTERS,
   DISCORD_FORUM_LAYOUTS,
   DISCORD_FORUM_SORT_ORDERS,
   DISCORD_GUILD_MEMBER_FLAGS,
@@ -250,7 +251,12 @@ export interface ReactionUserPageOptions extends RequestOptions {
   type?: DiscordReactionType
 }
 
+export type DiscordForumTagFilter = typeof DISCORD_FORUM_TAG_FILTERS[keyof typeof DISCORD_FORUM_TAG_FILTERS]
+
 export interface DiscordChannelMetadata {
+  flags?: number
+  availableTags?: DiscordForumTagSummary[]
+  defaultTagSetting?: DiscordForumTagFilter | null
   defaultForumLayout?: number
   defaultReactionEmoji?: ForumDefaultReaction | null
   defaultSortOrder?: number | null
@@ -393,6 +399,8 @@ export interface ModifyStageInstanceInput {
 }
 
 export interface ModifyChannelMetadataInput {
+  flags?: number
+  defaultTagSetting?: DiscordForumTagFilter
   defaultForumLayout?: number
   defaultReactionEmoji?: ForumDefaultReaction | null
   defaultSortOrder?: number | null
@@ -1971,6 +1979,8 @@ const CHANNEL_METADATA_OVERWRITE_KEYS: ReadonlySet<string> = new Set([
   "type",
 ])
 const MODIFY_CHANNEL_METADATA_KEYS: ReadonlySet<string> = new Set([
+  "flags",
+  "defaultTagSetting",
   "bitrate",
   "defaultAutoArchiveDuration",
   "defaultThreadRateLimitPerUser",
@@ -5839,8 +5849,26 @@ function projectGuildChannelMetadata(
   } catch (error) {
     throw channelMetadataEvidenceError({ cause: error })
   }
+  let availableTags: DiscordForumTagSummary[] | undefined
+  try {
+    if (forumOrMedia) {
+      if (Object.hasOwn(record, "flags") && (!Number.isSafeInteger(record.flags) || (record.flags as number) < 0)) throw new RangeError("flags")
+      if (Object.hasOwn(record, "default_tag_setting") && record.default_tag_setting !== null
+        && !Object.values(DISCORD_FORUM_TAG_FILTERS).includes(record.default_tag_setting as DiscordForumTagFilter)) throw new RangeError("tag filter")
+      if (Object.hasOwn(record, "available_tags")) {
+        if (!Array.isArray(record.available_tags) || record.available_tags.length > DISCORD_LIMITS.forumAvailableTags) throw new RangeError("tags")
+        availableTags = Array.from(record.available_tags, projectForumTag)
+        if (new Set(availableTags.map(({ id }) => id)).size !== availableTags.length) throw new RangeError("duplicate tags")
+      }
+    } else if (Object.hasOwn(record, "default_tag_setting") || Object.hasOwn(record, "available_tags")) throw new RangeError("posting type")
+  } catch {
+    throw channelMetadataEvidenceError()
+  }
   const projectedOverwrites = projectChannelMetadataOverwrites(record.permission_overwrites)
   return {
+    ...(forumOrMedia && Object.hasOwn(record, "flags") ? { flags: record.flags as number } : {}),
+    ...(availableTags === undefined ? {} : { availableTags }),
+    ...(forumOrMedia && Object.hasOwn(record, "default_tag_setting") ? { defaultTagSetting: record.default_tag_setting as DiscordForumTagFilter | null } : {}),
     ...(defaultReactionEmoji !== undefined ? { defaultReactionEmoji } : {}),
     ...(Object.hasOwn(record, "default_sort_order") ? { defaultSortOrder: record.default_sort_order as number | null } : {}),
     ...(Object.hasOwn(record, "default_forum_layout") ? { defaultForumLayout: record.default_forum_layout as number } : {}),
@@ -5966,17 +5994,17 @@ function projectGuildForumTagState(
     assertPositiveSnowflake(record.guild_id as string, "Discord forum guild ID")
     if (
       record.id !== expectedChannelId
-      || record.type !== DISCORD_CHANNEL_TYPES.forum
+      || !(record.type === DISCORD_CHANNEL_TYPES.forum || record.type === DISCORD_CHANNEL_TYPES.media)
       || !Array.isArray(record.available_tags)
       || record.available_tags.length > DISCORD_LIMITS.forumAvailableTags
     ) {
       throw new RangeError("Discord forum channel identity or tag inventory is invalid")
     }
-    const flags = record.flags ?? 0
+    const flags = record.flags
     if (!Number.isSafeInteger(flags) || (flags as number) < 0) {
       throw new RangeError("Discord forum channel flags are invalid")
     }
-    const tags = record.available_tags.map(projectForumTag)
+    const tags = Array.from(record.available_tags, projectForumTag)
     if (new Set(tags.map((tag) => tag.id)).size !== tags.length) {
       throw new RangeError("Discord forum tag IDs must be unique")
     }
@@ -5990,7 +6018,7 @@ function projectGuildForumTagState(
       permissionOverwriteUnknownFieldCount: projectedOverwrites.unknownFieldCount,
       permissionOverwrites: projectedOverwrites.overwrites,
       tags,
-      type: DISCORD_CHANNEL_TYPES.forum,
+      type: record.type,
       unknownFieldCount: countUnknownFields(
         record,
         [...CHANNEL_METADATA_RESPONSE_KEYS],
@@ -6451,12 +6479,16 @@ function channelMetadataBody(input: ModifyChannelMetadataInput): Record<string, 
   ) {
     throw new RangeError("Discord channel metadata default auto-archive duration is unsupported")
   }
+  if (input.flags !== undefined && (!Number.isSafeInteger(input.flags) || input.flags < 0)) throw new RangeError("Invalid forum posting flags")
+  if (input.defaultTagSetting !== undefined && !Object.values(DISCORD_FORUM_TAG_FILTERS).includes(input.defaultTagSetting)) throw new RangeError("Invalid forum tag filter")
   if (Object.hasOwn(input, "defaultReactionEmoji")) normalizeForumDefaultReaction(input.defaultReactionEmoji)
   if (input.defaultSortOrder !== undefined && input.defaultSortOrder !== null
     && !Object.values(DISCORD_FORUM_SORT_ORDERS).includes(input.defaultSortOrder as 0 | 1)) throw new RangeError("Invalid forum default sort order")
   if (input.defaultForumLayout !== undefined
     && !Object.values(DISCORD_FORUM_LAYOUTS).includes(input.defaultForumLayout as 0 | 1 | 2)) throw new RangeError("Invalid forum default layout")
   return {
+    ...(input.flags !== undefined ? { flags: input.flags } : {}),
+    ...(input.defaultTagSetting !== undefined ? { default_tag_setting: input.defaultTagSetting } : {}),
     ...(input.defaultForumLayout !== undefined ? { default_forum_layout: input.defaultForumLayout } : {}),
     ...(input.defaultSortOrder !== undefined ? { default_sort_order: input.defaultSortOrder } : {}),
     ...(input.defaultReactionEmoji !== undefined ? { default_reaction_emoji: input.defaultReactionEmoji === null ? null : {

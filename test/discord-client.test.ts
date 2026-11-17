@@ -10994,3 +10994,34 @@ test("Discord thread directory bounds raw hydrated responses and sanitizes unava
     })
   }
 })
+
+test("Discord metadata retains explicit forum posting evidence and emits exact named wire settings", async () => {
+  for (const type of [15, 16]) {
+    const requests: unknown[] = []
+    const client = new DiscordClient({ apiBaseUrl: API_BASE_URL, token: TOKEN,
+      fetchImplementation: async (_url, init) => {
+        requests.push(init?.body ? JSON.parse(String(init.body)) : null)
+        return jsonResponse(channelMetadataPayload({ type, flags: 2 ** 40 + 16, default_tag_setting: "match_some",
+          available_tags: [{ id: "300", name: "Private tag", moderated: false, emoji_id: null, emoji_name: null }] }))
+      } })
+    const result = await client.modifyGuildChannelMetadata("200", { flags: 2 ** 40 + 16, defaultTagSetting: "match_some" } as never, "Reviewed posting policy")
+    assert.equal(result.flags, 2 ** 40 + 16)
+    assert.equal(result.defaultTagSetting, "match_some")
+    assert.deepEqual(result.availableTags?.map(({ id, moderated }) => ({ id, moderated })), [{ id: "300", moderated: false }])
+    assert.deepEqual(requests, [{ flags: 2 ** 40 + 16, default_tag_setting: "match_some" }])
+  }
+})
+
+test("Discord metadata preserves absent posting evidence and rejects malformed explicit settings", async () => {
+  const absent = new DiscordClient({ apiBaseUrl: API_BASE_URL, token: TOKEN,
+    fetchImplementation: async () => jsonResponse(channelMetadataPayload()) })
+  const metadata = await absent.getGuildChannelMetadata("200")
+  for (const key of ["flags", "defaultTagSetting", "availableTags"]) assert.equal(Object.hasOwn(metadata, key), false)
+  for (const extra of [{ flags: null }, { flags: -1 }, { flags: Number.MAX_SAFE_INTEGER + 1 }, { default_tag_setting: 0 },
+    { default_tag_setting: "all" }, { available_tags: null }, { available_tags: [{ id: "300", name: "Private", moderated: "false" }] },
+    { available_tags: [{ id: "300", name: "A", moderated: false, emoji_id: null, emoji_name: null }, { id: "300", name: "B", moderated: false, emoji_id: null, emoji_name: null }] }]) {
+    const client = new DiscordClient({ apiBaseUrl: API_BASE_URL, token: TOKEN,
+      fetchImplementation: async () => jsonResponse(channelMetadataPayload(extra)) })
+    await assert.rejects(() => client.getGuildChannelMetadata("200"))
+  }
+})

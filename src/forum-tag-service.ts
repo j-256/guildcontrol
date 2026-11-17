@@ -8,6 +8,7 @@ import type {
 import {
   CONNECTOR_LIMITS,
   DISCORD_CHANNEL_TYPES,
+  DISCORD_CHANNEL_FLAGS,
   DISCORD_LIMITS,
   DISCORD_SNOWFLAKE_MAX,
   DISCORD_SNOWFLAKE_PATTERN,
@@ -59,6 +60,7 @@ import type {
   RequestOptions,
 } from "./types.js"
 
+const PENDING_REQUEST_DOMAIN = "guildcontrol-forum-tag-pending-request.v1"
 const STATE_UNAVAILABLE = "forum-tag-state-unavailable"
 const GUILD_NAME_CHARACTERS = 100
 const USERNAME_CHARACTERS = 32
@@ -110,7 +112,7 @@ const PROJECTED_TAG_KEYS = [
 const LOCAL_LIMITS = Object.freeze({
   customEmojiIntroduction: true,
   forumTags: DISCORD_LIMITS.forumAvailableTags,
-  mediaChannels: false,
+  mediaChannels: true,
   nameCharacters: DISCORD_LIMITS.forumTagNameCharacters,
   reorder: true,
 })
@@ -385,12 +387,16 @@ interface DesiredChange {
   targetTagId: string | null
 }
 
-interface ReservedReorderProof {
+interface ReservedForumTagProof {
+  action: ForumTagAction
   activityId: string
   channelId: string
   guildId: string
   operationKeyHash: string
   planDigest: string
+  requestDigest: string
+  resourceId: string | null
+  targetTagId: string | null
 }
 
 interface BuiltPlan {
@@ -696,9 +702,10 @@ function exactForumState(
     || value.id !== channelId
     || !positiveSnowflake(value.id)
     || !positiveSnowflake(value.guildId)
-    || value.type !== DISCORD_CHANNEL_TYPES.forum
+    || (value.type !== DISCORD_CHANNEL_TYPES.forum && value.type !== DISCORD_CHANNEL_TYPES.media)
     || !Number.isSafeInteger(value.flags)
     || value.flags < 0
+    || (BigInt(value.flags) & BigInt(DISCORD_CHANNEL_FLAGS.channelObfuscated)) !== 0n
     || !Number.isSafeInteger(value.permissionOverwriteUnknownFieldCount)
     || value.permissionOverwriteUnknownFieldCount < 0
     || !Number.isSafeInteger(value.unknownFieldCount)
@@ -804,9 +811,12 @@ function privacyProjection(): ForumTagPrivacyProjection {
   }
 }
 
-function limitations(): string[] {
+function limitations(channelType: number): string[] {
   return [
-    "Only stable GUILD_FORUM channels are supported; media channels are excluded",
+    "Only observed GUILD_FORUM or GUILD_MEDIA channels in the exact configured scope are supported",
+    ...(channelType === DISCORD_CHANNEL_TYPES.media
+      ? ["Media tag operations are documented in Discord developer prose but omitted from the retained OpenAPI channel type enum; live media eligibility remains unverified"]
+      : []),
     "Discord exposes no conditional available-tag update, so external same-channel changes can race a reviewed mutation",
     "Discord exposes no bounded tag-use count; deletion impact on existing posts is not enumerated",
     "Custom emoji selection requires an available unmanaged same-guild emoji usable by the connector bot; the complete eligibility inventory is freshness-bound",
@@ -968,8 +978,8 @@ function accessEvidence(
   if (!viewChannel || mode === "change" && !manageChannels) {
     throw new ForumTagEvidenceError(
       mode === "change"
-        ? "Discord connector lacks VIEW_CHANNEL or MANAGE_CHANNELS for this forum"
-        : "Discord connector lacks VIEW_CHANNEL for this forum",
+        ? "Discord connector lacks VIEW_CHANNEL or MANAGE_CHANNELS for this forum/media channel"
+        : "Discord connector lacks VIEW_CHANNEL for this forum/media channel",
     )
   }
   return {
@@ -1329,7 +1339,7 @@ export class ForumTagService {
     mode: "audit" | "change",
     options: RequestOptions,
     operationKeyHashValue?: string,
-    reservedReorder?: ReservedReorderProof,
+    reservedOperation?: ReservedForumTagProof,
   ): Promise<ForumTagState> {
     assertPositiveSnowflake(botId, "Discord connector bot ID")
     assertForumTagChannelId(channelId)
@@ -1358,15 +1368,15 @@ export class ForumTagService {
         "forum-tag-change",
         operationKeyHashValue,
       )
-      if (reservedReorder) {
-        if (mode !== "change" || reservedReorder.channelId !== channelId || reservedReorder.guildId !== guildId
-          || reservedReorder.operationKeyHash !== operationKeyHashValue || !receipt
+      if (reservedOperation) {
+        if (mode !== "change" || reservedOperation.channelId !== channelId || reservedOperation.guildId !== guildId
+          || reservedOperation.operationKeyHash !== operationKeyHashValue || !receipt
           || receipt.kind !== "forum-tag-change" || receipt.status !== "pending"
-          || receipt.activityId !== reservedReorder.activityId || receipt.guildId !== reservedReorder.guildId
-          || receipt.operationKeyHash !== reservedReorder.operationKeyHash || receipt.planDigest !== reservedReorder.planDigest
-          || receipt.resourceId !== reservedReorder.channelId || receipt.error !== null || receipt.verification !== null
+          || receipt.activityId !== reservedOperation.activityId || receipt.guildId !== reservedOperation.guildId
+          || receipt.operationKeyHash !== reservedOperation.operationKeyHash || receipt.planDigest !== reservedOperation.planDigest
+          || receipt.resourceId !== reservedOperation.resourceId || receipt.error !== null || receipt.verification !== null
           || receipt.schemaVersion !== 1) {
-          throw new ForumTagEvidenceError("Discord forum-tag reorder final review lacks its exact matching pending reservation")
+          throw new ForumTagEvidenceError("Discord forum-tag final review lacks its exact matching pending reservation")
         }
       } else if (receipt) throw new ForumTagOperationConflictError(receiptView(receipt))
     }
@@ -1401,7 +1411,7 @@ export class ForumTagService {
       access: state.access,
       applicationId,
       botId,
-      limitations: limitations(),
+      limitations: limitations(state.forum.type),
       privacy: privacyProjection(),
       schemaVersion: SCHEMA_VERSION,
       status: "ok",
@@ -1455,11 +1465,17 @@ export class ForumTagService {
     botId: string,
     request: NormalizedForumTagChangeRequest,
     options: RequestOptions,
-    reservedReorder?: ReservedReorderProof,
+    reservedOperation?: ReservedForumTagProof,
   ): Promise<BuiltPlan> {
     assertPositiveSnowflake(applicationId, "Discord connector application ID")
     assertPositiveSnowflake(botId, "Discord connector bot ID")
-    if (reservedReorder && request.action !== "reorder") throw new ForumTagEvidenceError("Discord forum-tag pending proof is restricted to reorder final review")
+    if (reservedOperation && (reservedOperation.action !== request.action
+      || reservedOperation.channelId !== request.channelId || reservedOperation.guildId !== request.guildId
+      || reservedOperation.operationKeyHash !== request.operationKeyHash
+      || reservedOperation.resourceId !== (request.action === "reorder" ? request.channelId : null)
+      || reservedOperation.requestDigest !== reviewedPlanDigest(this.#planKey, { domain: PENDING_REQUEST_DOMAIN, request }))) {
+      throw new ForumTagEvidenceError("Discord forum-tag final review changed reserved action or request identity")
+    }
     const state = await this.#state(
       botId,
       request.channelId,
@@ -1467,10 +1483,19 @@ export class ForumTagService {
       "change",
       options,
       request.operationKeyHash,
-      reservedReorder,
+      reservedOperation,
     )
     const customEmojiEvidence = await this.#customEmojiEvidence(request, state, options)
     const change = desiredChange(state.forum, request)
+    if (reservedOperation && change.targetTagId !== reservedOperation.targetTagId) {
+      throw new ForumTagEvidenceError("Discord forum-tag final review changed the reserved tag target")
+    }
+    if ((request.action === "delete" || request.action === "update-metadata")
+      && (BigInt(state.forum.flags) & BigInt(DISCORD_CHANNEL_FLAGS.requireTag)) !== 0n
+      && state.forum.tags.some((tag) => !tag.moderated)
+      && !change.desired.tags.some((tag) => !tag.moderated)) {
+      throw new ForumTagEvidenceError("Local forum/media posting policy preserves at least one unmoderated tag while REQUIRE_TAG is enabled")
+    }
     const currentInventory = inventoryView(state.forum.tags)
     const desiredInventory = inventoryView(change.desired.tags)
     if ((change.mutation !== "none" || request.action === "reorder") && currentInventory.unknownTagFields > 0) {
@@ -1495,7 +1520,7 @@ export class ForumTagService {
         : []),
     ]
     const warnings = [
-      ...limitations(),
+      ...limitations(state.forum.type),
       "The complete ordered tag inventory, channel flags, permission overwrites, guild membership, and roles are freshness-bound",
       "Tag names and Unicode emoji are untrusted Discord text and are never persisted by this workflow",
       "Same-channel serialization is process-local; avoid overlapping forum-tag scope across connector processes",
@@ -1716,16 +1741,18 @@ export class ForumTagService {
     let responseMatched: boolean | null = null
     let tagId = built.targetTagId
     try {
-      if (request.action === "reorder") {
-        const fresh = await this.#buildPlan(applicationId, botId, request, options, {
-          activityId,
-          channelId: request.channelId,
-          guildId: request.guildId,
-          operationKeyHash: request.operationKeyHash,
-          planDigest: expectedDigest,
-        })
-        if (fresh.plan.digest !== expectedDigest) throw new ForumTagPlanChangedError(expectedDigest, fresh.plan.digest)
-      }
+      const fresh = await this.#buildPlan(applicationId, botId, request, options, {
+        action: request.action,
+        activityId,
+        channelId: request.channelId,
+        guildId: request.guildId,
+        operationKeyHash: request.operationKeyHash,
+        planDigest: expectedDigest,
+        requestDigest: reviewedPlanDigest(this.#planKey, { domain: PENDING_REQUEST_DOMAIN, request }),
+        resourceId: request.action === "reorder" ? request.channelId : null,
+        targetTagId: built.targetTagId,
+      })
+      if (fresh.plan.digest !== expectedDigest) throw new ForumTagPlanChangedError(expectedDigest, fresh.plan.digest)
       mutationStarted = true
       const responseValue = await this.#client.modifyGuildForumTags(
         request.channelId,
@@ -1735,9 +1762,9 @@ export class ForumTagService {
       )
       mutationAcknowledged = true
       const response = exactForumState(responseValue, request.channelId)
-      if (response.guildId !== request.guildId) {
+      if (response.guildId !== request.guildId || response.type !== state.forum.type) {
         throw new ForumTagEvidenceError(
-          "Discord forum-tag response changed guild identity",
+          "Discord forum-tag response changed guild or channel type identity",
         )
       }
       const resolved = resolveDesiredState(
@@ -1757,9 +1784,9 @@ export class ForumTagService {
         await this.#client.getGuildForumTags(request.channelId, options),
         request.channelId,
       )
-      if (readback.guildId !== request.guildId) {
+      if (readback.guildId !== request.guildId || readback.type !== state.forum.type) {
         throw new ForumTagEvidenceError(
-          "Discord forum-tag readback changed guild identity",
+          "Discord forum-tag readback changed guild or channel type identity",
         )
       }
       observed = observedState(readback)

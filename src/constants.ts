@@ -910,6 +910,8 @@ export const DISCORD_VIDEO_QUALITY_MODES = Object.freeze({
   full: 2,
 })
 
+export const DISCORD_FORUM_TAG_FILTERS = Object.freeze({ matchAll: "match_all", matchSome: "match_some" } as const)
+
 export const DISCORD_FORUM_SORT_ORDERS = Object.freeze({
   creationDate: 1,
   latestActivity: 0,

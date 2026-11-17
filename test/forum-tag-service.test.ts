@@ -131,8 +131,10 @@ interface FixtureState {
   pendingEffect: (() => void) | null
   readbackDrift: boolean
   readbackOrderDrift: boolean
+  readbackTypeOverride: number | null
   responseDrift: boolean
   responseOrderDrift: boolean
+  responseTypeOverride: number | null
   roles: DiscordRole[]
 }
 
@@ -152,8 +154,10 @@ function fixture(options: { permissions?: bigint; state?: Partial<FixtureState> 
     pendingEffect: null,
     readbackDrift: false,
     readbackOrderDrift: false,
+    readbackTypeOverride: null,
     responseDrift: false,
     responseOrderDrift: false,
+    responseTypeOverride: null,
     roles: [
       role(GUILD_ID, 0n, 0),
       role(BOT_ROLE_ID, permissions, 10),
@@ -203,6 +207,7 @@ function fixture(options: { permissions?: bigint; state?: Partial<FixtureState> 
         result.tags[0].moderated = !result.tags[0].moderated
       }
       if (patched && state.readbackOrderDrift) result.tags.reverse()
+      if (patched && state.readbackTypeOverride !== null) result.type = state.readbackTypeOverride
       return result
     },
     async getGuildMember(guildId, userId) {
@@ -239,6 +244,7 @@ function fixture(options: { permissions?: bigint; state?: Partial<FixtureState> 
         response.tags[0].moderated = !response.tags[0].moderated
       }
       if (state.responseOrderDrift) response.tags.reverse()
+      if (state.responseTypeOverride !== null) response.type = state.responseTypeOverride
       return response
     },
   }
@@ -258,7 +264,7 @@ function fixture(options: { permissions?: bigint; state?: Partial<FixtureState> 
     assertForumTagAuditable(channel) {
       policyCalls += 1
       assert.equal(channel.id, FORUM_ID)
-      assert.equal(channel.type, 15)
+      assert.equal(channel.type, state.forum.type)
       return GUILD_ID
     },
     assertForumTagChangeConfigured(channelId) {
@@ -269,7 +275,7 @@ function fixture(options: { permissions?: bigint; state?: Partial<FixtureState> 
     assertForumTagChangeable(channel) {
       policyCalls += 1
       assert.equal(channel.id, FORUM_ID)
-      assert.equal(channel.type, 15)
+      assert.equal(channel.type, state.forum.type)
       return GUILD_ID
     },
   }
@@ -505,7 +511,7 @@ test("forum-tag update preserves an existing custom emoji when omitted", async (
 })
 
 test("forum-tag deletion exposes unknown usage impact and verifies the full inventory", async () => {
-  const target = fixture()
+  const target = fixture({ state: { forum: forum({ flags: 0 }) } })
   const deletion = request({
     action: "delete",
     tagId: SUPPORT_TAG_ID,
@@ -959,11 +965,11 @@ test("forum-tag reorder requires a complete fresh permutation of exactly the obs
 })
 
 test("forum-tag reorder preserves strict unknown-field, dense inventory, stable forum and permission gates", async () => {
-  for (const invalid of ["unknown", "unknown-no-op", "sparse", "media", "permissions"] as const) {
+  for (const invalid of ["unknown", "unknown-no-op", "sparse", "unsupported-type", "permissions"] as const) {
     const target = fixture({ ...(invalid === "permissions" ? { permissions: DISCORD_PERMISSIONS.VIEW_CHANNEL } : {}) })
     if (invalid === "unknown" || invalid === "unknown-no-op") target.state.forum.tags[0]!.unknownFieldCount = 1
     if (invalid === "sparse") target.state.forum.tags = new Array(2)
-    if (invalid === "media") target.state.forum.type = 16
+    if (invalid === "unsupported-type") target.state.forum.type = 14
     await assert.rejects(() => target.service.plan(APPLICATION_ID, BOT_ID, reorderRequest(invalid === "unknown-no-op" ? [SUPPORT_TAG_ID, STAFF_TAG_ID] : undefined)), ForumTagEvidenceError)
     assert.equal(target.patches.length, 0)
   }
@@ -1053,4 +1059,153 @@ test("forum-tag reorder final review accepts only its exact matching pending ope
     })
     assert.equal(target.patches.length, 0)
   }
+})
+
+
+function mediaChange(action: "create" | "update-metadata" | "delete" | "reorder"): ForumTagChangeRequest {
+  if (action === "create") return request()
+  if (action === "update-metadata") return request({ action, tagId: STAFF_TAG_ID, name: "Team" })
+  if (action === "delete") return request({ action, tagId: SUPPORT_TAG_ID })
+  return reorderRequest()
+}
+
+test("forum-tag audit and every exact typed action retain observed media channel identity", async () => {
+  for (const action of ["create", "update-metadata", "delete", "reorder"] as const) {
+    const target = fixture({ state: { forum: forum({ type: 16, flags: 0 }) } })
+    const audit = await target.service.audit(APPLICATION_ID, BOT_ID, FORUM_ID)
+    assert.equal(audit.channel.type, 16)
+    const change = mediaChange(action)
+    const plan = await target.service.plan(APPLICATION_ID, BOT_ID, change)
+    assert.equal(plan.channel.type, 16)
+    assert.equal(plan.localLimits.mediaChannels, true)
+    const result = await target.service.execute(APPLICATION_ID, BOT_ID, change, plan.digest)
+    assert.equal(result.status, "completed")
+    assert.equal(result.observed.channel.type, 16)
+    assert.equal(target.patches.length, 1)
+    assert.doesNotMatch(JSON.stringify([target.activities, target.operationStore.history]), /Support|Staff|Team|Resolved|Reviewed forum-tag/u)
+  }
+})
+
+test("media tags keep exact custom emoji eligibility and complete-order safety", async () => {
+  const target = fixture({ state: { forum: forum({ type: 16 }) } })
+  const change = customEmojiRequest()
+  const plan = await target.service.plan(APPLICATION_ID, BOT_ID, change)
+  const result = await target.service.execute(APPLICATION_ID, BOT_ID, change, plan.digest)
+  assert.deepEqual(result.observed.tags.at(-1)?.emoji, { emojiId: CUSTOM_EMOJI_ID, kind: "custom" })
+  assert.equal(result.observed.channel.type, 16)
+  const partial = fixture({ state: { forum: forum({ type: 16 }) } })
+  await assert.rejects(() => partial.service.plan(APPLICATION_ID, BOT_ID, reorderRequest([SUPPORT_TAG_ID])), /complete permutation/u)
+  const denied = fixture({ permissions: DISCORD_PERMISSIONS.VIEW_CHANNEL, state: { forum: forum({ type: 16 }) } })
+  await assert.rejects(() => denied.service.plan(APPLICATION_ID, BOT_ID, reorderRequest()), ForumTagEvidenceError)
+  const unknown = fixture({ state: { forum: forum({ type: 16, tags: [{ ...forum().tags[0]!, unknownFieldCount: 1 }] }) } })
+  await assert.rejects(() => unknown.service.plan(APPLICATION_ID, BOT_ID, request()), /future tag fields/u)
+})
+
+test("forum and media writes reject observed type changes in either response or independent GET", async () => {
+  for (const type of [15, 16]) {
+    for (const response of [true, false]) {
+      const target = fixture({ state: { forum: forum({ type, flags: 0 }),
+        ...(response ? { responseTypeOverride: type === 15 ? 16 : 15 } : { readbackTypeOverride: type === 15 ? 16 : 15 }) } })
+      const change = request()
+      const plan = await target.service.plan(APPLICATION_ID, BOT_ID, change)
+      await assert.rejects(() => target.service.execute(APPLICATION_ID, BOT_ID, change, plan.digest),
+        (error: unknown) => error instanceof ForumTagExecutionError && (error.result as { status: string }).status === "uncertain")
+      assert.equal(target.patches.length, 1)
+    }
+  }
+})
+
+test("all forum/media tag actions repeat exact own-pending review before dispatch", async () => {
+  for (const type of [15, 16]) {
+    for (const action of ["create", "update-metadata", "delete", "reorder"] as const) {
+      for (const changed of ["metadata", "order", "permission", "type", "flags"] as const) {
+        const target = fixture({ state: { forum: forum({ type, flags: 0 }) } })
+        const change = mediaChange(action)
+        const plan = await target.service.plan(APPLICATION_ID, BOT_ID, change)
+        target.state.pendingEffect = () => {
+          if (changed === "metadata") target.state.forum.tags[0]!.name = "Changed after audit"
+          if (changed === "order") target.state.forum.tags.reverse()
+          if (changed === "permission") target.state.roles.find(({ id }) => id === BOT_ROLE_ID)!.permissions = "0"
+          if (changed === "type") target.state.forum.type = type === 15 ? 16 : 15
+          if (changed === "flags") target.state.forum.flags = 16
+        }
+        await assert.rejects(() => target.service.execute(APPLICATION_ID, BOT_ID, change, plan.digest),
+          (error: unknown) => error instanceof ForumTagExecutionError && (error.result as { status: string }).status === "failed")
+        assert.equal(target.patches.length, 0)
+        assert.equal(target.operationStore.lastReceipt?.status, "failed")
+      }
+    }
+  }
+})
+
+test("forum/media local REQUIRE_TAG policy preserves the last unmoderated tag across delete and moderation", async () => {
+  for (const type of [15, 16]) {
+    for (const action of ["delete", "update-metadata"] as const) {
+      const target = fixture({ state: { forum: forum({ type }) } })
+      const change = request({ action, tagId: SUPPORT_TAG_ID, ...(action === "update-metadata" ? { moderated: true } : {}) })
+      await assert.rejects(() => target.service.plan(APPLICATION_ID, BOT_ID, change), /local|Local/u)
+      assert.equal(target.patches.length, 0)
+      const unrestricted = fixture({ state: { forum: forum({ type, flags: 0 }) } })
+      const allowed = await unrestricted.service.plan(APPLICATION_ID, BOT_ID, change)
+      assert.equal(allowed.writeRequired, true)
+    }
+  }
+})
+
+test("existing all-moderated required-tag inventories remain reorderable and repairable", async () => {
+  for (const type of [15, 16]) {
+    const target = fixture({ state: { forum: forum({ type, tags: forum().tags.map((tag) => ({ ...tag, moderated: true })) }) } })
+    const reorder = reorderRequest()
+    const plan = await target.service.plan(APPLICATION_ID, BOT_ID, reorder)
+    assert.equal((await target.service.execute(APPLICATION_ID, BOT_ID, reorder, plan.digest)).status, "completed")
+    const repair = request({ action: "update-metadata", tagId: SUPPORT_TAG_ID, moderated: false, operationKey: OPERATION_KEY + "-repair" })
+    const repairPlan = await target.service.plan(APPLICATION_ID, BOT_ID, repair)
+    const repaired = await target.service.execute(APPLICATION_ID, BOT_ID, repair, repairPlan.digest)
+    assert.equal(repaired.observed.tags.find(({ id }) => id === SUPPORT_TAG_ID)?.moderated, false)
+  }
+})
+
+
+test("media read-only audit and unchanged tag actions keep their existing no-record boundaries", async () => {
+  const readonly = fixture({ permissions: DISCORD_PERMISSIONS.VIEW_CHANNEL, state: { forum: forum({ type: 16 }) } })
+  assert.equal((await readonly.service.audit(APPLICATION_ID, BOT_ID, FORUM_ID)).channel.type, 16)
+  assert.equal(readonly.activities.length, 0)
+  const target = fixture({ state: { forum: forum({ type: 16 }) } })
+  const change = request({ name: "Support", unicodeEmoji: "📌" })
+  const plan = await target.service.plan(APPLICATION_ID, BOT_ID, change)
+  assert.equal((await target.service.execute(APPLICATION_ID, BOT_ID, change, plan.digest)).status, "already-current")
+  assert.equal(target.activities.length, 0)
+  assert.equal(target.operationStore.history.length, 0)
+  assert.equal(target.patches.length, 0)
+})
+
+test("create, update, and delete final checks reject foreign pending receipt identity", async () => {
+  for (const action of ["create", "update-metadata", "delete"] as const) {
+    for (const changed of ["activity", "digest", "resource", "target"] as const) {
+      const target = fixture({ state: { forum: forum({ type: 16, flags: 0 }) } })
+      const change = mediaChange(action)
+      const plan = await target.service.plan(APPLICATION_ID, BOT_ID, change)
+      target.state.pendingEffect = () => {
+        const pending = target.operationStore.lastReceipt
+        assert.ok(pending)
+        if (changed === "activity") pending.activityId = "foreign-activity"
+        if (changed === "digest") pending.planDigest = "hmac-sha256:" + "0".repeat(64)
+        if (changed === "resource") pending.resourceId = STAFF_TAG_ID
+        if (changed === "target") target.state.forum.tags = target.state.forum.tags.map((tag) => ({ ...tag, id: tag.id === STAFF_TAG_ID ? CREATED_TAG_ID : tag.id }))
+      }
+      await assert.rejects(() => target.service.execute(APPLICATION_ID, BOT_ID, change, plan.digest),
+        (error: unknown) => error instanceof ForumTagExecutionError && (error.result as { status: string }).status === "failed")
+      assert.equal(target.patches.length, 0)
+    }
+  }
+})
+
+test("media custom emoji eligibility is refreshed after pending activity before dispatch", async () => {
+  const target = fixture({ state: { forum: forum({ type: 16 }) } })
+  const change = customEmojiRequest()
+  const plan = await target.service.plan(APPLICATION_ID, BOT_ID, change)
+  target.state.pendingEffect = () => { target.state.emojis[0]!.available = false }
+  await assert.rejects(() => target.service.execute(APPLICATION_ID, BOT_ID, change, plan.digest),
+    (error: unknown) => error instanceof ForumTagExecutionError && (error.result as { status: string }).status === "failed")
+  assert.equal(target.patches.length, 0)
 })

@@ -78,6 +78,8 @@ const CHANNEL_METADATA_ACTIVITY_FIELDS: ReadonlySet<string> = new Set([
   "rtcRegion",
   "userLimit",
   "videoQualityMode",
+  "requireTag",
+  "defaultTagFilter",
   "defaultForumLayout",
   "defaultReactionEmoji",
   "defaultSortOrder",

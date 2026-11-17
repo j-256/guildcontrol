@@ -4660,7 +4660,7 @@ test("JSONL activity log keeps channel metadata evidence content-free", async (c
   await store.append({
     ...channelMetadataChange("1", "pending"),
     requestedFields: [
-      "bitrate", "defaultForumLayout", "defaultReactionEmoji", "defaultSortOrder",
+      "requireTag", "defaultTagFilter", "bitrate", "defaultForumLayout", "defaultReactionEmoji", "defaultSortOrder",
       "rtcRegion", "userLimit", "videoQualityMode",
     ],
   })

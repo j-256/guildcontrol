@@ -350,6 +350,196 @@ test("forum defaults review exact reaction sort and layout and preserve unrelate
   assert.doesNotMatch(JSON.stringify(activityStore.entries), /👍|general|Reviewed forum/)
 })
 
+function postingPolicyMetadata(overrides: Partial<DiscordChannelMetadata> = {}) {
+  const value = forumMetadata({ flags: 2 ** 40, availableTags: [{ id: "123", name: "private-policy-tag", moderated: false,
+    emojiId: null, emojiName: null, unknownFieldCount: 0 }], defaultTagSetting: null, ...overrides })
+  if (value.type === 16) delete value.defaultForumLayout
+  return value
+}
+
+function postingPolicyRequest(channelId = CHANNEL_ID): ChannelMetadataChangeRequest {
+  return { auditReason: "Reviewed private posting policy", channelId, guildId: GUILD_ID,
+    operationKey: "posting-policy-operation-001", requireTag: true, defaultTagFilter: "match-some" }
+}
+
+test("forum posting settings support exact forum and media targets with named views and preserved opaque flags", async () => {
+  for (const type of [15, 16]) {
+    const target = fixture(postingPolicyMetadata({ type }))
+    const input = postingPolicyRequest()
+    const plan = await target.service.plan(APPLICATION_ID, BOT_ID, input)
+    assert.equal(plan.current.requireTag, false)
+    assert.equal(plan.current.defaultTagFilter, null)
+    assert.equal(plan.desired.requireTag, true)
+    assert.equal(plan.desired.defaultTagFilter, "match-some")
+    assert.equal(plan.current.postingPolicy?.unmoderatedTagCount, 1)
+    const result = await target.service.execute(APPLICATION_ID, BOT_ID, input, plan.digest)
+    assert.equal(result.status, "completed")
+    assert.equal(result.responseMatched, true)
+    assert.equal(result.readbackMatched, true)
+    assert.deepEqual(target.client.patchCalls[0]?.input, { flags: 2 ** 40 + 16, defaultTagSetting: "match_some" })
+    assert.doesNotMatch(JSON.stringify([target.activityStore.entries, [...target.operationStore.receipts.values()]]), /private-policy-tag|Reviewed private|match_some|flags|general/u)
+  }
+})
+
+test("forum posting settings require explicit complete evidence and a locally eligible tag", async () => {
+  for (const missing of ["flags", "availableTags", "defaultTagSetting"] as const) {
+    const initial = postingPolicyMetadata()
+    delete initial[missing]
+    const target = fixture(initial)
+    const read = await target.service.get(CHANNEL_ID)
+    if (missing === "flags") assert.equal(Object.hasOwn(read.metadata, "requireTag"), false)
+    if (missing === "defaultTagSetting") assert.equal(Object.hasOwn(read.metadata, "defaultTagFilter"), false)
+    await assert.rejects(() => target.service.plan(APPLICATION_ID, BOT_ID, postingPolicyRequest()), ChannelMetadataEvidenceError)
+    assert.equal(target.client.patchCalls.length, 0)
+  }
+  for (const availableTags of [[], [{ id: "123", name: "moderated", moderated: true, emojiId: null, emojiName: null, unknownFieldCount: 0 }]]) {
+    await assert.rejects(() => fixture(postingPolicyMetadata({ availableTags })).service.plan(APPLICATION_ID, BOT_ID, postingPolicyRequest()), /unmoderated/u)
+  }
+  await assert.rejects(() => fixture(metadata()).service.plan(APPLICATION_ID, BOT_ID, postingPolicyRequest()), /does not support/u)
+})
+
+test("forum posting settings reject raw flags and malformed named filter choices", () => {
+  for (const fields of [{ requireTag: null }, { requireTag: 1 }, { defaultTagFilter: null },
+    { defaultTagFilter: "match_all" }, { defaultTagFilter: 0 }, { flags: 16 }, { defaultTagSetting: "match_all" }]) {
+    assert.throws(() => normalizeChannelMetadataChangeRequest({ ...postingPolicyRequest(), ...fields } as ChannelMetadataChangeRequest))
+  }
+})
+
+test("forum posting settings no-op stays record-free with complete policy evidence", async () => {
+  const target = fixture(postingPolicyMetadata({ flags: 2 ** 40 + 16, defaultTagSetting: "match_some" }))
+  const input = postingPolicyRequest()
+  const plan = await target.service.plan(APPLICATION_ID, BOT_ID, input)
+  assert.equal(plan.status, "already-current")
+  assert.equal((await target.service.execute(APPLICATION_ID, BOT_ID, input, plan.digest)).status, "already-current")
+  assert.equal(target.client.patchCalls.length, 0)
+  assert.equal(target.operationStore.reserveCalls, 0)
+  assert.deepEqual(target.activityStore.entries, [])
+})
+
+test("forum posting settings recheck current policy and authority after pending audit before PATCH", async () => {
+  for (const drift of ["flags", "tags", "permissions", "reservation"] as const) {
+    const target = fixture(postingPolicyMetadata())
+    const input = postingPolicyRequest()
+    const plan = await target.service.plan(APPLICATION_ID, BOT_ID, input)
+    const append = target.activityStore.append.bind(target.activityStore)
+    target.activityStore.append = async (entry) => {
+      await append(entry)
+      if (entry.status !== "pending") return
+      if (drift === "flags") target.client.current.flags = 2 ** 41
+      if (drift === "tags") target.client.current.availableTags![0]!.moderated = true
+      if (drift === "permissions") target.client.permissions = DISCORD_PERMISSIONS.VIEW_CHANNEL
+      if (drift === "reservation") {
+        const receipt = [...target.operationStore.receipts.values()][0]!
+        receipt.activityId = "different-operation-owner"
+      }
+    }
+    await assert.rejects(() => target.service.execute(APPLICATION_ID, BOT_ID, input, plan.digest), ChannelMetadataExecutionError)
+    assert.equal(target.client.patchCalls.length, 0, drift)
+    assert.equal([...target.operationStore.receipts.values()][0]?.status, "failed", drift)
+    assert.equal(target.activityStore.entries.at(-1)?.status, "failed", drift)
+  }
+})
+
+test("forum posting settings require both complete PATCH response and independent readback to match", async () => {
+  for (const [index, source] of ["response", "readback"].entries()) {
+    const channelId = `81000000000000000${index}`
+    const target = fixture(postingPolicyMetadata({ id: channelId }), policy(channelId))
+    const input = postingPolicyRequest(channelId)
+    const plan = await target.service.plan(APPLICATION_ID, BOT_ID, input)
+    if (source === "response") {
+      const modify = target.client.modifyGuildChannelMetadata.bind(target.client)
+      target.client.modifyGuildChannelMetadata = async (...args) => ({ ...await modify(...args), flags: 2 ** 40 })
+    } else {
+      const get = target.client.getGuildChannelMetadata.bind(target.client)
+      target.client.getGuildChannelMetadata = async (id) => {
+        const value = await get(id)
+        if (target.client.patchCalls.length > 0) delete value.defaultTagSetting
+        return value
+      }
+    }
+    await assert.rejects(() => target.service.execute(APPLICATION_ID, BOT_ID, input, plan.digest), (error: unknown) =>
+      error instanceof ChannelMetadataExecutionError && (error.result as { status: string }).status === "uncertain")
+    assert.equal(target.client.patchCalls.length, 1)
+    assert.equal([...target.operationStore.receipts.values()][0]?.status, "uncertain")
+    assert.doesNotMatch(JSON.stringify(target.activityStore.entries), /private-policy-tag|Reviewed private|general/u)
+  }
+})
+
+test("forum posting settings allow independent search defaults and disabling required tags without inventing missing evidence", async () => {
+  const search = fixture(forumMetadata({ defaultTagSetting: null }))
+  const input: ChannelMetadataChangeRequest = { ...postingPolicyRequest(), defaultTagFilter: "match-all" }
+  delete input.requireTag
+  const plan = await search.service.plan(APPLICATION_ID, BOT_ID, input)
+  assert.equal(plan.current.requireTag, undefined)
+  assert.equal((await search.service.execute(APPLICATION_ID, BOT_ID, input, plan.digest)).status, "completed")
+  assert.deepEqual(search.client.patchCalls[0]?.input, { defaultTagSetting: "match_all" })
+  const disable = fixture(postingPolicyMetadata({ flags: 2 ** 40 + 16, availableTags: [] }))
+  const disableInput: ChannelMetadataChangeRequest = { ...postingPolicyRequest(), requireTag: false }
+  delete disableInput.defaultTagFilter
+  const disablePlan = await disable.service.plan(APPLICATION_ID, BOT_ID, disableInput)
+  assert.equal((await disable.service.execute(APPLICATION_ID, BOT_ID, disableInput, disablePlan.digest)).status, "completed")
+  assert.deepEqual(disable.client.patchCalls[0]?.input, { flags: 2 ** 40 })
+})
+
+test("forum posting settings bind every tag field and reject incomplete or swapped reservation evidence", async () => {
+  const target = fixture(postingPolicyMetadata())
+  const input = postingPolicyRequest()
+  const plan = await target.service.plan(APPLICATION_ID, BOT_ID, input)
+  target.client.current.availableTags![0]!.name = "changed-tag"
+  await assert.rejects(() => target.service.execute(APPLICATION_ID, BOT_ID, input, plan.digest), ChannelMetadataPlanChangedError)
+  assert.equal(target.operationStore.reserveCalls, 0)
+  target.client.current.availableTags![0]!.unknownFieldCount = 1
+  await assert.rejects(() => target.service.plan(APPLICATION_ID, BOT_ID, input), /unknown fields/u)
+  const swapped = fixture(postingPolicyMetadata())
+  const swappedPlan = await swapped.service.plan(APPLICATION_ID, BOT_ID, input)
+  const reserve = swapped.operationStore.reserve.bind(swapped.operationStore)
+  swapped.operationStore.reserve = async (receipt) => {
+    const result = await reserve(receipt)
+    return { ...result, receipt: { ...result.receipt, planDigest: "hmac-sha256:wrong-owner" } }
+  }
+  await assert.rejects(() => swapped.service.execute(APPLICATION_ID, BOT_ID, input, swappedPlan.digest))
+  assert.deepEqual(swapped.activityStore.entries, [])
+  assert.equal(swapped.client.patchCalls.length, 0)
+})
+
+test("forum posting settings preserve valid observed non-NFC tag names through policy plans and unrelated renames", async () => {
+  const initial = postingPolicyMetadata()
+  initial.availableTags![0]!.name = "cafe\u0301"
+  const target = fixture(initial)
+  const read = await target.service.get(CHANNEL_ID)
+  assert.equal(read.metadata.postingPolicy?.availableTagCount, 1)
+  const rename = request({ name: "renamed-forum", operationKey: "observed-non-nfc-rename-001" })
+  const renamePlan = await target.service.plan(APPLICATION_ID, BOT_ID, rename)
+  assert.equal((await target.service.execute(APPLICATION_ID, BOT_ID, rename, renamePlan.digest)).status, "completed")
+  assert.equal(target.client.current.availableTags![0]!.name, "cafe\u0301")
+  const input = postingPolicyRequest()
+  const plan = await target.service.plan(APPLICATION_ID, BOT_ID, input)
+  target.client.current.availableTags![0]!.name = "caf\u00e9"
+  await assert.rejects(() => target.service.execute(APPLICATION_ID, BOT_ID, input, plan.digest), ChannelMetadataPlanChangedError)
+  assert.equal(target.client.patchCalls.length, 1)
+  target.client.current.availableTags![0]!.name = "cafe\u0301"
+  const result = await target.service.execute(APPLICATION_ID, BOT_ID, input, plan.digest)
+  assert.equal(result.status, "completed")
+  assert.equal(target.client.current.availableTags![0]!.name, "cafe\u0301")
+})
+
+test("forum posting settings never retry timeout or rate-limit mutations and keep their outcomes uncertain", async () => {
+  for (const [index, status] of [408, 429].entries()) {
+    const channelId = `82000000000000000${index}`
+    const target = fixture(postingPolicyMetadata({ id: channelId }), policy(channelId))
+    const input = postingPolicyRequest(channelId)
+    const plan = await target.service.plan(APPLICATION_ID, BOT_ID, input)
+    target.client.patchError = new DiscordApiError({ message: "private server rejection", method: "PATCH",
+      route: "/channels/{channel.id}", status })
+    await assert.rejects(() => target.service.execute(APPLICATION_ID, BOT_ID, input, plan.digest), (error: unknown) =>
+      error instanceof ChannelMetadataExecutionError && (error.result as { status: string }).status === "uncertain")
+    assert.equal(target.client.patchCalls.length, 1)
+    assert.equal([...target.operationStore.receipts.values()][0]?.status, "uncertain")
+    assert.equal(target.activityStore.entries.at(-1)?.status, "uncertain")
+    assert.doesNotMatch(JSON.stringify(target.activityStore.entries), /private server/u)
+  }
+})
+
 test("forum defaults clear reaction and sort explicitly and reject absent evidence or incompatible type", async () => {
   const input: ChannelMetadataChangeRequest = {
     auditReason: "Clear defaults",

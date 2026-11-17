@@ -1,8 +1,9 @@
 import assert from "node:assert/strict"
 import test from "node:test"
 
+import { ForumTagService } from "../src/forum-tag-service.js"
 import { DiscordClient } from "../src/discord-client.js"
-import { DiscordApiError, ForumTagEvidenceError } from "../src/errors.js"
+import { DiscordApiError, ForumTagEvidenceError, ForumTagPlanChangedError } from "../src/errors.js"
 
 const API_BASE_URL = "https://discord.test/api/v10"
 const TOKEN = "test-token-never-log"
@@ -173,7 +174,7 @@ test("Discord client sends one exact non-retried forum-tag replacement", async (
 test("Discord client rejects malformed forum-tag evidence", async () => {
   const malformed = [
     rawForum({ id: "200000000000000002" }),
-    rawForum({ type: 16 }),
+    rawForum({ type: 14 }),
     rawForum({ flags: -1 }),
     rawForum({ permission_overwrites: undefined }),
     rawForum({ available_tags: Array.from({ length: 21 }, (_, index) => ({
@@ -315,4 +316,40 @@ test("Discord client suppresses forum-tag content from failures and never retrie
     },
   )
   assert.equal(requests, 1)
+})
+
+test("Discord client preserves observed media type through tag reads and replacement", async () => {
+  const requests: string[] = []
+  const client = new DiscordClient({ apiBaseUrl: API_BASE_URL, token: TOKEN,
+    fetchImplementation: async (_url, init) => { requests.push(init?.method ?? "GET"); return jsonResponse(rawForum({ type: 16 })) } })
+  const observed = await client.getGuildForumTags(FORUM_ID)
+  assert.equal(observed.type, 16)
+  const result = await client.modifyGuildForumTags(FORUM_ID, observed.tags.map(({ id, name, moderated, emojiId, emojiName }) => ({ id, name, moderated, emojiId, emojiName })), "Reviewed media tags")
+  assert.equal(result.type, 16)
+  assert.deepEqual(requests, ["GET", "PATCH"])
+})
+
+
+test("forum media tag execution rejects missing or null flags before any write or record", async () => {
+  for (const type of [15, 16]) for (const flags of [undefined, null]) {
+    const methods: string[] = []
+    const client = new DiscordClient({ apiBaseUrl: API_BASE_URL, token: TOKEN,
+      fetchImplementation: async (url, init) => {
+        methods.push(init?.method ?? "GET")
+        assert.equal(String(url), `${API_BASE_URL}/channels/${FORUM_ID}`)
+        return jsonResponse(rawForum({ type, flags }))
+      } })
+    await assert.rejects(() => client.getGuildForumTags(FORUM_ID), ForumTagEvidenceError)
+    methods.length = 0
+    const service = new ForumTagService({ client,
+      policy: { assertForumTagChangeConfigured() {}, assertForumTagAuditConfigured() {},
+        assertForumTagChangeable() { return GUILD_ID }, assertForumTagAuditable() { return GUILD_ID } },
+      activityStore: { async append() { assert.fail("No activity without flag evidence") }, async list() { assert.fail("Unexpected activity read") } },
+      operationStore: { async get() { assert.fail("No receipt access without flag evidence") }, async reserve() { assert.fail("No reservation") }, async finish() { assert.fail("No record") } },
+    })
+    await assert.rejects(() => service.execute("600000000000000001", "600000000000000002", {
+      action: "delete", tagId: TAG_ID, guildId: GUILD_ID, channelId: FORUM_ID, auditReason: "Reviewed", operationKey: "forum-media-missing-flags-key",
+    }, `hmac-sha256:${"0".repeat(64)}`), ForumTagPlanChangedError)
+    assert.deepEqual(methods, ["GET"])
+  }
 })
