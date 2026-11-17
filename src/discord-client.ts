@@ -1803,6 +1803,8 @@ const DIRECT_STATIC_EMBED_SNAPSHOT_LIMITS = Object.freeze({
 })
 
 const NUMERIC_PROVIDER_CODE_OPERATIONS: ReadonlySet<DiscordRestOperation> = new Set([
+  "get_guild_preview",
+  "list_sticker_packs",
   "create_channel_file_message",
   "get_channel_file_message",
   "create_positioned_guild_channel",
@@ -1811,6 +1813,8 @@ const NUMERIC_PROVIDER_CODE_OPERATIONS: ReadonlySet<DiscordRestOperation> = new 
 ])
 
 const CONTENT_SENSITIVE_REST_OPERATIONS: ReadonlySet<DiscordRestOperation> = new Set([
+  "get_guild_preview",
+  "list_sticker_packs",
   "create_positioned_guild_channel",
   "get_guild_channel_creation_inventory",
   "get_created_guild_channel",
@@ -7405,6 +7409,92 @@ const POSITIONED_CHANNEL_SNAPSHOT_LIMITS = Object.freeze({
   objectKeys: 64,
 })
 
+export const GUILD_RESOURCE_READ_RESPONSE_LIMITS = Object.freeze({
+  previewBytes: 2_500_000,
+  stickerPacksBytes: 2_500_000,
+})
+
+const GUILD_RESOURCE_READ_GRAPH_LIMITS = Object.freeze({
+  nodes: 250_000,
+  depth: 24,
+  objectKeys: 256,
+  arrayItems: 10_000,
+})
+
+function captureGuildResourceRead(value: unknown): unknown {
+  const active = new Set<object>()
+  let nodes = 0
+  function copy(item: unknown, depth: number): unknown {
+    if (++nodes > GUILD_RESOURCE_READ_GRAPH_LIMITS.nodes
+      || depth > GUILD_RESOURCE_READ_GRAPH_LIMITS.depth) throw new RangeError()
+    if (item === null || typeof item === "string" || typeof item === "boolean"
+      || typeof item === "number" && Number.isFinite(item)) return item
+    if (!item || typeof item !== "object" || utilTypes.isProxy(item)
+      || active.has(item)) throw new RangeError()
+    const array = Array.isArray(item)
+    const prototype = Object.getPrototypeOf(item)
+    if (array ? prototype !== Array.prototype
+      : prototype !== Object.prototype && prototype !== null) throw new RangeError()
+    const keys = Reflect.ownKeys(item)
+    if (keys.some(key => typeof key !== "string" || key === "toJSON"
+      || key === "__proto__")) throw new RangeError()
+    for (const key in item) if (!Object.hasOwn(item, key)) throw new RangeError()
+    active.add(item)
+    try {
+      if (array) {
+        const length: unknown = Object.getOwnPropertyDescriptor(item, "length")?.value
+        if (typeof length !== "number" || !Number.isSafeInteger(length)
+          || length < 0 || length > GUILD_RESOURCE_READ_GRAPH_LIMITS.arrayItems
+          || keys.length !== length + 1) throw new RangeError()
+        const result: unknown[] = []
+        for (let index = 0; index < length; index++) {
+          const descriptor = Object.getOwnPropertyDescriptor(item, String(index))
+          if (!descriptor || !("value" in descriptor) || !descriptor.enumerable) {
+            throw new RangeError()
+          }
+          result.push(copy(descriptor.value, depth + 1))
+        }
+        return result
+      }
+      if (keys.length > GUILD_RESOURCE_READ_GRAPH_LIMITS.objectKeys) throw new RangeError()
+      const result: Record<string, unknown> = {}
+      for (const key of keys as string[]) {
+        const descriptor = Object.getOwnPropertyDescriptor(item, key)
+        if (!descriptor || !("value" in descriptor) || !descriptor.enumerable) {
+          throw new RangeError()
+        }
+        Object.defineProperty(result, key, {
+          value: copy(descriptor.value, depth + 1),
+          enumerable: true,
+          configurable: true,
+          writable: true,
+        })
+      }
+      return result
+    } finally {
+      active.delete(item)
+    }
+  }
+  try { return copy(value, 0) } catch {
+    throw new DiscordTransportError(
+      "Discord resource read returned unavailable own-data evidence",
+      "discord-client-error",
+    )
+  }
+}
+
+function capturedGuildResourceReadOptions(options: RequestOptions): RequestOptions {
+  try { return capturedChannelCreationOptions(options) } catch {
+    throw new RangeError("Discord resource read options require an exact AbortSignal")
+  }
+}
+
+function assertGuildResourceReadNotAborted(options: RequestOptions): void {
+  if (options.signal && NATIVE_CREATION_SIGNAL_ABORTED.call(options.signal)) {
+    throw new DiscordTransportError("Discord resource read was cancelled", "cancelled")
+  }
+}
+
 function snapshotPositionedChannelInput(
   value: unknown,
 ): CreateGuildChannelInput {
@@ -10977,6 +11067,35 @@ export class DiscordClient {
 
   getGuildChannels(guildId: string, options: RequestOptions = {}): Promise<DiscordChannel[]> {
     return this.#request("get_guild_channels", `/guilds/${guildId}/channels`, options)
+  }
+
+  async getGuildPreview(guildId: string, options: RequestOptions = {}): Promise<unknown> {
+    assertCanonicalPositiveSnowflake(guildId, "Discord guild preview ID")
+    const captured = capturedGuildResourceReadOptions(options)
+    const response = await this.#request<unknown>(
+      "get_guild_preview", `/guilds/${guildId}/preview`, {
+        ...captured,
+        diagnosticRoute: "/guilds/{guild.id}/preview",
+        expectedSuccessStatus: 200,
+        maxResponseBytes: GUILD_RESOURCE_READ_RESPONSE_LIMITS.previewBytes,
+        suppressFailureCause: true,
+      },
+    )
+    assertGuildResourceReadNotAborted(captured)
+    return captureGuildResourceRead(response)
+  }
+
+  async listStickerPacks(options: RequestOptions = {}): Promise<unknown> {
+    const captured = capturedGuildResourceReadOptions(options)
+    const response = await this.#request<unknown>("list_sticker_packs", "/sticker-packs", {
+      ...captured,
+      diagnosticRoute: "/sticker-packs",
+      expectedSuccessStatus: 200,
+      maxResponseBytes: GUILD_RESOURCE_READ_RESPONSE_LIMITS.stickerPacksBytes,
+      suppressFailureCause: true,
+    })
+    assertGuildResourceReadNotAborted(captured)
+    return captureGuildResourceRead(response)
   }
 
   async getGuildChannelCreationInventory(

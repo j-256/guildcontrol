@@ -847,6 +847,14 @@ export const MCP_TOOL_CATALOG = Object.freeze({
     keywords: ["audit", "direct message", "guild", "incident", "invite", "lockdown", "raid"],
     toolset: "guild-incidents",
   },
+  get_guild_preview: {
+    keywords: ["guild", "preview", "counts", "emojis", "stickers"],
+    toolset: "guild-profile",
+  },
+  list_sticker_packs: {
+    keywords: ["standard", "sticker", "packs", "catalog", "inventory"],
+    toolset: "sticker-catalog",
+  },
   get_guild_profile: {
     keywords: ["audit", "description", "guild", "identity", "name", "profile"],
     toolset: "guild-profile",

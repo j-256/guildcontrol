@@ -407,6 +407,10 @@
           "type": "boolean",
           "description": "Enable scheduled event changes policy"
         },
+        "stickerCatalogAudit": {
+          "type": "boolean",
+          "description": "Allow a bounded read of the standard sticker-pack catalog without purchase, download or sending authority"
+        },
         "soundboardAudit": {
           "type": "boolean",
           "description": "Enable soundboard audit policy"
@@ -2877,7 +2881,7 @@
         },
         "toolsets": {
           "minItems": 1,
-          "maxItems": 77,
+          "maxItems": 78,
           "type": "array",
           "items": {
             "type": "string",
@@ -2951,6 +2955,7 @@
               "scheduled-events",
               "soundboard",
               "stage-instances",
+              "sticker-catalog",
               "thread-governance",
               "thread-member-directory",
               "voice-directory",

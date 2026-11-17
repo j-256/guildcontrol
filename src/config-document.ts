@@ -274,6 +274,7 @@ export const CONFIG_CAPABILITY_NAMES = Object.freeze([
   "scheduledEventAudit",
   "scheduledEventUserAudit",
   "scheduledEventChanges",
+  "stickerCatalogAudit",
   "soundboardAudit",
   "soundboardChanges",
   "soundboardPlayback",
@@ -786,6 +787,7 @@ function capabilityDescription(documentKey: string): string {
   if (documentKey === "applicationRoleConnectionMetadataChanges") {
     return APPLICATION_ROLE_CONNECTION_METADATA_CHANGES_CAPABILITY_DESCRIPTION
   }
+  if (documentKey === "stickerCatalogAudit") return "Allow a bounded read of the standard sticker-pack catalog without purchase, download or sending authority"
   if (documentKey === "guildMediaChanges") return "Allow separately reviewed server icon, banner, invite splash and discovery splash changes in exact guild media scope"
   if (documentKey === "guildBotProfileAudit") return "Allow exact-guild inspection of the pinned bot member avatar/banner override metadata"
   if (documentKey === "guildBotProfileChanges") return "Allow reviewed exact-guild self bot avatar/banner changes with independent local authority"

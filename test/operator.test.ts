@@ -360,6 +360,7 @@ function status(
       scheduledEventGuildIds: [],
       scheduledEventRootCount: 0,
       scheduledEventUserAuditEnabled: false,
+      stickerCatalogAuditEnabled: false,
       soundboardAuditEnabled: false,
       soundboardChangesEnabled: false,
       soundboardCreationEnabled: false,
@@ -519,6 +520,8 @@ function toolService(
     throw new Error("Unexpected smoke service call")
   }
   return {
+    getGuildPreview: async () => { throw new Error("Synthetic preview fixture is not selected") },
+    listStickerPacks: async () => { throw new Error("Synthetic catalog fixture is not selected") },
     getGuildBotProfile: unexpected,
     getApplicationCommandDefinition: unexpected,
     getGuildMedia: unexpected,

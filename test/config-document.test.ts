@@ -831,3 +831,17 @@ test("configuration metadata covers every runtime field and emits a strict schem
     /exclusive private invite capability files/,
   )
 })
+
+test("standard sticker catalog read is independent, disabled by default and rejects ambient policy", () => {
+  const disabled = loadConnectorConfigDocument(document(), { [TOKEN_ALIAS]: TOKEN })
+  assert.equal(disabled.allowStickerCatalogAudit, false)
+  const selected = document({ capabilities: { stickerCatalogAudit: true }, toolsets: ["sticker-catalog"] })
+  const enabled = loadConnectorConfigDocument(selected, { [TOKEN_ALIAS]: TOKEN })
+  assert.equal(enabled.allowStickerCatalogAudit, true)
+  assert.equal(enabled.allowGuildExpressionAudit, false)
+  assert.equal(enabled.allowSoundboardAudit, false)
+  assert.throws(() => loadConnectorConfigDocument(selected, {
+    [TOKEN_ALIAS]: TOKEN,
+    GUILDCONTROL_STICKER_CATALOG_AUDIT: "true",
+  }), /undeclared environment variables/)
+})

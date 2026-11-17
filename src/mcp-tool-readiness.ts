@@ -21,6 +21,7 @@ export type McpToolAuthClass = typeof MCP_TOOL_AUTH_CLASSES[number]
 export const MCP_TOOL_TARGET_SCOPES = Object.freeze([
   "application",
   "channel",
+  "catalog",
   "guild",
   "interaction",
   "local",
@@ -416,6 +417,7 @@ const MCP_TOOLSET_REQUIREMENTS = Object.freeze({
     "$.capabilities.guildIncidentChanges",
     "$.scopes.guildIncidentGuildIds",
   ], ["MANAGE_GUILD"]),
+  "sticker-catalog": { targetScope: "catalog", permissionMode: "none", policyPaths: ["$.capabilities.stickerCatalogAudit"] },
   "guild-profile": guild([
     "$.capabilities.guildProfileAudit",
     "$.capabilities.guildProfileChanges",
@@ -844,6 +846,7 @@ function exactRequirement(
     }
     return local()
   }
+  if (name === "get_guild_preview") return guild(["$.capabilities.guildProfileAudit", "$.scopes.guildProfileGuildIds"])
   if (STORED_WEBHOOK_TOOL_NAMES.has(name)) {
     const policyPaths = [
       GUILD_READ_SCOPE,
