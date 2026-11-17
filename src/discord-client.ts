@@ -4639,6 +4639,10 @@ function projectStageInstance(value: unknown): DiscordStageInstanceSummary {
     throw stageInstanceEvidenceError()
   }
   const record = value as Record<string, unknown>
+  const association = Object.getOwnPropertyDescriptor(record, "guild_scheduled_event_id")
+  if (!association || !Object.hasOwn(association, "value")) {
+    throw stageInstanceEvidenceError()
+  }
   try {
     assertPositiveSnowflake(record.id as string, "Discord Stage-instance ID")
     assertPositiveSnowflake(record.guild_id as string, "Discord Stage-instance guild ID")
@@ -4653,12 +4657,9 @@ function projectStageInstance(value: unknown): DiscordStageInstanceSummary {
     if (typeof record.discoverable_disabled !== "boolean") {
       throw new RangeError("Discord Stage-instance discoverability field is invalid")
     }
-    if (
-      record.guild_scheduled_event_id !== undefined
-      && record.guild_scheduled_event_id !== null
-    ) {
-      assertPositiveSnowflake(
-        record.guild_scheduled_event_id as string,
+    if (association.value !== null) {
+      assertCanonicalPositiveSnowflake(
+        association.value as string,
         "Discord Stage-instance scheduled event ID",
       )
     }
@@ -4672,9 +4673,7 @@ function projectStageInstance(value: unknown): DiscordStageInstanceSummary {
     guildId: record.guild_id as string,
     id: record.id as string,
     privacyLevel: record.privacy_level as 1 | 2,
-    scheduledEventId: typeof record.guild_scheduled_event_id === "string"
-      ? record.guild_scheduled_event_id
-      : null,
+    scheduledEventId: association.value as string | null,
     topic: record.topic as string,
     unknownFieldCount: Object.keys(record)
       .filter((key) => !STAGE_INSTANCE_RESPONSE_KEYS.has(key)).length,

@@ -8510,6 +8510,81 @@ test("Discord client projects exact Stage instances without forwarding unknown f
   })
 })
 
+test("Discord client requires explicit nullable canonical Stage association evidence", async (t) => {
+  const stagePayload = {
+    channel_id: "200",
+    discoverable_disabled: false,
+    guild_id: "100",
+    id: "300",
+    privacy_level: 2,
+    topic: "Town hall",
+  }
+  for (const [label, association, accepted] of [
+    ["missing", undefined, false],
+    ["explicit null", null, true],
+    ["canonical ID", "400", true],
+    ["noncanonical ID", "0400", false],
+    ["zero", "0", false],
+    ["numeric ID", 400, false],
+    ["overflow ID", "18446744073709551616", false],
+  ] as const) {
+    await t.test(label, async () => {
+      const client = new DiscordClient({
+        apiBaseUrl: API_BASE_URL,
+        fetchImplementation: async () => jsonResponse({
+          ...stagePayload,
+          ...(association === undefined ? {} : { guild_scheduled_event_id: association }),
+        }),
+        token: TOKEN,
+      })
+      if (accepted) {
+        assert.equal((await client.getStageInstance("200")).scheduledEventId, association)
+      } else {
+        await assert.rejects(client.getStageInstance("200"), StageInstanceEvidenceError)
+      }
+    })
+  }
+})
+
+test("Discord client rejects inherited accessor and undefined Stage association evidence without reading getters", async (t) => {
+  const stagePayload = {
+    channel_id: "200",
+    discoverable_disabled: false,
+    guild_id: "100",
+    id: "300",
+    privacy_level: 2,
+    topic: "Town hall",
+  }
+  let getterReads = 0
+  const accessorPayload = Object.defineProperty({ ...stagePayload }, "guild_scheduled_event_id", {
+    enumerable: true,
+    get() {
+      getterReads += 1
+      return null
+    },
+  })
+  const parse = JSON.parse
+  for (const [label, payload] of [
+    ["own undefined", { ...stagePayload, guild_scheduled_event_id: undefined }],
+    ["inherited null", Object.assign(Object.create({ guild_scheduled_event_id: null }), stagePayload)],
+    ["inherited ID", Object.assign(Object.create({ guild_scheduled_event_id: "400" }), stagePayload)],
+    ["own accessor", accessorPayload],
+  ] as const) {
+    await t.test(label, async (caseContext) => {
+      caseContext.mock.method(JSON, "parse", (text: string) => text === "stage-association-decoder-fixture"
+        ? payload
+        : parse(text))
+      const client = new DiscordClient({
+        apiBaseUrl: API_BASE_URL,
+        fetchImplementation: async () => new Response("stage-association-decoder-fixture", { status: 200 }),
+        token: TOKEN,
+      })
+      await assert.rejects(client.getStageInstance("200"), StageInstanceEvidenceError)
+    })
+  }
+  assert.equal(getterReads, 0)
+})
+
 test("Discord client sends exact non-retried Stage lifecycle requests with audit reasons", async () => {
   const requests: Array<{
     auditReason: string | null
