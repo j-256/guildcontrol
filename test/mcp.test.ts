@@ -1,3 +1,5 @@
+import { normalizeGuildMediaChangeRequest, type GuildMediaChangePlan, type GuildMediaChangeRequest } from "../src/guild-media-service.js"
+import { GUILD_MEDIA_IMAGE_LIMITS } from "../src/guild-media-file.js"
 import type { GuildBotProfileChangePlan, GuildBotProfileChangeRequest } from "../src/guild-bot-profile-service.js"
 import { PollCustomEmojiEvidenceError } from "../src/poll-service.js"
 import { FiniteVoiceDirectoryError } from "../src/finite-voice-directory.js"
@@ -49,6 +51,7 @@ import {
   DISCORD_MESSAGE_FLAGS,
   GUILD_COMMUNITY_CHANGE_FIELDS,
   GUILD_PROFILE_FIELDS,
+  GUILD_MEDIA_FIELDS,
   GUILD_SETTINGS_FIELDS,
   MCP_ALWAYS_AVAILABLE_TOOL_NAMES,
   MCP_DISCOVERY_TOOL_NAME,
@@ -402,6 +405,10 @@ import {
   ApplicationIntentExecutionError,
   ApplicationIntentOperationConflictError,
   GuildBotProfileEvidenceError,
+  GuildMediaEvidenceError,
+  GuildMediaPlanChangedError,
+  GuildMediaOperationConflictError,
+  GuildMediaExecutionError,
   BotProfileExecutionError,
   BotProfileOperationConflictError,
   ApplicationRoleConnectionMetadataExecutionError,
@@ -4897,6 +4904,30 @@ function botProfilePlan(
     ],
     writeRequired: effect === "change",
   }
+}
+
+function guildMediaPlan(request: GuildMediaChangeRequest, digest = DIGEST, effect: "change" | "none" = "change"): GuildMediaChangePlan {
+  const requestedFields = GUILD_MEDIA_FIELDS.filter((field) => Object.hasOwn(request, field))
+  const current: GuildMediaChangePlan["current"] = { icon: { observed: true, present: true, animated: false }, banner: { observed: true, present: true, animated: false }, inviteSplash: { observed: true, present: true, animated: false }, discoverySplash: { observed: true, present: true, animated: false } }
+  const desired = structuredClone(current)
+  const files: GuildMediaChangePlan["files"] = { icon: null, banner: null, inviteSplash: null, discoverySplash: null }
+  for (const field of requestedFields) {
+    desired[field] = { observed: true, present: request[field]!.action === "set", animated: false }
+    if (request[field]!.action === "set") files[field] = { contentDigest: DIGEST, review: {
+      animated: false, durationSeconds: null, format: "png", width: field === "icon" ? 1024 : 160, height: field === "icon" ? 1024 : 90, mediaType: "image/png", sizeBytes: 64,
+      ownerMatchesProcess: true, containedByConfiguredRoot: true, regularFile: true, singleLink: true, stableRead: true,
+      dimensionWarnings: [], verification: "metadata-only",
+    } }
+  }
+  return { applicationId: APPLICATION_ID, botId: BOT_ID, guildId: request.guildId, current: effect === "none" ? desired : current, desired,
+    requestedFields, changedFields: effect === "none" ? [] : requestedFields, files, auditReason: request.auditReason,
+    createdAt: "2026-11-17T00:00:00.000Z", digest, operationKeyHash: normalizeGuildMediaChangeRequest(request).operationKeyHash,
+    features: ["BANNER", "INVITE_SPLASH", "DISCOVERABLE"], unknownGuildFieldCount: 0, access: { complete: true, authorizedForChange: true, manageGuild: true,
+      botAdministrator: false, botIsGuildOwner: false, appliedRoleIds: [GUILD_ID], effectivePermissions: "32" },
+    verification: { imageByteEquality: "not-observable", mutationResponse: "strict-guild-metadata", readback: "independent-exact-hashes", preservation: "modeled-guild-configuration-only" },
+    privacy: { persistence: "content-free-records-only", omittedFields: ["file-paths", "media-hashes", "guild-preservation-witness"] },
+    limits: GUILD_MEDIA_IMAGE_LIMITS, risks: ["No recovery archive or automatic rollback"], warnings: ["Image dimensions may be transformed"],
+    writeRequired: effect !== "none", status: effect === "none" ? "already-current" : "planned", schemaVersion: 1 }
 }
 
 function guildBotProfilePlan(request: GuildBotProfileChangeRequest, digest = DIGEST): GuildBotProfileChangePlan {
@@ -9466,6 +9497,9 @@ function fixturePolicy(): PolicyDescription {
     guildBotProfileChangesEnabled: false,
     guildBotProfileGuildIds: [],
     guildBotProfileRootCount: 0,
+    guildMediaChangesEnabled: false,
+    guildMediaGuildIds: [],
+    guildMediaRootCount: 0,
     botProfileAuditEnabled: false,
     botProfileChangesEnabled: false,
     botProfileImageReplacementEnabled: false,
@@ -9787,6 +9821,9 @@ function serviceFixture(overrides: {
   applicationIntentError?: Error
   applicationIntentPlanDigest?: string
   botProfileEffect?: "change" | "none"
+  guildMediaError?: Error
+  guildMediaPlanDigest?: string
+  guildMediaEffect?: "change" | "none"
   guildBotProfileError?: Error
   botProfileError?: Error
   botProfilePlanDigest?: string
@@ -10124,6 +10161,9 @@ function serviceFixture(overrides: {
     applicationIntentExecute: 0,
     applicationIntentPlan: 0,
     guildBotProfileExecute: 0,
+    guildMediaGet: 0,
+    guildMediaPlan: 0,
+    guildMediaExecute: 0,
     guildBotProfileGet: 0,
     guildBotProfilePlan: 0,
     botProfileExecute: 0,
@@ -11058,6 +11098,14 @@ function serviceFixture(overrides: {
         status: planned.effect === "none" ? "already-current" : "completed",
       }
     },
+    async executeGuildMediaChange(request: GuildMediaChangeRequest, planDigest: string) {
+      if (overrides.guildMediaError) throw overrides.guildMediaError
+      calls.guildMediaExecute += 1
+      const plan = guildMediaPlan(request, planDigest, overrides.guildMediaEffect)
+      return { applicationId: APPLICATION_ID, botId: BOT_ID, guildId: request.guildId, activityId: plan.writeRequired ? "activity-guild-media" : null,
+        operationKeyHash: plan.operationKeyHash, planDigest, changedFields: plan.changedFields, observed: plan.desired,
+        schemaVersion: 1, status: plan.writeRequired ? "completed" as const : "already-current" as const }
+    },
     async executeGuildBotProfileChange(request: GuildBotProfileChangeRequest, planDigest: string) {
       if (overrides.guildBotProfileError) throw overrides.guildBotProfileError
       calls.guildBotProfileExecute += 1
@@ -11190,6 +11238,11 @@ function serviceFixture(overrides: {
         overrides.applicationIntentPlanDigest || DIGEST,
         overrides.applicationIntentEffect,
       )
+    },
+    async planGuildMediaChange(request: GuildMediaChangeRequest) {
+      if (overrides.guildMediaError) throw overrides.guildMediaError
+      calls.guildMediaPlan += 1
+      return guildMediaPlan(request, overrides.guildMediaPlanDigest ?? DIGEST, overrides.guildMediaEffect)
     },
     async planGuildBotProfileChange(request: GuildBotProfileChangeRequest) {
       if (overrides.guildBotProfileError) throw overrides.guildBotProfileError
@@ -14001,6 +14054,14 @@ function serviceFixture(overrides: {
     async getApplicationPosture() {
       return fixtureApplicationPosture()
     },
+    async getGuildMedia(guildId: string) {
+      if (overrides.guildMediaError) throw overrides.guildMediaError
+      calls.guildMediaGet += 1
+      const plan = guildMediaPlan({ guildId, icon: { action: "clear" }, auditReason: AUDIT_REASON, operationKey: OPERATION_KEY })
+      return { applicationId: APPLICATION_ID, botId: BOT_ID, guildId, media: plan.current,
+        access: { ...plan.access, complete: false, authorizedForChange: false, manageGuild: null, botAdministrator: null, effectivePermissions: null },
+        features: plan.features, unknownGuildFieldCount: 0, privacy: plan.privacy, schemaVersion: 1, status: "ok" as const }
+    },
     async getGuildBotProfile(guildId: string) {
       if (overrides.guildBotProfileError) throw overrides.guildBotProfileError
       calls.guildBotProfileGet += 1
@@ -15772,6 +15833,7 @@ test("MCP server advertises bounded tools with accurate write annotations", asyn
     [
       "audit_application_posture",
       "inspect_application_activity_instance",
+      "get_guild_media",
       "get_guild_bot_profile",
       "get_current_bot_profile",
       "audit_application_commands",
@@ -15950,6 +16012,8 @@ test("MCP server advertises bounded tools with accurate write annotations", asyn
       "execute_application_entitlement_consumption",
       "plan_application_intent_enablement",
       "execute_application_intent_enablement",
+      "plan_guild_media_change",
+      "execute_guild_media_change",
       "plan_guild_bot_profile_change",
       "execute_guild_bot_profile_change",
       "plan_bot_profile_change",
@@ -19636,6 +19700,9 @@ test("MCP thread and permission tools validate cursors and invoke read-only serv
     applicationIntentExecute: 0,
     applicationIntentPlan: 0,
     guildBotProfileExecute: 0,
+    guildMediaGet: 0,
+    guildMediaPlan: 0,
+    guildMediaExecute: 0,
     guildBotProfileGet: 0,
     guildBotProfilePlan: 0,
     botProfileExecute: 0,
@@ -43745,4 +43812,152 @@ test("MCP forum-tag guidance keeps managed selection distinct from asset editing
   const description = tools.tools.find(({ name }) => name === "plan_forum_tag_change")?.description ?? ""
   assert.match(description, /managed state.*fresh review/u)
   assert.doesNotMatch(description, /unmanaged status/u)
+})
+
+
+test("MCP guild media tools expose exact separate server media review without raw file paths", async (context) => {
+  let confirmation = ""
+  const { client, calls } = await connectedFixture(context, { elicitationHandler: async (input) => { confirmation = input.params.message; return { action: "accept", content: { approve: true } } } })
+  const read = await client.callTool({ name: "get_guild_media", arguments: { guildId: GUILD_ID } })
+  assert.equal(structuredContent(read).status, "ok")
+  assert.equal((structuredContent(read).access as { authorizedForChange: boolean }).authorizedForChange, false)
+  const request = { guildId: GUILD_ID, icon: { action: "set", filePath: "/test/private-server-icon.png" }, banner: { action: "clear" }, auditReason: AUDIT_REASON, operationKey: OPERATION_KEY }
+  const plan = await client.callTool({ name: "plan_guild_media_change", arguments: request })
+  assert.equal(structuredContent(plan).status, "planned")
+  assert.doesNotMatch(JSON.stringify(plan), /private-server-icon|filePath/u)
+  const result = await client.callTool({ name: "execute_guild_media_change", arguments: request })
+  assert.equal(structuredContent(result).status, "completed")
+  assert.equal(calls.guildMediaGet, 1)
+  assert.equal(calls.guildMediaExecute, 1)
+  for (const value of [APPLICATION_ID, BOT_ID, GUILD_ID, AUDIT_REASON, "observed", "animated", "metadata-only", "not-observable", "independent-exact-hashes", "modeled-guild-configuration-only", "MANAGE_GUILD", "BANNER", DIGEST, "8388608", "33554432"]) assert.ok(confirmation.includes(value), value)
+  assert.doesNotMatch(confirmation, /private-server-icon|filePath/u)
+  assert.equal(confirmation.includes(OPERATION_KEY), false)
+  const tools = (await client.listTools()).tools
+  assert.equal(listedTool(tools, "get_guild_media").annotations?.readOnlyHint, true)
+  assert.equal(listedTool(tools, "execute_guild_media_change").annotations?.destructiveHint, true)
+})
+
+test("MCP guild media schema rejects global, text, locale and caller image payload escape", async (context) => {
+  const { client, calls } = await connectedFixture(context)
+  const base = { guildId: GUILD_ID, icon: { action: "clear" }, auditReason: AUDIT_REASON, operationKey: OPERATION_KEY }
+  for (const extra of [{ name: "private" }, { description: null }, { avatar: { action: "clear" } }, { preferredLocale: "fr" }, { icon: null },
+    { icon: { action: "set", filePath: "https://example.invalid/icon.png" } }, { icon: { action: "set", filePath: "data:image/png;base64,private" } },
+    { icon: { action: "clear", filePath: "/test/private.png" } }, { icon: { action: "set", filePath: "/test/icon.png", bytes: [1] } },
+    { acknowledgeApplicationWideChange: true }, { banner: "data:private" }]) {
+    const result = await client.callTool({ name: "plan_guild_media_change", arguments: { ...base, ...extra } })
+    assert.equal(result.isError, true)
+  }
+  const empty = await client.callTool({ name: "plan_guild_media_change", arguments: { guildId: GUILD_ID, auditReason: AUDIT_REASON, operationKey: OPERATION_KEY } })
+  assert.equal(empty.isError, true)
+  assert.equal(calls.guildMediaPlan, 0)
+  assert.equal(calls.guildMediaExecute, 0)
+})
+
+test("MCP guild media modern signed state contains only digests and binds every image selector and request identity", async (context) => {
+  const target = await connectedModernStdioFixture(context)
+  const request = { guildId: GUILD_ID, icon: { action: "set", filePath: "/test/private-icon.png" }, banner: { action: "clear" }, inviteSplash: { action: "clear" }, discoverySplash: { action: "clear" }, auditReason: AUDIT_REASON, operationKey: OPERATION_KEY, planDigest: DIGEST }
+  const initial = await target.client.request({ method: "tools/call", params: { name: "execute_guild_media_change", arguments: request } }, withInputRequired(specTypeSchemas.CallToolResult), { allowInputRequired: true })
+  assert.equal(initial.resultType, "input_required")
+  const payload = signedRequestStatePayload(initial.requestState as string)
+  assert.deepEqual(Object.keys(payload).sort(), ["planDigest", "requestDigest"])
+  assert.doesNotMatch(JSON.stringify(payload), /private-icon|filePath|guildId|auditReason|operationKey/u)
+  assert.equal(JSON.stringify(payload).includes(AUDIT_REASON), false)
+  for (const change of [{ guildId: OTHER_GUILD_ID }, { operationKey: "different-server-media-key" }, { auditReason: "Other private reason" },
+    { icon: { action: "set", filePath: "/test/changed-icon.png" } }, { icon: { action: "clear" } }, { banner: { action: "set", filePath: "/test/banner.png" } },
+    { inviteSplash: { action: "set", filePath: "/test/invite.png" } }, { discoverySplash: { action: "set", filePath: "/test/discovery.png" } }, { planDigest: DIFFERENT_DIGEST }]) {
+    const result = await target.client.request({ method: "tools/call", params: { name: "execute_guild_media_change", arguments: { ...request, ...change }, requestState: initial.requestState,
+      inputResponses: { confirm_guild_media_change: { action: "accept", content: { approve: true } } } } }, specTypeSchemas.CallToolResult)
+    assert.equal(structuredContent(result).status, "confirmation-invalid")
+  }
+  assert.equal(target.calls.guildMediaExecute, 0)
+  const result = await target.client.request({ method: "tools/call", params: { name: "execute_guild_media_change", arguments: request, requestState: initial.requestState,
+    inputResponses: { confirm_guild_media_change: { action: "accept", content: { approve: true } } } } }, specTypeSchemas.CallToolResult)
+  assert.equal(structuredContent(result).status, "completed")
+  assert.equal(target.calls.guildMediaExecute, 1)
+})
+
+test("MCP guild media stops before writes for refusal, no-op and changed reviewed plan", async (context) => {
+  const request = { guildId: GUILD_ID, icon: { action: "clear" }, auditReason: AUDIT_REASON, operationKey: OPERATION_KEY, planDigest: DIGEST }
+  const refused = await connectedFixture(context, { elicitationHandler: async () => ({ action: "decline" }) })
+  assert.equal(structuredContent(await refused.client.callTool({ name: "execute_guild_media_change", arguments: request })).status, "confirmation-declined")
+  assert.equal(refused.calls.guildMediaExecute, 0)
+  let confirmations = 0
+  const noop = await connectedFixture(context, { serviceOverrides: { guildMediaEffect: "none" }, elicitationHandler: async () => { confirmations += 1; return { action: "accept", content: { approve: true } } } })
+  assert.equal(structuredContent(await noop.client.callTool({ name: "execute_guild_media_change", arguments: request })).status, "already-current")
+  assert.equal(confirmations, 0)
+  assert.equal(noop.calls.guildMediaExecute, 1)
+  const stale = await connectedFixture(context, { serviceOverrides: { guildMediaPlanDigest: DIFFERENT_DIGEST } })
+  assert.equal(structuredContent(await stale.client.callTool({ name: "execute_guild_media_change", arguments: request })).status, "plan-changed")
+  assert.equal(stale.calls.guildMediaExecute, 0)
+})
+
+test("MCP guild media maps fixed evidence errors and projects only bounded content-free failure fields", async (context) => {
+  for (const reasonCode of ["identity", "media-evidence", "preservation-evidence", "authority", "features", "unavailable"] as const) {
+    const target = await connectedFixture(context, { serviceOverrides: { guildMediaError: new GuildMediaEvidenceError(reasonCode) } })
+    const result = await target.client.callTool({ name: "get_guild_media", arguments: { guildId: GUILD_ID } })
+    assert.equal(structuredContent(result).status, "evidence-unavailable")
+    assert.equal((structuredContent(result).error as { reasonCode: string }).reasonCode, reasonCode)
+  }
+  const request = { guildId: GUILD_ID, icon: { action: "clear" }, auditReason: AUDIT_REASON, operationKey: OPERATION_KEY, planDigest: DIGEST }
+  const conflict = await connectedFixture(context, { serviceOverrides: { guildMediaError: new GuildMediaOperationConflictError({ activityId: "activity-media", guildId: GUILD_ID, resourceId: GUILD_ID, operationKeyHash: OPERATION_KEY_HASH, status: "pending", privateField: "/test/private-conflict" }) } })
+  const conflictResult = await conflict.client.callTool({ name: "execute_guild_media_change", arguments: request })
+  assert.equal(structuredContent(conflictResult).status, "operation-key-conflict")
+  assert.doesNotMatch(JSON.stringify(conflictResult), /private-conflict|privateField/u)
+  const changed = await connectedFixture(context, { serviceOverrides: { guildMediaError: new GuildMediaPlanChangedError(DIGEST, "private-digest-marker") } })
+  assert.doesNotMatch(JSON.stringify(await changed.client.callTool({ name: "execute_guild_media_change", arguments: request })), /private-digest-marker/u)
+  const failure = new GuildMediaExecutionError("private-error-message", { applicationId: APPLICATION_ID, botId: BOT_ID, guildId: GUILD_ID, activityId: "activity-media", status: "uncertain", error: "UnexpectedError", planDigest: DIGEST, operationKeyHash: OPERATION_KEY_HASH, changedFields: ["icon"], filePath: "/test/private-error-file", auditReason: "private-error-reason" })
+  failure.name = "PrivateErrorName"
+  const failed = await connectedFixture(context, { serviceOverrides: { guildMediaError: failure } })
+  const result = await failed.client.callTool({ name: "execute_guild_media_change", arguments: request })
+  assert.equal(structuredContent(result).status, "outcome-uncertain")
+  assert.doesNotMatch(JSON.stringify(result), /PrivateErrorName|private-error|filePath|auditReason/u)
+  assert.equal((structuredContent(result).error as { result: { guildId: string } }).result.guildId, GUILD_ID)
+})
+
+
+test("MCP guild media signed state rejects every owned path substitution and selected-field removal", async (context) => {
+  const target = await connectedModernStdioFixture(context)
+  const request = { guildId: GUILD_ID, auditReason: AUDIT_REASON, operationKey: OPERATION_KEY,
+    icon: { action: "set", filePath: "/test/icon.png" }, banner: { action: "set", filePath: "/test/banner.png" },
+    inviteSplash: { action: "set", filePath: "/test/invite.png" }, discoverySplash: { action: "set", filePath: "/test/discovery.png" } }
+  const initial = await target.client.request({ method: "tools/call", params: { name: "execute_guild_media_change", arguments: request } }, withInputRequired(specTypeSchemas.CallToolResult), { allowInputRequired: true })
+  assert.equal(initial.resultType, "input_required")
+  for (const field of GUILD_MEDIA_FIELDS) for (const mode of ["path", "removed"]) {
+    const changed: Record<string, unknown> = { ...request }
+    if (mode === "path") changed[field] = { action: "set", filePath: `/test/replaced-${field}.png` }
+    else delete changed[field]
+    const result = await target.client.request({ method: "tools/call", params: { name: "execute_guild_media_change", arguments: changed,
+      requestState: initial.requestState, inputResponses: { confirm_guild_media_change: { action: "accept", content: { approve: true } } } } }, specTypeSchemas.CallToolResult)
+    assert.equal(structuredContent(result).status, "confirmation-invalid")
+  }
+  assert.equal(target.calls.guildMediaExecute, 0)
+})
+
+test("MCP guild media refuses unsigned or incomplete modern approval and honors signed cancellation", async (context) => {
+  const target = await connectedModernStdioFixture(context)
+  const request = { guildId: GUILD_ID, icon: { action: "clear" }, auditReason: AUDIT_REASON, operationKey: OPERATION_KEY, planDigest: DIGEST }
+  const unsigned = await target.client.request({ method: "tools/call", params: { name: "execute_guild_media_change", arguments: request,
+    inputResponses: { confirm_guild_media_change: { action: "accept", content: { approve: true } } } } }, specTypeSchemas.CallToolResult)
+  assert.equal(structuredContent(unsigned).status, "confirmation-invalid")
+  const initial = await target.client.request({ method: "tools/call", params: { name: "execute_guild_media_change", arguments: request } }, withInputRequired(specTypeSchemas.CallToolResult), { allowInputRequired: true })
+  const incomplete = await target.client.request({ method: "tools/call", params: { name: "execute_guild_media_change", arguments: request, requestState: initial.requestState,
+    inputResponses: { confirm_guild_media_change: { action: "accept", content: { approve: false } } } } }, specTypeSchemas.CallToolResult)
+  assert.equal(structuredContent(incomplete).status, "confirmation-invalid")
+  const cancelled = await target.client.request({ method: "tools/call", params: { name: "execute_guild_media_change", arguments: request, requestState: initial.requestState,
+    inputResponses: { confirm_guild_media_change: { action: "cancel" } } } }, specTypeSchemas.CallToolResult)
+  assert.equal(structuredContent(cancelled).status, "confirmation-declined")
+  assert.equal(target.calls.guildMediaExecute, 0)
+})
+
+test("MCP guild media fixed failure categories retain diagnostics while dropping invalid categories", async (context) => {
+  const request = { guildId: GUILD_ID, icon: { action: "clear" }, auditReason: AUDIT_REASON, operationKey: OPERATION_KEY }
+  for (const error of ["GuildMediaEvidenceError.features", "GuildMediaImageFileError.file-evidence", "DiscordApiError.429.50013", "PrivateFailureCategory"]) {
+    const target = await connectedFixture(context, { serviceOverrides: { guildMediaError: new GuildMediaExecutionError("private message", {
+      guildId: GUILD_ID, activityId: "activity-media", status: "uncertain", error, privateValue: "private-detail-marker",
+    }) } })
+    const result = structuredContent(await target.client.callTool({ name: "execute_guild_media_change", arguments: request }))
+    assert.equal(result.status, "outcome-uncertain")
+    assert.doesNotMatch(JSON.stringify(result), /PrivateFailureCategory|private-detail-marker|private message/u)
+    if (error !== "PrivateFailureCategory") assert.equal((result.error as { result: { error: string } }).result.error, error)
+  }
 })

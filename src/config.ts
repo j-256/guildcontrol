@@ -72,6 +72,9 @@ export interface ConnectorConfig {
   allowApplicationMonetizationAudit: boolean
   allowApplicationTestEntitlementChanges: boolean
   allowApplicationRoleConnectionMetadataChanges: boolean
+  allowGuildMediaChanges: boolean
+  guildMediaGuildIds: ReadonlySet<string>
+  guildMediaRoots: readonly string[]
   allowGuildBotProfileAudit: boolean
   allowGuildBotProfileChanges: boolean
   guildBotProfileGuildIds: ReadonlySet<string>
@@ -619,6 +622,7 @@ export function loadConnectorConfigDocument(
     CONNECTOR_LIMITS.directMessageUserAllowlist,
   )
   const embedMessageChannelIds = configScope(document, "embedMessageChannelIds")
+  const guildMediaGuildIds = configScope(document, "guildMediaGuildIds", CONNECTOR_LIMITS.guildProfileGuildAllowlist)
   const guildBotProfileGuildIds = configScope(document, "guildBotProfileGuildIds")
   const roleNotificationGuildIds = configScope(document, "roleNotificationGuildIds")
   const roleNotificationChannelIds = configScope(document, "roleNotificationChannelIds")
@@ -725,6 +729,10 @@ export function loadConnectorConfigDocument(
     "guildProfileGuildIds",
     CONNECTOR_LIMITS.guildProfileGuildAllowlist,
   )
+  for (const guildId of guildMediaGuildIds) {
+    if (BigInt(guildId) < 1n || BigInt(guildId).toString() !== guildId) throw new ConfigurationError("$.scopes.guildMediaGuildIds requires canonical positive guild IDs")
+    if (!guildProfileGuildIds.has(guildId)) throw new ConfigurationError("$.scopes.guildMediaGuildIds must be a subset of $.scopes.guildProfileGuildIds")
+  }
   const guildTemplateGuildIds = configScope(document, "guildTemplateGuildIds")
   const integrationGuildIds = configScope(document, "integrationGuildIds", CONNECTOR_LIMITS.integrationGuildAllowlist)
   const integrationIds = configScope(document, "integrationIds", CONNECTOR_LIMITS.integrationIdAllowlist)
@@ -776,6 +784,7 @@ export function loadConnectorConfigDocument(
     [configPolicyPath("guildIncidentGuildIds"), guildIncidentGuildIds],
     [configPolicyPath("guildProfileGuildIds"), guildProfileGuildIds],
     [configPolicyPath("guildBotProfileGuildIds"), guildBotProfileGuildIds],
+    [configPolicyPath("guildMediaGuildIds"), guildMediaGuildIds],
     [configPolicyPath("guildSettingsGuildIds"), guildSettingsGuildIds],
     [configPolicyPath("guildTemplateGuildIds"), guildTemplateGuildIds],
     [configPolicyPath("integrationGuildIds"), integrationGuildIds],
@@ -1357,6 +1366,9 @@ export function loadConnectorConfigDocument(
   }
   const allowGuildProfileAudit = configCapability(document, "guildProfileAudit")
   const allowGuildProfileChanges = configCapability(document, "guildProfileChanges")
+  const allowGuildMediaChanges = configCapability(document, "guildMediaChanges")
+  if (allowGuildMediaChanges && !allowGuildProfileAudit) throw new ConfigurationError("$.capabilities.guildMediaChanges requires $.capabilities.guildProfileAudit")
+  if (allowGuildMediaChanges && guildMediaGuildIds.size === 0) throw new ConfigurationError("$.capabilities.guildMediaChanges requires exact $.scopes.guildMediaGuildIds")
   if (allowGuildProfileChanges && !allowGuildProfileAudit) {
     throw new ConfigurationError(
       `${configPolicyPath("allowGuildProfileChanges")} requires ${configPolicyPath("allowGuildProfileAudit")}`,
@@ -1484,6 +1496,9 @@ export function loadConnectorConfigDocument(
     allowApplicationMonetizationAudit,
     allowApplicationTestEntitlementChanges,
     allowApplicationRoleConnectionMetadataChanges,
+    allowGuildMediaChanges,
+    guildMediaGuildIds,
+    guildMediaRoots: parseOwnedRoots(document.storage.guildMediaRoots, "$.storage.guildMediaRoots"),
     allowGuildBotProfileAudit,
     allowGuildBotProfileChanges,
     guildBotProfileGuildIds,

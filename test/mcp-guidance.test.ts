@@ -363,6 +363,9 @@ function guidanceService(options: {
     throw new Error("Unexpected service call")
   }
   const service: DiscordToolService = {
+    getGuildMedia: unexpected,
+    planGuildMediaChange: unexpected,
+    executeGuildMediaChange: unexpected,
     getGuildBotProfile: unexpected,
     planGuildBotProfileChange: unexpected,
     executeGuildBotProfileChange: unexpected,
@@ -2289,6 +2292,9 @@ function guidanceService(options: {
         guildBotProfileChangesEnabled: false,
         guildBotProfileGuildIds: [],
         guildBotProfileRootCount: 0,
+        guildMediaChangesEnabled: false,
+        guildMediaGuildIds: [],
+        guildMediaRootCount: 0,
         botProfileAuditEnabled: false,
         botProfileChangesEnabled: false,
         botProfileImageReplacementEnabled: false,
@@ -8760,4 +8766,24 @@ test("MCP forum file guidance validates literal ordered files without reading th
     { ...base, filesJson: JSON.stringify([{ filePath: "/owned/file", url: "https://example.invalid" }]) }]) {
     await assert.rejects(client.getPrompt({ name: MCP_PROMPT_NAMES.reviewForumPost, arguments: arguments_ }))
   }
+})
+
+
+test("guild media guidance keeps audit read scope and independent reviewed writes distinct", async (context) => {
+  const { client, calls } = await connectedFixture(context)
+  const audit = await readJsonResource(client, MCP_RESOURCE_TEMPLATE_URIS.toolAccess.replace("{toolName}", "get_guild_media"))
+  const auditData = audit.value.data as Record<string, unknown>
+  const auditEntry = auditData.entry as Record<string, unknown>
+  assert.equal(auditEntry.name, "get_guild_media")
+  const auditRequirements = JSON.stringify(auditEntry.requirements)
+  assert.match(auditRequirements, /guildProfileAudit/u)
+  assert.doesNotMatch(auditRequirements, /guildMediaChanges|guildMediaRoots|MANAGE_GUILD/u)
+  const write = await readJsonResource(client, MCP_RESOURCE_TEMPLATE_URIS.toolAccess.replace("{toolName}", "execute_guild_media_change"))
+  const writeData = write.value.data as Record<string, unknown>
+  const writeEntry = writeData.entry as Record<string, unknown>
+  assert.equal((writeEntry.guidance as { reviewRequirement: string }).reviewRequirement, "signed-interactive-review")
+  assert.match(JSON.stringify(writeEntry.requirements), /guildMediaChanges/u)
+  assert.match(JSON.stringify(writeEntry.requirements), /guildMediaGuildIds/u)
+  assert.match(JSON.stringify(writeEntry.requirements), /guildMediaRoots/u)
+  assert.equal(totalCalls(calls), 0)
 })

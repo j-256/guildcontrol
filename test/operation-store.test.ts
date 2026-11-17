@@ -24,6 +24,7 @@ import {
   type DirectMessageOperationReceipt,
   type EmbedMessageOperationReceipt,
   type GuildBotProfileOperationReceipt,
+  type GuildMediaOperationReceipt,
   type OperationReceipt,
   type StandardApplicationOperationReceipt,
   type StandardOperationReceipt,
@@ -1411,4 +1412,31 @@ test("file operation store fails closed on malformed, linked, and public receipt
     () => store.get("channel-creation", pending.operationKeyHash),
     /private regular file/,
   )
+})
+
+test("guild media receipts bind known exact guild resource in every outcome", async (context) => {
+  const root = await mkdtemp(join(tmpdir(), "guildcontrol-media-receipts-"))
+  context.after(() => rm(root, { force: true, recursive: true }))
+  const store = new FileOperationStore(join(root, "receipts"))
+  const media = (status: OperationReceipt["status"], suffix: string): GuildMediaOperationReceipt => {
+    const base=receipt(status)
+    return { ...base, kind: "guild-media-change", resourceId: base.guildId, operationKeyHash: operationKeyHash(`guild-media-${suffix}-0001`) }
+  }
+  for (const status of ["completed", "failed", "uncertain"] as const) {
+    const pending=media("pending",status), terminal=media(status,status)
+    await store.reserve(pending)
+    assert.deepEqual(await store.get(pending.kind,pending.operationKeyHash),pending)
+    await store.finish(terminal)
+    assert.deepEqual(await store.get(pending.kind,pending.operationKeyHash),terminal)
+  }
+  for (const status of ["pending", "completed", "failed", "uncertain"] as const) for (const [index, resourceId] of [null,"0","01",BOT_ID,"18446744073709551616"].entries()) {
+    const pending=media("pending",`invalid-${status}-${index}`)
+    if(status==="pending") await assert.rejects(store.reserve({ ...pending,resourceId } as unknown as OperationReceipt),OperationStoreError)
+    else {
+      await store.reserve(pending)
+      await assert.rejects(store.finish({ ...media(status,`invalid-${status}-${index}`),resourceId } as unknown as OperationReceipt),OperationStoreError)
+    }
+  }
+  await assert.rejects(store.reserve({ ...media("pending","extra"),iconHash:"private-hash" } as unknown as OperationReceipt),OperationStoreError)
+  await assert.rejects(store.reserve({ ...media("completed","drift"),verification:"drift" }),OperationStoreError)
 })

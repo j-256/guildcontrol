@@ -92,6 +92,7 @@ export const MCP_TOOLSET_NAMES = [
   "bans",
   "bot-profile",
   "guild-bot-profile",
+  "guild-media",
   "bulk-bans",
   "channel-creation",
   "channel-deletion",
@@ -177,6 +178,9 @@ export const GUILD_SETTINGS_FIELDS = [
 ] as const
 
 export type GuildSettingsField = typeof GUILD_SETTINGS_FIELDS[number]
+
+export const GUILD_MEDIA_FIELDS = ["icon", "banner", "inviteSplash", "discoverySplash"] as const
+export type GuildMediaField = typeof GUILD_MEDIA_FIELDS[number]
 
 export const GUILD_COMMUNITY_CHANGE_FIELDS = [
   "communityEnabled",
@@ -566,6 +570,7 @@ export const CONNECTOR_LIMITS = Object.freeze({
   applicationEntitlementFulfillmentReferenceCharacters: 128,
   applicationEntitlementFulfillmentReferenceMinimumCharacters: 16,
   botProfileImageBytes: 8 * 1_024 * 1_024,
+  guildMediaResponseBytes: 1_024 * 1_024,
   botProfileReviewReasonCharacters: 512,
   attachmentPathCharacters: 4_096,
   bulkGuildBanReadConcurrency: 4,

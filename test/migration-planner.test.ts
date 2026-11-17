@@ -419,3 +419,16 @@ test("migration scopes preferred guild locale to the documented reviewed subset"
     assert.match(mapping.instruction, /null\/reset, non-Community variants, preview-only ar\/he, and blueprint locale.*unclaimed/u)
   }
 })
+
+test("migration separates server media authority and does not import remote image payloads", async () => {
+  const targetCatalog = await checkDiscordCatalog()
+  for (const [source, name] of [["cappyeo@0.34.1", "guild_modify"], ["orygn@2.0.0", "update_server"], ["qungtai@0.2.0", "discord_update_guild"]]) {
+    const plan = await createMigrationPlan(source!, { checkCatalog: async () => targetCatalog })
+    const mapping = plan.mappings.find(({ sourceTools }) => sourceTools.includes(name!))
+    assert.ok(mapping)
+    for (const tool of ["get_guild_media", "plan_guild_media_change", "execute_guild_media_change"] as const) assert.ok(mapping.targetTools.includes(tool))
+    assert.match(mapping.instruction, /independent exact-guild media lifecycle with owned local files/u)
+    assert.match(mapping.instruction, /Remote inputs require caller-side reconstruction/u)
+    assert.match(mapping.instruction, /remote byte equality.*home_header remain unclaimed/u)
+  }
+})

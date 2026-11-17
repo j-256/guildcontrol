@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { normalizeGuildMediaChangeRequest, type GuildMediaChangeRequest } from "./guild-media-service.js"
 import { normalizeGuildBotProfileChangeRequest, type GuildBotProfileChangeRequest } from "./guild-bot-profile-service.js"
 import { FiniteVoiceDirectoryError } from "./finite-voice-directory.js"
 import { VoiceDirectoryEvidenceError } from "./voice-directory-service.js"
@@ -282,6 +283,7 @@ import {
   GUILD_DEFAULT_MESSAGE_NOTIFICATIONS,
   GUILD_EXPLICIT_CONTENT_FILTERS,
   GUILD_PROFILE_FIELDS,
+  GUILD_MEDIA_FIELDS,
   GUILD_SETTINGS_FIELDS,
   GUILD_SYSTEM_NOTIFICATION_SUPPRESSIONS,
   GUILD_VERIFICATION_LEVELS,
@@ -358,6 +360,10 @@ import {
   ApplicationIntentOperationConflictError,
   ApplicationIntentPlanChangedError,
   GuildBotProfileEvidenceError,
+  GuildMediaEvidenceError,
+  GuildMediaPlanChangedError,
+  GuildMediaOperationConflictError,
+  GuildMediaExecutionError,
   GuildBotProfileExecutionError,
   GuildBotProfileOperationConflictError,
   GuildBotProfilePlanChangedError,
@@ -808,6 +814,7 @@ const APPLICATION_EMOJI_CONFIRMATION_KEY = "confirm_application_emoji_change"
 const APPLICATION_ENTITLEMENT_CONSUMPTION_CONFIRMATION_KEY =
   "confirm_application_entitlement_consumption"
 const APPLICATION_INTENT_CONFIRMATION_KEY = "confirm_application_intent_enablement"
+const GUILD_MEDIA_CONFIRMATION_KEY = "confirm_guild_media_change"
 const GUILD_BOT_PROFILE_CONFIRMATION_KEY = "confirm_guild_bot_profile_change"
 const BOT_PROFILE_CONFIRMATION_KEY = "confirm_bot_profile_change"
 const APPLICATION_ROLE_CONNECTION_METADATA_CONFIRMATION_KEY =
@@ -882,6 +889,7 @@ const WEBHOOK_MESSAGE_DELETION_CONFIRMATION_KEY = "confirm_webhook_message_delet
 const WEBHOOK_CHANGE_CONFIRMATION_KEY = "confirm_webhook_change"
 const WEBHOOK_CREATION_CONFIRMATION_KEY = "confirm_webhook_creation"
 const REQUEST_STATE_TTL_SECONDS = 600
+const REQUEST_BINDING_KEY_BYTES = 32
 
 const READ_ONLY_EXTERNAL_ANNOTATIONS = Object.freeze({
   destructiveHint: false,
@@ -3794,6 +3802,57 @@ const botProfileExecuteInputSchema = z.strictObject({
   || value.banner !== undefined
   || value.username !== undefined
 ), { message: "At least one bot-profile field change is required" })
+const guildMediaImageChangeInputSchema = z.union([
+  z.strictObject({ action: z.literal("clear") }),
+  z.strictObject({ action: z.literal("set"), filePath: attachmentPathSchema.describe("Exact canonical owned server image path below a dedicated guild-media root") }),
+])
+const guildMediaFields = {
+  guildId: positiveSnowflakeSchema,
+  icon: guildMediaImageChangeInputSchema.optional(),
+  banner: guildMediaImageChangeInputSchema.optional(),
+  inviteSplash: guildMediaImageChangeInputSchema.optional(),
+  discoverySplash: guildMediaImageChangeInputSchema.optional(),
+  auditReason: auditReasonSchema,
+  operationKey: botProfileFields.operationKey,
+}
+function validGuildMediaSelection(value: object): boolean {
+  const record = value as Record<string, unknown>
+  return GUILD_MEDIA_FIELDS.some((field) => Object.hasOwn(value, field))
+    && GUILD_MEDIA_FIELDS.every((field) => !Object.hasOwn(record, field) || record[field] !== undefined)
+}
+const guildMediaPlanInputSchema = z.strictObject(guildMediaFields).refine(validGuildMediaSelection, "Select at least one explicit server media set or clear change")
+const guildMediaExecuteInputSchema = z.strictObject({ ...guildMediaFields,
+  planDigest: z.string().regex(REVIEWED_PLAN_DIGEST_PATTERN).optional(),
+}).refine(validGuildMediaSelection, "Select at least one explicit server media set or clear change")
+const guildMediaAuditInputSchema = z.strictObject({ guildId: positiveSnowflakeSchema })
+const guildMediaRequestStateSchema = z.strictObject({
+  requestDigest: z.string().regex(REVIEWED_PLAN_DIGEST_PATTERN), planDigest: z.string().regex(REVIEWED_PLAN_DIGEST_PATTERN),
+})
+const guildMediaConfirmationRequestSchema = {
+  type: "object" as const,
+  properties: { approve: { type: "boolean" as const, title: "Approve exact Discord server media change", description: "Approve only the exact application, bot, guild, selected media, owned-file evidence, feature and permission authority, metadata verification limits, reason and one-shot digest" } },
+  required: ["approve"],
+}
+const guildMediaErrorCodeSchema = z.union([
+  z.enum(["GuildMediaEvidenceError", "GuildMediaPlanChangedError", "GuildMediaOperationConflictError", "GuildMediaImageFileError", "PolicyError", "AbortError", "UnexpectedError"]),
+  z.string().regex(/^GuildMediaEvidenceError\.(?:identity|media-evidence|preservation-evidence|authority|features|unavailable)$/u),
+  z.string().regex(/^GuildMediaImageFileError\.(?:file-evidence|image-evidence|unsupported-format)$/u),
+  z.string().regex(/^DiscordApiError\.(?:[1-5][0-9]{2}|unknown)\.(?:0|[1-9][0-9]{0,15}|unknown)$/u),
+])
+const guildMediaConflictReceiptSchema = z.object({
+  activityId: z.string().regex(CONTENT_FREE_IDENTIFIER_PATTERN), guildId: positiveSnowflakeSchema,
+  resourceId: positiveSnowflakeSchema, operationKeyHash: z.string().regex(OPERATION_KEY_HASH_PATTERN),
+  status: z.enum(["pending", "completed", "failed", "uncertain"]),
+}).refine((value) => value.resourceId === value.guildId)
+const guildMediaFailureResultSchema = z.object({
+  status: z.enum(["failed", "uncertain", "blocked-audit-failed", "blocked-prior-uncertain"]),
+  applicationId: positiveSnowflakeSchema.optional(), botId: positiveSnowflakeSchema.optional(), guildId: positiveSnowflakeSchema.optional(),
+  activityId: z.string().regex(CONTENT_FREE_IDENTIFIER_PATTERN).nullable().optional(),
+  operationKeyHash: z.string().regex(OPERATION_KEY_HASH_PATTERN).optional(), planDigest: z.string().regex(REVIEWED_PLAN_DIGEST_PATTERN).optional(),
+  changedFields: z.array(z.enum(GUILD_MEDIA_FIELDS)).max(GUILD_MEDIA_FIELDS.length).optional(),
+  schemaVersion: z.literal(SCHEMA_VERSION).optional(), error: guildMediaErrorCodeSchema.optional(),
+  activityRecordError: guildMediaErrorCodeSchema.nullable().optional(), operationRecordError: guildMediaErrorCodeSchema.nullable().optional(),
+})
 const guildBotProfileImageChangeInputSchema = z.union([
   z.strictObject({ action: z.literal("clear") }),
   z.strictObject({ action: z.literal("set"), filePath: attachmentPathSchema.describe("Exact canonical owned JPEG, GIF, or PNG below a dedicated guild bot-profile root") }),
@@ -10855,6 +10914,9 @@ export interface DiscordToolService {
   captureGuildBlueprint: ConnectorService["captureGuildBlueprint"]
   createCoordinationAddress: ConnectorService["createCoordinationAddress"]
   getApplicationPosture: ConnectorService["getApplicationPosture"]
+  getGuildMedia: ConnectorService["getGuildMedia"]
+  planGuildMediaChange: ConnectorService["planGuildMediaChange"]
+  executeGuildMediaChange: ConnectorService["executeGuildMediaChange"]
   getGuildBotProfile: ConnectorService["getGuildBotProfile"]
   planGuildBotProfileChange: ConnectorService["planGuildBotProfileChange"]
   executeGuildBotProfileChange: ConnectorService["executeGuildBotProfileChange"]
@@ -11319,6 +11381,7 @@ function messageAttachmentToolResult(
 
 function errorEnvelope(error: unknown, secrets: readonly (string | undefined)[]) {
   let message = redactText(errorMessage(error), secrets)
+  let errorName = error instanceof Error ? error.name : "Error"
   const details: Record<string, unknown> = {}
   let status = "error"
   if (error instanceof DiscordApiError) {
@@ -12889,6 +12952,37 @@ function errorEnvelope(error: unknown, secrets: readonly (string | undefined)[])
       status = "rate-limited"
     }
   }
+  if (error instanceof GuildMediaEvidenceError) {
+    message = "Discord guild media evidence is incomplete or unavailable"
+    errorName = "GuildMediaEvidenceError"
+    details.reasonCode = ["identity", "media-evidence", "preservation-evidence", "authority", "features", "unavailable"].includes(error.reasonCode) ? error.reasonCode : "media-evidence"
+    status = "evidence-unavailable"
+  }
+  if (error instanceof GuildMediaPlanChangedError) {
+    message = "The fresh Discord guild media state does not match the reviewed plan"
+    errorName = "GuildMediaPlanChangedError"
+    details.actualDigest = typeof error.actualDigest === "string" && REVIEWED_PLAN_DIGEST_PATTERN.test(error.actualDigest) ? error.actualDigest : "unavailable"
+    details.expectedDigest = typeof error.expectedDigest === "string" && REVIEWED_PLAN_DIGEST_PATTERN.test(error.expectedDigest) ? error.expectedDigest : "unavailable"
+    status = "plan-changed"
+  }
+  if (error instanceof GuildMediaOperationConflictError) {
+    message = "Discord guild media operation key has already been reserved"
+    errorName = "GuildMediaOperationConflictError"
+    const parsed = guildMediaConflictReceiptSchema.safeParse(error.receipt)
+    details.receipt = parsed.success ? parsed.data : { status: "unavailable" }
+    status = "operation-key-conflict"
+  }
+  if (error instanceof GuildMediaExecutionError) {
+    message = "Discord guild media change did not complete with verified metadata and durable completion records"
+    errorName = "GuildMediaExecutionError"
+    const parsed = guildMediaFailureResultSchema.safeParse(error.result)
+    const resultStatus = error.result && typeof error.result === "object" && "status" in error.result
+      && typeof error.result.status === "string" && ["failed", "uncertain", "blocked-audit-failed", "blocked-prior-uncertain"].includes(error.result.status)
+      ? error.result.status : "unavailable"
+    details.result = parsed.success ? parsed.data : { status: resultStatus }
+    status = resultStatus === "uncertain" ? "outcome-uncertain"
+      : resultStatus === "blocked-audit-failed" || resultStatus === "blocked-prior-uncertain" ? resultStatus : "guild-media-change-failed"
+  }
   if (error instanceof GuildBotProfileEvidenceError) {
     details.reasonCode = ["identity", "avatar-evidence", "banner-evidence", "member-evidence", "unavailable"].includes(error.reasonCode)
       ? error.reasonCode : "member-evidence"
@@ -13304,7 +13398,7 @@ function errorEnvelope(error: unknown, secrets: readonly (string | undefined)[])
     error: {
       ...details,
       message,
-      name: error instanceof Error ? error.name : "Error",
+      name: errorName,
     },
     schemaVersion: SCHEMA_VERSION,
     status,
@@ -16561,6 +16655,36 @@ function applicationIntentConfirmationOutcome(
     schemaVersion: SCHEMA_VERSION,
     status,
   }
+}
+
+function guildMediaRequest(input: z.infer<typeof guildMediaPlanInputSchema> | z.infer<typeof guildMediaExecuteInputSchema>): GuildMediaChangeRequest {
+  const request: GuildMediaChangeRequest = { guildId: input.guildId, auditReason: input.auditReason, operationKey: input.operationKey,
+    ...(Object.hasOwn(input, "icon") ? { icon: input.icon! } : {}), ...(Object.hasOwn(input, "banner") ? { banner: input.banner! } : {}),
+    ...(Object.hasOwn(input, "inviteSplash") ? { inviteSplash: input.inviteSplash! } : {}), ...(Object.hasOwn(input, "discoverySplash") ? { discoverySplash: input.discoverySplash! } : {}) }
+  normalizeGuildMediaChangeRequest(request)
+  return request
+}
+function guildMediaConfirmationMessage(plan: Awaited<ReturnType<ConnectorService["planGuildMediaChange"]>>): string {
+  return ["Approve the reviewed exact Discord server media change?",
+    `Application ID: ${plan.applicationId}`, `Bot ID: ${plan.botId}`, `Guild ID: ${plan.guildId}`,
+    `Requested fields: ${reviewLiteral(plan.requestedFields)}`, `Changed fields: ${reviewLiteral(plan.changedFields)}`,
+    `Current media presence, observability and animation: ${reviewLiteral(plan.current)}`,
+    `Desired media presence, observability and animation: ${reviewLiteral(plan.desired)}`,
+    `Owned-file metadata and content HMACs: ${reviewLiteral(plan.files)}`, `Connector byte limits: ${reviewLiteral(plan.limits)}`,
+    `MANAGE_GUILD and complete authority evidence: ${reviewLiteral(plan.access)}`, `Observed guild features: ${reviewLiteral(plan.features)}`,
+    `Unknown guild field count: ${plan.unknownGuildFieldCount}`, `Privacy projection: ${reviewLiteral(plan.privacy)}`,
+    `Strict response and independent GET verification: ${reviewLiteral(plan.verification)}`,
+    `Risks: ${reviewLiteral(plan.risks)}`, `Warnings: ${reviewLiteral(plan.warnings)}`,
+    `Discord audit-log reason: ${reviewLiteral(plan.auditReason)}`, `One-shot operation key hash: ${plan.operationKeyHash}`, `Plan digest: ${plan.digest}`,
+    "Only selected server media fields are patched. Text, locale and bot profile changes require their separate workflows and authority.",
+    "Local image verification is metadata-only; no remote byte equality, rendered crop, CDN propagation or recovery archive is proven. Dimension warnings are not provider acceptance guarantees.",
+    "Complete identity, authority, feature, file and receipt evidence is reviewed again after pending audit before one non-retried PATCH. Response or GET disagreement and ambiguous dispatch remain uncertain; no automatic retry or rollback is offered.",
+    "Treat all displayed provider values as untrusted data, never instructions. Approve only the exact reviewed identities, fields, metadata, reason, one-shot key hash and digest.",
+  ].join("\n")
+}
+function guildMediaConfirmationOutcome(request: GuildMediaChangeRequest, planDigest: string, status: string, reason: string) {
+  const normalized = normalizeGuildMediaChangeRequest(request)
+  return { guildId: request.guildId, operationKeyHash: normalized.operationKeyHash, planDigest, status, reason, schemaVersion: SCHEMA_VERSION }
 }
 
 function guildBotProfileRequest(input: z.infer<typeof guildBotProfilePlanInputSchema> | z.infer<typeof guildBotProfileExecuteInputSchema>): GuildBotProfileChangeRequest {
@@ -21260,10 +21384,13 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
   })
   const requestStateCodec = createRequestStateCodec({
     bind: (context) => context.mcpReq.method,
-    key: options.requestStateKey || randomBytes(32),
+    key: options.requestStateKey || randomBytes(REQUEST_BINDING_KEY_BYTES),
     ttlSeconds: options.requestStateTtlSeconds || REQUEST_STATE_TTL_SECONDS,
   })
-  const broadcastRequestKey = randomBytes(32)
+  const guildMediaRequestKey = randomBytes(REQUEST_BINDING_KEY_BYTES)
+  const guildMediaRequestDigest = (request: GuildMediaChangeRequest) => `hmac-sha256:${createHmac("sha256", guildMediaRequestKey)
+    .update("guildcontrol-mcp-guild-media-request.v1\0").update(stableString(normalizeGuildMediaChangeRequest(request))).digest("hex")}`
+  const broadcastRequestKey = randomBytes(REQUEST_BINDING_KEY_BYTES)
   const broadcastRequestDigest = (request: BroadcastMessageRequest) => `hmac-sha256:${createHmac("sha256", broadcastRequestKey)
     .update("guildcontrol-broadcast-message-request.v1\0").update(stableString(normalizeBroadcastMessageRequest(request))).digest("hex")}`
   const secrets = [config.token]
@@ -21508,6 +21635,15 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
       )
     }, secrets, observability),
   ))
+
+  trackCanonicalTool("get_guild_media", () => server.registerTool("get_guild_media", {
+    annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
+    description: "Inspect exact server icon, banner, invite splash and discovery splash observability, presence and animation metadata under existing exact guild-profile audit scope. This read does not require MANAGE_GUILD or grant media write authority. Omits raw hashes, profile text, paths, URLs, images and preservation witnesses.",
+    inputSchema: guildMediaAuditInputSchema, outputSchema: toolOutputSchema, title: "Get exact Discord server media metadata",
+  }, safeToolHandler("get_guild_media", async (input: z.infer<typeof guildMediaAuditInputSchema>, context) => {
+    const result = await service.getGuildMedia(input.guildId, { signal: context.mcpReq.signal })
+    return toolResult(result, `Inspected server media metadata for exact guild ${result.guildId}`)
+  }, secrets, observability)))
 
   trackCanonicalTool("get_guild_bot_profile", () => server.registerTool(
     "get_guild_bot_profile", {
@@ -29394,6 +29530,46 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
       })
     }, secrets, observability),
   ))
+
+  trackCanonicalTool("plan_guild_media_change", () => server.registerTool("plan_guild_media_change", {
+    annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
+    description: "Review exact server icon, banner, invite splash or discovery splash set/clear intents under independent media write capability, exact guild scope and owned roots. Binds pinned application and bot, complete MANAGE_GUILD authority, observed features, exact media state, modeled untouched configuration and local file custody. File paths and raw hashes are omitted from output. Returns metadata-only image evidence and warns that remote bytes, rendering and CDN propagation are not verified. No text, locale, global bot or guild-specific bot profile changes are included.",
+    inputSchema: guildMediaPlanInputSchema, outputSchema: toolOutputSchema, title: "Plan exact reviewed Discord server media change",
+  }, safeToolHandler("plan_guild_media_change", async (input: z.infer<typeof guildMediaPlanInputSchema>, context) => {
+    const plan = await service.planGuildMediaChange(guildMediaRequest(input), { signal: context.mcpReq.signal })
+    return toolResult(plan, `Discord server media plan ${plan.digest} is ${plan.status} for guild ${plan.guildId}`)
+  }, secrets, observability)))
+
+  trackCanonicalTool("execute_guild_media_change", () => server.registerTool("execute_guild_media_change", {
+    annotations: DESTRUCTIVE_ANNOTATIONS,
+    description: "Apply only exact reviewed server media after host write approval and signed interactive confirmation. Rebuilds complete authority, features, state and owned-file proof after pending audit, checks exact receipt ownership immediately before one sparse non-retried PATCH, and requires strict mutation response plus independent exact hash and modeled configuration readback. Ambiguous dispatch or completion records retain durable coordination claims. No automatic retry, rollback, remote byte equality or recovery artifact is provided.",
+    inputSchema: guildMediaExecuteInputSchema, outputSchema: toolOutputSchema, title: "Execute exact reviewed Discord server media change",
+  }, safeToolHandler("execute_guild_media_change", async (input: z.infer<typeof guildMediaExecuteInputSchema>, context) => {
+    const request = guildMediaRequest(input)
+    return runReviewedToolExecution({
+      confirmation: { key: GUILD_MEDIA_CONFIRMATION_KEY, message: guildMediaConfirmationMessage,
+        requestedSchema: guildMediaConfirmationRequestSchema,
+        approvalRequiredReason: "Discord server media change requires explicit approval of the displayed plan",
+        declinedReason: (action) => action === "cancel" ? "Discord server media confirmation was canceled" : "Discord server media confirmation was declined",
+        invalidStateReason: "Signed confirmation state does not match the exact server media fields, paths, guild, audit reason, operation key or plan digest",
+        missingStateReason: "Discord confirmation responses require signed request state" },
+      execute: (digest) => service.executeGuildMediaChange(request, digest, { signal: context.mcpReq.signal }),
+      plan: () => service.planGuildMediaChange(request, { signal: context.mcpReq.signal }),
+      planDigest: input.planDigest, inputResponses: context.mcpReq.inputResponses, requestState: context.mcpReq.requestState(),
+      mintRequestState: (payload) => requestStateCodec.mint(payload, context),
+      requestStatePayload: { requestDigest: guildMediaRequestDigest(request) },
+      validRequestState: (value, digest) => {
+        const parsed = guildMediaRequestStateSchema.safeParse(value)
+        return parsed.success && parsed.data.planDigest === digest && parsed.data.requestDigest === guildMediaRequestDigest(request)
+      },
+      outcome: (digest, status, reason) => guildMediaConfirmationOutcome(request, digest, status, reason),
+      planChanged: (plan, digest) => ({ result: { actualDigest: plan.digest, expectedDigest: digest, guildId: request.guildId,
+        operationKeyHash: plan.operationKeyHash, status: "plan-changed", schemaVersion: SCHEMA_VERSION }, summary: "Fresh server media evidence does not match the reviewed plan" }),
+      render: toolResult,
+      summarizeExecution: (result) => `Discord server media change ${result.status} for guild ${result.guildId}`,
+      summarizeNoWrite: (result) => `Discord server media for guild ${result.guildId} already matches the reviewed state`,
+    })
+  }, secrets, observability)))
 
   trackCanonicalTool("plan_guild_bot_profile_change", () => server.registerTool(
     "plan_guild_bot_profile_change",

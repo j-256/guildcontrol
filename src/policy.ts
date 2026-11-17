@@ -31,6 +31,9 @@ export interface PolicyDescription {
   applicationConsumableEntitlementSkuIds: string[]
   applicationConsumableEntitlementUserIds: string[]
   applicationIntentChangesEnabled: boolean
+  guildMediaChangesEnabled: boolean
+  guildMediaGuildIds: string[]
+  guildMediaRootCount: number
   guildBotProfileAuditEnabled: boolean
   guildBotProfileChangesEnabled: boolean
   guildBotProfileGuildIds: string[]
@@ -311,6 +314,9 @@ export class ScopePolicy {
   readonly #allowApplicationEmojiChanges: boolean
   readonly #allowApplicationEntitlementConsumption: boolean
   readonly #allowApplicationIntentChanges: boolean
+  readonly #allowGuildMediaChanges: boolean
+  readonly #guildMediaGuildIds: ReadonlySet<string>
+  readonly #guildMediaRoots: readonly string[]
   readonly #allowGuildBotProfileAudit: boolean
   readonly #allowGuildBotProfileChanges: boolean
   readonly #guildBotProfileGuildIds: ReadonlySet<string>
@@ -569,6 +575,9 @@ export class ScopePolicy {
     | "allowApplicationEmojiChanges"
     | "allowApplicationEntitlementConsumption"
     | "allowApplicationIntentChanges"
+    | "allowGuildMediaChanges"
+    | "guildMediaGuildIds"
+    | "guildMediaRoots"
     | "allowGuildBotProfileAudit"
     | "allowGuildBotProfileChanges"
     | "guildBotProfileGuildIds"
@@ -808,6 +817,9 @@ export class ScopePolicy {
     this.#allowApplicationEntitlementConsumption =
       config.allowApplicationEntitlementConsumption ?? false
     this.#allowApplicationIntentChanges = config.allowApplicationIntentChanges ?? false
+    this.#allowGuildMediaChanges = config.allowGuildMediaChanges ?? false
+    this.#guildMediaGuildIds = config.guildMediaGuildIds ?? new Set()
+    this.#guildMediaRoots = config.guildMediaRoots ?? []
     this.#allowGuildBotProfileAudit = config.allowGuildBotProfileAudit ?? false
     this.#allowGuildBotProfileChanges = config.allowGuildBotProfileChanges ?? false
     this.#guildBotProfileGuildIds = config.guildBotProfileGuildIds ?? new Set()
@@ -1085,6 +1097,9 @@ export class ScopePolicy {
         && this.#applicationConsumableEntitlementSkuIds.size > 0
         && this.#applicationConsumableEntitlementUserIds.size > 0,
       applicationIntentChangesEnabled: this.#allowApplicationIntentChanges,
+      guildMediaChangesEnabled: this.#allowGuildProfileAudit && this.#allowGuildMediaChanges && this.#guildMediaGuildIds.size > 0,
+      guildMediaGuildIds: [...this.#guildMediaGuildIds].sort(),
+      guildMediaRootCount: this.#guildMediaRoots.length,
       guildBotProfileAuditEnabled: this.#allowGuildBotProfileAudit,
       guildBotProfileChangesEnabled: this.#allowGuildBotProfileAudit && this.#allowGuildBotProfileChanges,
       guildBotProfileGuildIds: [...this.#guildBotProfileGuildIds].sort(),
@@ -2503,6 +2518,12 @@ export class ScopePolicy {
         "Discord application privileged-intent changes are disabled by connector configuration",
       )
     }
+  }
+
+  assertGuildMediaChangeAllowed(guildId: string): void {
+    this.assertGuildProfileAuditable(guildId)
+    if (!this.#allowGuildMediaChanges) throw new PolicyError("Guild server media changes are disabled by connector configuration")
+    if (!this.#guildMediaGuildIds.has(guildId)) throw new PolicyError("Guild is outside the exact server media write scope")
   }
 
   assertGuildBotProfileAuditable(guildId: string): void {

@@ -69,6 +69,7 @@ export type McpToolWorkflow =
   | "automod-change"
   | "bot-profile-change"
   | "guild-bot-profile-change"
+  | "guild-media-change"
   | "bulk-guild-ban"
   | "bulk-member-role-change"
   | "channel-cloning"
@@ -510,6 +511,10 @@ export const MCP_TOOL_CATALOG = Object.freeze({
     toolset: "application-entitlement-changes",
     workflow: "application-test-entitlement-change",
   },
+  execute_guild_media_change: {
+    keywords: ["guild", "server", "icon", "banner", "splash", "discovery", "media", "execute"],
+    toolset: "guild-media", workflow: "guild-media-change",
+  },
   execute_guild_bot_profile_change: {
     keywords: ["guild", "avatar", "banner", "bot", "execute", "profile", "self"],
     toolset: "guild-bot-profile",
@@ -903,6 +908,10 @@ export const MCP_TOOL_CATALOG = Object.freeze({
     keywords: ["application", "emoji", "exact", "get", "lookup"],
     toolset: "application-emojis",
   },
+  get_guild_media: {
+    keywords: ["guild", "server", "icon", "banner", "splash", "discovery", "media", "read"],
+    toolset: "guild-media",
+  },
   get_guild_bot_profile: {
     keywords: ["guild", "avatar", "banner", "bot", "get", "profile", "self"],
     toolset: "guild-bot-profile",
@@ -1245,6 +1254,10 @@ export const MCP_TOOL_CATALOG = Object.freeze({
     keywords: ["application", "create", "delete", "entitlement", "monetization", "plan", "review", "sku", "subscription", "test"],
     toolset: "application-entitlement-changes",
     workflow: "application-test-entitlement-change",
+  },
+  plan_guild_media_change: {
+    keywords: ["guild", "server", "icon", "banner", "splash", "discovery", "media", "plan", "review"],
+    toolset: "guild-media", workflow: "guild-media-change",
   },
   plan_guild_bot_profile_change: {
     keywords: ["guild", "avatar", "banner", "bot", "plan", "profile", "self"],

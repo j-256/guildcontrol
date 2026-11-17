@@ -248,6 +248,9 @@ function status(
       guildBotProfileChangesEnabled: false,
       guildBotProfileGuildIds: [],
       guildBotProfileRootCount: 0,
+      guildMediaChangesEnabled: false,
+      guildMediaGuildIds: [],
+      guildMediaRootCount: 0,
       botProfileAuditEnabled: false,
       botProfileChangesEnabled: false,
       botProfileImageReplacementEnabled: false,
@@ -517,6 +520,9 @@ function toolService(
   }
   return {
     getGuildBotProfile: unexpected,
+    getGuildMedia: unexpected,
+    planGuildMediaChange: unexpected,
+    executeGuildMediaChange: unexpected,
     planGuildBotProfileChange: unexpected,
     executeGuildBotProfileChange: unexpected,
     planBroadcastMessage: unexpected,
@@ -6509,6 +6515,7 @@ test("MCP smoke negotiates the adapter, validates risk annotations, and calls st
     "execute_guild_expression_change",
     "execute_guild_incident_action_change",
     "execute_guild_integration_deletion",
+    "execute_guild_media_change",
     "execute_guild_profile_change",
     "execute_guild_prune",
     "execute_guild_settings_change",

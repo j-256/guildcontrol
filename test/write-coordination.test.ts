@@ -26,6 +26,7 @@ import {
   WriteCoordinationResolutionError,
   WriteCoordinationStateError,
   GuildBotProfileExecutionError,
+  GuildMediaExecutionError,
 } from "../src/errors.js"
 import {
   FileOperationStore,
@@ -2041,4 +2042,255 @@ test("a live child process owns its target and a dead pre-reservation child is r
     operationKey: OTHER_OPERATION_KEY,
     planDigest: OTHER_PLAN_DIGEST,
   }), async () => "recovered"), "recovered")
+})
+
+function guildMediaTargets() {
+  return [writeResourceTarget("member", MESSAGE_ID), ...(["guild-settings", "community", "roles", "members"] as const).map(collection => writeGuildCollectionTarget(collection,GUILD_ID))]
+}
+function guildMediaResult(status: "completed" | "already-current" = "completed") {
+  return { ...guildBotResult(status), applicationId: APPLICATION_ID, changedFields: status === "already-current" ? [] : ["icon"] }
+}
+function guildMediaReceipt(status: OperationReceipt["status"]) {
+  return { ...receipt(status),kind:"guild-media-change" as const,resourceId:GUILD_ID }
+}
+
+test("guild media coordination requires all five exact authority and preservation targets", async context => {
+  const target=await fixture(context), targets=guildMediaTargets()
+  const invalid=[...targets.map((_item,index)=>targets.filter((_value,i)=>i!==index)),[...targets,writeResourceTarget("role",CHANNEL_ID)],
+    [...targets.slice(1),targets[1]!],targets.map(t=>t.kind==="guild-collection"&&t.collection==="roles"?writeGuildCollectionTarget("roles",APPLICATION_ID):t),
+    targets.map(t=>t.kind==="guild-collection"&&t.collection==="roles"?writeGuildCollectionTarget("channels",GUILD_ID):t),
+    targets.map(t=>t.kind==="guild-collection"?writeGuildCollectionTarget(t.collection,"01"):t),
+    targets.map(t=>t.kind==="member"?writeResourceTarget("member","01"):t)]
+  for(const selected of invalid) await assert.rejects(target.coordinator.run(intent(selected,{kind:"guild-media-change"}),async()=>assert.fail("Invalid media target set")),WriteCoordinationStateError)
+  const result=await target.coordinator.run(intent(targets,{kind:"guild-media-change"}),async()=>{await target.operationStore.finish(guildMediaReceipt("completed"));return guildMediaResult()})
+  assert.equal(result.status,"completed")
+  assert.deepEqual(await claimFiles(target.directory),[])
+})
+
+async function retainedGuildMedia(context:test.TestContext, outcome="uncertain") {
+  const target=await fixture(context), targets=guildMediaTargets()
+  const coordinator=new FileWriteCoordinator(target.directory,target.operationStore,{ownerPid:DEAD_PID,processAlive:()=>false})
+  await assert.rejects(coordinator.run(intent(targets,{kind:"guild-media-change"}),async()=>{
+    const status=outcome==="pending-failed"?"pending":outcome==="audit-failed"?"failed":outcome==="uncertain"?"uncertain":"completed"
+    await target.operationStore.finish(guildMediaReceipt(status))
+    if(outcome==="generic")throw new Error("private-callback-error")
+    throw new GuildMediaExecutionError("Media outcome needs review",{...guildMediaResult(),status:outcome==="pending-failed"?"failed":outcome==="audit-failed"?"blocked-audit-failed":"uncertain"})
+  }),WriteCoordinationQuarantinedError)
+  const claim=(await coordinator.list()).claims[0]!
+  return {...target,targets,claim,guardFile:join(target.directory,"outcome-guards",claim.claimId,"guard.json")}
+}
+
+test("guild media ambiguity retains five claims and guard across restart including persisted completion",async context=>{
+  for(const outcome of ["pending-failed","uncertain","completed-then-throw","audit-failed","generic"]){
+    const target=await retainedGuildMedia(context,outcome)
+    assert.equal((await claimFiles(target.directory)).length,5)
+    const restarted=new FileWriteCoordinator(target.directory,target.operationStore,{processAlive:()=>false})
+    assert.equal((await restarted.list()).claims[0]?.receiptState,"uncertain")
+    for(const selected of target.targets)await assert.rejects(restarted.run(intent([selected],{operationKey:OTHER_OPERATION_KEY}),async()=>assert.fail("Retained media target must block")),WriteCoordinationQuarantinedError)
+    assert.doesNotMatch(await readFile(target.guardFile,"utf8"),/private-callback-error|iconHash|filePath/u)
+    await restarted.resolve(target.claim.claimId,target.claim.claimId)
+    assert.deepEqual(await claimFiles(target.directory),[])
+    assert.deepEqual(await readdir(join(target.directory,"outcome-guards")),[])
+  }
+})
+
+test("guild media verified completion no-op and exact typed failure settle only their receipts",async context=>{
+  for(const outcome of ["completed","already-current","failed"]as const){
+    const target=await fixture(context)
+    const operation=target.coordinator.run(intent(guildMediaTargets(),{kind:"guild-media-change"}),async()=>{
+      if(outcome!=="already-current")await target.operationStore.finish(guildMediaReceipt(outcome))
+      if(outcome==="failed")throw new GuildMediaExecutionError("Known refusal",{...guildMediaResult(),status:"failed"})
+      return guildMediaResult(outcome)
+    })
+    if(outcome==="failed")await assert.rejects(operation,GuildMediaExecutionError);else assert.equal((await operation).status,outcome)
+    assert.deepEqual(await claimFiles(target.directory),[])
+    assert.deepEqual(await readdir(join(target.directory,"outcome-guards")),[])
+  }
+})
+
+test("guild media guard identity partial and orphan cleanup remain reviewable and resolvable",async context=>{
+  for(const remaining of [0,2]){
+    const target=await retainedGuildMedia(context)
+    for(const selected of target.targets.slice(remaining))await rm(join(target.directory,"claims",writeCoordinationTargetHash(selected)),{recursive:true})
+    const restarted=new FileWriteCoordinator(target.directory,target.operationStore,{processAlive:()=>false})
+    assert.equal((await restarted.list()).claims[0]?.publishedTargetCount,remaining)
+    await assert.rejects(restarted.run(intent([target.targets[0]!]),async()=>assert.fail("Orphan guard must block")),WriteCoordinationQuarantinedError)
+    await restarted.resolve(target.claim.claimId,target.claim.claimId)
+    assert.deepEqual(await readdir(join(target.directory,"outcome-guards")),[])
+  }
+})
+
+test("guild media guard publication failure denies callback and unsafe guards cannot settle",async context=>{
+  const denied=await fixture(context)
+  await initializeState(denied.directory)
+  await writeFile(join(denied.directory,"outcome-guards"),"blocked",{mode:0o600})
+  await assert.rejects(denied.coordinator.run(intent(guildMediaTargets(),{kind:"guild-media-change"}),async()=>assert.fail("Guard must precede callback")),WriteCoordinationStateError)
+  for(const change of ["malformed","public","symlink","missing","identity"]){
+    const target=await retainedGuildMedia(context)
+    if(change==="malformed")await writeFile(target.guardFile,"{private",{mode:0o600})
+    if(change==="public")await chmod(target.guardFile,0o644)
+    if(change==="symlink"){await rm(target.guardFile);await symlink(join(target.root,"missing"),target.guardFile)}
+    if(change==="missing")await rm(target.guardFile)
+    if(change==="identity"){const guard=JSON.parse(await readFile(target.guardFile,"utf8"));guard.planDigest=OTHER_PLAN_DIGEST;await writeFile(target.guardFile,JSON.stringify(guard))}
+    const restarted=new FileWriteCoordinator(target.directory,target.operationStore,{processAlive:()=>false})
+    await assert.rejects(restarted.run(intent([target.targets[0]!]),async()=>assert.fail("Unsafe guard must block")))
+    assert.equal((await claimFiles(target.directory)).length,5)
+  }
+})
+
+test("guild media callback settlement rejects mismatched application bot guild activity and receipt bindings",async context=>{
+  for(const change of ["application","bot","guild","activity","resource","missing-receipt"]){
+    const target=await fixture(context)
+    await assert.rejects(target.coordinator.run(intent(guildMediaTargets(),{kind:"guild-media-change"}),async()=>{
+      if(change!=="missing-receipt")await target.operationStore.finish({...guildMediaReceipt("completed"),...(change==="resource"?{resourceId:MESSAGE_ID}:{})})
+      return {...guildMediaResult(),...(change==="application"?{applicationId:"01"}:{}),...(change==="bot"?{botId:CHANNEL_ID}:{}),...(change==="guild"?{guildId:APPLICATION_ID}:{}),...(change==="activity"?{activityId:"other-activity"}:{})}
+    }),WriteCoordinationQuarantinedError)
+    assert.equal((await claimFiles(target.directory)).length,5)
+  }
+})
+
+test("guild media persisted completion remains quarantined with fresh disk receipt store and every legacy overlap",async context=>{
+  const target=await fixture(context)
+  const operations=join(target.root,"disk-operations")
+  const store=new FileOperationStore(operations)
+  const coordinator=new FileWriteCoordinator(target.directory,store,{ownerPid:DEAD_PID,processAlive:()=>false})
+  await assert.rejects(coordinator.run(intent(guildMediaTargets(),{kind:"guild-media-change"}),async()=>{
+    await store.reserve(guildMediaReceipt("pending"))
+    await store.finish(guildMediaReceipt("completed"))
+    throw new GuildMediaExecutionError("Persisted completion has uncertain callback",{...guildMediaResult(),status:"uncertain"})
+  }),WriteCoordinationQuarantinedError)
+  const restarted=new FileWriteCoordinator(target.directory,new FileOperationStore(operations),{processAlive:()=>false})
+  const overlaps: Array<{kind:OperationKind;target:WriteCoordinationTarget}>=[
+    {kind:"guild-settings-change",target:writeGuildCollectionTarget("guild-settings",GUILD_ID)},
+    {kind:"guild-community-change",target:writeGuildCollectionTarget("community",GUILD_ID)},
+    {kind:"role-creation",target:writeGuildCollectionTarget("roles",GUILD_ID)},
+    {kind:"member-role-change",target:writeGuildCollectionTarget("members",GUILD_ID)},
+    {kind:"member-nickname-change",target:writeResourceTarget("member",MESSAGE_ID)},
+  ]
+  for(const overlap of overlaps)await assert.rejects(restarted.run(intent([overlap.target],{kind:overlap.kind,operationKey:OTHER_OPERATION_KEY}),async()=>assert.fail("Legacy overlap must remain blocked")),WriteCoordinationQuarantinedError)
+  const claims=await restarted.list()
+  assert.equal(claims.claims[0]?.publishedTargetCount,5)
+  assert.equal(claims.claims[0]?.receiptState,"uncertain")
+  assert.equal((await new FileOperationStore(operations).get("guild-media-change",operationKeyHash(OPERATION_KEY)))?.resourceId,GUILD_ID)
+})
+
+test("guild media process death retains prearmed guards with pending or completed disk receipts", { timeout: 15_000 }, async (context) => {
+  for (const status of ["pending", "completed"] as const) {
+    const target = await fixture(context)
+    const operations = join(target.root, "disk-operations")
+    const coordinatorUrl = pathToFileURL(join(process.cwd(), "src", "write-coordination.ts")).href
+    const storeUrl = pathToFileURL(join(process.cwd(), "src", "operation-store.ts")).href
+    const script = `
+      import { FileWriteCoordinator } from ${JSON.stringify(coordinatorUrl)}
+      import { FileOperationStore } from ${JSON.stringify(storeUrl)}
+      const store = new FileOperationStore(${JSON.stringify(operations)})
+      const coordinator = new FileWriteCoordinator(${JSON.stringify(target.directory)}, store)
+      await coordinator.run(${JSON.stringify(intent(guildMediaTargets(), { kind: "guild-media-change" }))}, async () => {
+        await store.reserve(${JSON.stringify(guildMediaReceipt("pending"))})
+        if (${JSON.stringify(status)} === "completed") await store.finish(${JSON.stringify(guildMediaReceipt("completed"))})
+        process.stdout.write("held\\n")
+        setInterval(() => {}, 1000)
+        await new Promise(() => {})
+      })
+    `
+    const child = spawn(process.execPath, ["--import", "tsx", "--input-type=module", "--eval", script], {
+      cwd: process.cwd(), stdio: ["ignore", "pipe", "pipe"],
+    })
+    context.after(() => { if (child.exitCode === null) child.kill("SIGTERM") })
+    const [chunk] = await once(child.stdout, "data") as [Buffer]
+    assert.equal(chunk.toString("utf8"), "held\n")
+    child.kill("SIGTERM")
+    await once(child, "close")
+    const restarted = new FileWriteCoordinator(target.directory, new FileOperationStore(operations))
+    const listed = (await restarted.list()).claims[0]!
+    assert.equal(listed.ownerState, "dead")
+    assert.equal(listed.receiptState, "uncertain")
+    assert.equal(listed.publishedTargetCount, 5)
+    await assert.rejects(restarted.run(intent([writeGuildCollectionTarget("guild-settings", GUILD_ID)]), async () => assert.fail("Dead media owner must not auto-recover")), WriteCoordinationQuarantinedError)
+    await restarted.resolve(listed.claimId, listed.claimId)
+    assert.deepEqual(await claimFiles(target.directory), [])
+  }
+})
+
+
+test("guarded terminal settlement requires the exact guard after awaited receipt evidence", async (context) => {
+  for (const kind of ["guild-bot-profile-change", "guild-media-change"] as const) {
+    for (const outcome of ["completed", "failed", "already-current"] as const) {
+      for (const change of ["missing-guard", "missing-directory", "changed-identity", "public-root"] as const) {
+        const target = await fixture(context)
+        const disk = new FileOperationStore(join(target.root, "operations"))
+        let changed = false
+        const store: OperationStore = {
+          reserve: (value) => disk.reserve(value),
+          finish: (value) => disk.finish(value),
+          get: async (selectedKind, hash) => {
+            const value = await disk.get(selectedKind, hash)
+            if (!changed) {
+              const guards = join(target.directory, "outcome-guards")
+              const [claimId] = await readdir(guards)
+              assert.ok(claimId)
+              if (change === "public-root") await chmod(guards, 0o755)
+              else if (change === "missing-directory") await rm(guards, { recursive: true })
+              else if (change === "missing-guard") await rm(join(guards, claimId), { recursive: true })
+              else {
+                const path = join(guards, claimId, "guard.json")
+                const guard = JSON.parse(await readFile(path, "utf8"))
+                await writeFile(path, `${JSON.stringify({ ...guard, planDigest: OTHER_PLAN_DIGEST })}\n`)
+              }
+              changed = true
+            }
+            return value
+          },
+        }
+        const targets = kind === "guild-media-change" ? guildMediaTargets()
+          : [writeResourceTarget("member", MESSAGE_ID), writeGuildCollectionTarget("members", GUILD_ID)]
+        const coordinator = new FileWriteCoordinator(target.directory, store, { ownerPid: DEAD_PID, processAlive: () => false })
+        await assert.rejects(coordinator.run(intent(targets, { kind }), async () => {
+          if (outcome !== "already-current") {
+            await disk.reserve(kind === "guild-media-change" ? guildMediaReceipt("pending")
+              : { ...receipt("pending"), kind, resourceId: MESSAGE_ID })
+            await disk.finish(kind === "guild-media-change" ? guildMediaReceipt(outcome)
+              : { ...receipt(outcome), kind, resourceId: MESSAGE_ID })
+          }
+          const result = kind === "guild-media-change" ? guildMediaResult(outcome === "failed" ? "completed" : outcome)
+            : guildBotResult(outcome === "failed" ? "completed" : outcome)
+          if (outcome === "failed") {
+            if (kind === "guild-media-change") throw new GuildMediaExecutionError("Known refusal", { ...result, status: "failed" })
+            throw new GuildBotProfileExecutionError("Known refusal", { ...result, status: "failed" })
+          }
+          return result
+        }), (error: unknown) => {
+          assert.ok(error instanceof WriteCoordinationQuarantinedError)
+          assert.match(error.claimId, /^claim_[a-f0-9]+$/u)
+          return true
+        })
+        assert.equal(changed, true)
+        assert.equal((await claimFiles(target.directory)).length, targets.length, `${kind}/${outcome}/${change}`)
+        const restarted = new FileWriteCoordinator(target.directory, new FileOperationStore(join(target.root, "operations")), { processAlive: () => false })
+        if (change === "changed-identity" || change === "public-root") await assert.rejects(restarted.list(), WriteCoordinationStateError)
+        else {
+          const listed = (await restarted.list()).claims[0]!
+          assert.equal(listed.receiptState, "unreadable")
+          assert.equal(listed.state, "review-required")
+        }
+        await assert.rejects(restarted.run(intent([targets[0]!], { operationKey: OTHER_OPERATION_KEY }), async () => assert.fail("Missing exact guard must block restart")), change === "public-root" ? WriteCoordinationStateError : WriteCoordinationQuarantinedError)
+        assert.equal((await claimFiles(target.directory)).length, targets.length)
+      }
+    }
+  }
+})
+
+test("guarded partial acquisition without a guard or receipt releases only its unpublished callback claims", async (context) => {
+  for (const kind of ["guild-bot-profile-change", "guild-media-change"] as const) {
+    const target = await fixture(context)
+    const targets = kind === "guild-media-change" ? guildMediaTargets()
+      : [writeResourceTarget("member", MESSAGE_ID), writeGuildCollectionTarget("members", GUILD_ID)]
+    const blocked = targets[targets.length - 1]!
+    await writeStaleClaim({ directory: target.directory, targets: [blocked] })
+    const coordinator = new FileWriteCoordinator(target.directory, target.operationStore, { processAlive: (pid) => pid === DEAD_PID })
+    await assert.rejects(coordinator.run(intent(targets, { kind }), async () => assert.fail("Partial acquisition must not invoke callback")), WriteCoordinationConflictError)
+    assert.deepEqual(await claimFiles(target.directory), [join(target.directory, "claims", writeCoordinationTargetHash(blocked), "claim.json")])
+    assert.equal(target.operationStore.receipts.size, 0)
+    await assert.rejects(readdir(join(target.directory, "outcome-guards")), { code: "ENOENT" })
+  }
 })

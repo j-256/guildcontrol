@@ -39,6 +39,7 @@ import {
   type GlobalApplicationCommandActivity,
   type GuildApplicationCommandActivity,
   type GuildBotProfileActivityEntry,
+  type GuildMediaActivityEntry,
   type GuildExpressionActivity,
   type GuildCommunityActivity,
   type GuildDepartureActivity,
@@ -5593,4 +5594,26 @@ test("JSONL forum-tag reorder records no invented tag target or ordered metadata
   assert.equal(result.entries.length, 2)
   assert.doesNotMatch(await readFile(file, "utf8"), /private-order|orderedTagIds/u)
   await assert.rejects(store.append({ ...forumTagChange("3", "completed"), action: "reorder" }))
+})
+
+test("JSONL guild media activity stores only exact identity canonical field names and outcomes", async (context) => {
+  const root = await mkdtemp(join(tmpdir(), "guildcontrol-media-activity-"))
+  context.after(() => rm(root, { force: true, recursive: true }))
+  const file = join(root, "activity.jsonl")
+  const store = new JsonlActivityLog(file)
+  const entries = (["pending", "completed", "failed", "uncertain"] as const).map((status, index): GuildMediaActivityEntry => {
+    const { avatarChanged: _avatar, bannerChanged: _banner, ...base } = guildBotProfile(String(index + 1), status)
+    return { ...base, kind: "guild-media-change", requestedFields: ["icon", "banner", "inviteSplash", "discoverySplash"] }
+  })
+  for (const entry of entries) await store.append(entry)
+  assert.deepEqual((await store.list()).entries, entries.toReversed())
+  for (const requestedFields of [[], ["banner", "icon"], ["icon", "icon"], ["avatar"], new Array(1)]) {
+    await assert.rejects(store.append({ ...entries[0], requestedFields } as never), /invalid content-free shape/u)
+  }
+  for (const changed of [{ applicationId: "01" }, { botId: "0" }, { guildId: "18446744073709551616" },
+    { status: "completed", verification: null }, { status: "failed", error: null }, { verification: "drift" },
+    { iconHash: "private-hash" }, { filePath: "/private/image.png" }, { reason: "private-reason" }, { iconChanged: true }]) {
+    await assert.rejects(store.append({ ...entries[0], ...changed } as never), /invalid content-free shape/u)
+  }
+  assert.doesNotMatch(await readFile(file, "utf8"), /private-hash|private\/image|private-reason|iconChanged/u)
 })

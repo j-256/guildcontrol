@@ -110,6 +110,7 @@ const REFERENCE_GROUPS = Object.freeze([
       "Privacy-minimized Discord Community lifecycle",
       "Privacy-minimized guild incident actions and reviewed lockdown changes",
       "Privacy-bounded guild profiles and reviewed text changes",
+      "Reviewed exact server media changes",
       "Authenticated widget settings and reviewed changes",
       "Privacy-safe application-owned emojis and reviewed changes",
       "Reviewed application privileged-intent enablement",

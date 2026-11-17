@@ -1691,6 +1691,50 @@ export class GuildBotProfileEvidenceError extends Error {
   }
 }
 
+export type GuildMediaEvidenceReason = "identity" | "media-evidence" | "preservation-evidence" | "authority" | "features" | "unavailable"
+
+export class GuildMediaEvidenceError extends Error {
+  override name = "GuildMediaEvidenceError"
+  readonly reasonCode: GuildMediaEvidenceReason
+
+  constructor(reasonCode: GuildMediaEvidenceReason) {
+    super("Discord returned incomplete or invalid guild media evidence")
+    this.reasonCode = reasonCode
+  }
+}
+
+export class GuildMediaPlanChangedError extends Error {
+  readonly actualDigest: string
+  readonly expectedDigest: string
+
+  constructor(expectedDigest: string, actualDigest: string) {
+    super("The fresh Discord guild media snapshot does not match the reviewed plan")
+    this.name = "GuildMediaPlanChangedError"
+    this.actualDigest = actualDigest
+    this.expectedDigest = expectedDigest
+  }
+}
+
+export class GuildMediaOperationConflictError extends Error {
+  readonly receipt: unknown
+
+  constructor(receipt: unknown) {
+    super("Discord guild media operation key has already been reserved")
+    this.name = "GuildMediaOperationConflictError"
+    this.receipt = receipt
+  }
+}
+
+export class GuildMediaExecutionError extends Error {
+  readonly result: unknown
+
+  constructor(message: string, result: unknown, options?: ErrorOptions) {
+    super(message, options)
+    this.name = "GuildMediaExecutionError"
+    this.result = result
+  }
+}
+
 export class GuildExpressionPlanChangedError extends Error {
   readonly actualDigest: string
   readonly expectedDigest: string
