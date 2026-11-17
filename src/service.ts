@@ -175,7 +175,16 @@ import type {
   AttachmentMessageResult,
   AttachmentMessageServiceOptions,
 } from "./attachment-message-service.js"
-import { AttachmentMessageService } from "./attachment-message-service.js"
+import { normalizeAttachmentMessageRequest, AttachmentMessageService } from "./attachment-message-service.js"
+import {
+  ChannelFilePublicationService,
+  normalizeChannelFilePublicationRequest,
+  type ChannelFilePublicationRequest,
+  type ChannelFilePublicationPlan,
+  type ChannelFilePublicationResult,
+  type ChannelFilePublicationServiceOptions,
+} from "./channel-file-publication-service.js"
+
 import {
   assertMessageAttachmentReadInput,
   MessageAttachmentReadService,
@@ -1021,6 +1030,8 @@ export interface DiscordServiceClient {
   createStageInstance: DiscordClient["createStageInstance"]
   createForumPost: DiscordClient["createForumPost"]
   createAttachmentMessage: DiscordClient["createAttachmentMessage"]
+  createChannelFileMessage?: DiscordClient["createChannelFileMessage"]
+  getChannelFileMessage?: DiscordClient["getChannelFileMessage"]
   createComponentMessage: DiscordClient["createComponentMessage"]
   createEmbedMessage: DiscordClient["createEmbedMessage"]
   createBroadcastMessage: DiscordClient["createBroadcastMessage"]
@@ -1276,6 +1287,7 @@ export interface ConnectorServiceOptions {
     AttachmentMessageServiceOptions,
     "clock" | "planKey" | "randomId"
   >
+  channelFilePublicationOptions?: Pick<ChannelFilePublicationServiceOptions, "clock" | "planKey" | "randomId">
   attachmentReadOptions?: Pick<
     MessageAttachmentReadServiceOptions,
     "fetchImplementation"
@@ -1572,6 +1584,36 @@ function soundboardPlaybackSource(
   return new DisabledGatewaySoundboardEffectSource()
 }
 
+export type AttachmentPublicationRequest = AttachmentMessageRequest | ChannelFilePublicationRequest
+export type AttachmentPublicationPlan = AttachmentMessagePlan | ChannelFilePublicationPlan
+export type AttachmentPublicationResult = AttachmentMessageResult | ChannelFilePublicationResult
+
+function isChannelFilesRequest(request: AttachmentPublicationRequest): request is ChannelFilePublicationRequest {
+  return !!request && typeof request === "object" && "files" in request
+}
+
+function snapshotAttachmentPublicationRequest(request: AttachmentPublicationRequest): AttachmentPublicationRequest {
+  if (isChannelFilesRequest(request)) {
+    const normalized = normalizeChannelFilePublicationRequest(request)
+    return {
+      channelId: normalized.channelId,
+      ...(normalized.content === null ? {} : { content: normalized.content }),
+      files: normalized.files.map(file => ({
+        filePath: file.filePath,
+        filename: file.filename,
+        ...(file.description === null ? {} : { description: file.description }),
+      })),
+      operationKey: Object.getOwnPropertyDescriptor(request, "operationKey")!.value as string,
+    }
+  }
+  let captured: AttachmentMessageRequest
+  try { captured = structuredClone(request) } catch {
+    throw new RangeError("Discord attachment request must contain only structured data")
+  }
+  normalizeAttachmentMessageRequest(captured)
+  return captured
+}
+
 function snapshotDirectMessageChangeRequest(request: DirectMessageChangeRequest): DirectMessageChangeRequest {
   let captured: DirectMessageChangeRequest
   try {
@@ -1671,6 +1713,7 @@ export class ConnectorService {
   readonly #announcementCrosspostService: AnnouncementCrosspostService
   readonly #announcementSubscriptionService: AnnouncementSubscriptionService
   readonly #attachmentMessageService: AttachmentMessageService
+  readonly #channelFilePublicationService: ChannelFilePublicationService
   readonly #messageAttachmentReadService: MessageAttachmentReadService
   readonly #applicationEmojiService: ApplicationEmojiService
   readonly #applicationActivityInstanceService: ApplicationActivityInstanceService
@@ -2101,6 +2144,16 @@ export class ConnectorService {
       operationStore,
       policy: this.#policy,
       ...options.attachmentMessageOptions,
+    })
+    this.#channelFilePublicationService = new ChannelFilePublicationService({
+      activityStore: this.#activityStore,
+      attachmentMaxBytes: options.config.attachmentMaxBytes,
+      attachmentRoots: options.config.attachmentRoots,
+      client: this.#client,
+      limiter: interactionLimiter,
+      operationStore,
+      policy: this.#policy,
+      ...options.channelFilePublicationOptions,
     })
     this.#messageAttachmentReadService = new MessageAttachmentReadService({
       client: this.#client,
@@ -5169,12 +5222,26 @@ export class ConnectorService {
     )
   }
 
+  async planAttachmentMessage(request: AttachmentMessageRequest, options?: RequestOptions): Promise<AttachmentMessagePlan>
+  async planAttachmentMessage(request: ChannelFilePublicationRequest, options?: RequestOptions): Promise<ChannelFilePublicationPlan>
+  async planAttachmentMessage(request: AttachmentPublicationRequest, options?: RequestOptions): Promise<AttachmentPublicationPlan>
   async planAttachmentMessage(
-    request: AttachmentMessageRequest,
+    request: AttachmentPublicationRequest,
     options: RequestOptions = {},
-  ): Promise<AttachmentMessagePlan> {
-    const identity = await this.#verifyIdentity(options)
-    return this.#attachmentMessageService.plan(identity.bot.id, request, options)
+  ): Promise<AttachmentPublicationPlan> {
+    const capturedRequest = snapshotAttachmentPublicationRequest(request)
+    const signal = options.signal
+    const capturedOptions: RequestOptions = signal === undefined ? {} : { signal }
+    if (isChannelFilesRequest(capturedRequest)) {
+      return this.#channelFilePublicationService.plan(
+        this.#config.expectedApplicationId ?? "",
+        this.#config.expectedBotId ?? "",
+        capturedRequest,
+        capturedOptions,
+      )
+    }
+    const identity = await this.#verifyIdentity(capturedOptions)
+    return this.#attachmentMessageService.plan(identity.bot.id, capturedRequest, capturedOptions)
   }
 
   previewComponentLayout(
@@ -6123,22 +6190,41 @@ export class ConnectorService {
     )
   }
 
+  async executeAttachmentMessage(request: AttachmentMessageRequest, planDigest: string, options?: RequestOptions): Promise<AttachmentMessageResult>
+  async executeAttachmentMessage(request: ChannelFilePublicationRequest, planDigest: string, options?: RequestOptions): Promise<ChannelFilePublicationResult>
+  async executeAttachmentMessage(request: AttachmentPublicationRequest, planDigest: string, options?: RequestOptions): Promise<AttachmentPublicationResult>
   async executeAttachmentMessage(
-    request: AttachmentMessageRequest,
+    request: AttachmentPublicationRequest,
     planDigest: string,
     options: RequestOptions = {},
-  ): Promise<AttachmentMessageResult> {
-    const identity = await this.#verifyIdentity(options)
+  ): Promise<AttachmentPublicationResult> {
+    const capturedRequest = snapshotAttachmentPublicationRequest(request)
+    const signal = options.signal
+    const capturedOptions: RequestOptions = signal === undefined ? {} : { signal }
+    if (!REVIEWED_PLAN_DIGEST_PATTERN.test(planDigest)) throw new RangeError("Discord attachment plan digest is invalid")
+    if (isChannelFilesRequest(capturedRequest)) {
+      return this.#coordinateWrite(
+        "attachment-message",
+        capturedRequest.operationKey,
+        planDigest,
+        [writeResourceTarget("channel", capturedRequest.channelId)],
+        () => this.#channelFilePublicationService.execute(
+          this.#config.expectedApplicationId ?? "",
+          this.#config.expectedBotId ?? "",
+          capturedRequest,
+          planDigest,
+          capturedOptions,
+        ),
+      )
+    }
+    const identity = await this.#verifyIdentity(capturedOptions)
     return this.#coordinateWrite(
       "attachment-message",
-      request.operationKey,
+      capturedRequest.operationKey,
       planDigest,
-      [writeResourceTarget("channel", request.channelId)],
+      [writeResourceTarget("channel", capturedRequest.channelId)],
       () => this.#attachmentMessageService.execute(
-        identity.bot.id,
-        request,
-        planDigest,
-        options,
+        identity.bot.id, capturedRequest, planDigest, capturedOptions,
       ),
     )
   }

@@ -6282,6 +6282,37 @@ function messageNotificationPlan(
   }
 }
 
+function attachmentFilesPlan(
+  request: import("../src/channel-file-publication-service.js").ChannelFilePublicationRequest,
+  digest = DIGEST,
+): import("../src/channel-file-publication-service.js").ChannelFilePublicationPlan {
+  const files = request.files.map(file => attachmentPlan({
+    channelId: request.channelId,
+    filePath: file.filePath,
+    ...(file.filename === undefined ? {} : { filename: file.filename }),
+    ...(file.description === undefined ? {} : { description: file.description }),
+    operationKey: request.operationKey,
+  }, digest).file)
+  const baseline = attachmentPlan({ channelId: request.channelId, filePath: files[0]!.canonicalPath, operationKey: request.operationKey }, digest)
+  return {
+    application: { id: APPLICATION_ID, botId: BOT_ID },
+    channel: baseline.channel,
+    createdAt: baseline.createdAt,
+    digest,
+    files,
+    maxBytes: baseline.file.maxBytes,
+    mentionPolicy: { parse: [], roles: [], users: [], repliedUser: false },
+    mode: "files",
+    operationKeyHash: operationKeyHash(request.operationKey),
+    permission: baseline.permission,
+    schemaVersion: 1,
+    status: "planned",
+    target: { content: request.content === "" || request.content === undefined ? null : request.content },
+    totalBytes: files.reduce((total, file) => total + file.sizeBytes, 0),
+    warnings: ["Metadata-only verification; no CDN byte or visual-order proof"],
+  }
+}
+
 function attachmentPlan(
   request: AttachmentMessageRequest,
   digest = DIGEST,
@@ -13000,6 +13031,29 @@ function serviceFixture(overrides: {
     async executeAttachmentMessage(request, planDigest) {
       if (overrides.attachmentError) throw overrides.attachmentError
       calls.attachmentExecute += 1
+      if ("files" in request) {
+        const planned = attachmentFilesPlan(request, planDigest)
+        return {
+          activityId: "activity-files",
+          applicationId: APPLICATION_ID,
+          attachments: planned.files.map((file, index) => ({
+            descriptionPresent: file.description !== null,
+            filename: file.filename,
+            id: String(800000000000000001n + BigInt(index)),
+            sizeBytes: file.sizeBytes,
+          })),
+          botId: BOT_ID,
+          channelId: request.channelId,
+          guildId: GUILD_ID,
+          messageId: MESSAGE_ID,
+          mode: "files",
+          operationKeyHash: planned.operationKeyHash,
+          planDigest,
+          schemaVersion: 1,
+          status: "completed",
+          url: `https://discord.com/channels/${GUILD_ID}/${request.channelId}/${MESSAGE_ID}`,
+        }
+      }
       const planned = attachmentPlan(request, planDigest)
       return {
         activityId: "activity-attachment",
@@ -14729,10 +14783,9 @@ function serviceFixture(overrides: {
     },
     async planAttachmentMessage(request) {
       calls.attachmentPlan += 1
-      return attachmentPlan(
-        request,
-        overrides.attachmentPlanDigest || DIGEST,
-      )
+      return "files" in request
+        ? attachmentFilesPlan(request, overrides.attachmentPlanDigest || DIGEST)
+        : attachmentPlan(request, overrides.attachmentPlanDigest || DIGEST)
     },
     async planComponentMessage(request) {
       calls.componentMessagePlan += 1
@@ -15880,6 +15933,7 @@ test("MCP server advertises bounded tools with accurate write annotations", asyn
       "get_guild_media",
       "get_guild_bot_profile",
       "get_current_bot_profile",
+      "get_application_command_definition",
       "audit_application_commands",
       "audit_application_role_connection_metadata",
       "audit_application_skus",
@@ -44148,4 +44202,88 @@ test("MCP guild media fixed failure categories retain diagnostics while dropping
     assert.doesNotMatch(JSON.stringify(result), /PrivateFailureCategory|private-detail-marker|private message/u)
     if (error !== "PrivateFailureCategory") assert.equal((result.error as { result: { error: string } }).result.error, error)
   }
+})
+
+
+test("MCP attachment file collections preserve exact ordered signed review and reject mixed scopes", async (context) => {
+  let confirmation = ""
+  const target = await connectedFixture(context, {
+    elicitationHandler: async request => {
+      confirmation = request.params.message
+      return { action: "accept", content: { approve: true } }
+    },
+  })
+  const input = {
+    channelId: CHANNEL_ID,
+    content: " \n ",
+    files: [
+      { filePath: ATTACHMENT_PATH, filename: "first.txt", description: "First selected file" },
+      { filePath: "/test/second.txt", filename: "second.txt" },
+    ],
+    operationKey: ATTACHMENT_OPERATION_KEY,
+  }
+  const planned = structuredContent(await target.client.callTool({ name: "plan_attachment_message", arguments: input }))
+  assert.equal(planned.mode, "files")
+  assert.equal(planned.totalBytes, 28)
+  for (const extra of [{ filePath: ATTACHMENT_PATH }, { notifyUserIds: [USER_ID] }, { replyToMessageId: MESSAGE_ID }, { description: "wrong scope" }]) {
+    const result = await target.client.callTool({ name: "plan_attachment_message", arguments: { ...input, ...extra } })
+    assert.equal(result.isError, true)
+  }
+  const result = structuredContent(await target.client.callTool({ name: "execute_attachment_message", arguments: { ...input, planDigest: DIGEST } }))
+  assert.equal(result.status, "completed")
+  assert.equal(result.mode, "files")
+  assert.equal(target.calls.attachmentExecute, 1)
+  assert.match(confirmation, /first.txt/)
+  assert.match(confirmation, /second.txt/)
+  assert.match(confirmation, /28 bytes/)
+  assert.match(confirmation, /not CDN bytes or rendered order/)
+  assert.doesNotMatch(confirmation, new RegExp(ATTACHMENT_OPERATION_KEY))
+})
+
+test("MCP attachment file collection signed state binds order metadata content and operation identity", async (context) => {
+  const target = await connectedModernStdioFixture(context)
+  const input = {
+    channelId: CHANNEL_ID,
+    content: "exact selected content",
+    files: [{ filePath: ATTACHMENT_PATH, filename: "first.txt" }, { filePath: "/test/second.txt", filename: "second.txt", description: "Second" }],
+    operationKey: ATTACHMENT_OPERATION_KEY,
+  }
+  const initial = await target.client.request({ method: "tools/call", params: { name: "execute_attachment_message", arguments: input } }, withInputRequired(specTypeSchemas.CallToolResult), { allowInputRequired: true })
+  assert.equal(typeof initial.requestState, "string")
+  for (const change of [
+    { files: [...input.files].reverse() },
+    { files: [input.files[0]] },
+    { files: [...input.files, { filePath: "/test/third.txt", filename: "third.txt" }] },
+    { files: [{ ...input.files[0], filePath: "/test/substituted.txt" }, input.files[1]] },
+    { files: [{ ...input.files[0], description: "Changed" }, input.files[1]] },
+    { files: [{ ...input.files[0], filename: "other.txt" }, input.files[1]] },
+    { content: "changed" }, { operationKey: "other-files-attempt-0001" }, { channelId: "400000000000000009" }, { planDigest: DIFFERENT_DIGEST },
+  ]) {
+    const response = await target.client.request({ method: "tools/call", params: {
+      name: "execute_attachment_message", arguments: { ...input, ...change }, requestState: initial.requestState,
+      inputResponses: { confirm_attachment_message: { action: "accept", content: { approve: true } } },
+    } }, specTypeSchemas.CallToolResult)
+    assert.equal(structuredContent(response).status, "confirmation-invalid")
+  }
+  const legacyInput = { channelId: CHANNEL_ID, filePath: ATTACHMENT_PATH, operationKey: ATTACHMENT_OPERATION_KEY }
+  const switchedToLegacy = await target.client.request({ method: "tools/call", params: {
+    name: "execute_attachment_message", arguments: legacyInput, requestState: initial.requestState,
+    inputResponses: { confirm_attachment_message: { action: "accept", content: { approve: true } } },
+  } }, specTypeSchemas.CallToolResult)
+  assert.equal(structuredContent(switchedToLegacy).status, "confirmation-invalid")
+  const legacyInitial = await target.client.request({ method: "tools/call", params: {
+    name: "execute_attachment_message", arguments: legacyInput,
+  } }, withInputRequired(specTypeSchemas.CallToolResult), { allowInputRequired: true })
+  const switchedToFiles = await target.client.request({ method: "tools/call", params: {
+    name: "execute_attachment_message", arguments: input, requestState: legacyInitial.requestState,
+    inputResponses: { confirm_attachment_message: { action: "accept", content: { approve: true } } },
+  } }, specTypeSchemas.CallToolResult)
+  assert.equal(structuredContent(switchedToFiles).status, "confirmation-invalid")
+  assert.equal(target.calls.attachmentExecute, 0)
+  const accepted = await target.client.request({ method: "tools/call", params: {
+    name: "execute_attachment_message", arguments: input, requestState: initial.requestState,
+    inputResponses: { confirm_attachment_message: { action: "accept", content: { approve: true } } },
+  } }, specTypeSchemas.CallToolResult)
+  assert.equal(structuredContent(accepted).status, "completed")
+  assert.equal(target.calls.attachmentExecute, 1)
 })

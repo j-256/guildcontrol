@@ -498,6 +498,7 @@ test("configuration recipes expose frozen catalog-derived requirements", () => {
         "discover_discord_tools",
         "execute_global_application_command_change",
         "execute_guild_application_command_change",
+        "get_application_command_definition",
         "get_connector_status",
         "inspect_application_activity_instance",
         "parse_discord_reference",

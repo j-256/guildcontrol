@@ -13280,3 +13280,52 @@ test("service reviews guild bot overrides with exact self-member coordination", 
   assert.ok(calls.application > 1)
   assert.doesNotMatch(JSON.stringify([result, operationStore.receipt, calls.activityEntries]), /avatarHash|memberPreservationDigest|Reviewed guild override|aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/)
 })
+
+test("service captures multi-file attachment intent before asynchronous identity review", async (context) => {
+  const temporary = await mkdtemp(join(tmpdir(), "guildcontrol-files-facade-"))
+  context.after(() => rm(temporary, { force: true, recursive: true }))
+  const root = await realpath(temporary)
+  const originalPath = join(root, "original.txt")
+  await writeFile(originalPath, "original bytes")
+  let releaseIdentity: (() => void) | undefined
+  const identityGate = new Promise<void>(resolve => { releaseIdentity = resolve })
+  const { service } = serviceFixture({
+    client: {
+      async createChannelFileMessage() { throw new Error("Unexpected files upload") },
+      async getChannelFileMessage() { throw new Error("Unexpected files readback") },
+      async getCurrentApplication() { await identityGate; return application() },
+      async getGuildMember() { return { roles: [], user: bot(), communication_disabled_until: null } },
+      async getGuildRoles() {
+        return [role(GUILD_ID, DISCORD_PERMISSIONS.VIEW_CHANNEL
+          | DISCORD_PERMISSIONS.READ_MESSAGE_HISTORY | DISCORD_PERMISSIONS.ATTACH_FILES
+          | DISCORD_PERMISSIONS.SEND_MESSAGES, "@everyone")]
+      },
+    },
+    configOverrides: {
+      capabilities: { attachments: true },
+      limits: { attachmentMaxBytes: 1024 },
+      readScope: { channelIds: [CHANNEL_ID], guildIds: [GUILD_ID] },
+      scopes: { attachmentChannelIds: [CHANNEL_ID] },
+      storage: { attachmentRoots: [root] },
+    },
+  })
+  const request = {
+    channelId: CHANNEL_ID,
+    content: " \n ",
+    files: [{ filePath: originalPath, filename: "reviewed.txt", description: "reviewed caption" }],
+    operationKey: "files-facade-capture-0001",
+  }
+  const controller = new AbortController()
+  const options = { signal: controller.signal }
+  const pending = service.planAttachmentMessage(request, options)
+  request.files[0]!.filePath = join(root, "missing.txt")
+  request.files[0]!.filename = "changed.txt"
+  request.content = "changed content"
+  options.signal = new AbortController().signal
+  releaseIdentity!()
+  const plan = await pending
+  assert.ok("mode" in plan && plan.mode === "files")
+  assert.equal(plan.files[0]?.canonicalPath, originalPath)
+  assert.equal(plan.files[0]?.filename, "reviewed.txt")
+  assert.equal(plan.target.content, " \n ")
+})

@@ -482,3 +482,19 @@ test("PaSympa embed DM tools map to reviewed static fields with preserved edit t
     assert.match(mapping.instruction, /new embed replies/u)
   }
 })
+
+
+test("audited local-file collection migration retains partial publication boundaries", async () => {
+  for (const [source, name] of [["pr5ias@1.1.1", "send_message"], ["qungtai@0.2.0", "discord_send_message"]] as const) {
+    const plan = await createMigrationPlan(source, { checkCatalog: checkDiscordCatalog })
+    const mapping = plan.mappings.find(row => row.sourceTools.includes(name))
+    assert.ok(mapping)
+    assert.ok(mapping.targetTools.includes("plan_attachment_message"))
+    assert.ok(mapping.targetTools.includes("execute_attachment_message"))
+    assert.match(mapping.instruction, /one combined byte allowance/u)
+    assert.match(mapping.instruction, /fresh bytes after pending audit/u)
+    assert.match(mapping.instruction, /suppresses notifications and creates no reply/u)
+    assert.match(mapping.instruction, /CDN bytes and rendered order are not/u)
+    assert.match(mapping.instruction, /rich composition, edits and retention/u)
+  }
+})

@@ -12,6 +12,7 @@ import {
   DISCORD_MESSAGE_REFERENCE_TYPES,
 } from "../src/constants.js"
 import {
+  CHANNEL_FILE_MESSAGE_RESPONSE_LIMITS,
   type CreateForumPostInput,
   type CreateThreadFromMessageInput,
   type CreateThreadWithoutMessageInput,
@@ -8717,6 +8718,184 @@ test("Discord client rejects unsafe Stage data and redacts topic-bearing failure
     StageInstanceEvidenceError,
   )
   assert.equal(requests, 2)
+})
+
+test("Discord channel file messages send closed native multipart slots and exact optional content", async () => {
+  for (const count of [1, 2, 10]) {
+    for (const content of [undefined, "", " \t\r\n ", "https://example.test/review <@123>"]) {
+      let calls = 0
+      const records: RecordedObservation[] = []
+      const files = Array.from({ length: count }, (_, index) => ({ bytes: Uint8Array.of(index, 255, 42), filename: index === 0 ? "SPOILER_café.txt" : `report-${index}.bin`, ...(index === 0 ? { description: "  exact description\n " } : {}) }))
+      const client = new DiscordClient({ token: TOKEN, observer: recordingObserver(records), fetchImplementation: async (url, init) => {
+        calls += 1
+        assert.equal(String(url), "https://discord.com/api/v10/channels/200/messages")
+        assert.equal(init?.method, "POST")
+        assert.equal(init?.redirect, "error")
+        assert.equal(new Headers(init?.headers).get("Content-Type"), null)
+        assert.equal(new Headers(init?.headers).get("X-Audit-Log-Reason"), null)
+        assert.ok(init?.body instanceof FormData)
+        const form = await new Request(String(url), init).formData()
+        assert.deepEqual([...form.keys()], ["payload_json", ...files.map((_, index) => `files[${index}]`)])
+        const payload = JSON.parse(String(form.get("payload_json")))
+        assert.deepEqual(payload, { allowed_mentions: { parse: [], roles: [], users: [], replied_user: false }, attachments: files.map((file, index) => ({ id: String(index), filename: file.filename, ...(file.description === undefined ? {} : { description: file.description }) })), ...(content ? { content } : {}), enforce_nonce: true, flags: 0, nonce: "service_owned", tts: false })
+        for (const [index, file] of files.entries()) {
+          const part = form.get(`files[${index}]`)
+          assert.ok(part instanceof File)
+          assert.equal(part.name, file.filename)
+          assert.deepEqual(new Uint8Array(await part.arrayBuffer()), file.bytes)
+        }
+        return jsonResponse({ id: "300" })
+      } })
+      await client.createChannelFileMessage("200", { files, nonce: "service_owned", ...(content === undefined ? {} : { content }) })
+      assert.equal(calls, 1)
+      assert.equal(records[0]?.operation, "create_channel_file_message")
+      assert.doesNotMatch(JSON.stringify(records), /café|description|example\.test|200|300/)
+    }
+  }
+})
+
+test("Discord channel file messages snapshot metadata and bytes before asynchronous dispatch", async () => {
+  let readBody: (() => Promise<void>) | undefined
+  const bytes = Uint8Array.of(1, 2, 3)
+  const input = { files: [{ bytes, filename: "reviewed.bin", description: "reviewed description" }], content: " exact text ", nonce: "owned" }
+  const client = new DiscordClient({ token: TOKEN, fetchImplementation: async (_url, init) => {
+    assert.ok(init?.body instanceof FormData)
+    const form = init.body
+    await new Promise<void>((resolve) => { readBody = async () => {
+      const payload = JSON.parse(String(form.get("payload_json")))
+      assert.equal(payload.content, " exact text ")
+      assert.deepEqual(payload.attachments, [{ id: "0", filename: "reviewed.bin", description: "reviewed description" }])
+      const file = form.get("files[0]"); assert.ok(file instanceof File)
+      assert.deepEqual(new Uint8Array(await file.arrayBuffer()), Uint8Array.of(1, 2, 3))
+      resolve()
+    } })
+    return jsonResponse({ id: "300" })
+  } })
+  const pending = client.createChannelFileMessage("200", input)
+  bytes.fill(9); input.content = "changed"; input.files[0]!.filename = "changed"; input.files[0]!.description = "changed"; input.nonce = "changed"
+  assert.ok(readBody); await readBody(); await pending
+})
+
+test("Discord channel file messages reject malformed closed graphs before any getter or HTTP call", () => {
+  let calls = 0; let reads = 0
+  const client = new DiscordClient({ token: TOKEN, fetchImplementation: async () => { calls += 1; return jsonResponse({}) } })
+  const file = { bytes: Uint8Array.of(1), filename: "safe.bin" }
+  const valid = { files: [file], nonce: "owned" }
+  const getterFile = Object.defineProperty({ bytes: file.bytes }, "filename", { enumerable: true, get() { reads += 1; return "safe.bin" } })
+  const getterArray = new Array(1); Object.defineProperty(getterArray, "0", { enumerable: true, get() { reads += 1; return file } })
+  const getterInput = Object.defineProperty({ nonce: "owned" }, "files", { enumerable: true, get() { reads += 1; return [file] } })
+  const evilBytes = Uint8Array.of(1); Object.defineProperty(evilBytes, "byteLength", { get() { reads += 1; return 1 } })
+  const serializingBytes = Uint8Array.of(1); Object.defineProperty(serializingBytes, "toJSON", { value() { reads += 1; return [1] } })
+  const inheritedFile = Object.assign(Object.create({ description: "hidden" }), file)
+  const cyclic: unknown[] = []; cyclic.push(cyclic)
+  const invalid: unknown[] = [getterInput, Object.create(valid), { ...valid, files: getterArray },
+    { ...valid, files: [getterFile] }, { ...valid, files: [inheritedFile] }, { ...valid, files: cyclic },
+    { ...valid, files: [{ ...file, bytes: evilBytes }] }, { ...valid, files: [{ ...file, bytes: serializingBytes }] },
+    { ...valid, files: [{ ...file, bytes: new Uint8Array(new SharedArrayBuffer(1)) }] },
+    { ...valid, files: [{ ...file, title: "unsupported" }] }, { ...valid, files: [{ ...file, contentType: "text/plain" }] }, { ...valid, files: [{ ...file, spoiler: true }] },
+    { ...valid, files: Object.assign([file], { extra: true }) }, { ...valid, files: [file, { ...file, filename: "SAFE.BIN" }] },
+    { ...valid, files: [] }, { ...valid, files: new Array(1) }, { ...valid, files: Array.from({ length: 11 }, (_, i) => ({ ...file, filename: String(i) })) },
+    { ...valid, reply: { messageId: "300" } }, { ...valid, allowedMentions: {} }, { ...valid, flags: 0 }, { ...valid, nonce: "" },
+    { ...valid, content: undefined }, { ...valid, content: "@everyone" }, { ...valid, content: "@here" }, { ...valid, content: "<@&123>" }, { ...valid, content: "\u000B" }, { ...valid, content: "\ud800" },
+  ]
+  for (const value of invalid) assert.throws(() => client.createChannelFileMessage("200", value as never), RangeError)
+  assert.throws(() => client.createChannelFileMessage("0200", valid), RangeError)
+  assert.throws(() => client.getChannelFileMessage("200", "0300"), RangeError)
+  assert.equal(reads, 0); assert.equal(calls, 0)
+})
+
+test("Discord channel file snapshots reject proxies before executing any traps", () => {
+  let traps = 0; let calls = 0
+  const handler: ProxyHandler<object> = {
+    get(target, key, receiver) { traps += 1; return Reflect.get(target, key, receiver) },
+    getPrototypeOf(target) { traps += 1; return Reflect.getPrototypeOf(target) },
+    ownKeys(target) { traps += 1; return Reflect.ownKeys(target) },
+    getOwnPropertyDescriptor(target, key) { traps += 1; return Reflect.getOwnPropertyDescriptor(target, key) },
+  }
+  const file = { bytes: Uint8Array.of(1), filename: "safe.bin" }
+  const input = { files: [file], nonce: "owned" }
+  const client = new DiscordClient({ token: TOKEN, fetchImplementation: async () => { calls += 1; return jsonResponse({}) } })
+  for (const value of [new Proxy(input, handler), { ...input, files: new Proxy(input.files, handler) }, { ...input, files: [new Proxy(file, handler)] }, { ...input, files: [{ ...file, bytes: new Proxy(file.bytes, handler) }] }]) {
+    assert.throws(() => client.createChannelFileMessage("200", value as never), RangeError)
+  }
+  assert.equal(traps, 0)
+  assert.equal(calls, 0)
+})
+
+test("Discord channel file messages enforce metadata and aggregate byte boundaries", async () => {
+  let calls = 0
+  const client = new DiscordClient({ token: TOKEN, fetchImplementation: async () => { calls += 1; return jsonResponse({}) } })
+  await client.createChannelFileMessage("200", { nonce: "owned", files: [{ bytes: new Uint8Array(DISCORD_LIMITS.attachmentBytes - 1), filename: "a".repeat(DISCORD_LIMITS.attachmentFilenameCharacters), description: "d".repeat(1024) }, { bytes: Uint8Array.of(1), filename: "b" }], content: " ".repeat(2000) })
+  const file = { bytes: Uint8Array.of(1), filename: "safe.bin" }
+  for (const bad of [{ ...file, bytes: new Uint8Array() }, { ...file, bytes: new Uint8Array(DISCORD_LIMITS.attachmentBytes + 1) }, { ...file, filename: "x".repeat(DISCORD_LIMITS.attachmentFilenameCharacters + 1) }, { ...file, filename: "../private" }, { ...file, filename: "e\u0301.txt" }, { ...file, description: " " }, { ...file, description: undefined }, { ...file, description: "d".repeat(1025) }]) {
+    assert.throws(() => client.createChannelFileMessage("200", { files: [bad], nonce: "owned" } as never), RangeError)
+  }
+  assert.throws(() => client.createChannelFileMessage("200", { files: [{ bytes: new Uint8Array(DISCORD_LIMITS.attachmentBytes), filename: "a" }, file], nonce: "owned" }), RangeError)
+  assert.throws(() => client.createChannelFileMessage("200", { files: [file], nonce: "owned", content: " ".repeat(2001) }), RangeError)
+  assert.equal(calls, 1)
+})
+
+test("Discord channel file message create and exact GET use fixed private response bounds", async () => {
+  const methods: string[] = []; const records: RecordedObservation[] = []
+  let body = JSON.stringify({ id: "300" })
+  const client = new DiscordClient({ token: TOKEN, maxRetries: 0, observer: recordingObserver(records), fetchImplementation: async (url, init) => { methods.push(init?.method ?? "GET"); assert.ok(String(url).startsWith("https://discord.com/api/v10/channels/200/messages")); return new Response(body) } })
+  await client.getChannelFileMessage("200", "300")
+  for (const invoke of [() => client.createChannelFileMessage("200", { files: [{ bytes: Uint8Array.of(1), filename: "private.bin" }], nonce: "owned" }), () => client.getChannelFileMessage("200", "300", { maxResponseBytes: Number.MAX_SAFE_INTEGER } as never)]) {
+    body = '"' + "a".repeat(CHANNEL_FILE_MESSAGE_RESPONSE_LIMITS.messageBytes - 2) + '"'; await invoke()
+    body += " "; await assert.rejects(invoke, /exceeded its local response bound/)
+  }
+  assert.equal(records[0]?.operation, "get_channel_file_message")
+  assert.equal(methods[0], "GET")
+  assert.doesNotMatch(JSON.stringify(records), /private\.bin|200|300/)
+})
+
+test("Discord channel file exact GET keeps provider and network errors private", async () => {
+  for (const network of [false, true]) {
+    const records: RecordedObservation[] = []
+    const client = new DiscordClient({ token: TOKEN, maxRetries: 0, observer: recordingObserver(records), fetchImplementation: async () => {
+      if (network) throw new Error("private read marker")
+      return jsonResponse({ message: "private read marker" }, 403)
+    } })
+    await assert.rejects(() => client.getChannelFileMessage("200", "300"), (error: unknown) => error instanceof Error && !error.message.includes("private") && !("cause" in error) && !error.message.includes("200") && !error.message.includes("300"))
+    assert.doesNotMatch(JSON.stringify(records), /private|200|300/)
+  }
+})
+
+test("Discord channel file errors retain only nonnegative safe-integer provider codes", async () => {
+  const invalidCodes: unknown[] = ["private-body-code-marker", { nested: "private-body-code-marker", valueOf: "private-valueOf", toString: "private-toString" }, -1, 0.5, Number.MAX_SAFE_INTEGER + 1, null]
+  for (const code of [...invalidCodes, 0, 10008, Number.MAX_SAFE_INTEGER]) {
+    const client = new DiscordClient({ token: TOKEN, maxRetries: 0, fetchImplementation: async () => jsonResponse({ code, message: "private-body-message-marker" }, 403) })
+    for (const invoke of [() => client.createChannelFileMessage("200", { files: [{ bytes: Uint8Array.of(1), filename: "safe.bin" }], nonce: "owned" }), () => client.getChannelFileMessage("200", "300")]) {
+      await assert.rejects(invoke, (error: unknown) => {
+        assert.ok(error instanceof DiscordApiError)
+        const expected = typeof code === "number" && Number.isSafeInteger(code) && code >= 0 ? code : undefined
+        assert.equal(error.code, expected)
+        assert.doesNotMatch(JSON.stringify(error), /private-body|private-valueOf|private-toString/)
+        assert.doesNotMatch(error.message, /private-body/)
+        assert.equal("cause" in error, false)
+        return true
+      })
+    }
+  }
+})
+
+test("Discord channel file mutations never retry refusals or uncertain failures and suppress private causes", async () => {
+  for (const status of [400, 408, 429, 503, "network", "body"] as const) {
+    let calls = 0
+    const client = new DiscordClient({ token: TOKEN, maxRetries: 3, fetchImplementation: async () => {
+      calls += 1
+      if (status === "network") throw new Error("private filename and bytes")
+      const response = jsonResponse({ message: "private filename and bytes", retry_after: 0.001 }, status === "body" ? 200 : status)
+      if (status === "body") Object.defineProperty(response, "text", { value: async () => { throw new Error("private body") } })
+      return response
+    } })
+    await assert.rejects(() => client.createChannelFileMessage("200", { files: [{ bytes: Uint8Array.of(1), filename: "private.bin" }], nonce: "owned" }), (error: unknown) => error instanceof Error && !error.message.includes("private") && !("cause" in error))
+    assert.equal(calls, 1)
+  }
+  const controller = new AbortController(); let calls = 0
+  const client = new DiscordClient({ token: TOKEN, fetchImplementation: async (_url, init) => { calls += 1; controller.abort(new Error("private abort")); assert.equal(init?.signal?.aborted, true); throw init?.signal?.reason } })
+  await assert.rejects(() => client.createChannelFileMessage("200", { files: [{ bytes: Uint8Array.of(1), filename: "a" }], nonce: "owned" }, { signal: controller.signal }), (error: unknown) => error instanceof Error && !error.message.includes("private") && !("cause" in error))
+  assert.equal(calls, 1)
 })
 
 test("Discord client sends one bounded attachment through native multipart form data", async () => {

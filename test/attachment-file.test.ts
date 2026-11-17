@@ -16,6 +16,7 @@ import test from "node:test"
 
 import {
   readAttachmentFileSnapshot,
+  readChannelPublicationFileSnapshot,
   readDirectAttachmentFileSnapshot,
   readForumPostAttachmentFileSnapshot,
 } from "../src/attachment-file.js"
@@ -243,4 +244,28 @@ test("owned local snapshots reject invalid context, bounds, roots, and file type
   } finally {
     await cleanup()
   }
+})
+
+
+test("channel publication snapshots have a separate domain and preserve owned file guards", async () => {
+  const { cleanup, root } = await fixture()
+  try {
+    const filePath = join(root, "channel.txt")
+    await writeFile(filePath, "same reviewed bytes")
+    const options = { filePath, roots: [root], maxBytes: 1024, planKey: randomBytes(32) }
+    const [channel, ordinary, forum, direct] = await Promise.all([
+      readChannelPublicationFileSnapshot(options), readAttachmentFileSnapshot(options),
+      readForumPostAttachmentFileSnapshot(options), readDirectAttachmentFileSnapshot(options),
+    ])
+    assert.deepEqual(channel.bytes, ordinary.bytes)
+    assert.deepEqual(channel.binding, ordinary.binding)
+    assert.deepEqual(channel.review, ordinary.review)
+    for (const other of [ordinary, forum, direct]) assert.notEqual(channel.contentDigest, other.contentDigest)
+    await assert.rejects(readChannelPublicationFileSnapshot({ ...options, maxBytes: 1 }))
+    await assert.rejects(readChannelPublicationFileSnapshot({ ...options, roots: [join(root, "other")] }))
+    await symlink(filePath, join(root, "link.txt"))
+    await assert.rejects(readChannelPublicationFileSnapshot({ ...options, filePath: join(root, "link.txt") }))
+    await link(filePath, join(root, "hard.txt"))
+    await assert.rejects(readChannelPublicationFileSnapshot(options))
+  } finally { await cleanup() }
 })

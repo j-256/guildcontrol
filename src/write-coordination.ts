@@ -204,6 +204,12 @@ const TARGET_HASH_PATTERN = /^[a-f0-9]{64}$/
 const GUILD_BOT_PROFILE_TARGETS = 2
 const GUILD_MEDIA_TARGETS = 5
 const GUILD_MEDIA_COLLECTIONS = ["guild-settings", "community", "roles", "members"] as const
+const ATTACHMENT_MESSAGE_TARGETS = 1
+const ATTACHMENT_MESSAGE_RECEIPT_SCHEMA_VERSION = 1
+const ATTACHMENT_MESSAGE_RECEIPT_FIELDS = [
+  "activityId", "error", "guildId", "kind", "operationKeyHash", "planDigest", "resourceId",
+  "schemaVersion", "status", "timestamp", "verification",
+] as const
 const DIRECT_MESSAGE_RECEIPT_SCHEMA_VERSION = 2
 const DIRECT_MESSAGE_RECEIPT_FIELDS = [
   "action", "activityId", "attachmentSizeBytes", "channelId", "error", "kind", "messageFormat", "messageId",
@@ -217,6 +223,33 @@ function requiresOutcomeGuard(kind: OperationKind): boolean {
 
 function canonicalPositiveId(value: unknown): value is string {
   return typeof value === "string" && /^[1-9][0-9]{0,19}$/u.test(value) && BigInt(value) <= DISCORD_SNOWFLAKE_MAX
+}
+
+function attachmentMessageReceiptEvidence(value: unknown, claim: WriteClaimRecord): ReceiptEvidence {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return "unreadable"
+  const prototype = Object.getPrototypeOf(value)
+  if (prototype !== Object.prototype && prototype !== null) return "unreadable"
+  const keys = Reflect.ownKeys(value)
+  if (keys.length !== ATTACHMENT_MESSAGE_RECEIPT_FIELDS.length
+    || keys.some(key => typeof key !== "string" || !ATTACHMENT_MESSAGE_RECEIPT_FIELDS.includes(key as typeof ATTACHMENT_MESSAGE_RECEIPT_FIELDS[number]))) return "unreadable"
+  const receipt: Record<string, unknown> = {}
+  for (const key of ATTACHMENT_MESSAGE_RECEIPT_FIELDS) {
+    const descriptor = Object.getOwnPropertyDescriptor(value, key)
+    if (!descriptor || !Object.hasOwn(descriptor, "value")) return "unreadable"
+    receipt[key] = descriptor.value
+  }
+  if (receipt.kind !== "attachment-message" || receipt.schemaVersion !== ATTACHMENT_MESSAGE_RECEIPT_SCHEMA_VERSION
+    || receipt.operationKeyHash !== claim.operationKeyHash || receipt.planDigest !== claim.planDigest
+    || typeof receipt.activityId !== "string" || !CONTENT_FREE_IDENTIFIER_PATTERN.test(receipt.activityId)
+    || !canonicalPositiveId(receipt.guildId) || !(receipt.resourceId === null || canonicalPositiveId(receipt.resourceId))
+    || !validTimestamp(receipt.timestamp)
+    || !["pending", "completed", "failed", "uncertain"].includes(receipt.status as string)
+    || !(receipt.error === null || typeof receipt.error === "string" && CONTENT_FREE_ERROR_PATTERN.test(receipt.error))
+    || ![null, "match"].includes(receipt.verification as string | null)
+    || receipt.status === "pending" && (receipt.resourceId !== null || receipt.error !== null || receipt.verification !== null)
+    || receipt.status === "completed" && (receipt.resourceId === null || receipt.error !== null || receipt.verification !== "match")
+    || (receipt.status === "failed" || receipt.status === "uncertain") && (receipt.error === null || receipt.verification !== null)) return "unreadable"
+  return receipt.status as OperationReceiptStatus
 }
 
 function directMessageReceiptMatchesClaim(value: unknown, claim: WriteClaimRecord): boolean {
@@ -406,7 +439,9 @@ function normalizeTargets(
 ): WriteCoordinationTarget[] {
   let maximum = MAX_TARGETS
   let minimum = 1
-  if (kind === "message-deletion") {
+  if (kind === "attachment-message") {
+    maximum = ATTACHMENT_MESSAGE_TARGETS
+  } else if (kind === "message-deletion") {
     maximum = MAX_DELETION_TARGETS
   } else if (kind === "guild-media-change") {
     maximum = GUILD_MEDIA_TARGETS
@@ -443,6 +478,12 @@ function normalizeTargets(
       )
     }
     byDescriptor.set(targetDescriptor(target), target)
+  }
+  if (kind === "attachment-message") {
+    const target = byDescriptor.values().next().value
+    if (byDescriptor.size !== ATTACHMENT_MESSAGE_TARGETS || target?.kind !== "channel" || !canonicalPositiveId(target.id)) {
+      throw new WriteCoordinationStateError("Discord attachment coordination requires one exact canonical channel target")
+    }
   }
   if (kind === "guild-media-change") {
     const targets = [...byDescriptor.values()]
@@ -1440,6 +1481,9 @@ export class FileWriteCoordinator implements WriteCoordinator {
               record.kind,
               record.operationKeyHash,
             )
+      if (record.kind === "attachment-message") {
+        return receipt === undefined ? "missing" : attachmentMessageReceiptEvidence(receipt, record)
+      }
       if (!receipt) return "missing"
       if (isDirectMessageOperationKind(record.kind) && !directMessageReceiptMatchesClaim(receipt, record)) return "unreadable"
       if (requiresOutcomeGuard(record.kind)) {

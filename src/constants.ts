@@ -311,6 +311,7 @@ export const DISCORD_LIMITS = Object.freeze({
   applicationCommandPermissionOverwrites: 100,
   applicationEmojis: 2_000,
   attachmentBytes: 10 * 1_024 * 1_024,
+  channelMessageFiles: 10,
   attachmentDescriptionCharacters: 1_024,
   attachmentFilenameCharacters: 240,
   autoModerationActions: 3,
