@@ -2,7 +2,21 @@ import assert from "node:assert/strict"
 import test from "node:test"
 
 import { ADMINISTRATION_LIMITS } from "../src/constants.js"
+import { exactIsoTimestampInstant, normalizeExactIsoTimestamp, EXACT_ISO_TIMESTAMP_LIMITS } from "../src/exact-iso-timestamp.js"
 import { ABSOLUTE_TIMEOUT_LIMITS, normalizeAbsoluteTimeoutTimestamp, absoluteTimeoutInstant, assertAbsoluteTimeoutDeadline, assertAbsoluteTimeoutDispatchDeadline, captureAbsoluteTimeoutData, captureAbsoluteTimeoutValue, captureAbsoluteTimeoutRequestOptions, hasAbsoluteTimeoutSelection } from "../src/absolute-timeout.js"
+
+test("shared scalar extraction preserves absolute wrapper values grammar and precision", () => {
+  assert.equal(EXACT_ISO_TIMESTAMP_LIMITS.minimumCharacters, ABSOLUTE_TIMEOUT_LIMITS.timestampMinimumCharacters)
+  assert.equal(EXACT_ISO_TIMESTAMP_LIMITS.maximumCharacters, ABSOLUTE_TIMEOUT_LIMITS.timestampCharacters)
+  for (const value of ["0001-01-01T00:00:00Z", "1969-12-31T23:59:59.999999999Z", "2026-11-17T14:34:56.123456789+02:00", "9999-12-31T23:59:59.999999999Z"]) {
+    assert.equal(normalizeExactIsoTimestamp(value), normalizeAbsoluteTimeoutTimestamp(value))
+    assert.equal(exactIsoTimestampInstant(value), absoluteTimeoutInstant(value))
+  }
+  for (const value of ["2026-02-31T00:00:00Z", "2026-01-01T00:00:00.1234567890Z", "0001-01-01T00:00:00+00:01", null]) {
+    assert.throws(() => normalizeExactIsoTimestamp(value), RangeError)
+    assert.throws(() => normalizeAbsoluteTimeoutTimestamp(value), RangeError)
+  }
+})
 
 test("absolute timestamps normalize offsets and zero tails while preserving nanoseconds", () => {
   for (const [input, expected] of [

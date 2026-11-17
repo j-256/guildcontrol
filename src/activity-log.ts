@@ -1,3 +1,5 @@
+import { STAGE_PARTICIPANT_LIMITS, captureStageParticipantValue } from "./stage-participant.js"
+import { normalizeExactIsoTimestamp } from "./exact-iso-timestamp.js"
 import {
   chmod,
   mkdir,
@@ -599,6 +601,23 @@ export interface MemberVerificationActivity {
   timestamp: string
   userId: string
   verification: "drift" | "match" | null
+}
+
+export interface StageParticipantActivity {
+  kind: "stage-participant-change"
+  action: "set-suppressed"
+  guildId: string
+  channelId: string
+  userId: string
+  requestedSuppressed: boolean
+  id: string
+  operationKeyHash: string
+  planDigest: string
+  schemaVersion: number
+  status: "pending" | "failed" | "uncertain" | "completed"
+  timestamp: string
+  error: string | null
+  verification: "match" | null
 }
 
 export type MemberVoiceActivityStatus =
@@ -1898,6 +1917,7 @@ export type ActivityEntry =
   | MemberRoleActivity
   | MemberVerificationActivity
   | MemberVoiceActivity
+  | StageParticipantActivity
   | MessagePinActivity
   | MessageForwardActivity
   | NativeInteractionCommandActivity
@@ -3125,6 +3145,27 @@ function parseMemberVerificationActivity(
     userId: record.userId,
     verification: record.verification as "drift" | "match" | null,
   }
+}
+
+const STAGE_PARTICIPANT_ACTIVITY_KEYS = new Set(["kind", "action", "guildId", "channelId", "userId", "requestedSuppressed", "id", "operationKeyHash", "planDigest", "schemaVersion", "status", "timestamp", "error", "verification"])
+function parseStageParticipantActivity(value: unknown): StageParticipantActivity | undefined {
+  try {
+    const record = captureStageParticipantValue(value) as Record<string, unknown>
+    if (!record || typeof record !== "object" || Array.isArray(record) || Object.keys(record).length !== STAGE_PARTICIPANT_ACTIVITY_KEYS.size
+      || Object.keys(record).some(key => !STAGE_PARTICIPANT_ACTIVITY_KEYS.has(key))
+      || record.kind !== "stage-participant-change" || record.action !== "set-suppressed"
+      || [record.guildId, record.channelId, record.userId].some(id => typeof id !== "string" || !/^[1-9][0-9]{0,19}$/u.test(id) || BigInt(id) > DISCORD_SNOWFLAKE_MAX)
+      || typeof record.requestedSuppressed !== "boolean"
+      || typeof record.id !== "string" || !CONTENT_FREE_IDENTIFIER_PATTERN.test(record.id)
+      || typeof record.operationKeyHash !== "string" || !OPERATION_KEY_HASH_PATTERN.test(record.operationKeyHash)
+      || typeof record.planDigest !== "string" || !REVIEWED_PLAN_DIGEST_PATTERN.test(record.planDigest)
+      || record.schemaVersion !== SCHEMA_VERSION
+      || !["pending", "failed", "uncertain", "completed"].includes(record.status as string)
+      || typeof record.timestamp !== "string" || normalizeExactIsoTimestamp(record.timestamp) !== record.timestamp
+      || (record.status === "pending" || record.status === "completed" ? record.error !== null : typeof record.error !== "string" || !CONTENT_FREE_ERROR_PATTERN.test(record.error))
+      || (record.status === "completed" ? record.verification !== "match" : record.verification !== null)) return undefined
+    return record as unknown as StageParticipantActivity
+  } catch { return undefined }
 }
 
 function parseMemberVoiceActivity(
@@ -7424,9 +7465,26 @@ function parseWebhookAvatarActivity(value: object): WebhookCreationActivity | We
   return parsed ? { ...parsed, avatarAction: record.avatarAction as "set" | "clear" } : undefined
 }
 
+function stageParticipantActivitySelection(value: unknown): "selected" | "none" | "invalid" {
+  if (!value || typeof value !== "object") return "none"
+  if (utilTypes.isProxy(value)) return "invalid"
+  const own = Object.getOwnPropertyDescriptor(value, "requestedSuppressed")
+  let prototype = Object.getPrototypeOf(value)
+  let depth = 0
+  while (prototype !== null) {
+    if (++depth > STAGE_PARTICIPANT_LIMITS.depth || utilTypes.isProxy(prototype) || Object.getOwnPropertyDescriptor(prototype, "requestedSuppressed")) return "invalid"
+    prototype = Object.getPrototypeOf(prototype)
+  }
+  return own ? "selected" : "none"
+}
+
 function parseActivityEntry(value: unknown): ActivityEntry | undefined {
   if (value && typeof value === "object") {
     if (utilTypes.isProxy(value)) return undefined
+    const stageSelection = stageParticipantActivitySelection(value)
+    if (stageSelection === "invalid") return undefined
+    const kind = Object.getOwnPropertyDescriptor(value, "kind")
+    if (stageSelection === "selected" || kind && "value" in kind && kind.value === "stage-participant-change") return parseStageParticipantActivity(value)
     if (Object.hasOwn(value, "requestedTimeoutUntil")) {
       try { return parseMemberModerationActivity(captureAbsoluteTimeoutValue(value)) } catch { return undefined }
     }
@@ -7514,7 +7572,7 @@ export class JsonlActivityLog implements ActivityStore {
 
   async append(entry: ActivityEntry): Promise<void> {
     const normalized = parseActivityEntry(entry) || (
-      !utilTypes.isProxy(entry) && !Object.hasOwn(entry, "avatarAction") && !Object.hasOwn(entry, "initialOverwriteMode") && !Object.hasOwn(entry, "scheduledEventId") && !Object.hasOwn(entry, "requestedTimeoutUntil") && entry.kind === "member-verification-change"
+      !utilTypes.isProxy(entry) && !Object.hasOwn(entry, "avatarAction") && !Object.hasOwn(entry, "initialOverwriteMode") && !Object.hasOwn(entry, "scheduledEventId") && !Object.hasOwn(entry, "requestedTimeoutUntil") && stageParticipantActivitySelection(entry) === "none" && entry.kind === "member-verification-change"
         ? parseMemberVerificationActivity({
             desiredBypassesVerification: entry.desiredBypassesVerification,
             error: entry.error,

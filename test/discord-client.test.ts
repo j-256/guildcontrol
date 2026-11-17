@@ -13790,3 +13790,207 @@ test("Discord Stage association transport never accepts late-aborted absence or 
     assert.equal(calls, 1)
   }
 }))
+
+async function withStageParticipantOfflineTraffic(run: () => Promise<void>): Promise<void> {
+  const original = globalThis.fetch
+  let calls = 0
+  globalThis.fetch = async () => { calls++; throw new Error("Unexpected global fetch in Stage participant test") }
+  try { await run() } finally { globalThis.fetch = original; assert.equal(calls, 0) }
+}
+
+function stageParticipantClient(
+  fetchImplementation: NonNullable<ConstructorParameters<typeof DiscordClient>[0]["fetchImplementation"]>,
+  options: Partial<ConstructorParameters<typeof DiscordClient>[0]> = {},
+): DiscordClient {
+  return new DiscordClient({ maxRetries: 0, ...options, apiBaseUrl: "https://stage-participant.invalid/api/v10", token: TOKEN,
+    fetchImplementation: async (input, init) => {
+      assert.equal(new URL(String(input)).hostname, "stage-participant.invalid")
+      assert.equal(init?.redirect, "error")
+      return fetchImplementation(input, init)
+    } })
+}
+
+function stageParticipantResponse(): Record<string, unknown> {
+  return { guild_id: "100", channel_id: "200", user_id: "300", session_id: "private-participant-session",
+    deaf: false, mute: false, self_deaf: false, self_mute: false, self_video: false, self_stream: null,
+    suppress: true, request_to_speak_timestamp: null, member: { user: { id: "300", username: "private-participant-name" } },
+    future: { ordered: [2, 1] } }
+}
+
+test("Discord Stage participant transport uses exact other-member routes with raw200 and empty204", () => withStageParticipantOfflineTraffic(async () => {
+  const requests: Array<{ url: string; method: string | undefined; body: unknown; reason: string | null }> = []
+  const observations: RecordedObservation[] = []
+  const client = stageParticipantClient(async (url, init) => {
+    requests.push({ url: String(url), method: init?.method, body: init?.body ? JSON.parse(String(init.body)) : null, reason: new Headers(init?.headers).get("X-Audit-Log-Reason") })
+    return init?.method === "GET" ? jsonResponse(stageParticipantResponse()) : new Response(null, { status: 204 })
+  }, { observer: recordingObserver(observations) })
+  assert.deepEqual(await client.getStageParticipantVoiceState("100", "300"), stageParticipantResponse())
+  assert.equal(await client.setStageParticipantSuppressed("100", "300", { channelId: "200", suppressed: false }), undefined)
+  await client.setStageParticipantSuppressed("100", "300", { channelId: "200", suppressed: true })
+  assert.deepEqual(requests, [
+    { url: "https://stage-participant.invalid/api/v10/guilds/100/voice-states/300", method: "GET", body: null, reason: null },
+    { url: "https://stage-participant.invalid/api/v10/guilds/100/voice-states/300", method: "PATCH", body: { channel_id: "200", suppress: false }, reason: null },
+    { url: "https://stage-participant.invalid/api/v10/guilds/100/voice-states/300", method: "PATCH", body: { channel_id: "200", suppress: true }, reason: null },
+  ])
+  assert.deepEqual(observations.map(row => row.operation), ["get_stage_participant_voice_state", "set_stage_participant_suppressed", "set_stage_participant_suppressed"])
+  assert.doesNotMatch(JSON.stringify(observations), /private-participant|\/100|\/300|test-discord-token/)
+}))
+
+test("Discord Stage participant transport refuses aliases self routes unknown fields and hostile graphs before callbacks", () => withStageParticipantOfflineTraffic(async () => {
+  let calls = 0
+  let callbacks = 0
+  const client = stageParticipantClient(async () => { calls++; return new Response(null, { status: 204 }) })
+  const coercion = { toString() { callbacks++; return "100" } }
+  for (const invalid of ["0", "0100", "18446744073709551616", "@me", coercion]) {
+    await assert.rejects(client.getStageParticipantVoiceState(invalid as never, "300"))
+    await assert.rejects(client.getStageParticipantVoiceState("100", invalid as never))
+    await assert.rejects(client.setStageParticipantSuppressed(invalid as never, "300", { channelId: "200", suppressed: false }))
+    await assert.rejects(client.setStageParticipantSuppressed("100", invalid as never, { channelId: "200", suppressed: false }))
+    await assert.rejects(client.setStageParticipantSuppressed("100", "300", { channelId: invalid, suppressed: false } as never))
+  }
+  const getter = Object.defineProperty({ channelId: "200" }, "suppressed", { enumerable: true, get() { callbacks++; return false } })
+  const proxy = new Proxy({}, { getPrototypeOf() { callbacks++; return Object.prototype }, ownKeys() { callbacks++; return [] } })
+  for (const input of [null, [], proxy, getter, Object.create({ channelId: "200", suppressed: false }),
+    { channelId: "200" }, { channelId: "200", suppressed: undefined }, { channelId: null, suppressed: true },
+    { channelId: "200", suppressed: "false" }, { channelId: "200", suppressed: null },
+    { channelId: "200", suppressed: false, request_to_speak_timestamp: null },
+    { channelId: "200", suppressed: false, auditReason: "private reason" },
+    { channelId: "200", suppressed: false, toJSON() { callbacks++; return {} } }]) {
+    await assert.rejects(client.setStageParticipantSuppressed("100", "300", input as never))
+  }
+  const optionGetter = Object.defineProperty({}, "signal", { enumerable: true, get() { callbacks++; return new AbortController().signal } })
+  const signal = new AbortController().signal
+  Object.setPrototypeOf(signal, new Proxy(AbortSignal.prototype, { getPrototypeOf() { callbacks++; return AbortSignal.prototype } }))
+  const ownSignal = new AbortController().signal
+  Object.defineProperty(ownSignal, "aborted", { get() { callbacks++; return false } })
+  for (const options of [proxy, optionGetter, { signal }, { signal: ownSignal }, { auditReason: "private reason" }, "private reason"]) {
+    await assert.rejects(client.setStageParticipantSuppressed("100", "300", { channelId: "200", suppressed: false }, options as never))
+    await assert.rejects(client.getStageParticipantVoiceState("100", "300", options as never))
+  }
+  assert.equal(calls, 0)
+  assert.equal(callbacks, 0)
+}))
+
+test("Discord Stage participant transport captures immutable input before serialization and exact acknowledgement", () => withStageParticipantOfflineTraffic(async () => {
+  const input = { channelId: "200", suppressed: false }
+  let calls = 0
+  const client = stageParticipantClient(async (_url, init) => {
+    calls++
+    input.channelId = "201"
+    input.suppressed = true
+    assert.deepEqual(JSON.parse(String(init?.body)), { channel_id: "200", suppress: false })
+    return new Response(null, { status: 204 })
+  })
+  await client.setStageParticipantSuppressed("100", "300", input)
+  assert.equal(calls, 1)
+  for (const status of [200, 201, 202]) {
+    let attempted = 0
+    const invalid = stageParticipantClient(async () => { attempted++; return jsonResponse(stageParticipantResponse(), status) })
+    await assert.rejects(invalid.setStageParticipantSuppressed("100", "300", { channelId: "200", suppressed: true }), /unexpected success status/)
+    assert.equal(attempted, 1)
+  }
+  for (const status of [201, 204]) {
+    let attempted = 0
+    const invalid = stageParticipantClient(async () => {
+      attempted++
+      return status === 204 ? new Response(null, { status }) : jsonResponse(stageParticipantResponse(), status)
+    })
+    await assert.rejects(invalid.getStageParticipantVoiceState("100", "300"), /unexpected success status/)
+    assert.equal(attempted, 1)
+  }
+  const body = stageParticipantClient(async () => {
+    const response = new Response(null, { status: 204 })
+    Object.defineProperty(response, "text", { value: async () => " " })
+    return response
+  })
+  await assert.rejects(body.setStageParticipantSuppressed("100", "300", { channelId: "200", suppressed: true }), /unexpected success body/)
+}))
+
+test("Discord Stage participant transport bounds raw UTF8 records before parse without inventing observation fields", () => withStageParticipantOfflineTraffic(async () => {
+  const cap = 65_536
+  const prefix = '{"user_id":"300","unknown":"'
+  let text = prefix + "x".repeat(cap - prefix.length - 4) + 'é"}'
+  assert.equal(Buffer.byteLength(text), cap)
+  const client = stageParticipantClient(async () => new Response(text, { status: 200 }))
+  assert.deepEqual(await client.getStageParticipantVoiceState("100", "300"), JSON.parse(text))
+  text += " "
+  await assert.rejects(client.getStageParticipantVoiceState("100", "300"), /local response bound/)
+  for (const raw of [null, [], "private raw", { session_id: "\ud800", field: "private raw" }, { user_id: "300", future: Array.from({ length: 1001 }, (_, index) => index) }]) {
+    text = JSON.stringify(raw)
+    await assert.rejects(client.getStageParticipantVoiceState("100", "300"), error => {
+      assert.ok(error instanceof Error)
+      assert.equal("cause" in error, false)
+      assert.doesNotMatch(String(error), /private raw/)
+      return true
+    })
+  }
+  text = "{"
+  await assert.rejects(client.getStageParticipantVoiceState("100", "300"))
+  const missingOptional = stageParticipantResponse()
+  delete missingOptional.guild_id
+  delete missingOptional.self_stream
+  text = JSON.stringify(missingOptional)
+  const observed = await client.getStageParticipantVoiceState("100", "300")
+  assert.equal(Object.hasOwn(observed as object, "guild_id"), false)
+  assert.equal(Object.hasOwn(observed as object, "self_stream"), false)
+}))
+
+test("Discord Stage participant transport never retries GET or PATCH and sanitizes numeric provider diagnostics", () => withStageParticipantOfflineTraffic(async () => {
+  for (const method of ["GET", "PATCH"]) for (const status of [403, 404, 408, 429, 503, 302, "network", "body"] as const) {
+    for (const code of [10065, "private participant code", -1, 1.5]) {
+      let calls = 0
+      const observations: RecordedObservation[] = []
+      const client = stageParticipantClient(async () => {
+        calls++
+        if (status === "network") throw new Error("private participant network")
+        const response = jsonResponse({ code, message: "private participant provider", retry_after: 0.001 }, status === "body" ? 200 : status)
+        if (status === "body") Object.defineProperty(response, "text", { value: async () => { throw new Error("private participant body") } })
+        return response
+      }, { maxRetries: 3, sleep: async () => assert.fail("No participant transport retry"), observer: recordingObserver(observations) })
+      const invoke = () => method === "GET" ? client.getStageParticipantVoiceState("100", "300") : client.setStageParticipantSuppressed("100", "300", { channelId: "200", suppressed: true })
+      await assert.rejects(invoke, error => {
+        assert.ok(error instanceof Error)
+        assert.equal("cause" in error, false)
+        assert.doesNotMatch(String(error) + JSON.stringify(error), /private participant|\/100|\/300|test-discord-token/)
+        if (error instanceof DiscordApiError) assert.equal(error.code, code === 10065 ? 10065 : undefined)
+        return true
+      })
+      assert.equal(calls, 1)
+      assert.doesNotMatch(JSON.stringify(observations), /private participant|test-discord-token/)
+    }
+  }
+}))
+
+test("Discord Stage participant transport captures original native abort and refuses late response evidence", () => withStageParticipantOfflineTraffic(async () => {
+  for (const mutation of [false, true]) {
+    const early = new AbortController()
+    early.abort(new Error("private participant early abort"))
+    let calls = 0
+    let callbacks = 0
+    const client = stageParticipantClient(async () => { calls++; return mutation ? new Response(null, { status: 204 }) : jsonResponse(stageParticipantResponse()) })
+    await assert.rejects(mutation ? client.setStageParticipantSuppressed("100", "300", { channelId: "200", suppressed: false }, { signal: early.signal }) : client.getStageParticipantVoiceState("100", "300", { signal: early.signal }))
+    assert.equal(calls, 0)
+    const late = new AbortController()
+    const options: { signal?: AbortSignal } = { signal: late.signal }
+    const delayed = stageParticipantClient(async () => {
+      calls++
+      const response = mutation ? new Response(null, { status: 204 }) : jsonResponse(stageParticipantResponse())
+      Object.defineProperty(response, "text", { value: async () => {
+        delete options.signal
+        Object.defineProperty(late.signal, "aborted", { get() { callbacks++; return false } })
+        Object.defineProperty(late.signal, "throwIfAborted", { value() { callbacks++ } })
+        late.abort(new Error("private participant late abort"))
+        return mutation ? "" : JSON.stringify(stageParticipantResponse())
+      } })
+      return response
+    })
+    await assert.rejects(mutation ? delayed.setStageParticipantSuppressed("100", "300", { channelId: "200", suppressed: false }, options) : delayed.getStageParticipantVoiceState("100", "300", options), error => {
+      assert.ok(error instanceof Error)
+      assert.equal("cause" in error, false)
+      assert.doesNotMatch(String(error) + JSON.stringify(error), /private participant/)
+      return true
+    })
+    assert.equal(calls, 1)
+    assert.equal(callbacks, 0)
+  }
+}))

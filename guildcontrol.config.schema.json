@@ -427,6 +427,14 @@
           "type": "boolean",
           "description": "Enable exact-scope guarded soundboard playback with live voice-state and permission proof"
         },
+        "stageParticipantAudit": {
+          "type": "boolean",
+          "description": "Allow finite exact Stage participant suppression and request-state observations within member voice read scope"
+        },
+        "stageParticipantChanges": {
+          "type": "boolean",
+          "description": "Allow separately reviewed suppression or unsuppression of other members already in an exact scoped Stage channel"
+        },
         "stageInstanceAudit": {
           "type": "boolean",
           "description": "Enable stage instance audit policy"
@@ -2971,7 +2979,7 @@
         },
         "toolsets": {
           "minItems": 1,
-          "maxItems": 79,
+          "maxItems": 80,
           "type": "array",
           "items": {
             "type": "string",
@@ -3045,6 +3053,7 @@
               "scheduled-events",
               "soundboard",
               "stage-instances",
+              "stage-participants",
               "sticker-catalog",
               "thread-governance",
               "thread-member-directory",

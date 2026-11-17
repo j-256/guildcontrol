@@ -279,6 +279,8 @@ export const CONFIG_CAPABILITY_NAMES = Object.freeze([
   "soundboardAudit",
   "soundboardChanges",
   "soundboardPlayback",
+  "stageParticipantAudit",
+  "stageParticipantChanges",
   "stageInstanceAudit",
   "stageInstanceChanges",
   "stageEventAssociations",
@@ -802,6 +804,8 @@ function capabilityDescription(documentKey: string): string {
   }
   if (documentKey === "webhookAvatars") return "Allow separately reviewed static local-image default avatar set or clear for exact Incoming webhook administration"
   if (documentKey === "widgetImageUrls") return "Allow exact installed-guild widget image URL synthesis without requesting images or verifying availability"
+  if (documentKey === "stageParticipantAudit") return "Allow finite exact Stage participant suppression and request-state observations within member voice read scope"
+  if (documentKey === "stageParticipantChanges") return "Allow separately reviewed suppression or unsuppression of other members already in an exact scoped Stage channel"
   if (documentKey === "stickerCatalogAudit") return "Allow a bounded read of the standard sticker-pack catalog without purchase, download or sending authority"
   if (documentKey === "guildMediaChanges") return "Allow separately reviewed server icon, banner, invite splash and discovery splash changes in exact guild media scope"
   if (documentKey === "guildBotProfileAudit") return "Allow exact-guild inspection of the pinned bot member avatar/banner override metadata"

@@ -947,3 +947,25 @@ test("widget image URL setup keeps exact independent read authority without mana
   assert.deepEqual(requirement.discord.permissions, [])
   assert.deepEqual(requirement.discord.intents, [])
 })
+
+test("Stage participant tools keep separate exact read and reviewed MUTE authority without Gateway or joined-bot requirements", () => {
+  for (const name of ["get_stage_participant", "plan_stage_participant_change", "execute_stage_participant_change"] as const) {
+    assert.equal(MCP_TOOL_CATALOG[name].toolset, "stage-participants")
+    const requirement = mcpToolStaticRequirements(name, "stage-participants")
+    assert.deepEqual(requirement.discord.intents, [])
+    assert.equal(requirement.targetScope, "channel")
+    assert.ok(requirement.configuration.policyPaths.includes("$.capabilities.stageParticipantAudit"))
+    assert.ok(requirement.configuration.policyPaths.includes("$.capabilities.memberVoiceAudit"))
+    assert.ok(requirement.configuration.policyPaths.includes("$.scopes.memberVoiceGuildIds"))
+    assert.ok(requirement.configuration.policyPaths.includes("$.scopes.memberVoiceChannelIds"))
+    assert.equal(requirement.configuration.policyPaths.includes("$.gateway.enabled"), false)
+    assert.deepEqual(requirement.discord.permissions, name === "get_stage_participant" ? ["VIEW_CHANNEL", "CONNECT"] : ["VIEW_CHANNEL", "CONNECT", "MUTE_MEMBERS"])
+    for (const permission of ["MOVE_MEMBERS", "MANAGE_CHANNELS", "SPEAK"] as const) assert.equal(requirement.discord.permissions.includes(permission), false)
+    if (name !== "get_stage_participant") {
+      assert.ok(requirement.configuration.policyPaths.includes("$.capabilities.stageParticipantChanges"))
+      assert.ok(requirement.configuration.policyPaths.includes("$.capabilities.memberVoiceChanges"))
+      assert.ok(requirement.configuration.policyPaths.includes("$.scopes.protectedUserIds"))
+    }
+  }
+  assert.equal(MCP_TOOL_CATALOG.plan_stage_participant_change.workflow, MCP_TOOL_CATALOG.execute_stage_participant_change.workflow)
+})

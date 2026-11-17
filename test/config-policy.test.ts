@@ -386,6 +386,8 @@ test("configuration strictly parses the MCP tool surface and risk-separated tool
     memberRoleCount: 0,
     memberVerificationChangesEnabled: false,
     memberVerificationGuildIds: [],
+    stageParticipantAuditEnabled: false,
+    stageParticipantChangesEnabled: false,
     memberVoiceAuditEnabled: false,
     memberVoiceChangesEnabled: false,
     memberVoiceChannelIds: [],
@@ -1941,6 +1943,8 @@ test("configuration and policy require an exact administration guild and protect
     memberRoleCount: 0,
     memberVerificationChangesEnabled: false,
     memberVerificationGuildIds: [],
+    stageParticipantAuditEnabled: false,
+    stageParticipantChangesEnabled: false,
     memberVoiceAuditEnabled: false,
     memberVoiceChangesEnabled: false,
     memberVoiceChannelIds: [],
@@ -6011,6 +6015,8 @@ test("scope policy enforces guild, read channel, and deletion channel allowlists
     memberRoleCount: 0,
     memberVerificationChangesEnabled: false,
     memberVerificationGuildIds: [],
+    stageParticipantAuditEnabled: false,
+    stageParticipantChangesEnabled: false,
     memberVoiceAuditEnabled: false,
     memberVoiceChangesEnabled: false,
     memberVoiceChannelIds: [],
@@ -7300,4 +7306,27 @@ test("widget image URLs require independent exact read policy and canonical guil
   assert.deepEqual(policy.describe().widgetImageGuildIds, [GUILD_ID])
   for (const guildId of ["0", "01", "18446744073709551616"]) assert.throws(() => loadConnectorConfig({ token: TOKEN, scopes: { widgetImageGuildIds: [guildId] } }))
   assert.throws(() => loadConnectorConfig({ token: TOKEN, readScope: { guildIds: [OTHER_GUILD_ID] }, scopes: { widgetImageGuildIds: [GUILD_ID] } }), /guild/)
+})
+
+test("Stage participant reads and changes intersect independent exact member-voice authority", () => {
+  const base = { token: TOKEN, readScope: { guildIds: [GUILD_ID], channelIds: [CHANNEL_ID] }, capabilities: { memberVoiceAudit: true }, scopes: { memberVoiceGuildIds: [GUILD_ID], memberVoiceChannelIds: [CHANNEL_ID], protectedUserIds: [OTHER_USER_ID] } }
+  const disabled = loadConnectorConfig(base)
+  assert.equal(disabled.allowStageParticipantAudit, false)
+  assert.equal(disabled.allowStageParticipantChanges, false)
+  assert.throws(() => new ScopePolicy(disabled).assertStageParticipantAuditable(GUILD_ID, CHANNEL_ID), PolicyError)
+  assert.throws(() => loadConnectorConfig({ ...base, capabilities: { stageParticipantAudit: true } }), /memberVoiceAudit/)
+  assert.throws(() => loadConnectorConfig({ ...base, capabilities: { memberVoiceAudit: true, stageParticipantChanges: true } }), /stageParticipantAudit/)
+  const read = loadConnectorConfig({ ...base, capabilities: { memberVoiceAudit: true, stageParticipantAudit: true } })
+  const readPolicy = new ScopePolicy(read)
+  readPolicy.assertStageParticipantAuditable(GUILD_ID, CHANNEL_ID)
+  assert.throws(() => readPolicy.assertStageParticipantChangeable(GUILD_ID, CHANNEL_ID, USER_ID), PolicyError)
+  assert.throws(() => readPolicy.assertStageParticipantAuditable(GUILD_ID, OTHER_CHANNEL_ID), PolicyError)
+  assert.throws(() => readPolicy.assertStageParticipantAuditable(OTHER_GUILD_ID, CHANNEL_ID), PolicyError)
+  assert.throws(() => loadConnectorConfig({ ...base, capabilities: { memberVoiceAudit: true, stageParticipantAudit: true, stageParticipantChanges: true } }), /memberVoiceChanges/)
+  const write = loadConnectorConfig({ ...base, capabilities: { memberVoiceAudit: true, memberVoiceChanges: true, stageParticipantAudit: true, stageParticipantChanges: true } })
+  const writePolicy = new ScopePolicy(write)
+  writePolicy.assertStageParticipantChangeable(GUILD_ID, CHANNEL_ID, USER_ID)
+  assert.throws(() => writePolicy.assertStageParticipantChangeable(GUILD_ID, CHANNEL_ID, OTHER_USER_ID), PolicyError)
+  assert.equal(writePolicy.describe().stageParticipantAuditEnabled, true)
+  assert.equal(writePolicy.describe().stageParticipantChangesEnabled, true)
 })

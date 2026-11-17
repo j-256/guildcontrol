@@ -2010,6 +2010,9 @@ function guidanceService(options: {
     planBulkMemberRoleChange: unexpected,
     planMemberNicknameChange: unexpected,
     planMemberVerificationChange: unexpected,
+    getStageParticipant: unexpected,
+    planStageParticipantChange: unexpected,
+    executeStageParticipantChange: unexpected,
     planMemberVoiceChange: unexpected,
     planScheduledEventChange: unexpected,
     planStageInstanceChange: unexpected,
@@ -2456,6 +2459,8 @@ function guidanceService(options: {
         memberRoleCount: 0,
         memberVerificationChangesEnabled: false,
         memberVerificationGuildIds: [],
+        stageParticipantAuditEnabled: false,
+        stageParticipantChangesEnabled: false,
         memberVoiceAuditEnabled: false,
         memberVoiceChangesEnabled: false,
         memberVoiceChannelIds: [],
@@ -8815,4 +8820,27 @@ test("webhook avatar prompts remain plan-only with explicit local set or clear s
   for (const fields of [{ avatarAction: "set" }, { avatarAction: "clear", avatarFilePath: "/test/avatar.png" }, { avatarFilePath: "/test/avatar.png" }, { avatarAction: "set", avatarFilePath: "relative.png" }, { avatarAction: "clear", name: "Mixed rename" }, { avatarAction: "clear", destinationChannelId: CHANNEL_ID }]) {
     await assert.rejects(client.getPrompt({ name: MCP_PROMPT_NAMES.reviewWebhookChange, arguments: { ...base, webhookId: WEBHOOK_ID, ...fields } }))
   }
+})
+
+test("Stage participant review prompt preserves explicit false, stays plan-only and refuses raw controls", async context => {
+  const { calls, client } = await connectedFixture(context)
+  const before = structuredClone(calls)
+  const input = { action: "set-suppressed", guildId: GUILD_ID, channelId: CHANNEL_ID, userId: USER_ID,
+    suppressed: "false", auditReason: "Local reviewed Stage reason", operationKey: OPERATION_KEY }
+  for (const suppressed of ["false", "true"]) {
+    const text = promptText(await client.getPrompt({ name: MCP_PROMPT_NAMES.reviewStageParticipantChange, arguments: { ...input, suppressed } }))
+    assert.deepEqual(JSON.parse(text.split("\n")[1] ?? ""), { ...input, suppressed: suppressed === "true" })
+    assert.match(text, /Call only plan_stage_participant_change/u)
+    assert.match(text, /Do not call execute_stage_participant_change/u)
+    assert.match(text, /omitted bot flag unknown/u)
+    assert.match(text, /assignment time.*unverified/u)
+    assert.match(text, /reason remains local/u)
+    assert.match(text, /untrusted text/u)
+  }
+  for (const fields of [{ suppressed: "False" }, { suppressed: "0" }, { guildId: "01" }, { userId: "@me" },
+    { channelId: "18446744073709551616" }, { action: "disconnect" }, { request_to_speak_timestamp: "2026-11-17T00:00:00Z" },
+    { sessionId: "private-session" }, { destinationChannelId: CHANNEL_ID }]) {
+    await assert.rejects(client.getPrompt({ name: MCP_PROMPT_NAMES.reviewStageParticipantChange, arguments: { ...input, ...fields } }))
+  }
+  assert.deepEqual(calls, before)
 })

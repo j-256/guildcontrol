@@ -101,6 +101,7 @@ export function parseConnectorProfile(
     if (profile.readScope.guildMode !== "allowlist") {
       throw new ProfileError("Profiles require an exact guild read allowlist")
     }
+    if (profile.capabilities.stageParticipantChanges) throw new ProfileError("Stage participant write authority must remain outside portable profiles; use a private local configuration")
     if (profile.capabilities.stageEventAssociations || Object.hasOwn(profile.scopes, "stageEventIds")) {
       throw new ProfileError("Stage association write authority and event scope must remain outside portable profiles; use a private local configuration")
     }

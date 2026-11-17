@@ -9,6 +9,11 @@ import {
   normalizeStageAssociationTopic,
   STAGE_ASSOCIATION_LIMITS,
 } from "./stage-event-association.js"
+import {
+  captureStageParticipantData,
+  captureStageParticipantRequestOptions,
+  STAGE_PARTICIPANT_LIMITS,
+} from "./stage-participant.js"
 
 import { normalizeForumDefaultReaction, type ForumDefaultReaction } from "./forum-defaults.js"
 
@@ -1732,6 +1737,11 @@ export type ModifyGuildMemberVoiceInput =
   | { deaf: boolean }
   | { mute: boolean }
 
+export interface SetStageParticipantSuppressedInput {
+  channelId: string
+  suppressed: boolean
+}
+
 interface RequestParameters extends RequestOptions {
   accept?: string
   authentication?: "bot" | "none"
@@ -1896,6 +1906,8 @@ const DIRECT_STATIC_EMBED_SNAPSHOT_LIMITS = Object.freeze({
 })
 
 const NUMERIC_PROVIDER_CODE_OPERATIONS: ReadonlySet<DiscordRestOperation> = new Set([
+  "get_stage_participant_voice_state",
+  "set_stage_participant_suppressed",
   "get_stage_instance_for_association",
   "get_stage_association_scheduled_event",
   "create_associated_stage_instance",
@@ -1916,6 +1928,8 @@ const NUMERIC_PROVIDER_CODE_OPERATIONS: ReadonlySet<DiscordRestOperation> = new 
 ])
 
 const CONTENT_SENSITIVE_REST_OPERATIONS: ReadonlySet<DiscordRestOperation> = new Set([
+  "get_stage_participant_voice_state",
+  "set_stage_participant_suppressed",
   "get_stage_instance_for_association",
   "get_stage_association_scheduled_event",
   "create_associated_stage_instance",
@@ -4923,6 +4937,26 @@ function capturedStageAssociationResponse(
       reasonCode: event ? "event-response" : "stage-response",
       knownStageInstanceId,
     })
+  }
+}
+
+function capturedStageParticipantSuppressionInput(value: unknown): SetStageParticipantSuppressedInput {
+  try {
+    const captured = captureStageParticipantData(value)
+    if (!captured || typeof captured !== "object" || Array.isArray(captured)) throw new RangeError()
+    const record = captured as Record<string, unknown>
+    if (Object.keys(record).length !== 2 || !hasOnlyKeys(record, ["channelId", "suppressed"])
+      || typeof record.suppressed !== "boolean") throw new RangeError()
+    assertCanonicalPositiveSnowflake(record.channelId as string, "Discord Stage participant channel ID")
+    return { channelId: record.channelId as string, suppressed: record.suppressed }
+  } catch {
+    throw new RangeError("Discord Stage participant input requires exact channel and suppression data")
+  }
+}
+
+function assertStageParticipantNotAborted(options: Readonly<RequestOptions>): void {
+  if (options.signal && NATIVE_CREATION_SIGNAL_ABORTED.call(options.signal)) {
+    throw new DiscordTransportError("Discord Stage participant request was cancelled", "cancelled")
   }
 }
 
@@ -12193,6 +12227,61 @@ export class DiscordClient {
     assertPositiveSnowflake(guildId, "Discord guild member guild ID")
     assertPositiveSnowflake(userId, "Discord guild member user ID")
     return this.#request("get_guild_member", `/guilds/${guildId}/members/${userId}`, options)
+  }
+
+  async getStageParticipantVoiceState(
+    guildId: string,
+    userId: string,
+    options: RequestOptions = {},
+  ): Promise<unknown> {
+    assertCanonicalPositiveSnowflake(guildId, "Discord Stage participant guild ID")
+    assertCanonicalPositiveSnowflake(userId, "Discord Stage participant user ID")
+    const capturedOptions = captureStageParticipantRequestOptions(options)
+    assertStageParticipantNotAborted(capturedOptions)
+    const response = await this.#request<unknown>(
+      "get_stage_participant_voice_state", `/guilds/${guildId}/voice-states/${userId}`, {
+        ...capturedOptions,
+        automaticRateLimitRetry: false,
+        diagnosticRoute: "/guilds/{guild.id}/voice-states/{user.id}",
+        expectedSuccessStatus: 200,
+        maxResponseBytes: STAGE_PARTICIPANT_LIMITS.responseBytes,
+        suppressFailureCause: true,
+      },
+    )
+    assertStageParticipantNotAborted(capturedOptions)
+    try {
+      const captured = captureStageParticipantData(response)
+      if (!captured || typeof captured !== "object" || Array.isArray(captured)) throw new RangeError()
+      return captured
+    } catch {
+      throw new DiscordTransportError("Discord Stage participant response evidence is unavailable", "discord-client-error")
+    }
+  }
+
+  async setStageParticipantSuppressed(
+    guildId: string,
+    userId: string,
+    input: SetStageParticipantSuppressedInput,
+    options: RequestOptions = {},
+  ): Promise<void> {
+    const capturedInput = capturedStageParticipantSuppressionInput(input)
+    const capturedOptions = captureStageParticipantRequestOptions(options)
+    assertCanonicalPositiveSnowflake(guildId, "Discord Stage participant guild ID")
+    assertCanonicalPositiveSnowflake(userId, "Discord Stage participant user ID")
+    assertStageParticipantNotAborted(capturedOptions)
+    await this.#request<void>(
+      "set_stage_participant_suppressed", `/guilds/${guildId}/voice-states/${userId}`, {
+        ...capturedOptions,
+        automaticRateLimitRetry: false,
+        body: { channel_id: capturedInput.channelId, suppress: capturedInput.suppressed },
+        diagnosticRoute: "/guilds/{guild.id}/voice-states/{user.id}",
+        expectedSuccessStatus: 204,
+        requireEmptySuccessBody: true,
+        maxResponseBytes: STAGE_PARTICIPANT_LIMITS.responseBytes,
+        suppressFailureCause: true,
+      },
+    )
+    assertStageParticipantNotAborted(capturedOptions)
   }
 
   async getGuildVoiceState(

@@ -5790,3 +5790,41 @@ test("absolute deadline activity rejects callback-bearing selected records befor
   assert.equal(callbacks, 0)
   await assert.rejects(readFile(join(root, "activity.jsonl")), { code: "ENOENT" })
 })
+
+test("Stage participant activity persists only explicit reviewed boolean intent and content-free outcomes", async context => {
+  const root = await mkdtemp(join(tmpdir(), "guildcontrol-stage-participant-activity-"))
+  context.after(() => rm(root, { force: true, recursive: true }))
+  const file = join(root, "activity.jsonl")
+  const store = new JsonlActivityLog(file)
+  const base = { kind: "stage-participant-change", action: "set-suppressed", guildId: "100", channelId: "200", userId: "300", requestedSuppressed: true, id: "stage-participant-1", operationKeyHash: `sha256:${"a".repeat(64)}`, planDigest: `hmac-sha256:${"b".repeat(64)}`, schemaVersion: 1, status: "pending", timestamp: "2026-11-17T00:00:00.000Z", error: null, verification: null }
+  await store.append(base as never)
+  await store.append({ ...base, id: "stage-participant-2", status: "completed", verification: "match" } as never)
+  const invalid = [{ requestedSuppressed: null }, { requestedSuppressed: "true" }, { verification: "match" }, { error: "private reason" }, { sessionId: "private session" }, { requestTimestamp: "private request" }, { auditReason: "private reason" }, { kind: "member-voice-change" }, { userId: "0300" }, { channelId: "18446744073709551616" }, { status: "completed", verification: null }]
+  for (const extra of invalid) await appendFile(file, `${JSON.stringify({ ...base, ...extra })}\n`)
+  let callbacks = 0
+  const getter = Object.defineProperty({ ...base }, "requestedSuppressed", { enumerable: true, get() { callbacks++; return true } })
+  const kind = Object.defineProperty({ ...base }, "kind", { enumerable: true, get() { callbacks++; return "member-verification-change" } })
+  const proxy = new Proxy(base, { getPrototypeOf() { callbacks++; return Object.prototype }, ownKeys() { callbacks++; return [] } })
+  for (const value of [getter, kind, proxy]) await assert.rejects(store.append(value as never), AuditLogError)
+  assert.equal(callbacks, 0)
+  const observed = await store.list()
+  assert.deepEqual(observed.entries.map(entry => entry.id), ["stage-participant-2", "stage-participant-1"])
+  assert.equal(observed.skippedLines, invalid.length)
+  assert.doesNotMatch(JSON.stringify(observed), /private reason|private session|private request/u)
+})
+
+test("Stage participant inherited activity selectors cannot fall through legacy parsers or callbacks", async context => {
+  const root = await mkdtemp(join(tmpdir(), "guildcontrol-stage-participant-inherited-activity-"))
+  context.after(() => rm(root, { force: true, recursive: true }))
+  const legacy = { desiredBypassesVerification: true, error: null, guildId: "100", id: "safe-activity", kind: "member-verification-change", operationKeyHash: `sha256:${"a".repeat(64)}`, planDigest: `hmac-sha256:${"b".repeat(64)}`, schemaVersion: 1, status: "pending", timestamp: "2026-11-17T00:00:00.000Z", userId: "300", verification: null }
+  let callbacks = 0
+  const inherited = Object.assign(Object.create({ requestedSuppressed: true }), legacy)
+  const getter = Object.defineProperty(Object.assign(Object.create({ requestedSuppressed: true }), legacy), "kind", { enumerable: true, get() { callbacks++; return "member-verification-change" } })
+  const proxyPrototype = Object.assign(Object.create(new Proxy({}, { getOwnPropertyDescriptor() { callbacks++; return undefined }, getPrototypeOf() { callbacks++; return null } })), legacy)
+  for (const [index, value] of [inherited, getter, proxyPrototype].entries()) {
+    const file = join(root, `refused-${index}.jsonl`)
+    await assert.rejects(new JsonlActivityLog(file).append(value as never), AuditLogError)
+    await assert.rejects(readFile(file), { code: "ENOENT" })
+  }
+  assert.equal(callbacks, 0)
+})
