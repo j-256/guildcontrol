@@ -20,6 +20,7 @@ import {
   type DiscordClient,
   type DiscordForumTagState,
   type DiscordForumTagSummary,
+  type DiscordGuildEmojiEligibility,
   type ModifyForumTagInput,
 } from "./discord-client.js"
 import {
@@ -73,12 +74,14 @@ const BASE_REQUEST_KEYS = [
 ] as const
 const CREATE_REQUEST_KEYS = [
   ...BASE_REQUEST_KEYS,
+  "customEmojiId",
   "moderated",
   "name",
   "unicodeEmoji",
 ] as const
 const UPDATE_REQUEST_KEYS = [
   ...BASE_REQUEST_KEYS,
+  "customEmojiId",
   "moderated",
   "name",
   "tagId",
@@ -104,7 +107,7 @@ const PROJECTED_TAG_KEYS = [
   "unknownFieldCount",
 ] as const
 const LOCAL_LIMITS = Object.freeze({
-  customEmojiIntroduction: false,
+  customEmojiIntroduction: true,
   forumTags: DISCORD_LIMITS.forumAvailableTags,
   mediaChannels: false,
   nameCharacters: DISCORD_LIMITS.forumTagNameCharacters,
@@ -121,6 +124,7 @@ interface ForumTagChangeBase {
 
 export interface CreateForumTagRequest extends ForumTagChangeBase {
   action: "create"
+  customEmojiId?: string
   moderated?: boolean
   name: string
   unicodeEmoji?: string | null
@@ -128,6 +132,7 @@ export interface CreateForumTagRequest extends ForumTagChangeBase {
 
 export interface UpdateForumTagRequest extends ForumTagChangeBase {
   action: "update-metadata"
+  customEmojiId?: string
   moderated?: boolean
   name?: string
   tagId: string
@@ -155,6 +160,7 @@ interface NormalizedForumTagChangeBase {
 export interface NormalizedCreateForumTagRequest
   extends NormalizedForumTagChangeBase {
   action: "create"
+  customEmojiId?: string
   moderated: boolean
   name: string
   unicodeEmoji: string | null
@@ -163,9 +169,10 @@ export interface NormalizedCreateForumTagRequest
 export interface NormalizedUpdateForumTagRequest
   extends NormalizedForumTagChangeBase {
   action: "update-metadata"
+  customEmojiId?: string
   moderated?: boolean
   name?: string
-  requestedFields: Array<"moderated" | "name" | "unicodeEmoji">
+  requestedFields: Array<"customEmojiId" | "moderated" | "name" | "unicodeEmoji">
   tagId: string
   unicodeEmoji?: string | null
 }
@@ -254,6 +261,12 @@ export interface ForumTagAuditResult extends ForumTagObservedState {
   status: "ok"
 }
 
+interface ForumTagCustomEmojiEvidence {
+  inventoryCount: number
+  inventoryDigest: string
+  selectedId: string
+}
+
 export interface ForumTagChangePlan {
   access: ForumTagAccessEvidence
   action: ForumTagAction
@@ -264,6 +277,7 @@ export interface ForumTagChangePlan {
   createdAt: string
   currentInventory: ForumTagInventoryView
   currentTags: ForumTagView[]
+  customEmojiEvidence?: ForumTagCustomEmojiEvidence
   desiredInventory: ForumTagInventoryView
   desiredTags: PlannedForumTagView[]
   digest: string
@@ -307,6 +321,7 @@ export interface ForumTagServiceClient extends Pick<
   | "getGuildMember"
   | "getGuildRoles"
   | "modifyGuildForumTags"
+  | "listGuildEmojiEligibility"
 > {}
 
 export interface ForumTagServiceOptions {
@@ -490,6 +505,8 @@ export function normalizeForumTagChangeRequest(
   if (record.action === "create") {
     if (
       !onlyKeys(record, CREATE_REQUEST_KEYS)
+      || Object.hasOwn(record, "customEmojiId") && !positiveSnowflake(record.customEmojiId)
+      || Object.hasOwn(record, "customEmojiId") && Object.hasOwn(record, "unicodeEmoji")
       || !Object.hasOwn(record, "name")
       || Object.hasOwn(record, "moderated") && typeof record.moderated !== "boolean"
       || Object.hasOwn(record, "unicodeEmoji") && record.unicodeEmoji === undefined
@@ -503,16 +520,19 @@ export function normalizeForumTagChangeRequest(
     return {
       ...base,
       action: "create",
+      ...(Object.hasOwn(record, "customEmojiId") ? { customEmojiId: record.customEmojiId as string } : {}),
       moderated: (record.moderated as boolean | undefined) ?? false,
       name: record.name,
       unicodeEmoji: (record.unicodeEmoji as string | null | undefined) ?? null,
     }
   }
   if (record.action === "update-metadata") {
-    const requestedFields = (["name", "moderated", "unicodeEmoji"] as const)
+    const requestedFields = (["name", "moderated", "unicodeEmoji", "customEmojiId"] as const)
       .filter((field) => Object.hasOwn(record, field))
     if (
       !onlyKeys(record, UPDATE_REQUEST_KEYS)
+      || Object.hasOwn(record, "customEmojiId") && !positiveSnowflake(record.customEmojiId)
+      || Object.hasOwn(record, "customEmojiId") && Object.hasOwn(record, "unicodeEmoji")
       || !positiveSnowflake(record.tagId)
       || requestedFields.length < 1
       || requestedFields.some((field) => record[field] === undefined)
@@ -527,6 +547,7 @@ export function normalizeForumTagChangeRequest(
     return {
       ...base,
       action: "update-metadata",
+      ...(Object.hasOwn(record, "customEmojiId") ? { customEmojiId: record.customEmojiId as string } : {}),
       ...(Object.hasOwn(record, "moderated")
         ? { moderated: record.moderated as boolean }
         : {}),
@@ -758,7 +779,7 @@ function limitations(): string[] {
     "Only stable GUILD_FORUM channels are supported; media channels are excluded",
     "Discord exposes no conditional available-tag update, so external same-channel changes can race a reviewed mutation",
     "Discord exposes no bounded tag-use count; deletion impact on existing posts is not enumerated",
-    "The workflow preserves existing custom emoji IDs but only accepts Unicode emoji for new or changed emoji metadata",
+    "Custom emoji selection requires an available unmanaged same-guild emoji usable by the connector bot; the complete eligibility inventory is freshness-bound",
     "Raw full-array replacement, tag reordering, fuzzy matching, automatic retry, and rollback are not exposed",
   ]
 }
@@ -980,8 +1001,8 @@ function desiredChange(
 ): DesiredChange {
   if (request.action === "create") {
     const requestedTag: PlannedForumTag = {
-      emojiId: null,
-      emojiName: request.unicodeEmoji,
+      emojiId: request.customEmojiId ?? null,
+      emojiName: request.customEmojiId ? null : request.unicodeEmoji,
       id: null,
       moderated: request.moderated,
       name: request.name,
@@ -1034,6 +1055,7 @@ function desiredChange(
   }
   const desiredTarget: PlannedForumTag = {
     ...target,
+    ...(Object.hasOwn(request, "customEmojiId") ? { emojiId: request.customEmojiId as string, emojiName: null } : {}),
     ...(request.moderated !== undefined ? { moderated: request.moderated } : {}),
     ...(request.name !== undefined ? { name: request.name } : {}),
     ...(Object.hasOwn(request, "unicodeEmoji")
@@ -1332,6 +1354,48 @@ export class ForumTagService {
     }
   }
 
+  async #customEmojiEvidence(
+    request: NormalizedForumTagChangeRequest,
+    state: ForumTagState,
+    options: RequestOptions,
+  ): Promise<ForumTagCustomEmojiEvidence | null> {
+    const selectedId = request.action === "delete" ? undefined : request.customEmojiId
+    if (!selectedId) return null
+    let inventory: DiscordGuildEmojiEligibility[]
+    try {
+      inventory = await this.#client.listGuildEmojiEligibility(request.guildId, options)
+    } catch (error) {
+      throw new ForumTagEvidenceError("Discord forum-tag custom emoji eligibility inventory is unavailable", { cause: error })
+    }
+    if (!Array.isArray(inventory) || inventory.length > DISCORD_LIMITS.guildEmojis) {
+      throw new ForumTagEvidenceError("Discord forum-tag custom emoji eligibility inventory is incomplete")
+    }
+    const roleIds = new Set(state.roles.map(({ id }) => id))
+    const seen = new Set<string>()
+    const evidence = inventory.map((emoji) => {
+      if (!emoji || typeof emoji !== "object" || Array.isArray(emoji)
+        || !positiveSnowflake(emoji.id) || seen.has(emoji.id)
+        || typeof emoji.available !== "boolean" || typeof emoji.managed !== "boolean"
+        || !Array.isArray(emoji.roleIds) || emoji.roleIds.length > DISCORD_LIMITS.guildRoles
+        || emoji.roleIds.some((id) => !positiveSnowflake(id) || !roleIds.has(id))
+        || new Set(emoji.roleIds).size !== emoji.roleIds.length) {
+        throw new ForumTagEvidenceError("Discord returned invalid forum-tag custom emoji eligibility evidence")
+      }
+      seen.add(emoji.id)
+      return { id: emoji.id, available: emoji.available, managed: emoji.managed, roleIds: [...emoji.roleIds].sort(compareSnowflakes) }
+    }).sort((left, right) => compareSnowflakes(left.id, right.id))
+    const selected = evidence.find(({ id }) => id === selectedId)
+    if (!selected || !selected.available || selected.managed
+      || selected.roleIds.length > 0 && !selected.roleIds.some((id) => id === request.guildId || state.member.roles.includes(id))) {
+      throw new ForumTagEvidenceError("Selected forum-tag custom emoji is unavailable or ineligible for this bot in this guild")
+    }
+    return {
+      inventoryCount: evidence.length,
+      inventoryDigest: reviewedPlanDigest(this.#planKey, { domain: "guildcontrol-forum-tag-custom-emoji-inventory.v1", guildId: request.guildId, evidence }),
+      selectedId,
+    }
+  }
+
   async #buildPlan(
     applicationId: string,
     botId: string,
@@ -1348,6 +1412,7 @@ export class ForumTagService {
       options,
       request.operationKeyHash,
     )
+    const customEmojiEvidence = await this.#customEmojiEvidence(request, state, options)
     const change = desiredChange(state.forum, request)
     const currentInventory = inventoryView(state.forum.tags)
     const desiredInventory = inventoryView(change.desired.tags)
@@ -1389,6 +1454,7 @@ export class ForumTagService {
       botId,
       channel: stateSnapshot(state.forum),
       desired: plannedStateSnapshot(change.desired),
+      customEmojiEvidence,
       domain: "guildcontrol-forum-tag-change-plan.v1",
       guild: {
         id: state.guild.id,
@@ -1418,6 +1484,7 @@ export class ForumTagService {
       createdAt: this.#clock().toISOString(),
       currentInventory,
       currentTags: current.tags,
+      ...(customEmojiEvidence ? { customEmojiEvidence } : {}),
       desiredInventory,
       desiredTags: change.desired.tags.map(plannedTagView),
       digest,

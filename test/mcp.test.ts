@@ -4017,7 +4017,9 @@ function forumTagPlan(
   let desiredTags: PlannedForumTagView[] = current.tags.map((tag) => ({ ...tag }))
   if (effect === "change" && request.action === "create") {
     desiredTags = [...desiredTags, {
-      emoji: request.unicodeEmoji
+      emoji: request.customEmojiId
+        ? { kind: "custom", emojiId: request.customEmojiId }
+        : request.unicodeEmoji
         ? { kind: "unicode", unicodeEmoji: request.unicodeEmoji }
         : { kind: "none" },
       id: null,
@@ -4033,6 +4035,7 @@ function forumTagPlan(
     desiredTags = desiredTags.map((tag) => tag.id === targetId
       ? {
           ...tag,
+          ...(request.customEmojiId ? { emoji: { kind: "custom" as const, emojiId: request.customEmojiId } } : {}),
           ...(request.moderated !== undefined ? { moderated: request.moderated } : {}),
           ...(request.name !== undefined ? { name: request.name } : {}),
           ...(Object.hasOwn(request, "unicodeEmoji")
@@ -4069,6 +4072,7 @@ function forumTagPlan(
     createdAt: "2026-08-22T18:00:00.000Z",
     currentInventory: current.inventory,
     currentTags: current.tags,
+    ...(request.action !== "delete" && request.customEmojiId ? { customEmojiEvidence: { inventoryCount: 1, inventoryDigest: DIGEST, selectedId: request.customEmojiId } } : {}),
     desiredInventory: {
       returned: desiredTags.length,
       safetyLimit: 20,
@@ -4084,7 +4088,7 @@ function forumTagPlan(
         : "not-applicable",
     },
     localLimits: {
-      customEmojiIntroduction: false,
+      customEmojiIntroduction: true,
       forumTags: 20,
       mediaChannels: false,
       nameCharacters: 20,
@@ -34696,6 +34700,50 @@ test("MCP forum-tag tools expose bounded audit and exact action schemas", async 
   assert.equal(calls.forumTagPlan, 3)
 })
 
+test("MCP forum-tag custom emoji uses exact reviewed selection and rejects mixed emoji intent", async (context) => {
+  let confirmation = ""
+  const { client, calls } = await connectedFixture(context, {
+    elicitationHandler: async (request) => {
+      confirmation = request.params.message
+      return { action: "accept", content: { approve: true } }
+    },
+  })
+  const input = {
+    action: "create", auditReason: AUDIT_REASON, channelId: CHANNEL_ID,
+    customEmojiId: EMOJI_ID, guildId: GUILD_ID, name: "Custom",
+    operationKey: FORUM_TAG_OPERATION_KEY, planDigest: DIGEST,
+  }
+  const result = await client.callTool({ name: "execute_forum_tag_change", arguments: input })
+  assert.equal(structuredContent(result).status, "completed")
+  assert.match(confirmation, new RegExp(EMOJI_ID))
+  assert.match(confirmation, /Custom emoji eligibility/u)
+  const { planDigest: _planDigest, ...planInput } = input
+  for (const unicodeEmoji of [null, "✅"]) {
+    const mixed = await client.callTool({ name: "plan_forum_tag_change", arguments: { ...planInput, unicodeEmoji } })
+    assert.equal(mixed.isError, true)
+  }
+  assert.equal(calls.forumTagExecute, 1)
+})
+
+test("MCP forum-tag custom emoji signed state rejects replacement selection", async (context) => {
+  const fixture = await connectedModernStdioFixture(context)
+  const input = {
+    action: "update-metadata", auditReason: AUDIT_REASON, channelId: CHANNEL_ID,
+    customEmojiId: EMOJI_ID, guildId: GUILD_ID, tagId: FORUM_TAG_ID,
+    operationKey: FORUM_TAG_OPERATION_KEY, planDigest: DIGEST,
+  }
+  const initial = await fixture.client.request({ method: "tools/call", params: {
+    name: "execute_forum_tag_change", arguments: input,
+  } }, withInputRequired(specTypeSchemas.CallToolResult), { allowInputRequired: true })
+  assert.equal(initial.resultType, "input_required")
+  const result = await fixture.client.request({ method: "tools/call", params: {
+    name: "execute_forum_tag_change", arguments: { ...input, customEmojiId: BOT_ID }, requestState: initial.requestState,
+    inputResponses: { confirm_forum_tag_change: { action: "accept", content: { approve: true } } },
+  } }, specTypeSchemas.CallToolResult)
+  assert.equal(structuredContent(result).status, "confirmation-invalid")
+  assert.equal(fixture.calls.forumTagExecute, 0)
+})
+
 test("MCP forum-tag changes bind signed approval to the exact ordered replacement", async (context) => {
   let confirmationMessage = ""
   const serverMessages: unknown[] = []
@@ -38957,11 +39005,12 @@ test("MCP thread retirement requires both acknowledgements and uses destructive 
     auditReason: AUDIT_REASON, guildId: GUILD_ID, threadId: THREAD_ID,
     operationKey: OPERATION_KEY, planDigest: DIGEST,
   }
+  const { planDigest: _planDigest, ...planRequest } = request
   for (const changed of [
     { acknowledgeIrreversibleContentLoss: undefined }, { acknowledgeNoRecoveryArtifact: undefined },
     { acknowledgeNoRecoveryArtifact: false }, { action: "archive" }, { name: "extra-field" },
   ]) {
-    const invalid = await client.callTool({ name: "plan_thread_change", arguments: { ...request, ...changed } })
+    const invalid = await client.callTool({ name: "plan_thread_change", arguments: { ...planRequest, ...changed } })
     assert.equal(invalid.isError, true)
   }
   const result = await client.callTool({ name: "execute_thread_change", arguments: request })

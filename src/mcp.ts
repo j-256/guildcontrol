@@ -5170,13 +5170,15 @@ const forumTagBaseFields = {
 const forumTagCreatePlanSchema = z.strictObject({
   ...forumTagBaseFields,
   action: z.literal("create"),
+  customEmojiId: positiveSnowflakeSchema.optional(),
   moderated: z.boolean().default(false),
   name: forumTagNameSchema,
-  unicodeEmoji: forumTagUnicodeEmojiSchema.nullable().default(null),
+  unicodeEmoji: forumTagUnicodeEmojiSchema.nullable().optional(),
 })
 const forumTagUpdatePlanSchema = z.strictObject({
   ...forumTagBaseFields,
   action: z.literal("update-metadata"),
+  customEmojiId: positiveSnowflakeSchema.optional(),
   moderated: z.boolean().optional(),
   name: forumTagNameSchema.optional(),
   tagId: positiveSnowflakeSchema,
@@ -5184,7 +5186,8 @@ const forumTagUpdatePlanSchema = z.strictObject({
     .describe("Omit to preserve the existing emoji or set null to clear it"),
 }).superRefine((input, context) => {
   if (
-    input.moderated !== undefined
+    input.customEmojiId !== undefined
+    || input.moderated !== undefined
     || input.name !== undefined
     || input.unicodeEmoji !== undefined
   ) return
@@ -5198,11 +5201,19 @@ const forumTagDeletePlanSchema = z.strictObject({
   action: z.literal("delete"),
   tagId: positiveSnowflakeSchema,
 })
+function forumTagEmojiRules(
+  input: { action: string; customEmojiId?: string | undefined; unicodeEmoji?: string | null | undefined },
+  context: z.RefinementCtx,
+): void {
+  if (input.customEmojiId !== undefined && Object.hasOwn(input, "unicodeEmoji")) {
+    context.addIssue({ code: "custom", message: "customEmojiId and unicodeEmoji are mutually exclusive", path: ["customEmojiId"] })
+  }
+}
 const forumTagPlanInputSchema = z.union([
   forumTagCreatePlanSchema,
   forumTagDeletePlanSchema,
   forumTagUpdatePlanSchema,
-])
+]).superRefine(forumTagEmojiRules)
 const forumTagPlanDigestField = {
   planDigest: z.string().regex(REVIEWED_PLAN_DIGEST_PATTERN).optional(),
 }
@@ -5213,6 +5224,7 @@ const forumTagExecuteInputSchema = z.union([
     ...forumTagBaseFields,
     ...forumTagPlanDigestField,
     action: z.literal("update-metadata"),
+    customEmojiId: positiveSnowflakeSchema.optional(),
     moderated: z.boolean().optional(),
     name: forumTagNameSchema.optional(),
     tagId: positiveSnowflakeSchema,
@@ -5220,7 +5232,8 @@ const forumTagExecuteInputSchema = z.union([
       .describe("Omit to preserve the existing emoji or set null to clear it"),
   }).superRefine((input, context) => {
     if (
-      input.moderated !== undefined
+      input.customEmojiId !== undefined
+      || input.moderated !== undefined
       || input.name !== undefined
       || input.unicodeEmoji !== undefined
     ) return
@@ -5229,7 +5242,7 @@ const forumTagExecuteInputSchema = z.union([
       message: "provide at least one explicit forum-tag metadata field",
     })
   }),
-])
+]).superRefine(forumTagEmojiRules)
 const forumPostTagIdsSchema = z.array(snowflakeSchema)
   .max(DISCORD_LIMITS.forumAppliedTags)
   .refine(
@@ -9438,6 +9451,7 @@ const forumTagRequestStateSchema = z.union([
   z.strictObject({
     ...forumTagRequestStateBaseFields,
     action: z.literal("create"),
+    customEmojiId: positiveSnowflakeSchema.optional(),
     moderated: z.boolean(),
     name: forumTagNameSchema,
     unicodeEmoji: forumTagUnicodeEmojiSchema.nullable(),
@@ -9450,6 +9464,7 @@ const forumTagRequestStateSchema = z.union([
   z.strictObject({
     ...forumTagRequestStateBaseFields,
     action: z.literal("update-metadata"),
+    customEmojiId: positiveSnowflakeSchema.optional(),
     moderated: z.boolean().optional(),
     name: forumTagNameSchema.optional(),
     tagId: positiveSnowflakeSchema,
@@ -17455,7 +17470,7 @@ function forumTagRequest(
       action: "create",
       moderated: input.moderated,
       name: input.name,
-      unicodeEmoji: input.unicodeEmoji,
+      ...(input.customEmojiId === undefined ? { unicodeEmoji: input.unicodeEmoji ?? null } : { customEmojiId: input.customEmojiId }),
     }
   }
   if (input.action === "delete") {
@@ -17470,6 +17485,7 @@ function forumTagRequest(
       : {}),
     ...(Object.hasOwn(record, "name") ? { name: input.name } : {}),
     tagId: input.tagId,
+    ...(input.customEmojiId === undefined ? {} : { customEmojiId: input.customEmojiId }),
     ...(Object.hasOwn(record, "unicodeEmoji")
       ? { unicodeEmoji: input.unicodeEmoji }
       : {}),
@@ -17488,6 +17504,7 @@ function forumTagRequestStatePayload(request: ForumTagChangeRequest) {
   if (normalized.action === "create") {
     return {
       ...base,
+      ...(normalized.customEmojiId === undefined ? {} : { customEmojiId: normalized.customEmojiId }),
       moderated: normalized.moderated,
       name: normalized.name,
       unicodeEmoji: normalized.unicodeEmoji,
@@ -17503,6 +17520,7 @@ function forumTagRequestStatePayload(request: ForumTagChangeRequest) {
       : {}),
     ...(normalized.name !== undefined ? { name: normalized.name } : {}),
     tagId: normalized.tagId,
+    ...(normalized.customEmojiId === undefined ? {} : { customEmojiId: normalized.customEmojiId }),
     ...(Object.hasOwn(normalized, "unicodeEmoji")
       ? { unicodeEmoji: normalized.unicodeEmoji }
       : {}),
@@ -17540,6 +17558,7 @@ function forumTagConfirmationMessage(
     `Desired ordered tags: ${reviewLiteral(plan.desiredTags)}`,
     `Current inventory: ${reviewLiteral(plan.currentInventory)}`,
     `Desired inventory: ${reviewLiteral(plan.desiredInventory)}`,
+    `Custom emoji eligibility: ${reviewLiteral(plan.customEmojiEvidence ?? null)}`,
     `Deletion impact evidence: ${reviewLiteral(plan.impact)}`,
     `Connector is guild owner: ${plan.access.botGuildOwner}`,
     `Connector has Administrator: ${plan.access.botAdministrator}`,
@@ -20987,7 +21006,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
       "Channel creation is additive-only and exact-guild scoped: call plan_channel_creation, review visibility-bounded collision, capacity, parent, and permission evidence plus the one-shot operation key hash and keyed digest, then call execute_channel_creation with identical inputs and the digest. Never retry with the same operation key after reservation or an uncertain outcome.",
       "Channel metadata reads return one strict exact non-thread guild-channel projection and persist nothing. Changes use a separate exact channel scope: call plan_channel_metadata_change, review the exact application, bot, guild, channel, current and desired type-applicable settings including forum defaults and custom-emoji evidence, requested and changed fields, complete VIEW_CHANNEL and MANAGE_CHANNELS evidence, type-required CONNECT evidence for voice and stage targets, audit reason, risks, warnings, one-shot operation key hash, and keyed digest, then call execute_channel_metadata_change with identical inputs and the digest. Omitted fields are preserved; null or empty topic clears it. Deletion, moves, reordering, type conversion, overwrite replacement, forum-tag replacement, thread mutation, retries, and rollback are not supported.",
       "Voice channel statuses use the existing exact channel-metadata scope and a privacy-minimized Gateway source. Call get_voice_channel_status for one exact ordinary voice channel, or call plan_voice_channel_status_change and review the exact identity, channel, current and desired transient status, bot connection class, complete VIEW_CHANNEL and SET_VOICE_CHANNEL_STATUS evidence, conditional MANAGE_CHANNELS authority, Gateway freshness, privacy boundary, audit reason, risks, warnings, one-shot operation key hash, and keyed digest before execute_voice_channel_status_change. Execution requires signed interactive approval, one non-retried exact PUT, optional exact-channel event settling, and an authoritative fresh exact-channel query. Stage channels, status enumeration, history, retries, rollback, and status-text persistence are unsupported.",
-      "Forum-tag audit and changes use a separate exact stable-forum scope. Call audit_forum_tags for the complete ordered transient inventory, or call plan_forum_tag_change and review the exact current and desired tags, target ID, full-inventory replacement boundary, unknown deletion usage, VIEW_CHANNEL and MANAGE_CHANNELS evidence, audit reason, risks, warnings, one-shot operation key hash, and keyed digest before execute_forum_tag_change. Execution requires signed interactive approval, sends one non-retried full available_tags PATCH, and verifies the exact response plus fresh readback. Existing custom emoji IDs are preserved, while custom emoji introduction, media channels, fuzzy names, raw replacement, reordering, retries, and rollback are unsupported.",
+      "Forum-tag audit and changes use a separate exact stable-forum scope. Call audit_forum_tags for the complete ordered transient inventory, or call plan_forum_tag_change and review the exact current and desired tags, target ID, full-inventory replacement boundary, unknown deletion usage, VIEW_CHANNEL and MANAGE_CHANNELS evidence, audit reason, risks, warnings, one-shot operation key hash, and keyed digest before execute_forum_tag_change. Execution requires signed interactive approval, sends one non-retried full available_tags PATCH, and verifies the exact response plus fresh readback. Existing custom emoji IDs are preserved. New customEmojiId selections require complete same-guild emoji eligibility, availability, unmanaged status, and bot role eligibility bound into fresh review. Media channels, fuzzy names, raw replacement, reordering, retries, and rollback are unsupported.",
       "Thread creation uses a separate exact parent-channel scope: call plan_thread_creation for a message-anchored, standalone public, or standalone private thread, review the exact source preview when present, resolved settings, complete permission evidence, audit reason, one-shot operation key hash, warnings, and keyed digest, then call execute_thread_creation with identical inputs and the digest. A source message that already owns a thread produces a no-op without approval or durable records. Writes are never automatically retried, and forum or media parents, lifecycle changes, membership changes, and starter messages are excluded.",
       "Thread governance uses separate exact guild, thread, and optional member allowlists and never enumerates members. For one rename, archive, unarchive, lock, unlock, auto-archive, slowmode, invitation-policy, connector join, connector leave, add-member, or remove-member change, call plan_thread_change, review the exact guild, parent, thread and optional member, minimized current and desired state, complete inherited permissions, action-specific MANAGE_THREADS, self-membership, membership, send, or private-thread ownership authority, privacy projection, audit reason, risks, warnings, one-shot operation key hash, and keyed digest, then call execute_thread_change with identical inputs and the digest. Each execution performs one non-retried write and exact readback, never combines metadata fields or rolls back, and an uncertain outcome blocks later same-thread changes in the process. Exact active-thread or forum/media-post deletion additionally requires separate threadRetirement capability and exact audited thread scope, irreversible-content-loss and no-recovery-artifact acknowledgements, fresh VIEW_CHANNEL and MANAGE_THREADS, exact DELETE response identity, and fresh Unknown Channel absence readback. Archived deletion and implicit unarchive are unsupported.",
       "Forum-post creation uses a separate exact forum-channel scope: call plan_forum_post, review the exact title, starter content, tags, settings, notifications, audit reason, complete permission evidence, one-shot operation key hash, warnings, and keyed digest, then call execute_forum_post with identical inputs and the digest. Never retry with the same operation key after reservation or an uncertain outcome.",
@@ -30472,7 +30491,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "plan_forum_tag_change",
     {
       annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
-      description: "Prepare a process-bound keyed plan to create one forum tag, update one exact tag's name, moderation state, or Unicode emoji, or delete one exact tag in a separately allowlisted stable Discord forum. Binds the complete ordered tag inventory, flags, overwrites, guild, member, roles, VIEW_CHANNEL, and MANAGE_CHANNELS evidence without writing or persisting tag text. Existing custom emoji IDs are preserved but cannot be introduced.",
+      description: "Prepare a process-bound keyed plan to create one forum tag, update one exact tag's name, moderation state, Unicode emoji, or eligible custom emoji, or delete one exact tag in a separately allowlisted stable Discord forum. Binds the complete ordered tag inventory, flags, overwrites, guild, member, roles, VIEW_CHANNEL, and MANAGE_CHANNELS evidence without writing or persisting tag text. Existing custom emoji IDs are preserved; new customEmojiId selections bind complete same-guild availability, unmanaged status, and bot role eligibility into fresh review.",
       inputSchema: forumTagPlanInputSchema,
       outputSchema: toolOutputSchema,
       title: "Plan exact Discord forum-tag change",
@@ -30496,7 +30515,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "execute_forum_tag_change",
     {
       annotations: NON_IDEMPOTENT_DESTRUCTIVE_ANNOTATIONS,
-      description: "Execute one reviewed exact Discord forum-tag create, metadata update, or deletion only after a fresh matching keyed plan and signed interactive approval. Reserves a one-shot key, records pending content-free evidence, sends one non-retried full available_tags PATCH, validates the exact ordered response, and performs one fresh exact readback. Never accepts media channels, custom emoji introduction, fuzzy names, raw replacement, reordering, retries, or rollback.",
+      description: "Execute one reviewed exact Discord forum-tag create, metadata update, or deletion only after a fresh matching keyed plan and signed interactive approval. Reserves a one-shot key, records pending content-free evidence, sends one non-retried full available_tags PATCH, validates the exact ordered response, and performs one fresh exact readback. Custom emoji selection requires exact same-guild eligibility review. Never accepts media channels, fuzzy names, raw replacement, reordering, retries, or rollback.",
       inputSchema: forumTagExecuteInputSchema,
       outputSchema: toolOutputSchema,
       title: "Execute reviewed Discord forum-tag change",
