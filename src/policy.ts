@@ -166,6 +166,8 @@ export interface PolicyDescription {
   memberRoleCount: number
   memberVerificationChangesEnabled: boolean
   memberVerificationGuildIds: string[]
+  stageSelfAuditEnabled: boolean
+  stageSelfChangesEnabled: boolean
   stageParticipantAuditEnabled: boolean
   stageParticipantChangesEnabled: boolean
   memberVoiceAuditEnabled: boolean
@@ -374,6 +376,8 @@ export class ScopePolicy {
   readonly #allowMemberRoleChanges: boolean
   readonly #allowMemberVerificationChanges: boolean
   readonly #allowBulkMemberRoleChanges: boolean
+  readonly #allowStageSelfAudit: boolean
+  readonly #allowStageSelfChanges: boolean
   readonly #allowStageParticipantAudit: boolean
   readonly #allowStageParticipantChanges: boolean
   readonly #allowMemberVoiceAudit: boolean
@@ -650,6 +654,8 @@ export class ScopePolicy {
     | "allowOtherMemberNicknameChanges"
     | "allowMemberRoleChanges"
     | "allowMemberVerificationChanges"
+    | "allowStageSelfAudit"
+    | "allowStageSelfChanges"
     | "allowStageParticipantAudit"
     | "allowStageParticipantChanges"
     | "allowMemberVoiceAudit"
@@ -906,6 +912,8 @@ export class ScopePolicy {
       ?? false
     this.#allowMemberRoleChanges = config.allowMemberRoleChanges ?? false
     this.#allowMemberVerificationChanges = config.allowMemberVerificationChanges ?? false
+    this.#allowStageSelfAudit = config.allowStageSelfAudit ?? false
+    this.#allowStageSelfChanges = config.allowStageSelfChanges ?? false
     this.#allowStageParticipantAudit = config.allowStageParticipantAudit ?? false
     this.#allowStageParticipantChanges = config.allowStageParticipantChanges ?? false
     this.#allowMemberVoiceAudit = config.allowMemberVoiceAudit ?? false
@@ -1385,6 +1393,8 @@ export class ScopePolicy {
       memberVerificationChangesEnabled: this.#allowMemberVerificationChanges
         && this.#memberVerificationGuildIds.size > 0,
       memberVerificationGuildIds: [...this.#memberVerificationGuildIds].sort(),
+      stageSelfAuditEnabled: this.#allowStageSelfAudit && this.#allowMemberVoiceAudit && this.#memberVoiceGuildIds.size > 0 && this.#memberVoiceChannelIds.size > 0,
+      stageSelfChangesEnabled: this.#allowStageSelfAudit && this.#allowStageSelfChanges && this.#allowMemberVoiceAudit && this.#memberVoiceGuildIds.size > 0 && this.#memberVoiceChannelIds.size > 0,
       stageParticipantAuditEnabled: this.#allowStageParticipantAudit && this.#allowMemberVoiceAudit && this.#memberVoiceGuildIds.size > 0 && this.#memberVoiceChannelIds.size > 0,
       stageParticipantChangesEnabled: this.#allowStageParticipantAudit && this.#allowStageParticipantChanges && this.#allowMemberVoiceAudit && this.#allowMemberVoiceChanges && this.#memberVoiceGuildIds.size > 0 && this.#memberVoiceChannelIds.size > 0,
       memberVoiceAuditEnabled: this.#allowMemberVoiceAudit
@@ -2225,6 +2235,17 @@ export class ScopePolicy {
       throw new PolicyError("Discord other-member nickname changes are disabled by connector configuration")
     }
     this.assertUserNotProtected(userId)
+  }
+
+  assertStageSelfAuditable(guildId: string, channelId: string): void {
+    this.assertMemberVoiceAuditable(guildId)
+    this.assertMemberVoiceChannelAllowed(channelId)
+    if (!this.#allowStageSelfAudit) throw new PolicyError("Discord self Stage audit is disabled by connector configuration")
+  }
+
+  assertStageSelfChangeable(guildId: string, channelId: string): void {
+    this.assertStageSelfAuditable(guildId, channelId)
+    if (!this.#allowStageSelfChanges) throw new PolicyError("Discord self Stage changes are disabled by connector configuration")
   }
 
   assertStageParticipantAuditable(guildId: string, channelId: string): void {

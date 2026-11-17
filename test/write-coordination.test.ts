@@ -2895,3 +2895,23 @@ test("Stage participant receipt uncertainty and malformed completion retain ever
   }
   assert.equal(callbacks, 0)
 })
+
+test("self Stage coordination requires exact shared voice targets and a matching bot receipt", async context => {
+  const selected = [writeResourceTarget("member", MESSAGE_ID), writeResourceTarget("channel", CHANNEL_ID), writeGuildCollectionTarget("members", GUILD_ID)]
+  const target = await fixture(context)
+  assert.equal(await target.coordinator.run(intent(selected, { kind: "stage-self-change" }), async () => {
+    await target.operationStore.reserve(receipt("pending", { kind: "stage-self-change" }))
+    await target.operationStore.finish({ ...receipt("completed", { kind: "stage-self-change" }), resourceId: MESSAGE_ID })
+    return "done"
+  }), "done")
+  assert.deepEqual(await claimFiles(target.directory), [])
+  for (const targets of [selected.slice(0, 2), [...selected, selected[0]!], [selected[0]!, selected[1]!, writeGuildCollectionTarget("roles", GUILD_ID)], [writeResourceTarget("member", "0300"), ...selected.slice(1)]]) {
+    await assert.rejects(target.coordinator.run(intent(targets, { kind: "stage-self-change", operationKey: OTHER_OPERATION_KEY }), async () => assert.fail("Invalid self Stage topology must refuse before operation")), WriteCoordinationStateError)
+  }
+  const bad = await fixture(context)
+  await assert.rejects(bad.coordinator.run(intent(selected, { kind: "stage-self-change" }), async () => {
+    await bad.operationStore.reserve(receipt("pending", { kind: "stage-self-change" }))
+    await bad.operationStore.finish(receipt("completed", { kind: "stage-self-change" }))
+  }), WriteCoordinationQuarantinedError)
+  assert.equal((await claimFiles(bad.directory)).length, selected.length)
+})

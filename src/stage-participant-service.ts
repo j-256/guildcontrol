@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto"
 import { isDeepStrictEqual, types as utilTypes } from "node:util"
 import type { ActivityEntry, ActivityStore } from "./activity-log.js"
-import { DISCORD_CHANNEL_FLAGS, DISCORD_LIMITS, DISCORD_SNOWFLAKE_MAX, SCHEMA_VERSION } from "./constants.js"
+import { DISCORD_SNOWFLAKE_MAX, SCHEMA_VERSION } from "./constants.js"
 import { encodeDiscordAuditReason, type DiscordClient } from "./discord-client.js"
 import { DiscordApiError, MemberVoiceEvidenceError, MemberVoiceExecutionError, MemberVoicePlanChangedError } from "./errors.js"
 import { exactIsoTimestampInstant, normalizeExactIsoTimestamp } from "./exact-iso-timestamp.js"
@@ -11,12 +11,13 @@ import { evaluateGuildMemberPermissions, evaluatePrincipalPermissions, unknownDi
 import type { ScopePolicy } from "./policy.js"
 import { createReviewedPlanKey, REVIEWED_PLAN_DIGEST_PATTERN, reviewedPlanDigest } from "./reviewed-plan.js"
 import { captureStageParticipantValue, captureStageParticipantRequestOptions, normalizeStageParticipantIds, snapshotStageParticipantVoice, stageParticipantVoiceView, compileStageParticipantPostcondition, compareStageParticipantVoice, type StageParticipantBotKind, type StageParticipantVoiceSnapshot, type StageParticipantVoiceView, type StageParticipantPostcondition, type StageParticipantVoiceComparison } from "./stage-participant.js"
-import type { DiscordChannel, DiscordGuildMember, DiscordRole, RequestOptions } from "./types.js"
+import { parseStageVoiceMember, parseStageVoiceRoles, parseStageVoiceChannel, type StageVoiceBotObservation } from "./stage-voice-authority.js"
+import type { RequestOptions } from "./types.js"
 
 export interface StageParticipantAuditRequest { guildId: string; channelId: string; userId: string }
 export interface StageParticipantChangeRequest extends StageParticipantAuditRequest { action: "set-suppressed"; suppressed: boolean; auditReason: string; operationKey: string }
 export interface NormalizedStageParticipantChangeRequest extends StageParticipantChangeRequest { operationKeyHash: string }
-type BotObservation = { state: "omitted" } | { state: "reported"; value: boolean }
+type BotObservation = StageVoiceBotObservation
 type ChangeReason = "allowed" | "write-policy" | "missing-mute-members" | "owner" | "administrator" | "hierarchy" | "pending-member" | "pending-state-unavailable" | "transport-unavailable"
 export interface StageParticipantAuditResult {
   applicationId: string
@@ -94,47 +95,6 @@ function data(value: unknown, keys?: readonly string[]): Data { if (!value || ty
 function own(value: Data, key: string): unknown { if (!Object.hasOwn(value, key)) fail(); return value[key] }
 function text(value: unknown, maximum: number): string { if (typeof value !== "string" || value.length > maximum) fail(); return value }
 function abort(options: RequestOptions): void { if (options.signal) ABORT.call(options.signal) }
-function bits(value: unknown, known = false): string { if (typeof value !== "string" || !/^(?:0|[1-9][0-9]{0,19})$/u.test(value) || BigInt(value) > DISCORD_SNOWFLAKE_MAX || known && unknownDiscordPermissionBits(BigInt(value)) !== 0n) fail(); return value }
-function flag(value: unknown): number { if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 0) fail(); return value }
-function botObservation(user: Data): BotObservation { if (!Object.hasOwn(user, "bot")) return { state: "omitted" }; const value = user.bot; if (typeof value !== "boolean") fail(); return { state: "reported", value } }
-function member(raw: unknown, userId: string, roleIds: ReadonlySet<string>, guildId: string, connector: boolean): { raw: DiscordGuildMember; witness: unknown; bot: BotObservation } {
-  const value = data(raw), user = data(own(value, "user"))
-  if (id(own(user, "id")) !== userId || Object.hasOwn(user, "system") && user.system !== false || Object.hasOwn(value, "guild_id") && value.guild_id !== guildId) fail()
-  const bot = botObservation(user)
-  if (connector && (bot.state !== "reported" || bot.value !== true)) fail()
-  const roles = own(value, "roles")
-  if (!Array.isArray(roles) || roles.length > DISCORD_LIMITS.guildRoles || roles.some(role => !roleIds.has(id(role)) || role === guildId) || new Set(roles).size !== roles.length) fail()
-  const pending = Object.hasOwn(value, "pending") ? value.pending : null
-  if (Object.hasOwn(value, "pending") && typeof pending !== "boolean") fail()
-  const timeout = own(value, "communication_disabled_until")
-  const until = timeout === null ? null : normalizeExactIsoTimestamp(timeout)
-  return { raw: value as unknown as DiscordGuildMember, bot, witness: { userId, bot, roles: [...roles].sort(), pending, timeoutUntil: until } }
-}
-function roles(raw: unknown, guildId: string): DiscordRole[] {
-  if (!Array.isArray(raw) || raw.length < 1 || raw.length > DISCORD_LIMITS.guildRoles) fail()
-  const seen = new Set<string>()
-  const result = raw.map(item => { const row = data(item); const roleId = id(own(row, "id")); if (seen.has(roleId) || typeof own(row, "managed") !== "boolean") fail(); seen.add(roleId); bits(own(row, "permissions")); flag(own(row, "position")); text(own(row, "name"), 256); return row as unknown as DiscordRole })
-  const everyone = result.find(role => role.id === guildId)
-  if (!everyone || everyone.position !== 0 || everyone.managed || everyone.name !== "@everyone") fail()
-  return result
-}
-function channel(raw: unknown, guildId: string, channelId: string, type: 4 | 13, roleIds: ReadonlySet<string>): DiscordChannel {
-  const value = data(raw)
-  if (id(own(value, "id")) !== channelId || id(own(value, "guild_id")) !== guildId || own(value, "type") !== type || (BigInt(flag(own(value, "flags"))) & BigInt(DISCORD_CHANNEL_FLAGS.channelObfuscated)) !== 0n) fail()
-  text(own(value, "name"), 256)
-  const parentId = own(value, "parent_id")
-  if (parentId !== null && (id(parentId) === channelId || type === 4)) fail()
-  const overwrites = own(value, "permission_overwrites")
-  if (!Array.isArray(overwrites) || overwrites.length > DISCORD_LIMITS.channelPermissionOverwrites) fail()
-  const seen = new Set<string>()
-  for (const item of overwrites) {
-    const row = data(item, ["id", "type", "allow", "deny"]), rowId = id(own(row, "id")), rowType = own(row, "type")
-    const allow = bits(own(row, "allow"), true), deny = bits(own(row, "deny"), true)
-    if (rowType !== 0 && rowType !== 1 || rowType === 0 && !roleIds.has(rowId) || (BigInt(allow) & BigInt(deny)) !== 0n || seen.has(`${rowType}:${rowId}`)) fail()
-    seen.add(`${rowType}:${rowId}`)
-  }
-  return value as unknown as DiscordChannel
-}
 function api(error: unknown): { status: number; code: number | "unknown" } | null {
   if (!error || typeof error !== "object" || utilTypes.isProxy(error) || Object.getPrototypeOf(error) !== DiscordApiError.prototype) return null
   const status = Object.getOwnPropertyDescriptor(error, "status"), code = Object.getOwnPropertyDescriptor(error, "code")
@@ -188,11 +148,11 @@ export class StageParticipantService {
     const [rawGuild, rawBot, rawTarget, rawRoles, rawChannel] = await Promise.all([
       this.#read(() => this.#client.getGuild(ids.guildId, options), options), this.#read(() => this.#client.getGuildMember(ids.guildId, botId, options), options), this.#read(() => this.#client.getGuildMember(ids.guildId, ids.userId, options), options), this.#read(() => this.#client.getGuildRoles(ids.guildId, options), options), this.#read(() => this.#client.getChannel(ids.channelId, options), options),
     ])
-    const guild = data(rawGuild); if (id(own(guild, "id")) !== ids.guildId) fail(); const ownerId = id(own(guild, "owner_id")), roleInventory = roles(rawRoles, ids.guildId), roleIds = new Set(roleInventory.map(role => role.id))
-    const bot = member(rawBot, botId, roleIds, ids.guildId, true), target = member(rawTarget, ids.userId, roleIds, ids.guildId, false), stage = channel(rawChannel, ids.guildId, ids.channelId, 13, roleIds)
+    const guild = data(rawGuild); if (id(own(guild, "id")) !== ids.guildId) fail(); const ownerId = id(own(guild, "owner_id")), roleInventory = parseStageVoiceRoles(rawRoles, ids.guildId), roleIds = roleInventory.map(role => role.id)
+    const bot = parseStageVoiceMember(rawBot, botId, roleIds, ids.guildId, true), target = parseStageVoiceMember(rawTarget, ids.userId, roleIds, ids.guildId, false), stage = parseStageVoiceChannel(rawChannel, ids.guildId, ids.channelId, 13, roleIds)
     const botWitness = data(bot.witness)
     if (botWitness.pending !== false || botWitness.timeoutUntil !== null && exactIsoTimestampInstant(botWitness.timeoutUntil) > BigInt(this.#clock().getTime()) * 1_000_000n) fail()
-    const parent = stage.parent_id === null ? null : channel(await this.#read(() => this.#client.getChannel(stage.parent_id!, options), options), ids.guildId, stage.parent_id!, 4, roleIds)
+    const parent = stage.parent_id === null ? null : parseStageVoiceChannel(await this.#read(() => this.#client.getChannel(stage.parent_id!, options), options), ids.guildId, stage.parent_id!, 4, roleIds)
     const botGuild = evaluateGuildMemberPermissions({ guildId: ids.guildId, member: bot.raw, roles: roleInventory }), targetGuild = evaluateGuildMemberPermissions({ guildId: ids.guildId, member: target.raw, roles: roleInventory })
     if (!botGuild.complete || !targetGuild.complete || unknownDiscordPermissionBits(BigInt(botGuild.effectivePermissions)) !== 0n || unknownDiscordPermissionBits(BigInt(targetGuild.effectivePermissions)) !== 0n) fail()
     const permission = evaluatePrincipalPermissions({ channel: stage, permissionChannel: stage, guildId: ids.guildId, guildOwnerId: ownerId, roles: roleInventory, subject: { id: botId, kind: "member", member: bot.raw }, requestedPermissions: [...READ_PERMISSIONS, "MUTE_MEMBERS"] })

@@ -1,5 +1,6 @@
 import assert from "node:assert/strict"
 import test from "node:test"
+import { types as utilTypes } from "node:util"
 
 import {
   DIRECT_MESSAGE_RESPONSE_LIMITS,
@@ -13993,4 +13994,200 @@ test("Discord Stage participant transport captures original native abort and ref
     assert.equal(calls, 1)
     assert.equal(callbacks, 0)
   }
+}))
+
+test("Discord current Stage transport compiles sparse and compound exact self state without time rebasing", () => withStageParticipantOfflineTraffic(async () => {
+  const requests: Array<{ path: string; method: string | undefined; body: unknown; reason: string | null }> = []
+  const observations: RecordedObservation[] = []
+  const client = stageParticipantClient(async (url, init) => {
+    requests.push({ path: new URL(String(url)).pathname, method: init?.method, body: init?.body ? JSON.parse(String(init.body)) : null, reason: new Headers(init?.headers).get("X-Audit-Log-Reason") })
+    return init?.method === "GET" ? jsonResponse(stageParticipantResponse()) : new Response(null, { status: 204 })
+  }, { observer: recordingObserver(observations) })
+  assert.deepEqual(await client.getCurrentStageVoiceState("100"), stageParticipantResponse())
+  for (const input of [
+    { channelId: "200", suppressed: false },
+    { channelId: "200", suppressed: true },
+    { channelId: "200", requestToSpeakTimestamp: null },
+    { channelId: "200", requestToSpeakTimestamp: "2037-01-02T05:04:05.123456789+02:00" },
+    { channelId: "200", suppressed: false, requestToSpeakTimestamp: "1999-01-02T03:04:05Z" },
+    { channelId: "200", suppressed: true, requestToSpeakTimestamp: null },
+  ]) assert.equal(await client.setCurrentStageState("100", input), undefined)
+  assert.deepEqual(requests.map(row => row.body), [null, { channel_id: "200", suppress: false }, { channel_id: "200", suppress: true },
+    { channel_id: "200", request_to_speak_timestamp: null }, { channel_id: "200", request_to_speak_timestamp: "2037-01-02T03:04:05.123456789Z" },
+    { channel_id: "200", suppress: false, request_to_speak_timestamp: "1999-01-02T03:04:05.000Z" }, { channel_id: "200", suppress: true, request_to_speak_timestamp: null }])
+  assert.ok(requests.every(row => row.path === "/api/v10/guilds/100/voice-states/@me" && row.reason === null))
+  assert.deepEqual(requests.map(row => row.method), ["GET", "PATCH", "PATCH", "PATCH", "PATCH", "PATCH", "PATCH"])
+  assert.deepEqual(observations.map(row => row.operation), ["get_current_stage_voice_state", ...Array(6).fill("set_current_stage_state")])
+  assert.doesNotMatch(JSON.stringify(observations), /private-participant|\/100|\/200|2037-|1999-|test-discord-token/u)
+}))
+
+test("Discord current Stage transport rejects empty undefined raw or hostile selectors before HTTP and callbacks", () => withStageParticipantOfflineTraffic(async () => {
+  let calls = 0
+  let callbacks = 0
+  const client = stageParticipantClient(async () => { calls++; return new Response(null, { status: 204 }) })
+  const coercion = { toString() { callbacks++; return "100" } }
+  for (const invalid of ["0", "0100", "18446744073709551616", "@me", coercion]) {
+    await assert.rejects(client.getCurrentStageVoiceState(invalid as never))
+    await assert.rejects(client.setCurrentStageState(invalid as never, { channelId: "200", suppressed: false }))
+    await assert.rejects(client.setCurrentStageState("100", { channelId: invalid, suppressed: false } as never))
+  }
+  const getter = Object.defineProperty({ channelId: "200" }, "requestToSpeakTimestamp", { enumerable: true, get() { callbacks++; return null } })
+  const proxy = new Proxy({}, { getPrototypeOf() { callbacks++; return Object.prototype }, ownKeys() { callbacks++; return [] } })
+  for (const input of [null, [], proxy, getter, Object.create({ channelId: "200", suppressed: false }),
+    { channelId: "200" }, { channelId: "200", suppressed: undefined }, { channelId: "200", requestToSpeakTimestamp: undefined },
+    { channelId: "200", suppressed: true, requestToSpeakTimestamp: undefined }, { channelId: "200", suppressed: null },
+    { channelId: "200", suppressed: "false" }, { channelId: "200", requestToSpeakTimestamp: "2026-02-30T00:00:00Z" },
+    { channelId: "200", requestToSpeakTimestamp: "2030-01-01T00:00:00" }, { channelId: "200", requestToSpeakTimestamp: coercion },
+    { channelId: "200", suppressed: false, userId: "300" }, { channelId: "200", suppress: false },
+    { channelId: "200", suppressed: false, request_to_speak_timestamp: null }, { channelId: "200", suppressed: false, auditReason: "private reason" },
+    { channelId: "200", suppressed: false, toJSON() { callbacks++; return {} } }]) {
+    await assert.rejects(client.setCurrentStageState("100", input as never))
+  }
+  const optionGetter = Object.defineProperty({}, "signal", { enumerable: true, get() { callbacks++; return new AbortController().signal } })
+  for (const options of [proxy, optionGetter, { signal: proxy }, { userId: "300" }, "private reason"]) {
+    await assert.rejects(client.getCurrentStageVoiceState("100", options as never))
+    await assert.rejects(client.setCurrentStageState("100", { channelId: "200", suppressed: false }, options as never))
+  }
+  assert.equal(callbacks, 0)
+  assert.equal(calls, 0)
+}))
+
+test("Discord current Stage transport snapshots selected input and requires exact status and empty acknowledgement", () => withStageParticipantOfflineTraffic(async () => {
+  const input = { channelId: "200", suppressed: false, requestToSpeakTimestamp: "2037-01-02T05:04:05.123456789+02:00" }
+  let calls = 0
+  const client = stageParticipantClient(async (_url, init) => {
+    calls++
+    input.channelId = "201"
+    input.suppressed = true
+    input.requestToSpeakTimestamp = "2038-01-01T00:00:00Z"
+    assert.deepEqual(JSON.parse(String(init?.body)), { channel_id: "200", suppress: false, request_to_speak_timestamp: "2037-01-02T03:04:05.123456789Z" })
+    return new Response(null, { status: 204 })
+  })
+  await client.setCurrentStageState("100", input)
+  assert.equal(calls, 1)
+  for (const status of [200, 201, 202]) {
+    const invalid = stageParticipantClient(async () => jsonResponse(stageParticipantResponse(), status))
+    await assert.rejects(invalid.setCurrentStageState("100", { channelId: "200", suppressed: true }), /unexpected success status/u)
+  }
+  for (const status of [201, 204]) {
+    const invalid = stageParticipantClient(async () => status === 204 ? new Response(null, { status }) : jsonResponse(stageParticipantResponse(), status))
+    await assert.rejects(invalid.getCurrentStageVoiceState("100"), /unexpected success status/u)
+  }
+  for (const body of [" ", "{}", "private body"]) {
+    const invalid = stageParticipantClient(async () => {
+      const response = new Response(null, { status: 204 })
+      Object.defineProperty(response, "text", { value: async () => body })
+      return response
+    })
+    await assert.rejects(invalid.setCurrentStageState("100", { channelId: "200", requestToSpeakTimestamp: null }), /unexpected success body/u)
+  }
+}))
+
+test("Discord current Stage transport bounds accepted raw UTF8 records before JSON and preserves missing evidence", () => withStageParticipantOfflineTraffic(async () => {
+  const cap = 65_536
+  const prefix = '{"user_id":"300","unknown":"'
+  let text = prefix + "x".repeat(cap - prefix.length - 4) + 'é"}'
+  assert.equal(Buffer.byteLength(text), cap)
+  const client = stageParticipantClient(async () => new Response(text, { status: 200 }))
+  assert.deepEqual(await client.getCurrentStageVoiceState("100"), JSON.parse(text))
+  text += " "
+  await assert.rejects(client.getCurrentStageVoiceState("100"), /local response bound/u)
+  for (const raw of [null, [], "private raw", { session_id: "\ud800" }, { future: Array.from({ length: 1_001 }, (_, index) => index) }]) {
+    text = JSON.stringify(raw)
+    await assert.rejects(client.getCurrentStageVoiceState("100"), error => {
+      assert.ok(error instanceof Error)
+      assert.equal("cause" in error, false)
+      assert.doesNotMatch(String(error), /private raw/u)
+      return true
+    })
+  }
+  text = "{"
+  await assert.rejects(client.getCurrentStageVoiceState("100"))
+  text = "{}"
+  assert.deepEqual(await client.getCurrentStageVoiceState("100"), {})
+  const partial = stageParticipantResponse()
+  delete partial.guild_id
+  delete partial.self_stream
+  text = JSON.stringify(partial)
+  assert.deepEqual(await client.getCurrentStageVoiceState("100"), partial)
+}))
+
+test("Discord current Stage transport sanitizes errors and never retries reads or mutations", () => withStageParticipantOfflineTraffic(async () => {
+  for (const mutation of [false, true]) for (const status of [403, 404, 408, 429, 503, 302, "network", "body"] as const) {
+    for (const code of [10065, "private self code", "10065", -1, 1.5]) {
+      let calls = 0
+      const observations: RecordedObservation[] = []
+      const client = stageParticipantClient(async () => {
+        calls++
+        if (status === "network") throw new Error("private self network")
+        const response = jsonResponse({ code, message: "private self provider", retry_after: 0.001 }, status === "body" ? 200 : status)
+        if (status === "body") Object.defineProperty(response, "text", { value: async () => { throw new Error("private self body") } })
+        return response
+      }, { maxRetries: 3, sleep: async () => assert.fail("No self Stage transport retry"), observer: recordingObserver(observations) })
+      await assert.rejects(mutation ? client.setCurrentStageState("100", { channelId: "200", suppressed: true }) : client.getCurrentStageVoiceState("100"), error => {
+        assert.ok(error instanceof Error)
+        assert.equal("cause" in error, false)
+        assert.doesNotMatch(String(error) + JSON.stringify(error), /private self|\/100|\/200|test-discord-token/u)
+        if (error instanceof DiscordApiError) assert.equal(error.code, code === 10065 ? 10065 : undefined)
+        return true
+      })
+      assert.equal(calls, 1)
+      assert.doesNotMatch(JSON.stringify(observations), /private self|test-discord-token/u)
+    }
+  }
+}))
+
+test("Discord current Stage transport retains original native cancellation and rejects late acknowledgement or read evidence", () => withStageParticipantOfflineTraffic(async () => {
+  for (const mutation of [false, true]) {
+    const early = new AbortController()
+    early.abort(new Error("private self early abort"))
+    let calls = 0
+    let callbacks = 0
+    const client = stageParticipantClient(async () => { calls++; return mutation ? new Response(null, { status: 204 }) : jsonResponse(stageParticipantResponse()) })
+    await assert.rejects(mutation ? client.setCurrentStageState("100", { channelId: "200", suppressed: false }, { signal: early.signal }) : client.getCurrentStageVoiceState("100", { signal: early.signal }))
+    assert.equal(calls, 0)
+    const late = new AbortController()
+    const options: { signal?: AbortSignal } = { signal: late.signal }
+    const delayed = stageParticipantClient(async () => {
+      calls++
+      const response = mutation ? new Response(null, { status: 204 }) : jsonResponse(stageParticipantResponse())
+      Object.defineProperty(response, "text", { value: async () => {
+        delete options.signal
+        Object.defineProperty(late.signal, "aborted", { get() { callbacks++; return false } })
+        Object.defineProperty(late.signal, "throwIfAborted", { value() { callbacks++ } })
+        late.abort(new Error("private self late abort"))
+        return mutation ? "" : JSON.stringify(stageParticipantResponse())
+      } })
+      return response
+    })
+    await assert.rejects(mutation ? delayed.setCurrentStageState("100", { channelId: "200", suppressed: false }, options) : delayed.getCurrentStageVoiceState("100", options), error => {
+      assert.ok(error instanceof Error)
+      assert.equal("cause" in error, false)
+      assert.doesNotMatch(String(error) + JSON.stringify(error), /private self/u)
+      return true
+    })
+    assert.equal(calls, 1)
+    assert.equal(callbacks, 0)
+  }
+}))
+
+test("Discord current Stage transport refuses altered native signal prototypes and dependency containers without callbacks", () => withStageParticipantOfflineTraffic(async () => {
+  let calls = 0
+  let callbacks = 0
+  const client = stageParticipantClient(async () => { calls++; return new Response(null, { status: 204 }) })
+  const prototype = new AbortController().signal
+  Object.setPrototypeOf(prototype, new Proxy(AbortSignal.prototype, { getPrototypeOf() { callbacks++; return AbortSignal.prototype } }))
+  const own = new AbortController().signal
+  Object.defineProperty(own, "aborted", { get() { callbacks++; return false } })
+  const controller = new AbortController()
+  AbortSignal.any([controller.signal])
+  const dependency = Reflect.ownKeys(controller.signal).find(key => typeof key === "symbol" && utilTypes.isSet(Object.getOwnPropertyDescriptor(controller.signal, key)?.value))
+  assert.ok(dependency)
+  Object.defineProperty(controller.signal, dependency, { value: { add() { callbacks++ } } })
+  for (const signal of [prototype, own, controller.signal]) {
+    await assert.rejects(client.getCurrentStageVoiceState("100", { signal }))
+    await assert.rejects(client.setCurrentStageState("100", { channelId: "200", suppressed: false }, { signal }))
+  }
+  assert.equal(calls, 0)
+  assert.equal(callbacks, 0)
 }))

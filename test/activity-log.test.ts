@@ -5828,3 +5828,45 @@ test("Stage participant inherited activity selectors cannot fall through legacy 
   }
   assert.equal(callbacks, 0)
 })
+
+test("self Stage activity retains selected intent hashes without Stage times or legacy fallback", async context => {
+  const root = await mkdtemp(join(tmpdir(), "guildcontrol-stage-self-activity-"))
+  context.after(() => rm(root, { force: true, recursive: true }))
+  const file = join(root, "activity.jsonl")
+  const store = new JsonlActivityLog(file)
+  const base = { kind: "stage-self-change", action: "set-state", guildId: "100", channelId: "200", userId: "300", requestedSelfSuppressed: null, requestTimestampAction: "set", requestTimestampHash: `hmac-sha256:${"c".repeat(64)}`, id: "stage-self-1", operationKeyHash: `sha256:${"a".repeat(64)}`, planDigest: `hmac-sha256:${"b".repeat(64)}`, schemaVersion: 1, status: "pending", timestamp: "2026-11-17T00:00:00.000Z", error: null, verification: null }
+  for (const selection of [{}, { requestedSelfSuppressed: true, requestTimestampAction: "preserve", requestTimestampHash: null }, { requestedSelfSuppressed: false, requestTimestampAction: "clear", requestTimestampHash: null }]) await store.append({ ...base, ...selection } as never)
+  let callbacks = 0
+  const invalid = [{ requestedSelfSuppressed: null, requestTimestampAction: "preserve", requestTimestampHash: null }, { requestedSelfSuppressed: "false" }, { requestTimestampAction: "clear" }, { requestTimestampHash: null }, { requestTimestampHash: "private time" }, { requestToSpeakTimestamp: "private time" }, { sessionId: "private session" }, { auditReason: "private reason" }, { requestedSuppressed: true }, { kind: "stage-participant-change" }, { userId: "0300" }, { status: "completed", verification: null }]
+  for (const selection of invalid) await assert.rejects(store.append({ ...base, ...selection } as never), AuditLogError)
+  const getter = Object.defineProperty({ ...base }, "requestedSelfSuppressed", { enumerable: true, get() { callbacks++; return true } })
+  const legacy = { ...base, kind: "member-verification-change" }
+  delete (legacy as Partial<typeof legacy>).requestedSelfSuppressed
+  const inherited = Object.assign(Object.create({ requestedSelfSuppressed: true }), legacy)
+  const proxyPrototype = Object.assign(Object.create(new Proxy({}, { getOwnPropertyDescriptor() { callbacks++; return undefined }, getPrototypeOf() { callbacks++; return null } })), legacy)
+  for (const value of [getter, inherited, proxyPrototype]) await assert.rejects(store.append(value as never), AuditLogError)
+  assert.equal(callbacks, 0)
+  const observed = await store.list()
+  assert.equal(observed.entries.length, 3)
+  assert.doesNotMatch(await readFile(file, "utf8"), /private time|private session|private reason|requestToSpeakTimestamp/u)
+})
+
+test("self Stage partial intent selectors cannot be discarded by legacy activity fallback", async context => {
+  const root = await mkdtemp(join(tmpdir(), "guildcontrol-stage-self-partial-"))
+  context.after(() => rm(root, { force: true, recursive: true }))
+  const legacy = { desiredBypassesVerification: true, error: null, guildId: "100", id: "safe-self-activity", kind: "member-verification-change", operationKeyHash: `sha256:${"a".repeat(64)}`, planDigest: `hmac-sha256:${"b".repeat(64)}`, schemaVersion: 1, status: "pending", timestamp: "2026-11-17T00:00:00.000Z", userId: "300", verification: null }
+  let callbacks = 0
+  for (const key of ["requestTimestampAction", "requestTimestampHash"]) {
+    const values = [
+      { ...legacy, [key]: "private intent" },
+      Object.assign(Object.create({ [key]: "private intent" }), legacy),
+      Object.defineProperty({ ...legacy, [key]: "private intent" }, "kind", { enumerable: true, get() { callbacks++; return "member-verification-change" } }),
+    ]
+    for (const [index, value] of values.entries()) {
+      const file = join(root, `${key}-${index}.jsonl`)
+      await assert.rejects(new JsonlActivityLog(file).append(value as never), AuditLogError)
+      await assert.rejects(readFile(file), { code: "ENOENT" })
+    }
+  }
+  assert.equal(callbacks, 0)
+})

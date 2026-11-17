@@ -207,7 +207,7 @@ const GUILD_MEDIA_TARGETS = 5
 const GUILD_MEDIA_COLLECTIONS = ["guild-settings", "community", "roles", "members"] as const
 const ATTACHMENT_MESSAGE_TARGETS = 1
 const CHANNEL_CREATION_MAX_TARGETS = 2
-const STAGE_PARTICIPANT_TARGETS = 3
+const STAGE_VOICE_TARGETS = 3
 const STAGE_INSTANCE_MAX_TARGETS = 2
 const WEBHOOK_CREATION_TARGETS = 2
 const WEBHOOK_CHANGE_MIN_TARGETS = 3
@@ -285,12 +285,12 @@ function channelCreationReceiptEvidence(value: unknown, claim: WriteClaimRecord)
   return receipt.status as OperationReceiptStatus
 }
 
-function stageParticipantReceiptEvidence(value: unknown, claim: WriteClaimRecord): ReceiptEvidence {
+function stageVoiceReceiptEvidence(value: unknown, claim: WriteClaimRecord): ReceiptEvidence {
   const receipt = ownStandardReceipt(value)
   if (!receipt) return "unreadable"
   const guild = claim.targets.find(target => target.kind === "guild-collection")
   const member = claim.targets.find(target => target.kind === "member")
-  if (receipt.kind !== "stage-participant-change" || receipt.schemaVersion !== STRICT_STANDARD_RECEIPT_SCHEMA_VERSION
+  if (receipt.kind !== claim.kind || !["stage-participant-change", "stage-self-change"].includes(claim.kind) || receipt.schemaVersion !== STRICT_STANDARD_RECEIPT_SCHEMA_VERSION
     || receipt.operationKeyHash !== claim.operationKeyHash || receipt.planDigest !== claim.planDigest
     || guild?.kind !== "guild-collection" || guild.collection !== "members" || receipt.guildId !== guild.guildId
     || member?.kind !== "member" || !canonicalPositiveId(member.id)
@@ -543,9 +543,9 @@ function normalizeTargets(
   } else if (kind === "webhook-change") {
     maximum = WEBHOOK_CHANGE_MAX_TARGETS
     minimum = WEBHOOK_CHANGE_MIN_TARGETS
-  } else if (kind === "stage-participant-change") {
-    maximum = STAGE_PARTICIPANT_TARGETS
-    minimum = STAGE_PARTICIPANT_TARGETS
+  } else if (kind === "stage-participant-change" || kind === "stage-self-change") {
+    maximum = STAGE_VOICE_TARGETS
+    minimum = STAGE_VOICE_TARGETS
   } else if (kind === "stage-instance-change") {
     maximum = STAGE_INSTANCE_MAX_TARGETS
   } else if (kind === "channel-creation") {
@@ -594,12 +594,12 @@ function normalizeTargets(
       throw new WriteCoordinationStateError("Discord attachment coordination requires one exact canonical channel target")
     }
   }
-  if (kind === "stage-participant-change") {
+  if (kind === "stage-participant-change" || kind === "stage-self-change") {
     const targets = [...byDescriptor.values()]
     const members = targets.filter(target => target.kind === "member")
     const channels = targets.filter(target => target.kind === "channel")
     const guilds = targets.filter(target => target.kind === "guild-collection")
-    if (byDescriptor.size !== STAGE_PARTICIPANT_TARGETS || members.length !== 1 || channels.length !== 1 || guilds.length !== 1
+    if (byDescriptor.size !== STAGE_VOICE_TARGETS || members.length !== 1 || channels.length !== 1 || guilds.length !== 1
       || members.some(target => target.kind !== "member" || !canonicalPositiveId(target.id))
       || channels.some(target => target.kind !== "channel" || !canonicalPositiveId(target.id))
       || guilds.some(target => target.kind !== "guild-collection" || target.collection !== "members" || !canonicalPositiveId(target.guildId))) throw new WriteCoordinationStateError("Stage participant coordination requires one exact member, Stage channel and members guild collection")
@@ -1641,8 +1641,8 @@ export class FileWriteCoordinator implements WriteCoordinator {
       if (record.kind === "attachment-message") {
         return receipt === undefined ? "missing" : attachmentMessageReceiptEvidence(receipt, record)
       }
-      if (record.kind === "stage-participant-change") {
-        return receipt === undefined ? "missing" : stageParticipantReceiptEvidence(receipt, record)
+      if (record.kind === "stage-participant-change" || record.kind === "stage-self-change") {
+        return receipt === undefined ? "missing" : stageVoiceReceiptEvidence(receipt, record)
       }
       if (record.kind === "stage-instance-change") {
         return receipt === undefined ? "missing" : stageInstanceReceiptEvidence(receipt, record)

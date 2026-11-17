@@ -616,7 +616,7 @@ test("absolute source member deadlines map only through fixed reviewed timeout i
   }
 })
 
-test("Stage participant migration separates finite other-member control from unfinished self actions", async () => {
+test("Stage migration separates reviewed other-member and pinned-bot self authority", async () => {
   const plan = await createMigrationPlan("cappyeo@0.34.1", { checkCatalog: checkDiscordCatalog })
   const other = plan.mappings.find(row => row.sourceTools.includes("guild_modify_user_voice_state"))!
   assert.equal(other.disposition, "review-required")
@@ -626,7 +626,11 @@ test("Stage participant migration separates finite other-member control from unf
   assert.match(other.instruction, /reason stays local/u)
   assert.match(other.instruction, /empty204 acknowledgement plus independent matching state readback/u)
   const self = plan.mappings.find(row => row.sourceTools.includes("guild_modify_current_voice_state"))!
-  assert.deepEqual(self.targetTools, [])
-  assert.match(self.instruction, /Self suppression and set\/clear request-to-speak remain unfinished/u)
-  assert.match(self.instruction, /not.*automatic runtime fit exclusion/u)
+  assert.equal(self.disposition, "review-required")
+  assert.deepEqual(self.targetTools, ["execute_current_stage_state_change", "get_current_stage_state", "plan_current_stage_state_change"])
+  assert.match(self.instruction, /already-joined pinned bot/u)
+  assert.match(self.instruction, /MUTE_MEMBERS.*REQUEST_TO_SPEAK/u)
+  assert.match(self.instruction, /omitted fields.*preserv/u)
+  assert.match(self.instruction, /no moderation horizon/u)
+  assert.match(self.instruction, /always-PATCH.*unclaimed/u)
 })

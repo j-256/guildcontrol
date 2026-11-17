@@ -2010,6 +2010,9 @@ function guidanceService(options: {
     planBulkMemberRoleChange: unexpected,
     planMemberNicknameChange: unexpected,
     planMemberVerificationChange: unexpected,
+    getCurrentStageState: unexpected,
+    planCurrentStageStateChange: unexpected,
+    executeCurrentStageStateChange: unexpected,
     getStageParticipant: unexpected,
     planStageParticipantChange: unexpected,
     executeStageParticipantChange: unexpected,
@@ -2459,6 +2462,8 @@ function guidanceService(options: {
         memberRoleCount: 0,
         memberVerificationChangesEnabled: false,
         memberVerificationGuildIds: [],
+        stageSelfAuditEnabled: false,
+        stageSelfChangesEnabled: false,
         stageParticipantAuditEnabled: false,
         stageParticipantChangesEnabled: false,
         memberVoiceAuditEnabled: false,
@@ -8841,6 +8846,29 @@ test("Stage participant review prompt preserves explicit false, stays plan-only 
     { channelId: "18446744073709551616" }, { action: "disconnect" }, { request_to_speak_timestamp: "2026-11-17T00:00:00Z" },
     { sessionId: "private-session" }, { destinationChannelId: CHANNEL_ID }]) {
     await assert.rejects(client.getPrompt({ name: MCP_PROMPT_NAMES.reviewStageParticipantChange, arguments: { ...input, ...fields } }))
+  }
+  assert.deepEqual(calls, before)
+})
+
+test("self Stage prompt preserves omitted false null and compound fixed-time selections without service calls", async context => {
+  const { calls, client } = await connectedFixture(context)
+  const before = structuredClone(calls)
+  const base = { action: "set-state", guildId: GUILD_ID, channelId: CHANNEL_ID, auditReason: "Local self Stage review", operationKey: OPERATION_KEY }
+  for (const [selection, expected] of [
+    [{ suppressed: "false" }, { suppressed: false }],
+    [{ requestToSpeakTimestamp: "null" }, { requestToSpeakTimestamp: null }],
+    [{ suppressed: "true", requestToSpeakTimestamp: "2030-01-02T03:04:05.123456789+02:00" }, { suppressed: true, requestToSpeakTimestamp: "2030-01-02T01:04:05.123456789Z" }],
+  ] as const) {
+    const text = promptText(await client.getPrompt({ name: "review_current_stage_state_change", arguments: { ...base, ...selection } }))
+    assert.deepEqual(JSON.parse(text.split("\n")[1] ?? ""), { ...base, ...expected })
+    assert.match(text, /Call only plan_current_stage_state_change/u)
+    assert.match(text, /Do not call execute_current_stage_state_change/u)
+    assert.match(text, /omitted fields.*preserv/iu)
+    assert.match(text, /never rebased/u)
+    assert.match(text, /MUTE_MEMBERS.*REQUEST_TO_SPEAK/u)
+  }
+  for (const selection of [{}, { userId: USER_ID, suppressed: "true" }, { suppressed: "False" }, { suppressed: "null" }, { requestToSpeakTimestamp: "2030-02-31T00:00:00Z" }, { requestToSpeakTimestamp: "now" }, { suppressed: "true", sessionId: "private session" }]) {
+    await assert.rejects(client.getPrompt({ name: "review_current_stage_state_change", arguments: { ...base, ...selection } }))
   }
   assert.deepEqual(calls, before)
 })

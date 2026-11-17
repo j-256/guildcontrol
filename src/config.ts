@@ -171,6 +171,8 @@ export interface ConnectorConfig {
   allowSoundboardAudit: boolean
   allowSoundboardChanges: boolean
   allowSoundboardPlayback: boolean
+  allowStageSelfAudit: boolean
+  allowStageSelfChanges: boolean
   allowStageParticipantAudit: boolean
   allowStageParticipantChanges: boolean
   allowStageInstanceAudit: boolean
@@ -1478,15 +1480,19 @@ export function loadConnectorConfigDocument(
       `${configPolicyPath("allowMemberVoiceChanges")} requires ${configPolicyPath("allowMemberVoiceAudit")}`,
     )
   }
+  const allowStageSelfAudit = configCapability(document, "stageSelfAudit")
+  const allowStageSelfChanges = configCapability(document, "stageSelfChanges")
+  if (allowStageSelfAudit && !allowMemberVoiceAudit) throw new ConfigurationError("$.capabilities.stageSelfAudit requires $.capabilities.memberVoiceAudit")
+  if (allowStageSelfChanges && !allowStageSelfAudit) throw new ConfigurationError("$.capabilities.stageSelfChanges requires $.capabilities.stageSelfAudit")
   const allowStageParticipantAudit = configCapability(document, "stageParticipantAudit")
   const allowStageParticipantChanges = configCapability(document, "stageParticipantChanges")
   if (allowStageParticipantAudit && !allowMemberVoiceAudit) throw new ConfigurationError("$.capabilities.stageParticipantAudit requires $.capabilities.memberVoiceAudit")
   if (allowStageParticipantChanges && !allowStageParticipantAudit) throw new ConfigurationError("$.capabilities.stageParticipantChanges requires $.capabilities.stageParticipantAudit")
   if (allowStageParticipantChanges && !allowMemberVoiceChanges) throw new ConfigurationError("$.capabilities.stageParticipantChanges requires $.capabilities.memberVoiceChanges")
-  if (allowStageParticipantAudit && (memberVoiceGuildIds.size === 0 || memberVoiceChannelIds.size === 0)) throw new ConfigurationError("Stage participant audit requires exact memberVoiceGuildIds and memberVoiceChannelIds")
-  if (allowStageParticipantAudit) {
+  if ((allowStageParticipantAudit || allowStageSelfAudit) && (memberVoiceGuildIds.size === 0 || memberVoiceChannelIds.size === 0)) throw new ConfigurationError("Stage voice audit requires exact memberVoiceGuildIds and memberVoiceChannelIds")
+  if (allowStageParticipantAudit || allowStageSelfAudit) {
     for (const ids of [memberVoiceGuildIds, memberVoiceChannelIds, ...(allowStageParticipantChanges ? [protectedUserIds] : [])]) {
-      for (const id of ids) if (!/^[1-9][0-9]{0,19}$/u.test(id) || BigInt(id) > DISCORD_SNOWFLAKE_MAX) throw new ConfigurationError("Stage participant policy requires canonical positive uint64 IDs")
+      for (const id of ids) if (!/^[1-9][0-9]{0,19}$/u.test(id) || BigInt(id) > DISCORD_SNOWFLAKE_MAX) throw new ConfigurationError("Stage voice policy requires canonical positive uint64 IDs")
     }
   }
   const allowStageInstanceAudit = configCapability(document, "stageInstanceAudit")
@@ -1645,6 +1651,8 @@ export function loadConnectorConfigDocument(
     allowSoundboardAudit,
     allowSoundboardChanges,
     allowSoundboardPlayback,
+    allowStageSelfAudit,
+    allowStageSelfChanges,
     allowStageParticipantAudit,
     allowStageParticipantChanges,
     allowStageInstanceAudit,

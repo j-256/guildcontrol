@@ -701,6 +701,9 @@ const MCP_TOOLSET_REQUIREMENTS = Object.freeze({
     intents: [intent("GUILDS", "conditional")],
     permissionMode: "conditional",
   }),
+  "stage-self": channel([
+    "$.capabilities.stageSelfAudit", "$.capabilities.stageSelfChanges", "$.capabilities.memberVoiceAudit", "$.scopes.memberVoiceGuildIds", "$.scopes.memberVoiceChannelIds",
+  ], ["VIEW_CHANNEL", "CONNECT"], { conditions: [condition("selected-self-unsuppression", ["MUTE_MEMBERS"]), condition("selected-nonnull-request-time", ["REQUEST_TO_SPEAK"])], permissionMode: "conditional" }),
   "stage-participants": channel([
     "$.capabilities.stageParticipantAudit", "$.capabilities.stageParticipantChanges", "$.capabilities.memberVoiceAudit", "$.capabilities.memberVoiceChanges", "$.scopes.memberVoiceGuildIds", "$.scopes.memberVoiceChannelIds", "$.scopes.protectedUserIds",
   ], ["VIEW_CHANNEL", "CONNECT"], { conditions: [condition("reviewed-other-member-change", ["MUTE_MEMBERS"])], permissionMode: "conditional" }),
@@ -843,6 +846,8 @@ function exactRequirement(
   name: McpToolName,
   toolset: McpToolsetName,
 ): RequirementSource | undefined {
+  if (name === "get_current_stage_state") return channel(["$.capabilities.stageSelfAudit", "$.capabilities.memberVoiceAudit", "$.scopes.memberVoiceGuildIds", "$.scopes.memberVoiceChannelIds"], ["VIEW_CHANNEL", "CONNECT"])
+  if (name === "plan_current_stage_state_change" || name === "execute_current_stage_state_change") return channel(["$.capabilities.stageSelfAudit", "$.capabilities.stageSelfChanges", "$.capabilities.memberVoiceAudit", "$.scopes.memberVoiceGuildIds", "$.scopes.memberVoiceChannelIds"], ["VIEW_CHANNEL", "CONNECT"], { conditions: [condition("selected-self-unsuppression", ["MUTE_MEMBERS"]), condition("selected-nonnull-request-time", ["REQUEST_TO_SPEAK"])], permissionMode: "conditional" })
   if (name === "get_stage_participant") return channel(["$.capabilities.stageParticipantAudit", "$.capabilities.memberVoiceAudit", "$.scopes.memberVoiceGuildIds", "$.scopes.memberVoiceChannelIds"], ["VIEW_CHANNEL", "CONNECT"])
   if (name === "plan_stage_participant_change" || name === "execute_stage_participant_change") return channel(["$.capabilities.stageParticipantAudit", "$.capabilities.stageParticipantChanges", "$.capabilities.memberVoiceAudit", "$.capabilities.memberVoiceChanges", "$.scopes.memberVoiceGuildIds", "$.scopes.memberVoiceChannelIds", "$.scopes.protectedUserIds"], ["VIEW_CHANNEL", "CONNECT", "MUTE_MEMBERS"])
   if (name === "plan_stage_instance_change" || name === "execute_stage_instance_change") {

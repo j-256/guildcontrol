@@ -1,3 +1,5 @@
+import type { StageSelfAuditRequest, StageSelfAuditResult, StageSelfChangeRequest, StageSelfChangePlan } from "../src/stage-self-service.js"
+import { normalizeStageSelfSelection, compileStageSelfPostcondition } from "../src/stage-self.js"
 import type { StageParticipantAuditRequest, StageParticipantAuditResult, StageParticipantChangeRequest, StageParticipantChangePlan } from "../src/stage-participant-service.js"
 import { snapshotStageParticipantVoice, stageParticipantVoiceView, compileStageParticipantPostcondition } from "../src/stage-participant.js"
 import type { StageEventAssociationPlan, StageEventAssociationRequest, StageEventAssociationResult } from "../src/stage-event-association-service.js"
@@ -9774,6 +9776,8 @@ function fixturePolicy(): PolicyDescription {
     memberRoleCount: 0,
     memberVerificationChangesEnabled: false,
     memberVerificationGuildIds: [],
+    stageSelfAuditEnabled: false,
+    stageSelfChangesEnabled: false,
     stageParticipantAuditEnabled: false,
     stageParticipantChangesEnabled: false,
     memberVoiceAuditEnabled: false,
@@ -9944,6 +9948,29 @@ function stageParticipantPlan(request: StageParticipantChangeRequest, digest = D
     status: writeRequired ? "planned" : "already-current", risks: ["Request timestamp effects are observations, not proof of server assignment"], warnings: ["Uninterrupted occupancy is unverified"] }
 }
 
+function stageSelfAudit(request: StageSelfAuditRequest): StageSelfAuditResult {
+  const shared = stageParticipantAudit({ ...request, userId: BOT_ID }, false, "bot")
+  const eligibility = { allowed: true, reason: "allowed" as const }
+  return { ...shared, member: { id: BOT_ID, bot: { state: "reported", value: true } },
+    canChange: { suppress: eligibility, unsuppress: eligibility, setRequest: eligibility, clearRequest: eligibility, localPolicy: true },
+    permission: { requiredReadPermissions: ["VIEW_CHANNEL", "CONNECT"], conditionalPermissions: { unsuppress: "MUTE_MEMBERS", setRequest: "REQUEST_TO_SPEAK" },
+      effectivePermissionNames: ["VIEW_CHANNEL", "CONNECT", "MUTE_MEMBERS", "REQUEST_TO_SPEAK"], effectivePermissions: "4294967296", unknownPermissionBits: "0" } }
+}
+
+function stageSelfPlan(request: StageSelfChangeRequest, digest = DIGEST, writeRequired = true): StageSelfChangePlan {
+  const requested = normalizeStageSelfSelection({ ...(Object.hasOwn(request, "suppressed") ? { suppressed: request.suppressed } : {}),
+    ...(Object.hasOwn(request, "requestToSpeakTimestamp") ? { requestToSpeakTimestamp: request.requestToSpeakTimestamp } : {}) })
+  const audit = structuredClone(stageSelfAudit({ guildId: request.guildId, channelId: request.channelId }))
+  if (!writeRequired) {
+    if (Object.hasOwn(requested, "suppressed")) audit.state.suppressed = requested.suppressed!
+    if (Object.hasOwn(requested, "requestToSpeakTimestamp")) audit.state.requestToSpeakTimestamp = requested.requestToSpeakTimestamp === null ? { state: "null" } : { state: "reported", value: requested.requestToSpeakTimestamp! }
+  }
+  const postcondition = compileStageSelfPostcondition(requested)
+  return { ...audit, action: request.action, requested, selectedFields: postcondition.selectedFields, postcondition,
+    auditReason: request.auditReason, createdAt: "2026-11-17T00:00:00.000Z", digest, operationKeyHash: OPERATION_KEY_HASH,
+    writeRequired, status: writeRequired ? "planned" : "already-current", risks: ["Undocumented collateral remains uncertain"], warnings: ["No provider precision, compound precedence or uninterrupted session guarantee"] }
+}
+
 function serviceFixture(overrides: {
   partialChannelCoverage?: boolean
   administrationDrift?: boolean
@@ -10105,6 +10132,9 @@ function serviceFixture(overrides: {
   memberRoleError?: Error
   memberRolePlanDigest?: string
   memberVoiceError?: Error
+  stageSelfError?: Error
+  stageSelfPlanDigest?: string
+  stageSelfWriteRequired?: boolean
   stageParticipantError?: Error
   stageParticipantPlanDigest?: string
   stageParticipantWriteRequired?: boolean
@@ -10425,6 +10455,9 @@ function serviceFixture(overrides: {
     memberRoleExecute: 0,
     memberRolePlan: 0,
     memberVoiceExecute: 0,
+    stageSelfGet: 0,
+    stageSelfPlan: 0,
+    stageSelfExecute: 0,
     stageParticipantGet: 0,
     stageParticipantPlan: 0,
     stageParticipantExecute: 0,
@@ -13901,6 +13934,28 @@ function serviceFixture(overrides: {
             : "match" as const,
       }
     },
+    async getCurrentStageState(request) {
+      calls.stageSelfGet++
+      return stageSelfAudit(request)
+    },
+    async planCurrentStageStateChange(request) {
+      calls.stageSelfPlan++
+      return stageSelfPlan(request, overrides.stageSelfPlanDigest ?? DIGEST, overrides.stageSelfWriteRequired ?? true)
+    },
+    async executeCurrentStageStateChange(request, planDigest) {
+      calls.stageSelfExecute++
+      if (overrides.stageSelfError) throw overrides.stageSelfError
+      const writeRequired = overrides.stageSelfWriteRequired ?? true
+      const plan = stageSelfPlan(request, planDigest, writeRequired)
+      const desired = stageSelfPlan(request, planDigest, false)
+      return { action: request.action, activityId: writeRequired ? "activity-stage-self" : null, guildId: request.guildId,
+        channelId: request.channelId, userId: BOT_ID, requested: plan.requested, observed: desired.state,
+        postconditionObserved: { matched: true, selectedFieldsMatched: true, preservedFieldsMatched: true,
+          suppression: Object.hasOwn(plan.requested, "suppressed") ? "selected" : "preserved",
+          requestTimestamp: Object.hasOwn(plan.requested, "requestToSpeakTimestamp") ? plan.requested.requestToSpeakTimestamp === null ? "selected-null" : "selected-instant" : "preserved-null",
+          serverAssignedRequestTimeVerified: false }, responseMatched: writeRequired, readbackMatched: true, reviewReasonSentToDiscord: false,
+        operationKeyHash: OPERATION_KEY_HASH, planDigest, schemaVersion: 1, status: writeRequired ? "completed" : "already-current" }
+    },
     async getStageParticipant(request) {
       calls.stageParticipantGet++
       return stageParticipantAudit(request, false, overrides.stageParticipantBotKind)
@@ -16136,6 +16191,7 @@ test("MCP server advertises bounded tools with accurate write annotations", asyn
       "audit_channel_order",
       "get_role",
       "get_guild_member",
+      "get_current_stage_state",
       "get_stage_participant",
       "get_member_voice_state",
       "list_voice_members",
@@ -16349,6 +16405,8 @@ test("MCP server advertises bounded tools with accurate write annotations", asyn
       "execute_member_role_change",
       "plan_bulk_member_role_change",
       "execute_bulk_member_role_change",
+      "plan_current_stage_state_change",
+      "execute_current_stage_state_change",
       "plan_stage_participant_change",
       "execute_stage_participant_change",
       "plan_member_voice_change",
@@ -20085,6 +20143,9 @@ test("MCP thread and permission tools validate cursors and invoke read-only serv
     memberRoleExecute: 0,
     memberRolePlan: 0,
     memberVoiceExecute: 0,
+    stageSelfGet: 0,
+    stageSelfPlan: 0,
+    stageSelfExecute: 0,
     stageParticipantGet: 0,
     stageParticipantPlan: 0,
     stageParticipantExecute: 0,
@@ -44889,4 +44950,109 @@ test("MCP Stage participant uncertain execution stays a structured reviewed outc
   assert.equal(structuredContent(response).status, "outcome-uncertain")
   assert.equal(target.calls.stageParticipantExecute, 1)
   assert.doesNotMatch(JSON.stringify(response), new RegExp(`${input.operationKey}|private-stage-participant-session|session_id|rawRemainder`))
+})
+
+function stageSelfInput() {
+  return { action: "set-state", guildId: GUILD_ID, channelId: CHANNEL_ID, suppressed: false,
+    requestToSpeakTimestamp: "2037-01-02T05:04:05.123456789+02:00", auditReason: AUDIT_REASON, operationKey: "stage-self-reviewed-operation" }
+}
+
+test("MCP self Stage tools expose sparse false null compound state and strict caller-free identity", async context => {
+  const target = await connectedFixture(context)
+  const audit = await target.client.callTool({ name: "get_current_stage_state", arguments: { guildId: GUILD_ID, channelId: CHANNEL_ID } })
+  assert.equal(structuredContent(audit).botId, BOT_ID)
+  assert.equal((structuredContent(audit).member as { id: string }).id, BOT_ID)
+  const base = stageSelfInput()
+  const { suppressed: _suppressed, requestToSpeakTimestamp: _time, ...common } = base
+  for (const selected of [{ suppressed: false }, { requestToSpeakTimestamp: null }, { requestToSpeakTimestamp: base.requestToSpeakTimestamp }, { suppressed: true, requestToSpeakTimestamp: null }]) {
+    const result = await target.client.callTool({ name: "plan_current_stage_state_change", arguments: { ...common, ...selected } })
+    assert.equal(structuredContent(result).status, "planned", JSON.stringify(result))
+    const requested = structuredContent(result).requested as Record<string, unknown>
+    assert.deepEqual(Object.keys(requested).sort(), Object.keys(selected).sort())
+    if (Object.hasOwn(selected, "suppressed")) assert.equal(requested.suppressed, selected.suppressed)
+    if (selected.requestToSpeakTimestamp === null) assert.equal(requested.requestToSpeakTimestamp, null)
+  }
+  const before = target.calls.stageSelfPlan
+  for (const request of [common, { ...base, userId: USER_ID }, { ...base, suppressed: "false" }, { ...base, suppressed: null }, { ...base, requestToSpeakTimestamp: "2026-02-30T00:00:00Z" },
+    { ...base, requestToSpeakTimestamp: "2037-01-02T03:04:05" }, { ...base, requestToSpeakTimestamp: "2037-01-02T03:04:05.1234567891Z" }, { ...base, request_to_speak_timestamp: null },
+    { ...base, channel_id: CHANNEL_ID }, { ...base, sessionId: "private-session" }, { ...base, action: "join" }, { ...base, channelId: "01" }]) {
+    assert.equal((await target.client.callTool({ name: "plan_current_stage_state_change", arguments: request })).isError, true)
+  }
+  assert.equal((await target.client.callTool({ name: "get_current_stage_state", arguments: { guildId: GUILD_ID, channelId: CHANNEL_ID, userId: BOT_ID } })).isError, true)
+  assert.equal(target.calls.stageSelfGet, 1)
+  assert.equal(target.calls.stageSelfPlan, before)
+  assert.equal(target.calls.stageSelfExecute, 0)
+  const tools = (await target.client.listTools()).tools
+  assert.equal(listedTool(tools, "get_current_stage_state").annotations?.readOnlyHint, true)
+  assert.equal(listedTool(tools, "plan_current_stage_state_change").annotations?.readOnlyHint, true)
+  assert.equal(listedTool(tools, "execute_current_stage_state_change").annotations?.destructiveHint, true)
+})
+
+test("MCP self Stage signed review binds sparse selection null false nanos reason key digest and other workflow state", async context => {
+  const target = await connectedModernStdioFixture(context)
+  const input = stageSelfInput()
+  const initial = await target.client.request({ method: "tools/call", params: { name: "execute_current_stage_state_change", arguments: input } }, withInputRequired(specTypeSchemas.CallToolResult), { allowInputRequired: true })
+  assert.equal(initial.resultType, "input_required")
+  const message = JSON.stringify(initial)
+  for (const id of [APPLICATION_ID, BOT_ID, GUILD_ID, CHANNEL_ID]) assert.match(message, new RegExp(id))
+  assert.match(message, /2037-01-02T03:04:05\.123456789Z/u)
+  assert.match(message, /preserv/iu)
+  assert.match(message, /collateral.*uncertain|disagreement.*uncertain/iu)
+  assert.match(message, /never rebased|never.*rebas/iu)
+  assert.match(message, /unverified/iu)
+  assert.doesNotMatch(message, new RegExp(`${input.operationKey}|private-stage-participant-session|session_id|rawRemainder`))
+  const approve = { confirm_current_stage_state_change: { action: "accept", content: { approve: true } } }
+  const { suppressed: _suppressed, ...omitSuppression } = input
+  const { requestToSpeakTimestamp: _timestamp, ...omitRequest } = input
+  for (const argumentsValue of [omitSuppression, omitRequest, { ...input, suppressed: true }, { ...input, requestToSpeakTimestamp: null },
+    { ...input, requestToSpeakTimestamp: "2037-01-02T03:04:05.123456788Z" }, { ...input, guildId: USER_ID }, { ...input, channelId: PARENT_ID },
+    { ...input, auditReason: "Changed local reason" }, { ...input, operationKey: "changed-stage-self-key" }, { ...input, planDigest: DIFFERENT_DIGEST }]) {
+    const response = await target.client.request({ method: "tools/call", params: { name: "execute_current_stage_state_change", arguments: argumentsValue, requestState: initial.requestState, inputResponses: approve } }, specTypeSchemas.CallToolResult)
+    assert.equal(structuredContent(response).status, "confirmation-invalid")
+  }
+  const otherInput = stageParticipantInput()
+  const other = await target.client.request({ method: "tools/call", params: { name: "execute_stage_participant_change", arguments: otherInput } }, withInputRequired(specTypeSchemas.CallToolResult), { allowInputRequired: true })
+  const crossed = await target.client.request({ method: "tools/call", params: { name: "execute_current_stage_state_change", arguments: input, requestState: other.requestState, inputResponses: approve } }, specTypeSchemas.CallToolResult)
+  assert.equal(structuredContent(crossed).status, "confirmation-invalid")
+  const missing = await target.client.request({ method: "tools/call", params: { name: "execute_current_stage_state_change", arguments: input, requestState: initial.requestState } }, specTypeSchemas.CallToolResult)
+  assert.equal(structuredContent(missing).status, "confirmation-invalid")
+  const rejected = await target.client.request({ method: "tools/call", params: { name: "execute_current_stage_state_change", arguments: input, requestState: initial.requestState,
+    inputResponses: { confirm_current_stage_state_change: { action: "accept", content: { approve: false } } } } }, specTypeSchemas.CallToolResult)
+  assert.equal(structuredContent(rejected).status, "confirmation-invalid")
+  assert.equal(target.calls.stageSelfExecute, 0)
+  const accepted = await target.client.request({ method: "tools/call", params: { name: "execute_current_stage_state_change", arguments: { ...input, requestToSpeakTimestamp: "2037-01-02T03:04:05.123456789Z" }, requestState: initial.requestState, inputResponses: approve } }, specTypeSchemas.CallToolResult)
+  assert.equal(structuredContent(accepted).status, "completed")
+  assert.equal(target.calls.stageSelfExecute, 1)
+})
+
+test("MCP self Stage no-op skips confirmation while decline missing host and fresh drift refuse", async context => {
+  const input = stageSelfInput()
+  let confirmations = 0
+  const noop = await connectedFixture(context, { serviceOverrides: { stageSelfWriteRequired: false }, elicitationHandler: async () => { confirmations++; return { action: "accept", content: { approve: true } } } })
+  const current = await noop.client.callTool({ name: "execute_current_stage_state_change", arguments: input })
+  assert.equal(structuredContent(current).status, "already-current")
+  assert.equal(structuredContent(current).responseMatched, false)
+  assert.equal(structuredContent(current).activityId, null)
+  assert.equal(confirmations, 0)
+  const declined = await connectedFixture(context, { elicitationHandler: async () => ({ action: "decline" }) })
+  assert.equal(structuredContent(await declined.client.callTool({ name: "execute_current_stage_state_change", arguments: input })).status, "confirmation-declined")
+  assert.equal(declined.calls.stageSelfExecute, 0)
+  const unavailable = await connectedFixture(context)
+  assert.equal((await unavailable.client.callTool({ name: "execute_current_stage_state_change", arguments: input })).isError, true)
+  assert.equal(unavailable.calls.stageSelfExecute, 0)
+  const drift = await connectedFixture(context, { serviceOverrides: { stageSelfPlanDigest: DIFFERENT_DIGEST }, elicitationHandler: async () => { confirmations++; return { action: "accept", content: { approve: true } } } })
+  assert.equal(structuredContent(await drift.client.callTool({ name: "execute_current_stage_state_change", arguments: { ...input, planDigest: DIGEST } })).status, "plan-changed")
+  assert.equal(drift.calls.stageSelfExecute, 0)
+  assert.equal(confirmations, 0)
+})
+
+test("MCP self Stage uncertain collateral is exposed without raw key session or private source", async context => {
+  const target = await connectedFixture(context, { elicitationHandler: async () => ({ action: "accept", content: { approve: true } }),
+    serviceOverrides: { stageSelfError: new MemberVoiceExecutionError("Self Stage selected or preserved evidence did not match", { status: "uncertain", responseMatched: true }) } })
+  const input = stageSelfInput()
+  const result = await target.client.callTool({ name: "execute_current_stage_state_change", arguments: input })
+  assert.equal(result.isError, true)
+  assert.equal(structuredContent(result).status, "outcome-uncertain")
+  assert.equal(target.calls.stageSelfExecute, 1)
+  assert.doesNotMatch(JSON.stringify(result), new RegExp(`${input.operationKey}|private-stage-participant-session|session_id|rawRemainder`))
 })

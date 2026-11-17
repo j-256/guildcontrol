@@ -969,3 +969,45 @@ test("Stage participant tools keep separate exact read and reviewed MUTE authori
   }
   assert.equal(MCP_TOOL_CATALOG.plan_stage_participant_change.workflow, MCP_TOOL_CATALOG.execute_stage_participant_change.workflow)
 })
+
+test("self Stage readiness separates conditional action grants from other-member write authority", () => {
+  for (const name of ["get_current_stage_state", "plan_current_stage_state_change", "execute_current_stage_state_change"] as const) {
+    assert.equal(MCP_TOOL_CATALOG[name].toolset, "stage-self")
+    const requirement = mcpToolStaticRequirements(name, "stage-self")
+    assert.deepEqual(requirement.discord.intents, [])
+    assert.deepEqual(requirement.discord.permissions, ["VIEW_CHANNEL", "CONNECT"])
+    assert.ok(requirement.configuration.policyPaths.includes("$.capabilities.stageSelfAudit"))
+    assert.ok(requirement.configuration.policyPaths.includes("$.capabilities.memberVoiceAudit"))
+    assert.equal(requirement.configuration.policyPaths.includes("$.capabilities.memberVoiceChanges"), false)
+    assert.equal(requirement.configuration.policyPaths.includes("$.scopes.protectedUserIds"), false)
+    assert.equal(requirement.configuration.policyPaths.includes("$.gateway.enabled"), false)
+    if (name !== "get_current_stage_state") {
+      assert.ok(requirement.configuration.policyPaths.includes("$.capabilities.stageSelfChanges"))
+      assert.ok(requirement.discord.conditions.some(row => row.case === "selected-self-unsuppression" && row.permissions.includes("MUTE_MEMBERS")))
+      assert.ok(requirement.discord.conditions.some(row => row.case === "selected-nonnull-request-time" && row.permissions.includes("REQUEST_TO_SPEAK")))
+    }
+  }
+})
+
+test("self Stage readiness separates scoped reads and conditional self permissions from other-member authority", () => {
+  for (const name of ["get_current_stage_state", "plan_current_stage_state_change", "execute_current_stage_state_change"] as const) {
+    assert.equal(MCP_TOOL_CATALOG[name].toolset, "stage-self")
+    const requirement = mcpToolStaticRequirements(name, "stage-self")
+    assert.deepEqual(requirement.discord.intents, [])
+    assert.deepEqual(requirement.discord.permissions, ["VIEW_CHANNEL", "CONNECT"])
+    assert.ok(requirement.configuration.policyPaths.includes("$.capabilities.stageSelfAudit"))
+    assert.ok(requirement.configuration.policyPaths.includes("$.capabilities.memberVoiceAudit"))
+    assert.ok(requirement.configuration.policyPaths.includes("$.scopes.memberVoiceGuildIds"))
+    assert.ok(requirement.configuration.policyPaths.includes("$.scopes.memberVoiceChannelIds"))
+    assert.equal(requirement.configuration.policyPaths.includes("$.capabilities.memberVoiceChanges"), false)
+    assert.equal(requirement.configuration.policyPaths.includes("$.scopes.protectedUserIds"), false)
+    assert.equal(requirement.configuration.policyPaths.includes("$.gateway.enabled"), false)
+    if (name !== "get_current_stage_state") {
+      assert.ok(requirement.configuration.policyPaths.includes("$.capabilities.stageSelfChanges"))
+      assert.equal(requirement.discord.permissionMode, "conditional")
+      assert.ok(requirement.discord.conditions.some(row => row.case === "selected-self-unsuppression" && row.permissions.includes("MUTE_MEMBERS")))
+      assert.ok(requirement.discord.conditions.some(row => row.case === "selected-nonnull-request-time" && row.permissions.includes("REQUEST_TO_SPEAK")))
+    }
+  }
+  assert.equal(MCP_TOOL_CATALOG.plan_current_stage_state_change.workflow, MCP_TOOL_CATALOG.execute_current_stage_state_change.workflow)
+})

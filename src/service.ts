@@ -1,3 +1,5 @@
+import { StageSelfService, normalizeStageSelfAuditRequest, normalizeStageSelfChangeRequest, type StageSelfAuditRequest, type StageSelfChangeRequest, type StageSelfAuditResult, type StageSelfChangePlan, type StageSelfChangeResult, type StageSelfServiceOptions } from "./stage-self-service.js"
+import { captureStageSelfValue, captureStageSelfRequestOptions } from "./stage-self.js"
 import { StageParticipantService, normalizeStageParticipantAuditRequest, normalizeStageParticipantChangeRequest, type StageParticipantAuditRequest, type StageParticipantChangeRequest, type StageParticipantAuditResult, type StageParticipantChangePlan, type StageParticipantChangeResult, type StageParticipantServiceOptions } from "./stage-participant-service.js"
 import { captureStageParticipantValue, captureStageParticipantRequestOptions } from "./stage-participant.js"
 import { hasAbsoluteTimeoutSelection, captureAbsoluteTimeoutValue, captureAbsoluteTimeoutRequestOptions } from "./absolute-timeout.js"
@@ -1132,6 +1134,8 @@ export interface DiscordServiceClient {
   getGuildBan: DiscordClient["getGuildBan"]
   getGuildChannels: DiscordClient["getGuildChannels"]
   getGuildMember: DiscordClient["getGuildMember"]
+  getCurrentStageVoiceState?: DiscordClient["getCurrentStageVoiceState"]
+  setCurrentStageState?: DiscordClient["setCurrentStageState"]
   getStageParticipantVoiceState?: DiscordClient["getStageParticipantVoiceState"]
   setStageParticipantSuppressed?: DiscordClient["setStageParticipantSuppressed"]
   getGuildVoiceState: DiscordClient["getGuildVoiceState"]
@@ -1477,6 +1481,7 @@ export interface ConnectorServiceOptions {
     MemberVerificationServiceOptions,
     "clock" | "planKey" | "randomId"
   >
+  stageSelfOptions?: Pick<StageSelfServiceOptions, "clock" | "planKey" | "randomId">
   stageParticipantOptions?: Pick<StageParticipantServiceOptions, "clock" | "planKey" | "randomId">
   memberVoiceOptions?: Pick<
     MemberVoiceServiceOptions,
@@ -1850,6 +1855,7 @@ export class ConnectorService {
   readonly #memberNicknameService: MemberNicknameService
   readonly #memberRoleService: MemberRoleService
   readonly #memberVerificationService: MemberVerificationService
+  readonly #stageSelfService: StageSelfService
   readonly #stageParticipantService: StageParticipantService
   readonly #memberVoiceService: MemberVoiceService
   readonly #nativeInteractionCommandService: NativeInteractionCommandService
@@ -2527,6 +2533,15 @@ export class ConnectorService {
       operationStore,
       policy: this.#policy,
       ...options.bulkMemberRoleOptions,
+    })
+    const { clock: stageSelfClock, planKey: stageSelfKey, randomId: stageSelfRandomId } = options.stageSelfOptions ?? {}
+    this.#stageSelfService = new StageSelfService({
+      ...(stageSelfClock === undefined ? {} : { clock: stageSelfClock }),
+      ...(stageSelfKey === undefined ? {} : { planKey: stageSelfKey }),
+      ...(stageSelfRandomId === undefined ? {} : { randomId: stageSelfRandomId }),
+      activityStore: this.#activityStore, client: this.#client, operationStore, policy: this.#policy,
+      ...(this.#config.expectedApplicationId === undefined ? {} : { expectedApplicationId: this.#config.expectedApplicationId }),
+      ...(this.#config.expectedBotId === undefined ? {} : { expectedBotId: this.#config.expectedBotId }),
     })
     const { clock: stageParticipantClock, planKey: stageParticipantKey, randomId: stageParticipantRandomId } = options.stageParticipantOptions ?? {}
     this.#stageParticipantService = new StageParticipantService({
@@ -3226,6 +3241,35 @@ export class ConnectorService {
   ) {
     await this.#verifyIdentity(options)
     return this.#memberDirectoryService.get(guildId, userId, options)
+  }
+
+  async getCurrentStageState(request: StageSelfAuditRequest, options: RequestOptions = {}): Promise<StageSelfAuditResult> {
+    const captured = captureStageSelfValue(request)
+    const capturedOptions = captureStageSelfRequestOptions(options)
+    normalizeStageSelfAuditRequest(captured)
+    return this.#stageSelfService.audit(this.#config.expectedApplicationId ?? "", this.#config.expectedBotId ?? "", captured, capturedOptions)
+  }
+
+  async planCurrentStageStateChange(request: StageSelfChangeRequest, options: RequestOptions = {}): Promise<StageSelfChangePlan> {
+    const captured = captureStageSelfValue(request)
+    const capturedOptions = captureStageSelfRequestOptions(options)
+    normalizeStageSelfChangeRequest(captured)
+    return this.#stageSelfService.plan(this.#config.expectedApplicationId ?? "", this.#config.expectedBotId ?? "", captured, capturedOptions)
+  }
+
+  async executeCurrentStageStateChange(request: StageSelfChangeRequest, planDigest: string, options: RequestOptions = {}): Promise<StageSelfChangeResult> {
+    const captured = captureStageSelfValue(request)
+    const capturedOptions = captureStageSelfRequestOptions(options)
+    const normalized = normalizeStageSelfChangeRequest(captured)
+    const applicationId = this.#config.expectedApplicationId ?? ""
+    const botId = this.#config.expectedBotId ?? ""
+    if (typeof planDigest !== "string" || !REVIEWED_PLAN_DIGEST_PATTERN.test(planDigest)) throw new RangeError("Discord self Stage plan digest is invalid")
+    const fresh = await this.#stageSelfService.plan(applicationId, botId, captured, capturedOptions)
+    if (fresh.digest !== planDigest) throw new MemberVoicePlanChangedError(planDigest, fresh.digest)
+    if (!fresh.writeRequired) return this.#stageSelfService.execute(applicationId, botId, captured, planDigest, capturedOptions)
+    return this.#coordinateWrite("stage-self-change", normalized.operationKey, planDigest,
+      [writeResourceTarget("member", fresh.botId), writeGuildCollectionTarget("members", normalized.guildId), writeResourceTarget("channel", normalized.channelId)],
+      () => this.#stageSelfService.execute(applicationId, botId, captured, planDigest, capturedOptions))
   }
 
   async getStageParticipant(request: StageParticipantAuditRequest, options: RequestOptions = {}): Promise<StageParticipantAuditResult> {
