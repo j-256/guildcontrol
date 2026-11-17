@@ -1,5 +1,9 @@
 import assert from "node:assert/strict"
 import test from "node:test"
+import { mkdtemp, rm } from "node:fs/promises"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { JsonlActivityLog } from "../src/activity-log.js"
 
 import type {
   ActivityEntry,
@@ -139,6 +143,8 @@ interface FixtureState {
 }
 
 function fixture(options: {
+  afterPending?: () => void | Promise<void>
+  activityStore?: ActivityStore
   operationStore?: MemoryOperationStore
   planKey?: Uint8Array
   policy?: ScopePolicy
@@ -186,8 +192,10 @@ function fixture(options: {
       if (state.appendFailureAt === appendCalls) {
         throw new Error("activity unavailable")
       }
+      await options.activityStore?.append(entry)
       activities.push(entry)
       events.push(`audit:${entry.status}`)
+      if (entry.status === "pending") await options.afterPending?.()
     },
     async list() {
       return { entries: activities, file: "/memory/activity.jsonl", skippedLines: 0 }
@@ -273,7 +281,7 @@ function fixture(options: {
       administration.plan(APPLICATION_ID, botId, request)
     ),
   }
-  return { activities, administration, events, operationStore, service, state }
+  return { activities, administration, client, events, operationStore, service, state }
 }
 
 function request(
@@ -953,4 +961,190 @@ test("member moderation quarantines its target when the terminal receipt cannot 
     fixtureData.events.filter((event) => event.startsWith("write:")),
     ["write:timeout"],
   )
+})
+
+
+function secondsRequest(durationSeconds = 61): MemberModerationRequest {
+  const result = request("timeout")
+  delete result.durationMinutes
+  return { ...result, durationSeconds }
+}
+
+test("timeout seconds normalize as a distinct exact unit without changing legacy requests", () => {
+  for (const durationSeconds of [1, 59, 61, 2_419_140]) {
+    const normalized = normalizeMemberModerationRequest(secondsRequest(durationSeconds))
+    assert.equal(normalized.durationSeconds, durationSeconds)
+    assert.equal(normalized.durationMinutes, null)
+    assert.equal(normalized.deleteMessageSeconds, null)
+  }
+  assert.equal(Object.hasOwn(normalizeMemberModerationRequest(request("timeout")), "durationSeconds"), false)
+  for (const durationSeconds of [0, -1, 1.5, 2_419_141, NaN, Infinity, null, undefined, "1"]) {
+    assert.throws(() => normalizeMemberModerationRequest({ ...secondsRequest(), durationSeconds } as MemberModerationRequest), RangeError)
+  }
+  assert.throws(() => normalizeMemberModerationRequest({ ...request("timeout"), durationSeconds: 60 }), RangeError)
+  assert.throws(() => normalizeMemberModerationRequest({ ...secondsRequest(), durationMinutes: undefined } as unknown as MemberModerationRequest), RangeError)
+  for (const action of ["ban", "kick", "unban", "remove-timeout"] as const) {
+    assert.throws(() => normalizeMemberModerationRequest({ ...request(action), durationSeconds: 1 }), RangeError)
+  }
+})
+
+test("timeout seconds bind their unit and execute exact duration from the final dispatch clock", async () => {
+  const target = fixture({ afterPending: () => { target.state.now = new Date("2026-08-19T00:05:00.123Z") } })
+  const reviewed = await target.service.plan(BOT_ID, secondsRequest())
+  assert.equal(reviewed.parameters.durationSeconds, 61)
+  assert.equal(reviewed.parameters.durationMinutes, null)
+  assert.equal(reviewed.parameters.estimatedTimeoutUntil, "2026-08-19T00:01:01.000Z")
+  const minutes = await target.service.plan(BOT_ID, { ...request("timeout"), durationMinutes: 1 })
+  const seconds = await target.service.plan(BOT_ID, secondsRequest(60))
+  assert.notEqual(minutes.digest, seconds.digest)
+  const result = await target.service.execute(BOT_ID, secondsRequest(), reviewed.digest)
+  assert.equal(result.timeoutUntil, "2026-08-19T00:06:01.123Z")
+  assert.equal(result.verification, "match")
+  assert.equal(target.events.filter(event => event === "write:timeout").length, 1)
+  assert.equal((target.activities[0] as { durationSeconds: number }).durationSeconds, 61)
+  assert.doesNotMatch(JSON.stringify([target.activities, target.operationStore.lastReceipt]), /Reviewed safety|target-user|connector-role/u)
+})
+
+test("timeout seconds repeat authority and target proof after pending audit before dispatch", async () => {
+  for (const change of ["authority", "owner", "timeout", "membership"]) {
+    const target = fixture({ afterPending: () => {
+      if (change === "authority") target.state.roles.find(item => item.id === BOT_ROLE_ID)!.permissions = "0"
+      if (change === "owner") target.state.guildOwnerId = TARGET_ID
+      if (change === "timeout") target.state.targetMember!.communication_disabled_until = "2026-08-19T00:30:00.000Z"
+      if (change === "membership") target.state.targetMember = undefined
+    } })
+    const plan = await target.service.plan(BOT_ID, secondsRequest())
+    await assert.rejects(target.service.execute(BOT_ID, secondsRequest(), plan.digest))
+    assert.equal(target.events.some(event => event.startsWith("write:")), false, change)
+    assert.equal(target.operationStore.lastReceipt?.status, "failed")
+  }
+})
+
+test("timeout seconds require immutable returned reservation and last exact pending ownership", async () => {
+  for (const change of ["reserve", "last", "extra"]) {
+    const store = new MemoryOperationStore([])
+    if (change === "reserve") {
+      const reserve = store.reserve.bind(store)
+      store.reserve = async value => { const result = await reserve(value); result.receipt.activityId = "foreign-owner"; return result }
+    } else {
+      let pendingReads = 0
+      const get = store.get.bind(store)
+      store.get = async (kind, hash) => {
+        const result = await get(kind, hash)
+        if (result?.status === "pending" && ++pendingReads === 2) return change === "last"
+          ? { ...result, activityId: "foreign-owner" }
+          : { ...result, unexpected: undefined } as unknown as OperationReceipt
+        return result
+      }
+    }
+    const target = fixture({ operationStore: store })
+    const plan = await target.service.plan(BOT_ID, secondsRequest())
+    await assert.rejects(target.service.execute(BOT_ID, secondsRequest(), plan.digest))
+    assert.equal(target.events.some(event => event.startsWith("write:")), false, change)
+    if (change === "reserve") assert.equal(target.activities.length, 0)
+  }
+})
+
+test("timeout seconds honor cancellation after last receipt evidence without dispatch", async () => {
+  const controller = new AbortController()
+  const store = new MemoryOperationStore([])
+  const get = store.get.bind(store)
+  let pendingReads = 0
+  store.get = async (kind, hash) => { const value = await get(kind, hash); if (value?.status === "pending" && ++pendingReads === 2) controller.abort(); return value }
+  const target = fixture({ operationStore: store })
+  const plan = await target.service.plan(BOT_ID, secondsRequest())
+  await assert.rejects(target.administration.execute(APPLICATION_ID, BOT_ID, secondsRequest(), plan.digest, { signal: controller.signal }))
+  assert.equal(target.events.some(event => event.startsWith("write:")), false)
+  assert.equal(store.lastReceipt?.status, "failed")
+})
+
+test("timeout seconds require explicit current response and readback expiry evidence", async () => {
+  const before = fixture()
+  delete before.state.targetMember!.communication_disabled_until
+  await assert.rejects(before.service.plan(BOT_ID, secondsRequest()))
+  for (const malformed of [undefined, "not-a-timestamp", "1", "2026-02-31T00:00:00Z"]) {
+    const target = fixture()
+    const plan = await target.service.plan(BOT_ID, secondsRequest())
+    target.state.timeoutResponse = { roles: [], user: user(TARGET_ID, "target-user"), ...(malformed !== undefined ? { communication_disabled_until: malformed } : {}) }
+    await assert.rejects(target.service.execute(BOT_ID, secondsRequest(), plan.digest), (error: unknown) => {
+      assert.equal((error as { result: { status: string } }).result.status, "uncertain")
+      return true
+    })
+  }
+  const drift = fixture({ state: { applyWrites: false } })
+  const plan = await drift.service.plan(BOT_ID, secondsRequest())
+  assert.equal((await drift.service.execute(BOT_ID, secondsRequest(), plan.digest)).status, "completed-with-drift")
+})
+
+test("timeout seconds keep ambiguous dispatch and private error names bounded", async () => {
+  for (const failure of [408, 429, "private"] as const) {
+    const target = fixture()
+    const plan = await target.service.plan(BOT_ID, secondsRequest())
+    target.state.writeError = failure === "private" ? Object.assign(new Error("private reason detail"), { name: "PrivateMemberNameSecret" })
+      : new DiscordApiError({ message: "private API detail", method: "PATCH", route: "/private", status: failure })
+    await assert.rejects(target.service.execute(BOT_ID, secondsRequest(), plan.digest), (error: unknown) => {
+      assert.equal((error as { result: { status: string } }).result.status, "uncertain")
+      return true
+    })
+    assert.equal(target.events.filter(event => event === "write:timeout").length, 1)
+    assert.doesNotMatch(JSON.stringify([target.activities, target.operationStore.lastReceipt]), /PrivateMemberNameSecret|private reason|private API/u)
+    await assert.rejects(target.service.execute(BOT_ID, { ...secondsRequest(), operationKey: "different-attempt-key-0001" }, plan.digest))
+    assert.equal(target.events.filter(event => event === "write:timeout").length, 1)
+  }
+})
+
+
+test("timeout seconds persist predispatch failure with unknown expiry through the real JSONL parser", async (context) => {
+  const root = await mkdtemp(join(tmpdir(), "guildcontrol-seconds-audit-"))
+  context.after(() => rm(root, { recursive: true, force: true }))
+  const activityStore = new JsonlActivityLog(join(root, "activity.jsonl"))
+  const target = fixture({ activityStore, afterPending: () => {
+    target.state.roles.find(role => role.id === BOT_ROLE_ID)!.permissions = "0"
+  } })
+  const plan = await target.service.plan(BOT_ID, secondsRequest())
+  await assert.rejects(target.service.execute(BOT_ID, secondsRequest(), plan.digest))
+  const result = await activityStore.list()
+  assert.equal(result.skippedLines, 0)
+  assert.deepEqual(result.entries.map(entry => entry.status), ["failed", "pending"])
+  assert.equal((result.entries[0] as { timeoutUntil: string | null }).timeoutUntil, null)
+  assert.equal((result.entries[0] as { durationSeconds: number }).durationSeconds, 61)
+  assert.equal(target.events.some(event => event.startsWith("write:")), false)
+})
+
+
+test("timeout seconds validate the captured numeric selector once", () => {
+  let reads = 0
+  const input = { ...secondsRequest(), get durationSeconds() { reads += 1; return reads === 1 ? 61 : Infinity } }
+  assert.equal(normalizeMemberModerationRequest(input).durationSeconds, 61)
+  assert.equal(reads, 1)
+})
+
+test("timeout seconds independently reject missing or malformed GET expiry and target identity", async () => {
+  for (const changed of ["missing", "invalid", "calendar", "identity"]) {
+    const target = fixture()
+    const plan = await target.service.plan(BOT_ID, secondsRequest())
+    const modify = target.client.modifyGuildMemberTimeout
+    target.client.modifyGuildMemberTimeout = async (...args) => {
+      const response = await modify(...args)
+      if (changed === "missing") delete target.state.targetMember!.communication_disabled_until
+      if (changed === "invalid") target.state.targetMember!.communication_disabled_until = "1"
+      if (changed === "calendar") target.state.targetMember!.communication_disabled_until = "2026-02-31T00:00:00Z"
+      if (changed === "identity") target.state.targetMember!.user = user(OWNER_ID, "private wrong user")
+      return response
+    }
+    await assert.rejects(target.service.execute(BOT_ID, secondsRequest(), plan.digest), (error: unknown) => {
+      assert.equal((error as { result: { status: string } }).result.status, "uncertain")
+      return true
+    })
+    assert.equal(target.events.filter(event => event === "write:timeout").length, 1)
+    assert.equal(target.operationStore.lastReceipt?.status, "uncertain")
+    assert.doesNotMatch(JSON.stringify([target.activities, target.operationStore.lastReceipt]), /private wrong user/u)
+  }
+})
+
+
+test("timeout seconds reject impossible observed current calendar dates", async () => {
+  const target = fixture()
+  target.state.targetMember!.communication_disabled_until = "2026-02-31T00:00:00Z"
+  await assert.rejects(target.service.plan(BOT_ID, secondsRequest()))
 })

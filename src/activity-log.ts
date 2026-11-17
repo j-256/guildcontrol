@@ -5,6 +5,7 @@ import {
   stat,
 } from "node:fs/promises"
 import { dirname } from "node:path"
+import { isExplicitOffsetIso8601Timestamp } from "./iso-timestamp.js"
 
 import {
   ADMINISTRATION_LIMITS,
@@ -349,6 +350,7 @@ export interface MemberModerationActivity {
   action: MemberModerationActivityAction
   deleteMessageSeconds: number | null
   durationMinutes: number | null
+  durationSeconds?: number
   error: string | null
   guildId: string
   id: string
@@ -2189,6 +2191,7 @@ function parseMemberModerationActivity(
   if (!value || typeof value !== "object" || Array.isArray(value)) return undefined
   const record = value as Record<string, unknown>
   const status = String(record.status)
+  const secondsMode = Object.hasOwn(record, "durationSeconds")
   const validActionParameters = record.action === "ban"
     ? Number.isInteger(record.deleteMessageSeconds)
       && (record.deleteMessageSeconds as number) >= 0
@@ -2196,19 +2199,25 @@ function parseMemberModerationActivity(
       && record.durationMinutes === null
     : record.action === "timeout"
       ? record.deleteMessageSeconds === null
-        && Number.isInteger(record.durationMinutes)
-        && (record.durationMinutes as number) >= 1
-        && (record.durationMinutes as number) <= ADMINISTRATION_LIMITS.timeoutMinutes
+        && (secondsMode
+          ? record.durationMinutes === null && Number.isSafeInteger(record.durationSeconds)
+            && (record.durationSeconds as number) >= 1 && (record.durationSeconds as number) <= ADMINISTRATION_LIMITS.timeoutSeconds
+          : Number.isInteger(record.durationMinutes)
+            && (record.durationMinutes as number) >= 1
+            && (record.durationMinutes as number) <= ADMINISTRATION_LIMITS.timeoutMinutes)
       : record.deleteMessageSeconds === null && record.durationMinutes === null
   const validTimeoutUntil = record.action === "timeout"
     ? status === "pending"
       ? record.timeoutUntil === null
-      : typeof record.timeoutUntil === "string"
-        && !Number.isNaN(Date.parse(record.timeoutUntil))
+      : secondsMode && status === "failed" && record.timeoutUntil === null
+        || typeof record.timeoutUntil === "string" && (secondsMode
+          ? isExplicitOffsetIso8601Timestamp(record.timeoutUntil)
+          : !Number.isNaN(Date.parse(record.timeoutUntil)))
     : record.timeoutUntil === null
   if (
-    Object.keys(record).length !== MEMBER_MODERATION_ACTIVITY_KEYS.size
-    || Object.keys(record).some((key) => !MEMBER_MODERATION_ACTIVITY_KEYS.has(key))
+    Object.keys(record).length !== MEMBER_MODERATION_ACTIVITY_KEYS.size + (secondsMode ? 1 : 0)
+    || Object.keys(record).some((key) => !MEMBER_MODERATION_ACTIVITY_KEYS.has(key) && !(secondsMode && key === "durationSeconds"))
+    || secondsMode && record.action !== "timeout"
     || record.schemaVersion !== SCHEMA_VERSION
     || record.kind !== "member-moderation"
     || typeof record.id !== "string"
@@ -2257,6 +2266,7 @@ function parseMemberModerationActivity(
     action: record.action as MemberModerationActivityAction,
     deleteMessageSeconds: record.deleteMessageSeconds as number | null,
     durationMinutes: record.durationMinutes as number | null,
+    ...(secondsMode ? { durationSeconds: record.durationSeconds as number } : {}),
     error: record.error,
     guildId: record.guildId,
     id: record.id,

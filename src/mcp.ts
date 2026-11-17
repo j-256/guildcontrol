@@ -7133,6 +7133,11 @@ const memberModerationFields = {
     .min(1)
     .max(ADMINISTRATION_LIMITS.timeoutMinutes)
     .optional(),
+  durationSeconds: z.number().int()
+    .min(1)
+    .max(ADMINISTRATION_LIMITS.timeoutSeconds)
+    .optional()
+    .describe("Explicit timeout duration in seconds, mutually exclusive with durationMinutes; expiry is calculated at final dispatch"),
   guildId: snowflakeSchema,
   operationKey: oneShotOperationKeySchema,
   userId: snowflakeSchema,
@@ -7142,25 +7147,16 @@ function memberModerationRules(
     action: MemberModerationRequest["action"]
     deleteMessageSeconds?: number | undefined
     durationMinutes?: number | undefined
+    durationSeconds?: number | undefined
   },
   context: z.RefinementCtx,
 ): void {
-  if (input.action === "ban") {
-    if (input.durationMinutes !== undefined) {
-      context.addIssue({
-        code: "custom",
-        message: "ban does not accept durationMinutes",
-        path: ["durationMinutes"],
-      })
-    }
-    return
-  }
   if (input.action === "timeout") {
-    if (input.durationMinutes === undefined) {
+    if ((input.durationMinutes !== undefined) === (input.durationSeconds !== undefined)) {
       context.addIssue({
         code: "custom",
-        message: "timeout requires durationMinutes",
-        path: ["durationMinutes"],
+        message: "timeout requires exactly one of durationMinutes or durationSeconds",
+        path: ["durationSeconds"],
       })
     }
     if (input.deleteMessageSeconds !== undefined) {
@@ -7172,19 +7168,21 @@ function memberModerationRules(
     }
     return
   }
-  if (input.deleteMessageSeconds !== undefined) {
+  if (input.action !== "ban" && input.deleteMessageSeconds !== undefined) {
     context.addIssue({
       code: "custom",
       message: `${input.action} does not accept deleteMessageSeconds`,
       path: ["deleteMessageSeconds"],
     })
   }
-  if (input.durationMinutes !== undefined) {
-    context.addIssue({
-      code: "custom",
-      message: `${input.action} does not accept durationMinutes`,
-      path: ["durationMinutes"],
-    })
+  for (const field of ["durationMinutes", "durationSeconds"] as const) {
+    if (input[field] !== undefined) {
+      context.addIssue({
+        code: "custom",
+        message: `${input.action} does not accept ${field}`,
+        path: [field],
+      })
+    }
   }
 }
 const memberModerationPlanInputSchema = z.strictObject(memberModerationFields)
@@ -8929,6 +8927,7 @@ const administrationRequestStateSchema = z.strictObject({
   auditReason: auditReasonSchema,
   deleteMessageSeconds: z.number().int().nullable(),
   durationMinutes: z.number().int().nullable(),
+  durationSeconds: z.number().int().min(1).max(ADMINISTRATION_LIMITS.timeoutSeconds).optional(),
   guildId: snowflakeSchema,
   operationKeyHash: z.string().regex(OPERATION_KEY_HASH_PATTERN),
   planDigest: z.string().regex(REVIEWED_PLAN_DIGEST_PATTERN),
@@ -20951,6 +20950,9 @@ function memberModerationRequest(
     ...(input.durationMinutes !== undefined
       ? { durationMinutes: input.durationMinutes }
       : {}),
+    ...(input.durationSeconds !== undefined
+      ? { durationSeconds: input.durationSeconds }
+      : {}),
     guildId: input.guildId,
     operationKey: input.operationKey,
     userId: input.userId,
@@ -20970,6 +20972,11 @@ function administrationConfirmationMessage(
   if (plan.parameters.durationMinutes !== null) {
     parameters.push(`Timeout duration: ${plan.parameters.durationMinutes} minutes`)
     parameters.push(`Estimated timeout expiration: ${plan.parameters.estimatedTimeoutUntil}`)
+  }
+  if (plan.parameters.durationSeconds !== undefined) {
+    parameters.push(`Timeout duration: ${plan.parameters.durationSeconds} seconds`)
+    parameters.push(`Estimated timeout expiration: ${plan.parameters.estimatedTimeoutUntil}`)
+    parameters.push("Timeout expiration is calculated at final dispatch after approval; the estimate is not a fixed absolute expiry")
   }
   const consequence = {
     ban: "ban this user from the guild",
@@ -21012,6 +21019,7 @@ function administrationRequestStatePayload(
     auditReason: normalized.auditReason,
     deleteMessageSeconds: normalized.deleteMessageSeconds,
     durationMinutes: normalized.durationMinutes,
+    ...(normalized.durationSeconds !== undefined ? { durationSeconds: normalized.durationSeconds } : {}),
     guildId: normalized.guildId,
     operationKeyHash: normalized.operationKeyHash,
     planDigest,
@@ -35566,7 +35574,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "plan_member_moderation",
     {
       annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
-      description: "Prepare a process-bound keyed plan for one exact Discord kick, ban, timeout, timeout removal, or unban. Verifies pinned application and bot identities, protected-user policy, current member or ban state, complete permission and hierarchy evidence, a fresh-readback boundary, and a one-shot operation key without writing.",
+      description: "Prepare a process-bound keyed plan for one exact Discord kick, ban, timeout, timeout removal, or unban. Timeout requires exactly one explicit durationMinutes or durationSeconds; approval binds its unit and value, with expiry calculated at final dispatch rather than fixed to the estimate. Verifies pinned application and bot identities, protected-user policy, current member or ban state, complete permission and hierarchy evidence, a fresh-readback boundary, and a one-shot operation key without writing.",
       inputSchema: memberModerationPlanInputSchema,
       outputSchema: toolOutputSchema,
       title: "Plan exact Discord member moderation",

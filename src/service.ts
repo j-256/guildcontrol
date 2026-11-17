@@ -4744,12 +4744,15 @@ export class ConnectorService {
     request: MemberModerationRequest,
     options: RequestOptions = {},
   ): Promise<MemberModerationPlan> {
-    const identity = await this.#verifyIdentity(options)
+    const capturedRequest = { ...request }
+    const capturedOptions = { ...options }
+    normalizeMemberModerationRequest(capturedRequest)
+    const identity = await this.#verifyIdentity(capturedOptions)
     return this.#administrationService.plan(
       identity.application.id,
       identity.bot.id,
-      request,
-      options,
+      capturedRequest,
+      capturedOptions,
     )
   }
 
@@ -6171,11 +6174,13 @@ export class ConnectorService {
     planDigest: string,
     options: RequestOptions = {},
   ): Promise<MemberModerationResult> {
-    const normalized = normalizeMemberModerationRequest(request)
+    const capturedRequest = { ...request }
+    const capturedOptions = { ...options }
+    const normalized = normalizeMemberModerationRequest(capturedRequest)
     if (!REVIEWED_PLAN_DIGEST_PATTERN.test(planDigest)) {
       throw new RangeError("Discord administration plan digest is invalid")
     }
-    const identity = await this.#verifyIdentity(options)
+    const identity = await this.#verifyIdentity(capturedOptions)
     return this.#coordinateWrite(
       "member-moderation",
       normalized.operationKey,
@@ -6187,9 +6192,9 @@ export class ConnectorService {
       () => this.#administrationService.execute(
         identity.application.id,
         identity.bot.id,
-        request,
+        capturedRequest,
         planDigest,
-        options,
+        capturedOptions,
       ),
     )
   }

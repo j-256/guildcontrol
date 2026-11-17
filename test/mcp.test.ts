@@ -32,6 +32,7 @@ import { StdioClientTransport } from "@modelcontextprotocol/client/stdio"
 import type { SpanContext } from "@opentelemetry/api"
 
 import {
+  ADMINISTRATION_LIMITS,
   AUDIT_LOG_LIMITS,
   BAN_AUDIT_LIMITS,
   CHANNEL_INVENTORY_LIMITS,
@@ -14913,9 +14914,19 @@ function serviceFixture(overrides: {
         overrides.guildScaffoldPlanDigest || DIGEST,
       )
     },
-    async planMemberModeration() {
+    async planMemberModeration(request) {
       calls.administrationPlan += 1
-      return moderationPlan(overrides.planDigest || DIGEST)
+      const plan = moderationPlan(overrides.planDigest || DIGEST)
+      return request.action === "timeout" ? {
+        ...plan,
+        action: "timeout" as const,
+        parameters: {
+          ...plan.parameters,
+          durationMinutes: request.durationMinutes ?? null,
+          ...(request.durationSeconds !== undefined ? { durationSeconds: request.durationSeconds } : {}),
+          estimatedTimeoutUntil: "2026-08-14T00:01:00.000Z",
+        },
+      } : plan
     },
     async planBulkGuildBan(request) {
       calls.bulkGuildBanPlan += 1
@@ -41896,6 +41907,45 @@ test("MCP member moderation plans exact targets and enforces action-specific sch
   assert.equal(invalid.isError, true)
   assert.equal(oversizedReason.isError, true)
   assert.equal(calls.administrationPlan, 1)
+})
+
+test("MCP timeout seconds require one explicit duration unit and display dispatch-relative consent", async (context) => {
+  let confirmation = ""
+  const { client, calls } = await connectedFixture(context, { elicitationHandler: async (request) => {
+    confirmation = request.params.message
+    return { action: "accept", content: { approve: true } }
+  } })
+  const request = { action: "timeout", auditReason: AUDIT_REASON, guildId: GUILD_ID, userId: USER_ID, operationKey: MEMBER_MODERATION_OPERATION_KEY, durationSeconds: 60 }
+  const planned = await client.callTool({ name: "plan_member_moderation", arguments: request })
+  assert.equal(planned.isError, undefined)
+  assert.equal((structuredContent(planned).parameters as Record<string, unknown>).durationSeconds, 60)
+  const approved = await client.callTool({ name: "execute_member_moderation", arguments: { ...request, planDigest: DIGEST } })
+  assert.equal(structuredContent(approved).status, "completed")
+  assert.match(confirmation, /Timeout duration: 60 seconds/u)
+  assert.match(confirmation, /calculated at final dispatch/u)
+  assert.equal(calls.administrationExecute, 1)
+  for (const changed of [{ durationSeconds: 0 }, { durationSeconds: 1.5 }, { durationSeconds: ADMINISTRATION_LIMITS.timeoutMinutes * 60 + 1 },
+    { durationSeconds: null }, { durationMinutes: 1 }, { action: "kick" }, { action: "ban" }, { action: "remove-timeout" },
+    { communicationDisabledUntil: "2026-08-14T00:01:00.000Z" }]) {
+    const rejected = await client.callTool({ name: "plan_member_moderation", arguments: { ...request, ...changed } })
+    assert.equal(rejected.isError, true)
+  }
+  assert.equal(calls.administrationPlan, 2)
+})
+
+test("MCP timeout signed approval binds second value and chosen unit", async (context) => {
+  const fixture = await connectedModernStdioFixture(context)
+  const request = { action: "timeout", auditReason: AUDIT_REASON, guildId: GUILD_ID, userId: USER_ID, operationKey: MEMBER_MODERATION_OPERATION_KEY, durationSeconds: 60, planDigest: DIGEST }
+  const initial = await fixture.client.request({ method: "tools/call", params: { name: "execute_member_moderation", arguments: request } }, withInputRequired(specTypeSchemas.CallToolResult), { allowInputRequired: true })
+  assert.equal(initial.resultType, "input_required")
+  for (const changed of [{ ...request, durationSeconds: 61 }, { ...request, durationSeconds: undefined, durationMinutes: 1 }]) {
+    const result = await fixture.client.request({ method: "tools/call", params: { name: "execute_member_moderation", arguments: changed,
+      requestState: initial.requestState, inputResponses: { confirm_member_moderation: { action: "accept", content: { approve: true } } },
+    } }, specTypeSchemas.CallToolResult)
+    assert.equal(structuredContent(result).status, "confirmation-invalid")
+    assert.equal(result.isError, true)
+  }
+  assert.equal(fixture.calls.administrationExecute, 0)
 })
 
 test("MCP member moderation binds signed confirmation to target, action, reason, and digest", async (context) => {
