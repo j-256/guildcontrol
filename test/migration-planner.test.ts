@@ -664,3 +664,29 @@ test("channel type conversion migration maps only audited explicit conversion se
   const mapping = other.mappings.find(row => row.sourceTools.includes("update_channel"))!
   assert.ok(!mapping.targetTools.includes("plan_channel_type_conversion"))
 })
+
+
+test("thread discovery migration separates combined metadata from scoped native indexed search", async () => {
+  for (const [source, name] of [["orygn@2.0.0", "list_threads"], ["pasympa@2.4.0", "discord_list_channel_threads"], ["pasympa@2.4.0", "discord_list_forum_threads"]]) {
+    const plan = await createMigrationPlan(source!, { checkCatalog: checkDiscordCatalog })
+    const mapping = plan.mappings.find(row => row.sourceTools.includes(name!))!
+    assert.ok(mapping.targetTools.includes("list_threads"))
+    assert.match(mapping.instruction, /separate active.*archive/u)
+    assert.match(mapping.instruction, /timestamp.*ties/u)
+    assert.match(mapping.instruction, /Message Content.*unnecessary/u)
+  }
+  const plan = await createMigrationPlan("qungtai@0.2.0", { checkCatalog: checkDiscordCatalog })
+  const native = plan.mappings.find(row => row.sourceTools.includes("discord_search_threads"))!
+  assert.equal(native.disposition, "review-required")
+  assert.deepEqual(native.sourceTools, ["discord_search_threads"])
+  assert.deepEqual(native.targetTools, ["search_threads"])
+  assert.match(native.instruction, /acknowledgeIncidentalStarterContent/u)
+  assert.match(native.instruction, /false.*enabled.*intent/u)
+  assert.match(native.instruction, /true.*authoritative enabled/u)
+  assert.match(native.instruction, /202.*unit.*unknown/u)
+  assert.match(native.instruction, /raw.*row.*offset/u)
+  const separate = await createMigrationPlan("cappyeo@0.34.1", { checkCatalog: checkDiscordCatalog })
+  assert.ok(!separate.mappings.some(row => row.targetTools.includes("search_threads")))
+  const pr5ias = await createMigrationPlan("pr5ias@1.1.1", { checkCatalog: checkDiscordCatalog })
+  assert.ok(!pr5ias.mappings.some(row => row.targetTools.includes("list_threads")))
+})

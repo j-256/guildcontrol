@@ -195,6 +195,10 @@ export interface PolicyDescription {
   onboardingGuildIds: string[]
   permissionOverwriteChannelIds: string[]
   permissionOverwritesEnabled: boolean
+  threadDiscoveryEnabled: boolean
+  threadIndexedSearchEnabled: boolean
+  threadDiscoveryGuildIds: string[]
+  threadDiscoveryChannelIds: string[]
   channelTypeConversionsEnabled: boolean
   channelTypeConversionGuildIds: string[]
   channelTypeConversionChannelIds: string[]
@@ -307,6 +311,9 @@ const WEBHOOK_MESSAGE_CHANNEL_TYPES: ReadonlySet<number> = new Set([
   DISCORD_CHANNEL_TYPES.text,
 ])
 
+const THREAD_DISCOVERY_PARENT_TYPES: ReadonlySet<number> = new Set([
+  DISCORD_CHANNEL_TYPES.text, DISCORD_CHANNEL_TYPES.announcement, DISCORD_CHANNEL_TYPES.forum, DISCORD_CHANNEL_TYPES.media,
+])
 const THREAD_CHANNEL_TYPES: ReadonlySet<number> = new Set([
   DISCORD_CHANNEL_TYPES.announcementThread,
   DISCORD_CHANNEL_TYPES.privateThread,
@@ -394,6 +401,10 @@ export class ScopePolicy {
   readonly #allowOnboardingAudit: boolean
   readonly #allowOnboardingChanges: boolean
   readonly #allowPermissionOverwrites: boolean
+  readonly #allowThreadDiscovery: boolean
+  readonly #allowThreadIndexedSearch: boolean
+  readonly #threadDiscoveryGuildIds: ReadonlySet<string>
+  readonly #threadDiscoveryChannelIds: ReadonlySet<string>
   readonly #allowChannelTypeConversions: boolean
   readonly #channelTypeConversionGuildIds: ReadonlySet<string>
   readonly #channelTypeConversionChannelIds: ReadonlySet<string>
@@ -678,6 +689,10 @@ export class ScopePolicy {
     | "allowOnboardingChanges"
     | "allowGuildScaffolds"
     | "allowPermissionOverwrites"
+    | "allowThreadDiscovery"
+    | "allowThreadIndexedSearch"
+    | "threadDiscoveryGuildIds"
+    | "threadDiscoveryChannelIds"
     | "allowChannelTypeConversions"
     | "channelTypeConversionGuildIds"
     | "channelTypeConversionChannelIds"
@@ -940,6 +955,10 @@ export class ScopePolicy {
     this.#allowOnboardingAudit = config.allowOnboardingAudit ?? false
     this.#allowOnboardingChanges = config.allowOnboardingChanges ?? false
     this.#allowPermissionOverwrites = config.allowPermissionOverwrites ?? false
+    this.#allowThreadDiscovery = config.allowThreadDiscovery ?? false
+    this.#allowThreadIndexedSearch = config.allowThreadIndexedSearch ?? false
+    this.#threadDiscoveryGuildIds = config.threadDiscoveryGuildIds ?? new Set()
+    this.#threadDiscoveryChannelIds = config.threadDiscoveryChannelIds ?? new Set()
     this.#allowChannelTypeConversions = config.allowChannelTypeConversions ?? false
     this.#channelTypeConversionGuildIds = config.channelTypeConversionGuildIds ?? new Set()
     this.#channelTypeConversionChannelIds = config.channelTypeConversionChannelIds ?? new Set()
@@ -1461,6 +1480,10 @@ export class ScopePolicy {
       permissionOverwriteChannelIds: [...this.#permissionOverwriteChannelIds].sort(),
       permissionOverwritesEnabled: this.#allowPermissionOverwrites
         && this.#permissionOverwriteChannelIds.size > 0,
+      threadDiscoveryEnabled: this.#allowThreadDiscovery && this.#threadDiscoveryGuildIds.size > 0 && this.#threadDiscoveryChannelIds.size > 0,
+      threadIndexedSearchEnabled: this.#allowThreadIndexedSearch && this.#threadDiscoveryGuildIds.size > 0 && this.#threadDiscoveryChannelIds.size > 0,
+      threadDiscoveryGuildIds: [...this.#threadDiscoveryGuildIds].sort(),
+      threadDiscoveryChannelIds: [...this.#threadDiscoveryChannelIds].sort(),
       channelTypeConversionsEnabled: this.#allowChannelTypeConversions && this.#channelTypeConversionGuildIds.size > 0 && this.#channelTypeConversionChannelIds.size > 0,
       channelTypeConversionGuildIds: [...this.#channelTypeConversionGuildIds].sort(),
       channelTypeConversionChannelIds: [...this.#channelTypeConversionChannelIds].sort(),
@@ -3500,6 +3523,15 @@ export class ScopePolicy {
     if (!this.#permissionOverwriteChannelIds.has(channel.id)) {
       throw new PolicyError(`Discord channel ${channel.id} is outside the permission-overwrite scope`)
     }
+    return guildId
+  }
+
+  assertThreadDiscoveryAllowed(channel: DiscordChannel, mode: "list" | "search"): string {
+    const guildId = this.assertChannelReadable(channel)
+    if (mode !== "list" && mode !== "search") throw new PolicyError("Discord thread discovery mode is invalid")
+    if (!(mode === "list" ? this.#allowThreadDiscovery : this.#allowThreadIndexedSearch)) throw new PolicyError("Discord thread discovery mode is disabled by connector configuration")
+    if (!this.#threadDiscoveryGuildIds.has(guildId) || !this.#threadDiscoveryChannelIds.has(channel.id)) throw new PolicyError("Discord parent is outside exact thread discovery guild/channel scope")
+    if (!THREAD_DISCOVERY_PARENT_TYPES.has(channel.type)) throw new PolicyError("Discord thread discovery requires a modeled text, announcement, forum or media parent")
     return guildId
   }
 

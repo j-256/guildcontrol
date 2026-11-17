@@ -1061,3 +1061,24 @@ test("channel type conversion access metadata exposes only the paired reviewed w
   assert.equal(entry.discordContacted, false)
   assert.deepEqual(createMcpToolAccessManifest().workflows["channel-type-conversion"], { execute: ["execute_channel_type_conversion"], plan: ["plan_channel_type_conversion"], verify: [] })
 })
+
+
+test("thread discovery readiness keeps metadata independent from optional starter content", () => {
+  for (const name of ["list_threads", "search_threads"] as const) {
+    assert.equal(MCP_TOOL_CATALOG[name].toolset, "thread-discovery")
+    const requirements = mcpToolStaticRequirements(name, "thread-discovery")
+    for (const path of ["$.scopes.threadDiscoveryGuildIds", "$.scopes.threadDiscoveryChannelIds", "$.threads.reads"]) assert.ok(requirements.configuration.policyPaths.includes(path), path)
+    assert.deepEqual([...requirements.discord.permissions].sort(), ["VIEW_CHANNEL", "READ_MESSAGE_HISTORY"].sort())
+    assert.equal(requirements.discord.hierarchy, "not-applicable")
+    assert.ok(!requirements.configuration.policyPaths.includes("$.gateway.enabled"))
+    assert.ok(!requirements.discord.intents.some(row => row.name === "GUILD_MEMBERS"))
+  }
+  const listing = mcpToolStaticRequirements("list_threads", "thread-discovery")
+  assert.ok(listing.configuration.policyPaths.includes("$.capabilities.threadDiscovery"))
+  assert.ok(!listing.configuration.policyPaths.includes("$.capabilities.threadIndexedSearch"))
+  assert.deepEqual(listing.discord.intents, [])
+  const indexed = mcpToolStaticRequirements("search_threads", "thread-discovery")
+  assert.ok(indexed.configuration.policyPaths.includes("$.capabilities.threadIndexedSearch"))
+  assert.ok(!indexed.configuration.policyPaths.includes("$.capabilities.threadDiscovery"))
+  assert.ok(indexed.discord.intents.some(row => row.name === "MESSAGE_CONTENT" && row.status === "conditional"))
+})

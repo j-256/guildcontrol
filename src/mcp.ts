@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { normalizeListThreadsRequest, normalizeSearchThreadsRequest, THREAD_DISCOVERY_LIMITS, THREAD_DISCOVERY_ENUMS, type ListThreadsRequest, type SearchThreadsRequest } from "./thread-discovery.js"
 import { normalizeChannelTypeConversionRequest, type ChannelTypeConversionRequest, type ChannelTypeConversionPlan } from "./channel-type-conversion-service.js"
 import { normalizeChannelMoveSyncRequest, type ChannelMoveSyncRequest, type ChannelMoveSyncPlan } from "./channel-move-sync-service.js"
 import { normalizeStageSelfChangeRequest, type StageSelfChangeRequest, type StageSelfChangePlan } from "./stage-self-service.js"
@@ -5980,6 +5981,44 @@ const stageSelfConfirmationSchema = z.strictObject({ approve: z.boolean() })
 const stageSelfConfirmationRequestSchema = { properties: { approve: { description: "Set true only after reviewing the pinned bot, already-joined Stage, exact selected state, fixed time, preservation rules, authority, local reason, risks, key hash and digest", title: "Approve self Stage state change", type: "boolean" as const } }, required: ["approve"], type: "object" as const }
 const stageSelfRequestStateSchema = z.strictObject({ requestDigest: z.string().regex(OPERATION_KEY_HASH_PATTERN), operationKeyHash: z.string().regex(OPERATION_KEY_HASH_PATTERN), planDigest: z.string().regex(REVIEWED_PLAN_DIGEST_PATTERN) })
 
+const threadDiscoveryBoundarySchema = snowflakeSchema.refine(
+  value => BigInt(value) <= DISCORD_SNOWFLAKE_MAX && BigInt(value).toString() === value,
+  "Thread query boundaries require canonical unsigned 64-bit decimal strings",
+)
+const threadDiscoverySearchCursorSchema = z.strictObject({ queryDigest: z.string().regex(OPERATION_KEY_HASH_PATTERN), offset: z.number().int().min(0).max(THREAD_DISCOVERY_LIMITS.maximumOffset) })
+const threadDiscoveryArchiveCursorSchema = z.strictObject({ queryDigest: z.string().regex(OPERATION_KEY_HASH_PATTERN), kind: z.enum(["archive-time", "thread-id"]), value: z.string() })
+const listThreadsInputSchema = z.strictObject({
+  guildId: canonicalPositiveSnowflakeSchema,
+  channelId: canonicalPositiveSnowflakeSchema,
+  visibility: z.enum(THREAD_DISCOVERY_ENUMS.visibility).optional(),
+  limit: z.number().int().min(THREAD_DISCOVERY_LIMITS.archiveMinimum).max(THREAD_DISCOVERY_LIMITS.archiveLimit).optional(),
+  beforeTimestamp: z.string().optional(),
+  beforeThreadId: canonicalPositiveSnowflakeSchema.optional(),
+  continuation: threadDiscoveryArchiveCursorSchema.optional(),
+}).superRefine((value, context) => {
+  try { normalizeListThreadsRequest(value) } catch { context.addIssue({ code: "custom", message: "Invalid bounded thread listing request or archive cursor" }) }
+})
+const searchThreadsInputSchema = z.strictObject({
+  guildId: canonicalPositiveSnowflakeSchema,
+  channelId: canonicalPositiveSnowflakeSchema,
+  acknowledgeIncidentalStarterContent: z.literal(true).describe("Explicitly accept that indexed search can receive starter messages transiently even when metadata-only output is selected"),
+  includeStarterMessages: z.boolean().optional().describe("Default false; true requires fresh authoritative enabled Message Content and returns only safely bound starter views"),
+  name: z.string().max(THREAD_DISCOVERY_LIMITS.nameCodeUnits).optional(),
+  slop: z.number().int().min(0).max(THREAD_DISCOVERY_LIMITS.maximumSlop).optional(),
+  minId: threadDiscoveryBoundarySchema.optional(),
+  maxId: threadDiscoveryBoundarySchema.optional(),
+  tagIds: z.array(canonicalPositiveSnowflakeSchema).max(THREAD_DISCOVERY_LIMITS.tagIds).optional(),
+  tagSetting: z.enum(THREAD_DISCOVERY_ENUMS.tagSetting).optional(),
+  archived: z.boolean().optional(),
+  sortBy: z.enum(THREAD_DISCOVERY_ENUMS.sortBy).optional(),
+  sortOrder: z.enum(THREAD_DISCOVERY_ENUMS.sortOrder).optional(),
+  limit: z.number().int().min(1).max(THREAD_DISCOVERY_LIMITS.searchLimit).optional(),
+  offset: z.number().int().min(0).max(THREAD_DISCOVERY_LIMITS.maximumOffset).optional(),
+  continuation: threadDiscoverySearchCursorSchema.optional(),
+}).superRefine((value, context) => {
+  try { normalizeSearchThreadsRequest(value) } catch { context.addIssue({ code: "custom", message: "Invalid bounded indexed thread request, literal selector or continuation" }) }
+})
+
 const channelTypeConversionFields = {
   guildId: canonicalPositiveSnowflakeSchema,
   channelId: canonicalPositiveSnowflakeSchema,
@@ -11321,6 +11360,8 @@ export interface DiscordToolService {
   getStatus: ConnectorService["getStatus"]
   listActivity: ConnectorService["listActivity"]
   listAutoModerationRules: ConnectorService["listAutoModerationRules"]
+  listThreads: ConnectorService["listThreads"]
+  searchThreads: ConnectorService["searchThreads"]
   listActiveThreads: ConnectorService["listActiveThreads"]
   listApplicationEmojis: ConnectorService["listApplicationEmojis"]
   listArchivedThreads: ConnectorService["listArchivedThreads"]
@@ -19439,6 +19480,33 @@ function memberVoiceRequest(
   return { ...base, action: "disconnect" }
 }
 
+function listThreadsRequest(input: z.infer<typeof listThreadsInputSchema>): ListThreadsRequest {
+  return { guildId: input.guildId, channelId: input.channelId,
+    ...(input.visibility === undefined ? {} : { visibility: input.visibility }),
+    ...(input.limit === undefined ? {} : { limit: input.limit }),
+    ...(input.beforeTimestamp === undefined ? {} : { beforeTimestamp: input.beforeTimestamp }),
+    ...(input.beforeThreadId === undefined ? {} : { beforeThreadId: input.beforeThreadId }),
+    ...(input.continuation === undefined ? {} : { continuation: input.continuation }),
+  }
+}
+function searchThreadsRequest(input: z.infer<typeof searchThreadsInputSchema>): SearchThreadsRequest {
+  return { guildId: input.guildId, channelId: input.channelId, acknowledgeIncidentalStarterContent: input.acknowledgeIncidentalStarterContent,
+    ...(input.includeStarterMessages === undefined ? {} : { includeStarterMessages: input.includeStarterMessages }),
+    ...(input.name === undefined ? {} : { name: input.name }),
+    ...(input.slop === undefined ? {} : { slop: input.slop }),
+    ...(input.minId === undefined ? {} : { minId: input.minId }),
+    ...(input.maxId === undefined ? {} : { maxId: input.maxId }),
+    ...(input.tagIds === undefined ? {} : { tagIds: input.tagIds }),
+    ...(input.tagSetting === undefined ? {} : { tagSetting: input.tagSetting }),
+    ...(input.archived === undefined ? {} : { archived: input.archived }),
+    ...(input.sortBy === undefined ? {} : { sortBy: input.sortBy }),
+    ...(input.sortOrder === undefined ? {} : { sortOrder: input.sortOrder }),
+    ...(input.limit === undefined ? {} : { limit: input.limit }),
+    ...(input.offset === undefined ? {} : { offset: input.offset }),
+    ...(input.continuation === undefined ? {} : { continuation: input.continuation }),
+  }
+}
+
 function channelTypeConversionRequest(input: z.infer<typeof channelTypeConversionPlanInputSchema>): ChannelTypeConversionRequest {
   return { guildId: input.guildId, channelId: input.channelId, targetType: input.targetType,
     acknowledgePublishingImpact: input.acknowledgePublishingImpact, acknowledgeUnenumeratedFollowerImpact: input.acknowledgeUnenumeratedFollowerImpact,
@@ -23599,6 +23667,31 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
           ? `Discord returned privacy-minimized guild audit entry ${input.entryId}`
           : `Discord guild audit entry ${input.entryId} was not found in retained history`,
       )
+    }, secrets, observability),
+  ))
+
+  trackCanonicalTool("list_threads", () => server.registerTool(
+    "list_threads",
+    {
+      annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
+      description: "Read one exact separately scoped thread parent with active metadata plus one archive page initially, then archive-only continuation. Returns separate provenance and exact/inherited read-policy filtering, private visibility/membership coverage and lossless archive cursors with timestamp-tie limitations. No Gateway, mutation, history scan or persistent data. Message Content is unnecessary; incidental shared-schema starter/member expansions are discarded, with no promise of zero unsolicited raw content.",
+      inputSchema: listThreadsInputSchema, outputSchema: toolOutputSchema, title: "List active and archived threads",
+    },
+    safeToolHandler("list_threads", async (input: z.infer<typeof listThreadsInputSchema>, context) => {
+      const result = await service.listThreads(listThreadsRequest(input), { signal: context.mcpReq.signal })
+      return toolResult(result, result.status === "partial" ? "Thread metadata sample has explicit projection, scope, membership or continuation limits" : "Thread metadata sampled with separate active/archive provenance and fresh read authority")
+    }, secrets, observability),
+  ))
+  trackCanonicalTool("search_threads", () => server.registerTool(
+    "search_threads",
+    {
+      annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
+      description: "Run one native indexed thread name/tag/time query for an exact separately scoped parent after explicit incidental-starter-content acknowledgement. Metadata output is the default and needs no enabled Message Content; optional starter output requires fresh authoritative enabled evidence and strict identity binding. Reports actual200 versus202, unknown retry units, raw-row offset progress and partial private/projection coverage. No automatic indexing retry/poll, fallback scan, Gateway, write, chronological-starter or complete-history claim. Provider type eligibility/filter/index semantics remain schema-backed and runtime-unverified.",
+      inputSchema: searchThreadsInputSchema, outputSchema: toolOutputSchema, title: "Search indexed threads",
+    },
+    safeToolHandler("search_threads", async (input: z.infer<typeof searchThreadsInputSchema>, context) => {
+      const result = await service.searchThreads(searchThreadsRequest(input), { signal: context.mcpReq.signal })
+      return toolResult(result, result.status === "index-not-ready" ? "Thread index is not ready; retry hint units remain unknown and no automatic retry was issued" : result.status === "partial" ? "Indexed thread sample has explicit scope, projection, membership or continuation limits" : "Indexed thread sample returned with fresh read authority and selected starter-content policy")
     }, secrets, observability),
   ))
 

@@ -1,4 +1,15 @@
 import {
+  captureThreadDiscoveryData,
+  captureThreadDiscoveryRequestOptions,
+  normalizeThreadArchiveNativeQuery,
+  normalizeThreadSearchNativeQuery,
+  compileThreadArchiveNativeQuery,
+  compileThreadSearchNativeQuery,
+  THREAD_DISCOVERY_LIMITS,
+  type ThreadArchiveNativeQuery,
+  type ThreadSearchNativeQuery,
+} from "./thread-discovery.js"
+import {
   captureChannelTypeConversionData,
   captureChannelTypeConversionRequestOptions,
   projectChannelTypeConversionWebhooks,
@@ -1772,6 +1783,14 @@ export interface SetStageParticipantSuppressedInput {
   suppressed: boolean
 }
 
+const THREAD_DISCOVERY_SEARCH_SUCCESS_ENVELOPE = Symbol("thread-discovery-search")
+const THREAD_DISCOVERY_SEARCH_SUCCESS_STATUSES = Object.freeze([200, 202] as const)
+
+export interface ThreadSearchDiscoveryResponse {
+  status: 200 | 202
+  body: unknown
+}
+
 interface RequestParameters extends RequestOptions {
   accept?: string
   authentication?: "bot" | "none"
@@ -1780,6 +1799,8 @@ interface RequestParameters extends RequestOptions {
   body?: unknown
   diagnosticRoute?: string
   expectedSuccessStatus?: number
+  expectedSuccessStatuses?: readonly number[]
+  successEnvelope?: typeof THREAD_DISCOVERY_SEARCH_SUCCESS_ENVELOPE
   maxResponseBytes?: number
   multipartBody?: FormData
   requireEmptySuccessBody?: boolean
@@ -1936,6 +1957,11 @@ const DIRECT_STATIC_EMBED_SNAPSHOT_LIMITS = Object.freeze({
 })
 
 const NUMERIC_PROVIDER_CODE_OPERATIONS: ReadonlySet<DiscordRestOperation> = new Set([
+  "get_channel_for_thread_discovery",
+  "get_active_threads_for_discovery",
+  "get_archived_threads_for_discovery",
+  "get_thread_membership_for_discovery",
+  "search_threads_for_discovery",
   "get_channel_for_type_conversion",
   "get_guild_channels_for_type_conversion",
   "get_active_threads_for_type_conversion",
@@ -1969,6 +1995,11 @@ const NUMERIC_PROVIDER_CODE_OPERATIONS: ReadonlySet<DiscordRestOperation> = new 
 ])
 
 const CONTENT_SENSITIVE_REST_OPERATIONS: ReadonlySet<DiscordRestOperation> = new Set([
+  "get_channel_for_thread_discovery",
+  "get_active_threads_for_discovery",
+  "get_archived_threads_for_discovery",
+  "get_thread_membership_for_discovery",
+  "search_threads_for_discovery",
   "get_channel_for_type_conversion",
   "get_guild_channels_for_type_conversion",
   "get_active_threads_for_type_conversion",
@@ -5004,6 +5035,35 @@ function capturedStageParticipantSuppressionInput(value: unknown): SetStageParti
   } catch {
     throw new RangeError("Discord Stage participant input requires exact channel and suppression data")
   }
+}
+
+function assertThreadDiscoveryNotAborted(options: Readonly<RequestOptions>): void {
+  if (options.signal && NATIVE_CREATION_SIGNAL_ABORTED.call(options.signal)) {
+    throw new DiscordTransportError("Discord thread discovery request was cancelled", "cancelled")
+  }
+}
+
+function capturedThreadDiscoveryResponse(value: unknown): Record<string, unknown> {
+  try {
+    const captured = captureThreadDiscoveryData(value)
+    if (!captured || typeof captured !== "object" || Array.isArray(captured)) throw new RangeError()
+    return captured as Record<string, unknown>
+  } catch {
+    throw new DiscordTransportError("Discord thread discovery response evidence is unavailable", "discord-client-error")
+  }
+}
+
+function capturedThreadDiscoveryMembership(value: unknown): Record<string, unknown> {
+  const captured = capturedThreadDiscoveryResponse(value)
+  const projected: Record<string, unknown> = {}
+  for (const key of ["id", "user_id", "join_timestamp", "flags"]) {
+    if (!Object.hasOwn(captured, key)) continue
+    if (typeof captured[key] !== (key === "flags" ? "number" : "string")) {
+      throw new DiscordTransportError("Discord thread discovery membership evidence is unavailable", "discord-client-error")
+    }
+    projected[key] = captured[key]
+  }
+  return projected
 }
 
 function capturedChannelTypeConversionInput(value: unknown): ModifyChannelTypeConversionInput {
@@ -10289,6 +10349,8 @@ export class DiscordClient {
     parameters: RequestParameters = {},
   ): Promise<T> {
     const method = DISCORD_REST_OPERATIONS[operation]
+    const successEnvelope = operation === "search_threads_for_discovery"
+      && parameters.successEnvelope === THREAD_DISCOVERY_SEARCH_SUCCESS_ENVELOPE
     // Method classification is authoritative; legacy false markers may only narrow retries
     const automaticReadRetry = method === "GET"
       && parameters.automaticRateLimitRetry !== false
@@ -10481,8 +10543,11 @@ export class DiscordClient {
         }
 
         if (
-          parameters.expectedSuccessStatus !== undefined
-          && response.status !== parameters.expectedSuccessStatus
+          successEnvelope
+            ? parameters.expectedSuccessStatuses === undefined
+              || !parameters.expectedSuccessStatuses.includes(response.status)
+            : parameters.expectedSuccessStatus !== undefined
+              && response.status !== parameters.expectedSuccessStatus
         ) {
           throw new DiscordTransportError(
             `Discord API ${method} ${diagnosticRoute} returned an unexpected success status`,
@@ -10496,9 +10561,8 @@ export class DiscordClient {
           )
         }
 
-        return (parameters.responseFormat === "text"
-          ? responseText
-          : parsedBody) as T
+        const value = parameters.responseFormat === "text" ? responseText : parsedBody
+        return (successEnvelope ? { status: response.status, body: value } : value) as T
       }
       throw new DiscordTransportError(
         `Discord API ${method} ${diagnosticRoute} exhausted retries`,
@@ -11840,6 +11904,123 @@ export class DiscordClient {
           : {}),
       },
     })
+  }
+
+  async getChannelForThreadDiscovery(
+    channelId: string,
+    options: RequestOptions = {},
+  ): Promise<unknown> {
+    assertCanonicalPositiveSnowflake(channelId, "Discord thread discovery channel ID")
+    const capturedOptions = captureThreadDiscoveryRequestOptions(options)
+    assertThreadDiscoveryNotAborted(capturedOptions)
+    const response = await this.#request<unknown>(
+      "get_channel_for_thread_discovery", `/channels/${channelId}`, {
+        ...capturedOptions,
+        automaticRateLimitRetry: false,
+        diagnosticRoute: "/channels/{channel.id}",
+        expectedSuccessStatus: 200,
+        maxResponseBytes: THREAD_DISCOVERY_LIMITS.parentResponseBytes,
+        suppressFailureCause: true,
+      },
+    )
+    assertThreadDiscoveryNotAborted(capturedOptions)
+    return capturedThreadDiscoveryResponse(response)
+  }
+
+  async getActiveThreadsForDiscovery(
+    guildId: string,
+    options: RequestOptions = {},
+  ): Promise<unknown> {
+    assertCanonicalPositiveSnowflake(guildId, "Discord thread discovery guild ID")
+    const capturedOptions = captureThreadDiscoveryRequestOptions(options)
+    assertThreadDiscoveryNotAborted(capturedOptions)
+    const response = await this.#request<unknown>(
+      "get_active_threads_for_discovery", `/guilds/${guildId}/threads/active`, {
+        ...capturedOptions,
+        automaticRateLimitRetry: false,
+        diagnosticRoute: "/guilds/{guild.id}/threads/active",
+        expectedSuccessStatus: 200,
+        maxResponseBytes: THREAD_DISCOVERY_LIMITS.responseBytes,
+        suppressFailureCause: true,
+      },
+    )
+    assertThreadDiscoveryNotAborted(capturedOptions)
+    return capturedThreadDiscoveryResponse(response)
+  }
+
+  async getArchivedThreadsForDiscovery(
+    channelId: string,
+    input: ThreadArchiveNativeQuery,
+    options: RequestOptions = {},
+  ): Promise<unknown> {
+    const captured = normalizeThreadArchiveNativeQuery(input)
+    const query = compileThreadArchiveNativeQuery(captured)
+    assertCanonicalPositiveSnowflake(channelId, "Discord thread discovery channel ID")
+    const capturedOptions = captureThreadDiscoveryRequestOptions(options)
+    assertThreadDiscoveryNotAborted(capturedOptions)
+    const route = query.visibility === "joined-private"
+      ? `/channels/${channelId}/users/@me/threads/archived/private`
+      : `/channels/${channelId}/threads/archived/${query.visibility}`
+    const response = await this.#request<unknown>(
+      "get_archived_threads_for_discovery", `${route}?${query.query}`, {
+        ...capturedOptions,
+        automaticRateLimitRetry: false,
+        diagnosticRoute: "/channels/{channel.id}/threads/archived/{visibility}",
+        expectedSuccessStatus: 200,
+        maxResponseBytes: THREAD_DISCOVERY_LIMITS.responseBytes,
+        suppressFailureCause: true,
+      },
+    )
+    assertThreadDiscoveryNotAborted(capturedOptions)
+    return capturedThreadDiscoveryResponse(response)
+  }
+
+  async getThreadMembershipForDiscovery(
+    threadId: string,
+    botId: string,
+    options: RequestOptions = {},
+  ): Promise<unknown> {
+    assertCanonicalPositiveSnowflake(threadId, "Discord thread discovery membership thread ID")
+    assertCanonicalPositiveSnowflake(botId, "Discord thread discovery membership bot ID")
+    const capturedOptions = captureThreadDiscoveryRequestOptions(options)
+    assertThreadDiscoveryNotAborted(capturedOptions)
+    const response = await this.#request<unknown>(
+      "get_thread_membership_for_discovery", `/channels/${threadId}/thread-members/${botId}?with_member=false`, {
+        ...capturedOptions,
+        automaticRateLimitRetry: false,
+        diagnosticRoute: "/channels/{thread.id}/thread-members/{bot.id}",
+        expectedSuccessStatus: 200,
+        maxResponseBytes: THREAD_DISCOVERY_LIMITS.parentResponseBytes,
+        suppressFailureCause: true,
+      },
+    )
+    assertThreadDiscoveryNotAborted(capturedOptions)
+    return capturedThreadDiscoveryMembership(response)
+  }
+
+  async searchThreadsForDiscovery(
+    channelId: string,
+    input: ThreadSearchNativeQuery,
+    options: RequestOptions = {},
+  ): Promise<ThreadSearchDiscoveryResponse> {
+    const captured = normalizeThreadSearchNativeQuery(input)
+    const query = compileThreadSearchNativeQuery(captured)
+    assertCanonicalPositiveSnowflake(channelId, "Discord thread discovery channel ID")
+    const capturedOptions = captureThreadDiscoveryRequestOptions(options)
+    assertThreadDiscoveryNotAborted(capturedOptions)
+    const response = await this.#request<ThreadSearchDiscoveryResponse>(
+      "search_threads_for_discovery", `/channels/${channelId}/threads/search?${query}`, {
+        ...capturedOptions,
+        automaticRateLimitRetry: false,
+        diagnosticRoute: "/channels/{channel.id}/threads/search",
+        expectedSuccessStatuses: THREAD_DISCOVERY_SEARCH_SUCCESS_STATUSES,
+        successEnvelope: THREAD_DISCOVERY_SEARCH_SUCCESS_ENVELOPE,
+        maxResponseBytes: THREAD_DISCOVERY_LIMITS.responseBytes,
+        suppressFailureCause: true,
+      },
+    )
+    assertThreadDiscoveryNotAborted(capturedOptions)
+    return { status: response.status, body: capturedThreadDiscoveryResponse(response.body) }
   }
 
   async getChannelForTypeConversion(

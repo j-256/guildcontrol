@@ -1,3 +1,5 @@
+import { ThreadDiscoveryService, type ListThreadDiscoveryRequest, type SearchThreadDiscoveryRequest, type ThreadDiscoveryListResult, type ThreadDiscoverySearchResult } from "./thread-discovery-service.js"
+import { captureThreadDiscoveryValue, captureThreadDiscoveryRequestOptions, normalizeListThreadsRequest, normalizeSearchThreadsRequest } from "./thread-discovery.js"
 import { ChannelTypeConversionService, normalizeChannelTypeConversionRequest, type ChannelTypeConversionRequest, type ChannelTypeConversionPlan, type ChannelTypeConversionResult, type ChannelTypeConversionServiceOptions } from "./channel-type-conversion-service.js"
 import { captureChannelTypeConversionValue, captureChannelTypeConversionRequestOptions } from "./channel-type-conversion.js"
 import { ChannelMoveSyncService, normalizeChannelMoveSyncRequest, type ChannelMoveSyncRequest, type ChannelMoveSyncPlan, type ChannelMoveSyncResult, type ChannelMoveSyncServiceOptions } from "./channel-move-sync-service.js"
@@ -1138,6 +1140,11 @@ export interface DiscordServiceClient {
   getGuildBan: DiscordClient["getGuildBan"]
   getGuildChannels: DiscordClient["getGuildChannels"]
   getGuildMember: DiscordClient["getGuildMember"]
+  getChannelForThreadDiscovery?: DiscordClient["getChannelForThreadDiscovery"]
+  getActiveThreadsForDiscovery?: DiscordClient["getActiveThreadsForDiscovery"]
+  getArchivedThreadsForDiscovery?: DiscordClient["getArchivedThreadsForDiscovery"]
+  getThreadMembershipForDiscovery?: DiscordClient["getThreadMembershipForDiscovery"]
+  searchThreadsForDiscovery?: DiscordClient["searchThreadsForDiscovery"]
   getChannelForTypeConversion?: DiscordClient["getChannelForTypeConversion"]
   getGuildChannelsForTypeConversion?: DiscordClient["getGuildChannelsForTypeConversion"]
   getActiveThreadsForTypeConversion?: DiscordClient["getActiveThreadsForTypeConversion"]
@@ -1786,10 +1793,12 @@ export function applicationPostureRequirementsForConfig(
     && config.messageForwardSourceChannelIds.size > 0
     && config.messageForwardTargetChannelIds.size > 0
   )
+  const optionalThreadStarterProjection = config.allowThreadIndexedSearch
+    && config.threadDiscoveryGuildIds.size > 0 && config.threadDiscoveryChannelIds.size > 0
   const messageContentIntent: ApplicationMessageContentRequirement =
     contentDependentWrites
       ? "required"
-      : config.mcpToolsets.has("messages")
+      : config.mcpToolsets.has("messages") || optionalThreadStarterProjection
         ? "recommended"
         : "not-required"
   return {
@@ -1851,6 +1860,7 @@ export class ConnectorService {
   readonly #channelDeletionService: ChannelDeletionService
   readonly #channelMetadataService: ChannelMetadataService
   readonly #channelInventoryService: ChannelInventoryService
+  readonly #threadDiscoveryService: ThreadDiscoveryService
   readonly #channelTypeConversionService: ChannelTypeConversionService
   readonly #channelMoveSyncService: ChannelMoveSyncService
   readonly #channelOrderingService: ChannelOrderingService
@@ -2239,6 +2249,11 @@ export class ConnectorService {
     this.#voiceRegionService = new VoiceRegionService({
       client: this.#client,
       policy: this.#policy,
+    })
+    this.#threadDiscoveryService = new ThreadDiscoveryService({
+      client: this.#client, policy: this.#policy,
+      ...(this.#config.expectedApplicationId === undefined ? {} : { expectedApplicationId: this.#config.expectedApplicationId }),
+      ...(this.#config.expectedBotId === undefined ? {} : { expectedBotId: this.#config.expectedBotId }),
     })
     const { clock: conversionClock, planKey: conversionKey, randomId: conversionRandomId, verificationTimeoutMs: conversionTimeout } = options.channelTypeConversionOptions ?? {}
     this.#channelTypeConversionService = new ChannelTypeConversionService({
@@ -3838,6 +3853,24 @@ export class ConnectorService {
   ) {
     await this.#verifyIdentity(options)
     return this.#messageSearchService.recall(request, options)
+  }
+
+  async listThreads(request: ListThreadDiscoveryRequest, options: RequestOptions = {}): Promise<ThreadDiscoveryListResult> {
+    const captured = captureThreadDiscoveryValue(request)
+    const capturedOptions = captureThreadDiscoveryRequestOptions(options)
+    normalizeListThreadsRequest(captured)
+    const applicationId = this.#config.expectedApplicationId ?? ""
+    const botId = this.#config.expectedBotId ?? ""
+    return this.#threadDiscoveryService.list(applicationId, botId, captured, capturedOptions)
+  }
+
+  async searchThreads(request: SearchThreadDiscoveryRequest, options: RequestOptions = {}): Promise<ThreadDiscoverySearchResult> {
+    const captured = captureThreadDiscoveryValue(request)
+    const capturedOptions = captureThreadDiscoveryRequestOptions(options)
+    normalizeSearchThreadsRequest(captured)
+    const applicationId = this.#config.expectedApplicationId ?? ""
+    const botId = this.#config.expectedBotId ?? ""
+    return this.#threadDiscoveryService.search(applicationId, botId, captured, capturedOptions)
   }
 
   async listActiveThreads(

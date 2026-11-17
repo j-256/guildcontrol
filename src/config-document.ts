@@ -213,6 +213,8 @@ export const CONFIG_CAPABILITY_NAMES = Object.freeze([
   "channelOrderingChanges",
   "channelMoveSyncChanges",
   "channelTypeConversions",
+  "threadDiscovery",
+  "threadIndexedSearch",
   "deletions",
   "directMessageAudit",
   "directMessageAttachments",
@@ -350,6 +352,7 @@ export const CONFIG_SCOPE_NAMES = Object.freeze([
   "channelMetadataIds",
   "channelOrderingGuildIds",
   "channelTypeConversionGuildIds",
+  "threadDiscoveryGuildIds",
   "componentLinkOrigins",
   "deleteChannelIds",
   "directMessageUserIds",
@@ -395,6 +398,7 @@ export const CONFIG_SCOPE_NAMES = Object.freeze([
   "permissionSyncChannelIds",
   "channelMoveSyncCategoryIds",
   "channelTypeConversionChannelIds",
+  "threadDiscoveryChannelIds",
   "roleCreationGuildIds",
   "roleConfigurationIds",
   "roleDeletionIds",
@@ -486,6 +490,7 @@ const GUILD_SCOPE_NAMES = Object.freeze([
   "channelCloneGuildIds",
   "channelOrderingGuildIds",
   "channelTypeConversionGuildIds",
+  "threadDiscoveryGuildIds",
   "guildCommunityGuildIds",
   "guildDepartureGuildIds",
   "guildExpressionGuildIds",
@@ -542,6 +547,7 @@ const CHANNEL_SCOPE_NAMES = Object.freeze([
   "permissionSyncChannelIds",
   "channelMoveSyncCategoryIds",
   "channelTypeConversionChannelIds",
+  "threadDiscoveryChannelIds",
   "pinChannelIds",
   "pollChannelIds",
   "reactionChannelIds",
@@ -814,6 +820,8 @@ function capabilityDescription(documentKey: string): string {
   }
   if (documentKey === "webhookAvatars") return "Allow separately reviewed static local-image default avatar set or clear for exact Incoming webhook administration"
   if (documentKey === "widgetImageUrls") return "Allow exact installed-guild widget image URL synthesis without requesting images or verifying availability"
+  if (documentKey === "threadDiscovery") return "Allow finite combined active/archive thread metadata discovery within exact guild and parent scope, without message or member projection"
+  if (documentKey === "threadIndexedSearch") return "Allow finite native indexed thread search with explicit incidental starter-content acknowledgement and optional authorized starter projection"
   if (documentKey === "channelTypeConversions") return "Allow separately reviewed existing text and announcement channel conversion with publication and unverified collateral review"
   if (documentKey === "channelMoveSyncChanges") return "Allow separately reviewed exact category moves with a captured complete destination permission policy, intersected with ordering and permission-sync authority"
   if (documentKey === "stageSelfAudit") return "Allow finite exact already-joined pinned-bot self Stage observations within member voice read scope"
@@ -898,6 +906,8 @@ function capabilityDescription(documentKey: string): string {
 }
 
 function scopeDescription(documentKey: string): string {
+  if (documentKey === "threadDiscoveryGuildIds") return "Exact canonical positive guild IDs for separately enabled metadata thread discovery and indexed search, within ordinary read scope"
+  if (documentKey === "threadDiscoveryChannelIds") return "Exact canonical positive text, announcement, forum or media parent IDs for separately enabled thread discovery and search, within ordinary read scope"
   if (documentKey === "channelTypeConversionGuildIds") return "Exact canonical positive guild IDs for reviewed text and announcement channel conversions, within ordinary read scope"
   if (documentKey === "channelTypeConversionChannelIds") return "Exact canonical positive existing text and announcement channel IDs for reviewed conversion, within ordinary read scope"
   if (documentKey === "channelMoveSyncCategoryIds") return "Exact canonical positive destination category IDs for reviewed combined moves and permission copies, within ordinary read scope"

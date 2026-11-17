@@ -1,3 +1,5 @@
+export * from "./thread-discovery.js"
+export * from "./thread-discovery-service.js"
 export * from "./channel-type-conversion.js"
 export * from "./channel-type-conversion-service.js"
 import { isMainModule } from "./entrypoint.js"

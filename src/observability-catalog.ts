@@ -1,4 +1,6 @@
 export const MCP_TOOL_RISK_CLASSES = Object.freeze({
+  list_threads: "discord-read",
+  search_threads: "discord-read",
   plan_channel_type_conversion: "discord-read",
   execute_channel_type_conversion: "destructive-write",
   plan_channel_move_sync: "discord-read",
@@ -290,6 +292,11 @@ export type McpToolName = keyof typeof MCP_TOOL_RISK_CLASSES
 export type McpToolRiskClass = typeof MCP_TOOL_RISK_CLASSES[McpToolName]
 
 export const DISCORD_REST_OPERATIONS = Object.freeze({
+  get_channel_for_thread_discovery: "GET",
+  get_active_threads_for_discovery: "GET",
+  get_archived_threads_for_discovery: "GET",
+  get_thread_membership_for_discovery: "GET",
+  search_threads_for_discovery: "GET",
   get_channel_for_type_conversion: "GET",
   get_guild_channels_for_type_conversion: "GET",
   get_active_threads_for_type_conversion: "GET",

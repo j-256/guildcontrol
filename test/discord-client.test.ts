@@ -14663,3 +14663,250 @@ test("Discord type-conversion transport refuses hostile genuine signal prototype
   assert.equal(calls, 0)
   assert.equal(callbacks, 0)
 }))
+
+async function withThreadDiscoveryOfflineTraffic(run: () => Promise<void>): Promise<void> {
+  const original = globalThis.fetch
+  let calls = 0
+  globalThis.fetch = async () => { calls++; throw new Error("Unexpected global fetch in thread-discovery test") }
+  try { await run() } finally { globalThis.fetch = original; assert.equal(calls, 0) }
+}
+
+function threadDiscoveryClient(
+  fetchImplementation: NonNullable<ConstructorParameters<typeof DiscordClient>[0]["fetchImplementation"]>,
+  options: Partial<ConstructorParameters<typeof DiscordClient>[0]> = {},
+): DiscordClient {
+  return new DiscordClient({ maxRetries: 0, ...options, apiBaseUrl: "https://thread-discovery.invalid/api/v10", token: TOKEN,
+    fetchImplementation: async (input, init) => {
+      assert.equal(new URL(String(input)).hostname, "thread-discovery.invalid")
+      assert.equal(init?.redirect, "error")
+      return fetchImplementation(input, init)
+    } })
+}
+
+const THREAD_DISCOVERY_PAGE = { threads: [], members: [], has_more: false, total_results: 0 }
+const THREAD_DISCOVERY_NOT_READY = { code: 110000, message: "private-thread-discovery-index-message", documents_indexed: 0, retry_after: 7 }
+
+test("Discord thread-discovery transport captures actual search200 or202 independently of response field heuristics", () => withThreadDiscoveryOfflineTraffic(async () => {
+  const requests: Array<{ path: string; query: string; method: string | undefined }> = []
+  let status = 200
+  let raw: unknown = THREAD_DISCOVERY_PAGE
+  const client = threadDiscoveryClient(async (input, init) => {
+    const url = new URL(String(input))
+    requests.push({ path: url.pathname, query: url.search, method: init?.method })
+    return jsonResponse(raw, status)
+  })
+  assert.deepEqual(await client.searchThreadsForDiscovery("200", { limit: 25, offset: 0 }), { status: 200, body: THREAD_DISCOVERY_PAGE })
+  status = 202
+  raw = THREAD_DISCOVERY_NOT_READY
+  assert.deepEqual(await client.searchThreadsForDiscovery("200", { limit: 25, offset: 0 }), { status: 202, body: THREAD_DISCOVERY_NOT_READY })
+  status = 200
+  assert.deepEqual(await client.searchThreadsForDiscovery("200", { limit: 25, offset: 0 }), { status: 200, body: THREAD_DISCOVERY_NOT_READY })
+  status = 202
+  raw = THREAD_DISCOVERY_PAGE
+  assert.deepEqual(await client.searchThreadsForDiscovery("200", { limit: 25, offset: 0 }), { status: 202, body: THREAD_DISCOVERY_PAGE })
+  assert.deepEqual(requests, Array.from({ length: 4 }, () => ({ path: "/api/v10/channels/200/threads/search", query: "?limit=25&offset=0", method: "GET" })))
+}))
+
+test("Discord thread-discovery transport compiles literal Unicode false zero repeated tags and correctly typed archive cursors", () => withThreadDiscoveryOfflineTraffic(async () => {
+  const urls: URL[] = []
+  const observations: RecordedObservation[] = []
+  let membership = false
+  const client = threadDiscoveryClient(async (input, init) => {
+    const url = new URL(String(input))
+    urls.push(url)
+    assert.equal(init?.method, "GET")
+    assert.equal(init?.body, undefined)
+    assert.equal(new Headers(init?.headers).get("X-Audit-Log-Reason"), null)
+    if (membership) return jsonResponse({ id: "200", user_id: "300", join_timestamp: "2026-11-17T00:00:00Z", flags: 0, member: { user: { username: "private-thread-discovery-profile" } }, user: { username: "private-thread-discovery-profile" }, future: "private-thread-discovery-remainder" })
+    return jsonResponse(THREAD_DISCOVERY_PAGE)
+  }, { observer: recordingObserver(observations) })
+  const name = "  cafe\u0301 / 😀 &?+"
+  await client.searchThreadsForDiscovery("200", { name, slop: 0, minId: "300", maxId: "900", tagIds: ["500", "600"], tagSetting: "match_some", archived: false, sortBy: "archive_time", sortOrder: "asc", limit: 25, offset: 0 })
+  const query = urls[0]!.searchParams
+  assert.deepEqual(Object.fromEntries(query), { name, slop: "0", min_id: "300", max_id: "900", tag: "600", tag_setting: "match_some", archived: "false", sort_by: "archive_time", sort_order: "asc", limit: "25", offset: "0" })
+  assert.deepEqual(query.getAll("tag"), ["500", "600"])
+  await client.searchThreadsForDiscovery("200", { name: "", slop: 0, tagIds: [], archived: false, limit: 1, offset: 9_975 })
+  assert.equal(urls[1]!.searchParams.get("name"), "")
+  assert.equal(urls[1]!.searchParams.get("archived"), "false")
+  assert.equal(urls[1]!.searchParams.get("slop"), "0")
+  assert.equal(urls[1]!.searchParams.has("tag"), false)
+  const timestamp = "2026-11-17T12:34:56.123456789+05:30"
+  await client.getArchivedThreadsForDiscovery("200", { visibility: "public", limit: 100, before: timestamp })
+  await client.getArchivedThreadsForDiscovery("200", { visibility: "private", limit: 2, before: timestamp })
+  await client.getArchivedThreadsForDiscovery("200", { visibility: "joined-private", limit: 100, before: "700" })
+  assert.deepEqual(urls.slice(2).map(url => ({ path: url.pathname, limit: url.searchParams.get("limit"), before: url.searchParams.get("before") })), [
+    { path: "/api/v10/channels/200/threads/archived/public", limit: "100", before: timestamp },
+    { path: "/api/v10/channels/200/threads/archived/private", limit: "2", before: timestamp },
+    { path: "/api/v10/channels/200/users/@me/threads/archived/private", limit: "100", before: "700" },
+  ])
+  assert.match(urls[2]!.search, /%2B05%3A30/u)
+  assert.deepEqual(await client.getChannelForThreadDiscovery("200"), THREAD_DISCOVERY_PAGE)
+  assert.deepEqual(await client.getActiveThreadsForDiscovery("100"), THREAD_DISCOVERY_PAGE)
+  membership = true
+  const member = await client.getThreadMembershipForDiscovery("200", "300")
+  assert.deepEqual(member, { id: "200", user_id: "300", join_timestamp: "2026-11-17T00:00:00Z", flags: 0 })
+  assert.equal(urls.at(-1)?.pathname, "/api/v10/channels/200/thread-members/300")
+  assert.equal(urls.at(-1)?.search, "?with_member=false")
+  assert.doesNotMatch(JSON.stringify(member) + JSON.stringify(observations), /private-thread-discovery|cafe|%2B05|\/100|\/200|\/300|test-discord-token/u)
+  assert.deepEqual(observations.map(row => row.operation), ["search_threads_for_discovery", "search_threads_for_discovery", "get_archived_threads_for_discovery", "get_archived_threads_for_discovery", "get_archived_threads_for_discovery", "get_channel_for_thread_discovery", "get_active_threads_for_discovery", "get_thread_membership_for_discovery"])
+}))
+
+test("Discord thread-discovery actual-status mode cannot be forged through legacy scalar options", () => withThreadDiscoveryOfflineTraffic(async () => {
+  let status = 200
+  const client = threadDiscoveryClient(async () => jsonResponse({ id: "200", type: 0 }, status))
+  for (const successEnvelope of [true, "true", "thread-discovery-search", Symbol("thread-discovery-search")]) {
+    assert.deepEqual(await client.getChannel("200", { successEnvelope, expectedSuccessStatuses: [202] } as never), { id: "200", type: 0 })
+  }
+  status = 202
+  assert.deepEqual(await client.getChannel("200", { successEnvelope: true, expectedSuccessStatuses: [200] } as never), { id: "200", type: 0 })
+  let callbacks = 0
+  const legacyOptions = Object.defineProperties({}, {
+    successEnvelope: { enumerable: true, get() { callbacks++; return true } },
+    expectedSuccessStatuses: { enumerable: true, get() { callbacks++; return [200] } },
+  })
+  assert.deepEqual(await client.getChannel("200", legacyOptions), { id: "200", type: 0 })
+  assert.equal(callbacks, 0)
+  for (const options of [{ successEnvelope: true }, { expectedSuccessStatuses: [200, 202] }]) await assert.rejects(client.searchThreadsForDiscovery("200", { limit: 25, offset: 0 }, options as never))
+}))
+
+type ThreadDiscoveryTransportMethod = "parent" | "active" | "public" | "private" | "joined-private" | "membership" | "search"
+const THREAD_DISCOVERY_METHODS: readonly ThreadDiscoveryTransportMethod[] = ["parent", "active", "public", "private", "joined-private", "membership", "search"]
+function invokeThreadDiscovery(client: DiscordClient, method: ThreadDiscoveryTransportMethod, options: { signal?: AbortSignal } = {}): Promise<unknown> {
+  if (method === "parent") return client.getChannelForThreadDiscovery("200", options)
+  if (method === "active") return client.getActiveThreadsForDiscovery("100", options)
+  if (method === "membership") return client.getThreadMembershipForDiscovery("200", "300", options)
+  if (method === "search") return client.searchThreadsForDiscovery("200", { limit: 25, offset: 0 }, options)
+  return client.getArchivedThreadsForDiscovery("200", { visibility: method, limit: 100 }, options)
+}
+function threadDiscoveryRaw(method: ThreadDiscoveryTransportMethod): Record<string, unknown> {
+  return method === "membership" ? { id: "200", user_id: "300", join_timestamp: "2026-11-17T00:00:00Z", flags: 0 } : THREAD_DISCOVERY_PAGE
+}
+
+test("Discord thread-discovery transport closes every native query selector ID and options without coercion or callbacks", () => withThreadDiscoveryOfflineTraffic(async () => {
+  let calls = 0
+  let callbacks = 0
+  const client = threadDiscoveryClient(async () => { calls++; return jsonResponse(THREAD_DISCOVERY_PAGE) })
+  const proxy = new Proxy({}, { getPrototypeOf() { callbacks++; return Object.prototype }, ownKeys() { callbacks++; return [] } })
+  const coercible = { toString() { callbacks++; return "200" } }
+  for (const id of ["0", "0200", "18446744073709551616", "@me", "200?name=x", coercible, proxy]) {
+    await assert.rejects(client.getChannelForThreadDiscovery(id as never))
+    await assert.rejects(client.getActiveThreadsForDiscovery(id as never))
+    await assert.rejects(client.getThreadMembershipForDiscovery(id as never, "300"))
+    await assert.rejects(client.getThreadMembershipForDiscovery("200", id as never))
+    await assert.rejects(client.getArchivedThreadsForDiscovery(id as never, { visibility: "public", limit: 100 }))
+    await assert.rejects(client.searchThreadsForDiscovery(id as never, { limit: 25, offset: 0 }))
+  }
+  const getter = Object.defineProperty({ limit: 25, offset: 0 }, "name", { enumerable: true, get() { callbacks++; return "private" } })
+  const hole = Array(1)
+  const tagGetter = Object.defineProperty(Array(1), "0", { enumerable: true, get() { callbacks++; return "300" } })
+  const base = { limit: 25, offset: 0 }
+  for (const input of [null, [], proxy, getter, Object.create(base), { ...base, toJSON() { callbacks++; return {} } },
+    {}, { limit: 25 }, { offset: 0 }, { ...base, limit: 0 }, { ...base, limit: 26 }, { ...base, limit: 1.5 }, { ...base, offset: -1 }, { ...base, offset: 9_976 }, { ...base, offset: -0 },
+    { ...base, name: "\ud800" }, { ...base, name: "x".repeat(101) }, { ...base, name: undefined }, { ...base, name: null }, { ...base, name: coercible },
+    { ...base, slop: -1 }, { ...base, slop: 101 }, { ...base, slop: 1.5 }, { ...base, archived: "false" }, { ...base, archived: null },
+    { ...base, minId: "0300" }, { ...base, maxId: "18446744073709551616" }, { ...base, tagIds: "300,400" }, { ...base, tagIds: hole }, { ...base, tagIds: tagGetter },
+    { ...base, tagIds: ["300", "300"] }, { ...base, tagIds: Array.from({ length: 21 }, (_, index) => String(index + 300)) }, { ...base, tagSetting: "all" },
+    { ...base, sortBy: "name" }, { ...base, sortOrder: "ascending" }, { ...base, guildId: "100" }, { ...base, includeStarterMessages: true },
+    { ...base, acknowledgeIncidentalStarterContent: true }, { ...base, continuation: {} }, { ...base, query: {} }, { ...base, tag: "300" }]) await assert.rejects(client.searchThreadsForDiscovery("200", input as never))
+  for (const input of [null, proxy, {}, { visibility: "public" }, { visibility: "public", limit: 1 }, { visibility: "private", limit: 101 },
+    { visibility: "joined", limit: 100 }, { visibility: "public", limit: 100, before: "300" }, { visibility: "joined-private", limit: 100, before: "2026-11-17T00:00:00Z" },
+    { visibility: "public", limit: 100, before: "2026-02-30T00:00:00Z" }, { visibility: "public", limit: 100, before: undefined }, { visibility: "public", limit: 100, after: "300" },
+    { visibility: "public", limit: 100, includeActive: true }]) await assert.rejects(client.getArchivedThreadsForDiscovery("200", input as never))
+  const optionGetter = Object.defineProperty({}, "signal", { enumerable: true, get() { callbacks++; return new AbortController().signal } })
+  const signal = new AbortController().signal
+  Object.defineProperty(signal, "aborted", { get() { callbacks++; return false } })
+  for (const options of [proxy, optionGetter, { signal }, { successEnvelope: true }, { expectedSuccessStatuses: [200, 202] }, { includeStarterMessages: true }, { limit: 1 }, { before: "300" }]) {
+    for (const method of THREAD_DISCOVERY_METHODS) await assert.rejects(invokeThreadDiscovery(client, method, options as never))
+  }
+  assert.equal(calls, 0)
+  assert.equal(callbacks, 0)
+}))
+
+test("Discord thread-discovery transport requires exact accepted status and never retries or exposes provider query/body errors", () => withThreadDiscoveryOfflineTraffic(async () => {
+  for (const method of THREAD_DISCOVERY_METHODS) for (const status of [201, 204, 302, 403, 404, 408, 429, 503, "network", "body"] as const) {
+    for (const code of [50013, "50013", "private-thread-discovery-code", -1, 1.5]) {
+      let calls = 0
+      const observations: RecordedObservation[] = []
+      const client = threadDiscoveryClient(async () => {
+        calls++
+        if (status === "network") throw new Error("private-thread-discovery-network")
+        if (status === 204) return new Response(null, { status })
+        const response = jsonResponse({ code, message: "private-thread-discovery-provider", retry_after: 0.001 }, status === "body" ? 200 : status)
+        if (status === "body") Object.defineProperty(response, "text", { value: async () => { throw new Error("private-thread-discovery-body") } })
+        return response
+      }, { maxRetries: 3, sleep: async () => assert.fail("No discovery retries"), observer: recordingObserver(observations) })
+      await assert.rejects(invokeThreadDiscovery(client, method), error => {
+        assert.ok(error instanceof Error)
+        assert.equal("cause" in error, false)
+        assert.doesNotMatch(String(error) + JSON.stringify(error), /private-thread-discovery|\/100|\/200|\/300|test-discord-token/u)
+        if (error instanceof DiscordApiError) assert.equal(error.code, code === 50013 ? 50013 : undefined)
+        return true
+      })
+      assert.equal(calls, 1)
+      assert.doesNotMatch(JSON.stringify(observations), /private-thread-discovery|test-discord-token/u)
+    }
+  }
+  const client = threadDiscoveryClient(async () => jsonResponse(THREAD_DISCOVERY_PAGE, 202))
+  for (const method of THREAD_DISCOVERY_METHODS.filter(method => method !== "search")) await assert.rejects(invokeThreadDiscovery(client, method))
+}))
+
+test("Discord thread-discovery transport enforces UTF8 caps before JSON without charging its local search envelope twice", () => withThreadDiscoveryOfflineTraffic(async () => {
+  for (const method of THREAD_DISCOVERY_METHODS) {
+    const cap = method === "parent" || method === "membership" ? 65_536 : 8 * 1_024 * 1_024
+    const template = JSON.stringify({ ...threadDiscoveryRaw(method), future: "" })
+    let text = template.replace('"future":""', `"future":"${"x".repeat(cap - Buffer.byteLength(template) - 2)}é"`)
+    assert.equal(Buffer.byteLength(text), cap)
+    const client = threadDiscoveryClient(async () => new Response(text, { status: 200 }))
+    const value = await invokeThreadDiscovery(client, method)
+    if (method === "search") assert.deepEqual(value, { status: 200, body: JSON.parse(text) })
+    else if (method === "membership") assert.deepEqual(value, threadDiscoveryRaw(method))
+    else assert.deepEqual(value, JSON.parse(text))
+    text += " "
+    await assert.rejects(invokeThreadDiscovery(client, method), /local response bound/u)
+    for (const raw of [null, [], "private-thread-discovery-raw", { future: "\ud800" }]) { text = JSON.stringify(raw); await assert.rejects(invokeThreadDiscovery(client, method)) }
+    text = "{"
+    await assert.rejects(invokeThreadDiscovery(client, method))
+  }
+  let raw: unknown = { id: "200", user_id: "300", join_timestamp: { user: "private-thread-discovery-profile" }, flags: 0 }
+  const member = threadDiscoveryClient(async () => jsonResponse(raw))
+  await assert.rejects(member.getThreadMembershipForDiscovery("200", "300"))
+  raw = { member: { user: "private-thread-discovery-profile" } }
+  assert.deepEqual(await member.getThreadMembershipForDiscovery("200", "300"), {})
+}))
+
+test("Discord thread-discovery transport retains original native cancellation and rejects hostile signal prototypes", () => withThreadDiscoveryOfflineTraffic(async () => {
+  for (const method of THREAD_DISCOVERY_METHODS) {
+    let calls = 0
+    let callbacks = 0
+    const early = new AbortController()
+    early.abort(new Error("private-thread-discovery-early"))
+    const client = threadDiscoveryClient(async () => { calls++; return jsonResponse(threadDiscoveryRaw(method)) })
+    await assert.rejects(invokeThreadDiscovery(client, method, { signal: early.signal }))
+    assert.equal(calls, 0)
+    const late = new AbortController()
+    const options: { signal?: AbortSignal } = { signal: late.signal }
+    const delayed = threadDiscoveryClient(async () => {
+      calls++
+      const response = jsonResponse(threadDiscoveryRaw(method))
+      Object.defineProperty(response, "text", { value: async () => {
+        delete options.signal
+        Object.defineProperty(late.signal, "aborted", { get() { callbacks++; return false } })
+        Object.defineProperty(late.signal, "throwIfAborted", { value() { callbacks++ } })
+        late.abort(new Error("private-thread-discovery-late"))
+        return JSON.stringify(threadDiscoveryRaw(method))
+      } })
+      return response
+    })
+    await assert.rejects(invokeThreadDiscovery(delayed, method, options), error => {
+      assert.ok(error instanceof Error)
+      assert.equal("cause" in error, false)
+      assert.doesNotMatch(String(error) + JSON.stringify(error), /private-thread-discovery/u)
+      return true
+    })
+    assert.equal(calls, 1)
+    const hostile = new AbortController().signal
+    Object.setPrototypeOf(hostile, new Proxy(AbortSignal.prototype, { getPrototypeOf() { callbacks++; return AbortSignal.prototype } }))
+    await assert.rejects(invokeThreadDiscovery(client, method, { signal: hostile }))
+    assert.equal(callbacks, 0)
+  }
+}))
