@@ -18,6 +18,8 @@ import {
   DISCORD_FORUM_SORT_ORDERS,
   DISCORD_GUILD_MEMBER_FLAGS,
   DISCORD_LIMITS,
+  DISCORD_LOCALES,
+  type DiscordLocale,
   DISCORD_MESSAGE_FLAGS,
   GATEWAY_DEFAULTS,
   GUILD_TEMPLATE_LIMITS,
@@ -703,6 +705,7 @@ export interface ModifyGuildSettingsInput {
   afkTimeoutSeconds?: 60 | 300 | 900 | 1_800 | 3_600
   defaultMessageNotifications?: 0 | 1
   explicitContentFilter?: 0 | 1 | 2
+  preferredLocale?: DiscordLocale
   premiumProgressBarEnabled?: boolean
   suppressedSystemNotifications?: number
   systemChannelId?: string | null
@@ -3044,6 +3047,7 @@ const GUILD_SETTINGS_INPUT_KEYS = [
   "afkTimeoutSeconds",
   "defaultMessageNotifications",
   "explicitContentFilter",
+  "preferredLocale",
   "premiumProgressBarEnabled",
   "suppressedSystemNotifications",
   "systemChannelId",
@@ -3385,6 +3389,10 @@ function assertModifyGuildSettingsInput(
   ) {
     throw new RangeError("Discord guild-settings premium progress bar value is invalid")
   }
+  if (Object.hasOwn(input, "preferredLocale")
+    && !(DISCORD_LOCALES as readonly unknown[]).includes(input.preferredLocale)) {
+    throw new RangeError("Discord guild-settings preferred locale is invalid")
+  }
   if (
     Object.hasOwn(input, "suppressedSystemNotifications")
     && (
@@ -3417,6 +3425,9 @@ function guildSettingsBody(input: ModifyGuildSettingsInput): Record<string, unkn
       : {}),
     ...(Object.hasOwn(input, "explicitContentFilter")
       ? { explicit_content_filter: input.explicitContentFilter }
+      : {}),
+    ...(Object.hasOwn(input, "preferredLocale")
+      ? { preferred_locale: input.preferredLocale }
       : {}),
     ...(Object.hasOwn(input, "premiumProgressBarEnabled")
       ? { premium_progress_bar_enabled: input.premiumProgressBarEnabled }

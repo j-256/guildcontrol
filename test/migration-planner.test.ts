@@ -402,3 +402,20 @@ test("migration allows eligible managed forum tag emoji without broad asset auth
   assert.doesNotMatch(mapping.instruction, /unmanaged custom/u)
   assert.ok(mapping.targetTools.includes("plan_forum_tag_change"))
 })
+
+test("migration scopes preferred guild locale to the documented reviewed subset", async () => {
+  const targetCatalog = await checkDiscordCatalog()
+  for (const [source, name] of [
+    ["cappyeo@0.34.1", "guild_modify"], ["orygn@2.0.0", "update_server"],
+    ["qungtai@0.2.0", "discord_update_guild"], ["thestreamcode@0.2.0", "discord_update_guild_settings"],
+  ]) {
+    const plan = await createMigrationPlan(source!, { checkCatalog: async () => targetCatalog })
+    const mapping = plan.mappings.find(({ sourceTools }) => sourceTools.includes(name!))
+    assert.ok(mapping, name!)
+    assert.ok(mapping.targetTools.includes("plan_guild_settings_change"))
+    assert.ok(mapping.targetTools.includes("execute_guild_settings_change"))
+    assert.match(mapping.instruction, /documented.*locale strings/u)
+    assert.match(mapping.instruction, /Community guilds under local policy/u)
+    assert.match(mapping.instruction, /null\/reset, non-Community variants, preview-only ar\/he, and blueprint locale.*unclaimed/u)
+  }
+})

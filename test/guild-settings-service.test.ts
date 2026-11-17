@@ -96,6 +96,7 @@ interface SettingsState {
   defaultMessageNotifications: 0 | 1
   explicitContentFilter: 0 | 1 | 2
   premiumProgressBarEnabled: boolean
+  preferredLocale?: unknown
   suppressedSystemNotifications: number
   systemChannelId: string | null
   verificationLevel: 0 | 1 | 2 | 3 | 4
@@ -129,6 +130,7 @@ function guild(
     name: "Private Guild",
     owner_id: ownerId,
     premium_progress_bar_enabled: settings.premiumProgressBarEnabled,
+    ...(Object.hasOwn(settings, "preferredLocale") ? { preferred_locale: settings.preferredLocale as string | null } : {}),
     system_channel_flags: settings.suppressedSystemNotifications,
     system_channel_id: settings.systemChannelId,
     verification_level: settings.verificationLevel,
@@ -137,6 +139,8 @@ function guild(
 
 class MemoryOperationStore implements OperationStore {
   finishFailure: unknown
+  getEffect?: () => void
+  reserveEffect?: (receipt: OperationReceipt) => OperationReceipt
   readonly events: string[]
   readonly receipts = new Map<string, OperationReceipt>()
 
@@ -151,6 +155,8 @@ class MemoryOperationStore implements OperationStore {
   }
 
   async get(kind: OperationReceipt["kind"], hash: string) {
+    this.events.push("operation:get")
+    this.getEffect?.()
     return this.receipts.get(`${kind}:${hash}`)
   }
 
@@ -160,7 +166,7 @@ class MemoryOperationStore implements OperationStore {
     const existing = this.receipts.get(key)
     if (existing) return { created: false, receipt: existing }
     this.receipts.set(key, receipt)
-    return { created: true, receipt }
+    return { created: true, receipt: this.reserveEffect?.(structuredClone(receipt)) ?? receipt }
   }
 }
 
@@ -168,6 +174,11 @@ interface FixtureState {
   activityFailureAt: number | null
   botMember: DiscordGuildMember
   channels: DiscordChannel[]
+  features: string[]
+  pendingEffect?: () => void
+  afterReadsEffect?: () => void
+  responseEffect?: (value: DiscordGuild) => void
+  readbackEffect?: (value: DiscordGuild) => void
   layoutObfuscatedIds: Set<string>
   layoutRevision: number
   mutationError: unknown
@@ -253,6 +264,7 @@ function fixture(options: {
       channel(CATEGORY_ID, DISCORD_CHANNEL_TYPES.category, 4, guildId),
     ],
     layoutObfuscatedIds: new Set(),
+    features: [],
     layoutRevision: 1,
     mutationError: undefined,
     mutationUpdatesState: true,
@@ -278,6 +290,7 @@ function fixture(options: {
       events.push(`activity:${entry.status}`)
       if (state.activityFailureAt === activityCalls) throw new Error("activity unavailable")
       activities.push(entry)
+      if (entry.status === "pending") state.pendingEffect?.()
     },
     async list() {
       return { entries: activities, file: "/memory/activity.jsonl", skippedLines: 0 }
@@ -310,6 +323,7 @@ function fixture(options: {
     if (input.premiumProgressBarEnabled !== undefined) {
       target.premiumProgressBarEnabled = input.premiumProgressBarEnabled
     }
+    if (input.preferredLocale !== undefined) target.preferredLocale = input.preferredLocale
     if (input.suppressedSystemNotifications !== undefined) {
       target.suppressedSystemNotifications = input.suppressedSystemNotifications
     }
@@ -320,7 +334,9 @@ function fixture(options: {
     async getGuild() {
       events.push(mutationCompleted ? "read:readback-guild" : "read:guild")
       if (mutationCompleted && state.readbackError) throw state.readbackError
-      return guild(guildId, state.ownerId, state.settings)
+      const value = { ...guild(guildId, state.ownerId, state.settings), features: [...state.features] }
+      if (mutationCompleted) state.readbackEffect?.(value)
+      return value
     },
     async getGuildChannels() {
       events.push("read:channels")
@@ -332,7 +348,9 @@ function fixture(options: {
     },
     async getGuildRoles() {
       events.push("read:roles")
-      return structuredClone(state.roles)
+      const value = structuredClone(state.roles)
+      state.afterReadsEffect?.()
+      return value
     },
     async modifyGuildSettings(_guildId, input, reason) {
       events.push("write:guild-settings")
@@ -349,7 +367,9 @@ function fixture(options: {
         else if (field === "systemChannelId") response[field] = null
       }
       if (state.mutationUpdatesState) applyInput(input, state.settings)
-      return guild(guildId, state.ownerId, response)
+      const value = { ...guild(guildId, state.ownerId, response), features: [...state.features] }
+      state.responseEffect?.(value)
+      return value
     },
   }
   const service = new GuildSettingsService({
@@ -363,6 +383,7 @@ function fixture(options: {
     randomId: () => "activity-guild-settings-0001",
   })
   return {
+    guildId,
     activities,
     events,
     operationStore,
@@ -935,4 +956,306 @@ test("guild-settings quarantines a completed mutation whose receipt cannot final
     },
   )
   assert.equal(broken.writes.length, 1)
+})
+
+function localeRequest(overrides: Partial<GuildSettingsChangeRequest> = {}): GuildSettingsChangeRequest {
+  return { auditReason: AUDIT_REASON, guildId: GUILD_ID, operationKey: OPERATION_KEY, preferredLocale: "de", ...overrides }
+}
+
+let localeGuildSequence = BigInt(GUILD_ID) + 100n
+
+function localeFixture(isolated = false) {
+  const guildId = isolated ? String(localeGuildSequence++) : GUILD_ID
+  return fixture({ guildId, state: { features: ["COMMUNITY"], settings: { ...defaultSettings(), preferredLocale: "en-US" } } })
+}
+
+async function executeLocale(target: ReturnType<typeof fixture>, input = localeRequest(), signal?: AbortSignal) {
+  const selected = { ...input, guildId: target.guildId }
+  const plan = await target.service.plan(APPLICATION_ID, BOT_ID, selected)
+  return target.service.execute(APPLICATION_ID, BOT_ID, selected, plan.digest, signal ? { signal } : {})
+}
+
+function outcomeStatus(status: string) {
+  return (error: unknown) => error instanceof GuildSettingsExecutionError && (error.result as { status: string }).status === status
+}
+
+test("preferred locale normalization accepts canonical strings and rejects every ambiguous selector", () => {
+  assert.equal(normalizeGuildSettingsChangeRequest(localeRequest()).preferredLocale, "de")
+  for (const value of [null, undefined, "", "en-us", "EN-US", "en", "ar", "he", "private-unsupported-locale", 1]) {
+    assert.throws(() => normalizeGuildSettingsChangeRequest(localeRequest({ preferredLocale: value as never })), RangeError)
+  }
+  assert.equal(Object.hasOwn(normalizeGuildSettingsChangeRequest(request()), "preferredLocale"), false)
+})
+
+test("preferred locale audit preserves supported values and explicit unavailable observations", async () => {
+  for (const [value, availability] of [["en-US", "available"], [null, "null"], [undefined, "unsupported"], ["ar", "unsupported"], ["private-unsupported-locale", "unsupported"]] as const) {
+    const target = fixture({ state: { settings: { ...defaultSettings(), preferredLocale: value } } })
+    const result = await target.service.get(APPLICATION_ID, BOT_ID, GUILD_ID)
+    assert.equal(result.configuration.preferredLocaleAvailability, availability)
+    assert.equal(result.configuration.preferredLocale, availability === "available" ? value : undefined)
+    assert.doesNotMatch(JSON.stringify(result), /private-unsupported-locale/u)
+  }
+  const absent = await fixture().service.get(APPLICATION_ID, BOT_ID, GUILD_ID)
+  assert.equal(absent.configuration.preferredLocaleAvailability, "missing")
+  assert.equal(Object.hasOwn(absent.configuration, "preferredLocale"), false)
+})
+
+test("preferred locale planning requires observed supported locale and qualified local Community policy", async () => {
+  for (const value of [null, undefined, "ar", "private-unsupported-locale"]) {
+    const target = localeFixture()
+    target.state.settings.preferredLocale = value
+    await assert.rejects(() => target.service.plan(APPLICATION_ID, BOT_ID, localeRequest()), GuildSettingsEvidenceError)
+    assert.equal(target.operationStore.receipts.size, 0)
+  }
+  const missing = localeFixture()
+  delete missing.state.settings.preferredLocale
+  await assert.rejects(() => missing.service.plan(APPLICATION_ID, BOT_ID, localeRequest()), GuildSettingsEvidenceError)
+  const nonCommunity = localeFixture()
+  nonCommunity.state.features = []
+  await assert.rejects(() => nonCommunity.service.plan(APPLICATION_ID, BOT_ID, localeRequest()), /[Ll]ocal.*Community/u)
+  const plan = await localeFixture().service.plan(APPLICATION_ID, BOT_ID, localeRequest())
+  assert.equal(plan.current.preferredLocale, "en-US")
+  assert.equal(plan.desired.preferredLocale, "de")
+  assert.equal(plan.effects[0]?.effect, "locale-change")
+  assert.ok(plan.warnings.some(value => /local.*Community|Community.*local/iu.test(value)))
+})
+
+test("preferred locale uses fresh sparse input and wholly current locale is record free", async () => {
+  const target = localeFixture()
+  const result = await executeLocale(target)
+  assert.equal(result.status, "completed")
+  assert.deepEqual(target.writes, [{ preferredLocale: "de" }])
+  const write = target.events.indexOf("write:guild-settings")
+  const pending = target.events.indexOf("activity:pending")
+  assert.ok(target.events.slice(pending + 1, write).includes("read:guild"))
+  assert.equal(target.events[write - 1], "operation:get")
+  assert.doesNotMatch(JSON.stringify([target.activities, [...target.operationStore.receipts.values()]]), /en-US|"de"|Private Guild|private-role|Reviewed guild defaults/u)
+  const current = localeFixture()
+  const noOp = await executeLocale(current, localeRequest({ preferredLocale: "en-US" }))
+  assert.equal(noOp.status, "already-current")
+  assert.equal(current.operationStore.receipts.size, 0)
+  assert.equal(current.activities.length, 0)
+  assert.equal(current.writes.length, 0)
+})
+
+test("preferred locale full post-pending freshness rejects settings, features, authority and identity drift", async () => {
+  const effects: Array<(target: ReturnType<typeof fixture>) => void> = [
+    target => { target.state.settings.preferredLocale = "fr" },
+    target => { target.state.settings.verificationLevel = 2 },
+    target => { target.state.features = [] },
+    target => { target.state.features.push("NEWS") },
+    target => { target.state.ownerId = SECOND_GUILD_ID },
+    target => { target.state.botMember.user!.bot = false },
+    target => { target.state.roles[1]!.permissions = "0" },
+    target => { target.state.layoutRevision += 1 },
+  ]
+  for (const effect of effects) {
+    const target = localeFixture()
+    target.state.pendingEffect = () => effect(target)
+    await assert.rejects(() => executeLocale(target), outcomeStatus("failed"))
+    assert.equal(target.writes.length, 0)
+    assert.equal([...target.operationStore.receipts.values()][0]?.status, "failed")
+  }
+})
+
+test("preferred locale last receipt read rejects every owned pending binding change after awaited evidence", async () => {
+  const patches: Array<Record<string, unknown> | null> = [
+    null, { activityId: "other-activity" }, { kind: "guild-profile-change" }, { guildId: SECOND_GUILD_ID },
+    { operationKeyHash: "f".repeat(64) }, { planDigest: "f".repeat(64) }, { resourceId: GUILD_ID },
+    { status: "completed", resourceId: GUILD_ID, verification: "match" }, { schemaVersion: 2 },
+    { verification: "match" }, { error: "UnexpectedError" }, { timestamp: "2026-08-24T00:00:00.000Z" }, { extra: undefined },
+  ]
+  for (const patch of patches) {
+    const target = localeFixture()
+    target.state.pendingEffect = () => {
+      target.state.afterReadsEffect = () => {
+        const [key, receipt] = [...target.operationStore.receipts][0]!
+        if (patch === null) target.operationStore.receipts.delete(key)
+        else target.operationStore.receipts.set(key, { ...receipt, ...patch } as OperationReceipt)
+        delete target.state.afterReadsEffect
+      }
+    }
+    await assert.rejects(() => executeLocale(target), outcomeStatus("failed"))
+    assert.equal(target.writes.length, 0)
+  }
+})
+
+test("preferred locale checks cancellation after its last awaited receipt ownership read", async () => {
+  const target = localeFixture()
+  const abort = new AbortController()
+  const privateAbort = new Error("private-abort-message")
+  privateAbort.name = "PrivateAbortName"
+  target.state.pendingEffect = () => {
+    target.state.afterReadsEffect = () => {
+      target.operationStore.getEffect = () => abort.abort(privateAbort)
+    }
+  }
+  await assert.rejects(() => executeLocale(target, localeRequest(), abort.signal), outcomeStatus("failed"))
+  assert.equal(target.writes.length, 0)
+  assert.doesNotMatch(JSON.stringify([target.activities, [...target.operationStore.receipts.values()]]), /PrivateAbortName|private-abort-message/u)
+})
+
+test("preferred locale evidence rejects sparse bot roles, full roles and features plus unknown permissions", async () => {
+  for (const evidence of ["bot-roles", "roles", "features", "permissions"] as const) {
+    const target = localeFixture()
+    if (evidence === "bot-roles") target.state.botMember.roles.length = 2
+    if (evidence === "roles") target.state.roles.length = 3
+    if (evidence === "features") target.state.features.length = 2
+    if (evidence === "permissions") target.state.roles[1]!.permissions = (DISCORD_PERMISSIONS.MANAGE_GUILD | (1n << 100n)).toString()
+    await assert.rejects(() => target.service.plan(APPLICATION_ID, BOT_ID, localeRequest()), GuildSettingsEvidenceError)
+    assert.equal(target.writes.length, 0)
+  }
+})
+
+test("preferred locale strict POST and independent GET preserve full modeled state and guild features", async () => {
+  const changes: Array<(value: DiscordGuild) => void> = [
+    value => { value.preferred_locale = "fr" },
+    value => { delete value.preferred_locale },
+    value => { value.preferred_locale = null },
+    value => { value.verification_level = 2 },
+    value => { value.system_channel_flags = 1 << 20 },
+    value => { value.features = ["COMMUNITY", "NEWS"] },
+    value => { value.owner_id = SECOND_GUILD_ID },
+    value => { value.id = SECOND_GUILD_ID },
+  ]
+  for (const phase of ["response", "readback"] as const) {
+    for (const change of changes) {
+      const target = localeFixture(true)
+      if (phase === "response") target.state.responseEffect = change
+      else target.state.readbackEffect = change
+      await assert.rejects(() => executeLocale(target), outcomeStatus("uncertain"))
+      assert.equal(target.writes.length, 1)
+      assert.equal([...target.operationStore.receipts.values()][0]?.status, "uncertain")
+    }
+  }
+})
+
+test("preferred locale unchanged mixed selection is verified and omitted flags are preserved", async () => {
+  const target = localeFixture(true)
+  target.state.settings.suppressedSystemNotifications = 1 << 20
+  const input = localeRequest({ preferredLocale: "en-US", premiumProgressBarEnabled: true })
+  assert.equal((await executeLocale(target, input)).status, "completed")
+  assert.deepEqual(target.writes, [{ premiumProgressBarEnabled: true }])
+  assert.equal(target.state.settings.suppressedSystemNotifications, 1 << 20)
+  const changed = localeFixture(true)
+  changed.state.responseEffect = value => { value.preferred_locale = "fr" }
+  await assert.rejects(() => executeLocale(changed, input), outcomeStatus("uncertain"))
+  assert.deepEqual(changed.writes, [{ premiumProgressBarEnabled: true }])
+})
+
+test("preferred locale 408 and 429 stay uncertain and errors persist only fixed safe categories", async () => {
+  const named = new Error("private-error-message")
+  named.name = "PrivateLocaleName"
+  const malformed = apiError(503)
+  Object.assign(malformed, { status: "PrivateStatus", code: "PrivateCode" })
+  const numericString = apiError(503)
+  Object.assign(numericString, { status: "403" })
+  for (const error of [apiError(403), apiError(408), apiError(429), apiError(503), named, malformed, numericString]) {
+    const target = localeFixture(true)
+    target.state.mutationError = error
+    await assert.rejects(() => executeLocale(target), outcomeStatus(error instanceof DiscordApiError && error.status === 403 ? "failed" : "uncertain"))
+    assert.equal(target.writes.length, 1)
+    assert.doesNotMatch(JSON.stringify([target.activities, [...target.operationStore.receipts.values()]]), /PrivateLocaleName|private-error-message|PrivateStatus|PrivateCode/u)
+  }
+})
+
+test("preferred locale normalized request and completed reconciliation retain exact selected intent", async () => {
+  const target = localeFixture(true)
+  const input = localeRequest({ guildId: target.guildId, suppressedSystemNotifications: ["join-notifications"] })
+  const plan = await target.service.plan(APPLICATION_ID, BOT_ID, input)
+  target.state.pendingEffect = () => {
+    input.preferredLocale = "fr"
+    input.auditReason = "private-changed-reason"
+    const suppressions = input.suppressedSystemNotifications as string[]
+    suppressions[0] = "premium-subscriptions"
+  }
+  const result = await target.service.execute(APPLICATION_ID, BOT_ID, input, plan.digest)
+  assert.equal(result.status, "completed")
+  assert.deepEqual(target.writes, [{ preferredLocale: "de", suppressedSystemNotifications: 1 }])
+  assert.deepEqual(target.reasons, [AUDIT_REASON])
+  const reconciled = await target.service.reconcilePlan(APPLICATION_ID, BOT_ID, localeRequest({ guildId: target.guildId, suppressedSystemNotifications: ["join-notifications"] }))
+  assert.equal(reconciled.status, "already-current")
+  assert.equal(reconciled.current.preferredLocale, "de")
+  assert.doesNotMatch(JSON.stringify([target.activities, [...target.operationStore.receipts.values()]]), /private-changed-reason|en-US|"de"|"fr"/u)
+})
+
+test("preferred locale exact full pending proof rejects returned reservation swaps before audit", async () => {
+  for (const patch of [{ guildId: SECOND_GUILD_ID }, { activityId: "foreign-activity" }, { timestamp: "2026-08-24T00:00:00.000Z" }, { extra: undefined }]) {
+    const target = localeFixture()
+    target.operationStore.reserveEffect = receipt => ({ ...receipt, ...patch }) as OperationReceipt
+    await assert.rejects(() => executeLocale(target), GuildSettingsEvidenceError)
+    assert.equal(target.activities.length, 0)
+    assert.equal(target.writes.length, 0)
+  }
+})
+
+test("preferred locale exact full pending proof rejects timestamp and extra keys immediately after audit", async () => {
+  for (const patch of [{ timestamp: "2026-08-24T00:00:00.000Z" }, { extra: undefined }]) {
+    const target = localeFixture()
+    target.state.pendingEffect = () => {
+      const [key, receipt] = [...target.operationStore.receipts][0]!
+      target.operationStore.receipts.set(key, { ...receipt, ...patch } as OperationReceipt)
+    }
+    await assert.rejects(() => executeLocale(target), outcomeStatus("failed"))
+    assert.equal(target.writes.length, 0)
+  }
+})
+
+test("preferred locale strict identity rejects leading-zero aliases without changing generic normalization", async () => {
+  for (const patch of [{ guildId: `0${GUILD_ID}` }, { afkChannelId: `0${VOICE_CHANNEL_ID}` }, { systemChannelId: `0${TEXT_CHANNEL_ID}` }]) {
+    assert.throws(() => normalizeGuildSettingsChangeRequest(localeRequest(patch)), RangeError)
+  }
+  assert.equal(normalizeGuildSettingsChangeRequest(request({ guildId: `0${GUILD_ID}` })).guildId, `0${GUILD_ID}`)
+  for (const [app, bot] of [[`0${APPLICATION_ID}`, BOT_ID], [APPLICATION_ID, `0${BOT_ID}`]]) {
+    const target = localeFixture()
+    await assert.rejects(() => target.service.plan(app!, bot!, localeRequest()), RangeError)
+    assert.equal(target.events.length, 0)
+  }
+  const changes: Array<(target: ReturnType<typeof fixture>) => void> = [
+    target => { target.state.ownerId = `0${OWNER_ID}` },
+    target => { target.state.roles[1]!.id = `0${BOT_ROLE_ID}`; target.state.botMember.roles[0] = `0${BOT_ROLE_ID}` },
+    target => { target.state.channels[0]!.id = `0${TEXT_CHANNEL_ID}` },
+    target => { target.state.channels[0]!.parent_id = `0${CATEGORY_ID}` },
+    target => { target.state.settings.afkChannelId = `0${VOICE_CHANNEL_ID}` },
+    target => { target.state.settings.systemChannelId = `0${TEXT_CHANNEL_ID}` },
+  ]
+  for (const change of changes) {
+    const target = localeFixture()
+    change(target)
+    await assert.rejects(() => target.service.plan(APPLICATION_ID, BOT_ID, localeRequest()), GuildSettingsEvidenceError)
+    assert.equal(target.operationStore.receipts.size, 0)
+  }
+})
+
+test("preferred locale strict bot posture rejects pending and system evidence before and after pending audit", async () => {
+  const mutations: Array<(member: DiscordGuildMember) => void> = [
+    member => { member.pending = true },
+    member => { member.pending = "private-pending" as never },
+    member => { Object.assign(member, { pending: undefined }) },
+    member => { member.user!.system = true },
+    member => { member.user!.system = "private-system" as never },
+    member => { Object.assign(member.user!, { system: undefined }) },
+  ]
+  for (const afterPending of [false, true]) {
+    for (const mutate of mutations) {
+      const target = localeFixture()
+      if (afterPending) target.state.pendingEffect = () => mutate(target.state.botMember)
+      else mutate(target.state.botMember)
+      await assert.rejects(() => executeLocale(target), afterPending ? outcomeStatus("failed") : GuildSettingsEvidenceError)
+      assert.equal(target.writes.length, 0)
+    }
+  }
+  for (const field of ["pending", "system"] as const) {
+    const target = localeFixture()
+    target.state.pendingEffect = () => {
+      if (field === "pending") target.state.botMember.pending = false
+      else target.state.botMember.user!.system = false
+    }
+    await assert.rejects(() => executeLocale(target), outcomeStatus("failed"))
+    assert.equal(target.writes.length, 0)
+  }
+  const observed = localeFixture(true)
+  observed.state.botMember.pending = false
+  observed.state.botMember.user!.system = false
+  assert.equal((await executeLocale(observed)).status, "completed")
 })

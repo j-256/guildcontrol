@@ -5252,6 +5252,55 @@ test("service pins identity through reviewed guild settings", async () => {
   assert.equal(operationStore.receipt, undefined)
 })
 
+test("service reviews preferred guild locale under the existing exact settings authority", async () => {
+  const operationStore = new MemoryOperationStore()
+  const current = {
+    afk_channel_id: null, afk_timeout: 300, default_message_notifications: 1,
+    explicit_content_filter: 2, features: ["COMMUNITY"], id: GUILD_ID,
+    name: "Private Guild", owner_id: "700000000000000001", preferred_locale: "en-US",
+    premium_progress_bar_enabled: false, system_channel_flags: 0,
+    system_channel_id: CHANNEL_ID, verification_level: 3,
+  }
+  const writes: unknown[] = []
+  const { calls, service } = serviceFixture({
+    client: {
+      async getGuild() { return { ...current } },
+      async getGuildMember() { return { roles: [], user: bot() } },
+      async getGuildChannels() { return [channel({ parent_id: null })] },
+      async getGuildRoles() { return [role(GUILD_ID, DISCORD_PERMISSIONS.MANAGE_GUILD, "@everyone")] },
+      async modifyGuildSettings(guildId, input) {
+        assert.equal(guildId, GUILD_ID)
+        writes.push(structuredClone(input))
+        if (input.preferredLocale !== undefined) current.preferred_locale = input.preferredLocale
+        return { ...current }
+      },
+    },
+    configOverrides: {
+      capabilities: { guildSettingsAudit: true, guildSettingsChanges: true },
+      readScope: { guildIds: [GUILD_ID] }, scopes: { guildSettingsGuildIds: [GUILD_ID] },
+    },
+    gateway: completeChannelGateway([channel({ parent_id: null })]),
+    guildSettingsOptions: { planKey: new Uint8Array(32).fill(53), randomId: () => "activity-guild-locale" },
+    operationStore,
+  })
+  const request = {
+    auditReason: "Private locale review", guildId: GUILD_ID,
+    operationKey: "guild-settings-locale-attempt-0001", preferredLocale: "es-419" as const,
+  }
+  const plan = await service.planGuildSettingsChange(request)
+  assert.equal(plan.applicationId, APPLICATION_ID)
+  assert.equal(plan.botId, BOT_ID)
+  assert.equal(plan.current.preferredLocale, "en-US")
+  assert.equal(plan.desired.preferredLocale, "es-419")
+  await assert.rejects(() => service.planGuildSettingsChange({ ...request, guildId: OTHER_GUILD_ID }))
+  const result = await service.executeGuildSettingsChange(request, plan.digest)
+  assert.equal(result.status, "completed")
+  assert.deepEqual(writes, [{ preferredLocale: "es-419" }])
+  assert.equal(calls.application, 1)
+  assert.equal(calls.user, 1)
+  assert.doesNotMatch(JSON.stringify([calls.activityEntries, operationStore.receipt]), /es-419|en-US|Private locale review|Private Guild/u)
+})
+
 test("service pins identity through reviewed guild Community state", async () => {
   const operationStore = new MemoryOperationStore()
   let communityReads = 0

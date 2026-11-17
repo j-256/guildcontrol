@@ -189,7 +189,7 @@ const CAPPYEO_GROUPS = Object.freeze([
   {
     disposition: "review-required",
     id: "guild-lifecycle",
-    instruction: "Choose the narrow audit or reviewed guild workflow; use guild-builder only when migrating a scaffold or blueprint outcome. Use the distinct settings, Community, onboarding, and template lifecycles for those resources. Ownership transfer, guild media, arbitrary locale/features, and atomic multi-field changes are not migrated.",
+    instruction: "Choose the narrow audit or reviewed guild workflow; use guild-builder only when migrating a scaffold or blueprint outcome. Use the distinct settings, Community, onboarding, and template lifecycles for those resources. Exact documented locale strings use reviewed guild settings on observed Community guilds under local policy; null/reset, non-Community variants, preview-only ar/he, and blueprint locale remain unclaimed. Ownership transfer, guild media, arbitrary features, and atomic multi-field changes are not migrated.",
     outcome: "Guild profile, community, onboarding, templates, roles, integrations, pruning, and blueprint operations",
     recipes: ["guild-builder"],
     sourceNames: ["guild_begin_prune", "guild_blueprint_apply", "guild_blueprint_compile", "guild_blueprint_evidence", "guild_blueprint_plan", "guild_delete_integration", "guild_get", "guild_get_prune_count", "guild_get_vanity_url", "guild_get_welcome_screen", "guild_get_widget_settings", "guild_list_integrations", "guild_list_voice_regions", "guild_modify", "guild_modify_welcome_screen", "guild_modify_widget", "onboarding_get", "onboarding_modify", "roles_create", "roles_delete", "roles_list", "roles_modify", "roles_modify_positions", "templates_create", "templates_delete", "templates_list", "templates_modify", "templates_sync"],
@@ -432,7 +432,7 @@ const ORYGN_GROUPS = Object.freeze([
   {
     disposition: "review-required",
     id: "guild-administration",
-    instruction: "Review the exact source outcome and independently configure only the named target route. Use narrow exact-guild lifecycles, explicit consequence review, complete fresh state, durable coordination and independent readback; source raw guild objects are not configuration. Choose the exact settings or Community lifecycle when the intended source field belongs to it. Ownership transfer, arbitrary features, preferred locale, guild media, and Community disable are not imported.",
+    instruction: "Review the exact source outcome and independently configure only the named target route. Use narrow exact-guild lifecycles, explicit consequence review, complete fresh state, durable coordination and independent readback; source raw guild objects are not configuration. Choose the exact settings or Community lifecycle when the intended source field belongs to it. Exact documented preferred-locale strings use reviewed guild settings on observed Community guilds under local policy; null/reset, non-Community variants, preview-only ar/he, and blueprint locale remain unclaimed. Ownership transfer, arbitrary features, guild media, and Community disable are not imported.",
     outcome: "Guild settings, onboarding, widget settings, incidents, integrations and Guild Templates",
     recipes: [],
     sourceNames: ["create_server_template", "delete_integration", "delete_server_template", "get_audit_log", "get_onboarding", "get_welcome_screen", "list_integrations", "list_server_templates", "set_incident_actions", "sync_server_template", "update_onboarding", "update_server", "update_server_widget", "update_welcome_screen"],
@@ -1187,7 +1187,7 @@ const QUNGTAI_GROUPS = Object.freeze([
   {
     disposition: "review-required",
     id: "guild-administration",
-    instruction: "Review the exact source outcome and independently configure only the named target route. Use narrow exact-guild lifecycles, explicit consequence review, complete fresh state, durable coordination and independent readback; source raw guild objects are not configuration. Choose the exact settings or Community lifecycle when the intended source field belongs to it. Ownership transfer, arbitrary features, preferred locale, guild media, and Community disable are not imported.",
+    instruction: "Review the exact source outcome and independently configure only the named target route. Use narrow exact-guild lifecycles, explicit consequence review, complete fresh state, durable coordination and independent readback; source raw guild objects are not configuration. Choose the exact settings or Community lifecycle when the intended source field belongs to it. Exact documented preferred-locale strings use reviewed guild settings on observed Community guilds under local policy; null/reset, non-Community variants, preview-only ar/he, and blueprint locale remain unclaimed. Ownership transfer, arbitrary features, guild media, and Community disable are not imported.",
     outcome: "Guild settings, onboarding, widget settings, incidents, integrations and Guild Templates",
     recipes: [],
     sourceNames: ["discord_create_guild_template", "discord_delete_guild_integration", "discord_delete_guild_template", "discord_get_guild", "discord_get_guild_onboarding", "discord_get_guild_template", "discord_get_guild_vanity_url", "discord_get_guild_welcome_screen", "discord_get_guild_widget_settings", "discord_list_guild_audit_log_entries", "discord_list_guild_integrations", "discord_list_guild_templates", "discord_sync_guild_template", "discord_update_guild", "discord_update_guild_incident_actions", "discord_update_guild_onboarding", "discord_update_guild_template", "discord_update_guild_welcome_screen", "discord_update_guild_widget_settings"],
@@ -1350,7 +1350,7 @@ const STREAMCODE_GROUPS = Object.freeze([
   {
     disposition: "review-required",
     id: "guild-settings-and-audit",
-    instruction: "Inspect exact source intent, author new exact scope, and follow the named reviewed target lifecycle; do not copy arguments or authority. Guild name and description belong to the profile lifecycle; preferred-locale changes are not offered. Not migrated: Audit reasons and names are not persisted into target activity; Emergency incident actions still require target review and exact scope.",
+    instruction: "Inspect exact source intent, author new exact scope, and follow the named reviewed target lifecycle; do not copy arguments or authority. Guild name and description belong to the profile lifecycle; exact documented preferred-locale strings use reviewed guild settings on observed Community guilds under local policy, with null/reset, non-Community variants, preview-only ar/he, and blueprint locale unclaimed. Not migrated: Audit reasons and names are not persisted into target activity; Emergency incident actions still require target review and exact scope.",
     outcome: "Guild audit, settings, and incident controls",
     recipes: [],
     sourceNames: ["discord_list_audit_log", "discord_set_incident_actions", "discord_update_guild_settings"],

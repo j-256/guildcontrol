@@ -3445,6 +3445,9 @@ const guildSettingsFields = {
   premiumProgressBarEnabled: z.boolean()
     .optional()
     .describe("Premium progress-bar state, or omit to preserve it"),
+  preferredLocale: z.enum(DISCORD_LOCALES)
+    .optional()
+    .describe("Exact documented preferred locale on an observed Community guild under local policy; omit to preserve, no null reset"),
   suppressedSystemNotifications: z.array(z.enum(GUILD_SYSTEM_NOTIFICATION_SUPPRESSIONS))
     .max(GUILD_SYSTEM_NOTIFICATION_SUPPRESSIONS.length)
     .refine((values) => new Set(values).size === values.length, {
@@ -15793,6 +15796,9 @@ function guildSettingsRequest(
     ...(input.premiumProgressBarEnabled !== undefined
       ? { premiumProgressBarEnabled: input.premiumProgressBarEnabled }
       : {}),
+    ...(input.preferredLocale !== undefined
+      ? { preferredLocale: input.preferredLocale }
+      : {}),
     ...(input.suppressedSystemNotifications !== undefined
       ? { suppressedSystemNotifications: input.suppressedSystemNotifications }
       : {}),
@@ -15823,6 +15829,9 @@ function guildSettingsConfirmationMessage(
     `Changed fields: ${reviewLiteral(plan.changedFields)}`,
     `Current complete named settings: ${reviewLiteral(plan.current)}`,
     `Desired complete named settings: ${reviewLiteral(plan.desired)}`,
+    ...(plan.requestedFields.includes("preferredLocale") ? [
+      "Preferred locale follows the local Community-only policy; no Community enablement, null reset, user language, or delivery guarantee is included.",
+    ] : []),
     `Effects: ${reviewLiteral(plan.effects)}`,
     `Channel inventory evidence: ${reviewLiteral(plan.inventory)}`,
     `Privacy projection: ${reviewLiteral(plan.privacy)}`,
@@ -28252,7 +28261,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "plan_guild_settings_change",
     {
       annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
-      description: "Prepare a process-bound keyed plan for one sparse Discord guild-settings change. Verifies pinned identity, exact guild and bot membership, complete bounded roles, a continuity-safe channel inventory, MANAGE_GUILD authority, requested AFK and system-channel eligibility, and unknown system-bit safety. Returns complete named current and desired settings, exact field effects, risks, warnings, and a unique one-shot operation key hash without writing or persisting Discord content.",
+      description: "Prepare a process-bound keyed plan for one sparse Discord guild-settings change. Verifies pinned identity, exact guild and bot membership, complete bounded roles, a continuity-safe channel inventory, MANAGE_GUILD authority, requested AFK and system-channel eligibility, and unknown system-bit safety. Preferred locale accepts exact documented values on an observed Community guild under conservative local policy, without null reset or implicit Community enablement. Returns named current and desired settings, exact field effects, risks, warnings, and a unique one-shot operation key hash without writing or persisting Discord content.",
       inputSchema: guildSettingsPlanInputSchema,
       outputSchema: toolOutputSchema,
       title: "Plan reviewed Discord guild-settings change",
@@ -28276,7 +28285,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "execute_guild_settings_change",
     {
       annotations: DESTRUCTIVE_ANNOTATIONS,
-      description: "Change only the reviewed Discord guild-setting fields after a fresh matching plan and signed interactive approval. A real change reserves the one-shot operation key, records pending content-free evidence, sends one non-retried sparse PATCH with an audit-log reason, validates its authoritative response, and performs a fresh full readback. Valid divergence is reported by field name only; ambiguous dispatch or evidence blocks later same-guild writes in this process.",
+      description: "Change only the reviewed Discord guild-setting fields after a fresh matching plan and signed interactive approval. A real change reserves the one-shot operation key, records pending content-free evidence, sends one non-retried sparse PATCH with an audit-log reason, validates its authoritative response, and performs a fresh full readback. Selected preferred locale repeats complete keyed review after pending audit and checks exact receipt ownership after every asynchronous read; full modeled response/readback disagreement is uncertain. Generic divergence is reported by field name only; ambiguous dispatch or evidence blocks later same-guild writes in this process.",
       inputSchema: guildSettingsExecuteInputSchema,
       outputSchema: toolOutputSchema,
       title: "Execute reviewed Discord guild-settings change",

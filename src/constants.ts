@@ -169,6 +169,7 @@ export const GUILD_SETTINGS_FIELDS = [
   "afkTimeoutSeconds",
   "defaultMessageNotifications",
   "explicitContentFilter",
+  "preferredLocale",
   "premiumProgressBarEnabled",
   "suppressedSystemNotifications",
   "systemChannelId",

@@ -236,6 +236,7 @@ export interface DiscordGuild {
   name: string
   owner?: boolean
   owner_id?: string
+  preferred_locale?: string | null
   premium_tier?: number
   premium_progress_bar_enabled?: boolean
   public_updates_channel_id?: string | null
