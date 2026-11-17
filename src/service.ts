@@ -1,3 +1,4 @@
+import { captureInitialChannelOverwriteValue, captureInitialChannelOverwriteRequestOptions } from "./channel-initial-overwrites.js"
 import {
   WebhookAvatarService,
   normalizeWebhookAvatarCreationRequest,
@@ -1027,6 +1028,7 @@ export interface DiscordServiceClient {
   createGuildBan: DiscordClient["createGuildBan"]
   createGuildAutoModerationRule: DiscordClient["createGuildAutoModerationRule"]
   createGuildChannel: DiscordClient["createGuildChannel"]
+  createGuildChannelWithInitialOverwrites?: DiscordClient["createGuildChannelWithInitialOverwrites"]
   createChannelInvite: DiscordClient["createChannelInvite"]
   createGuildApplicationCommand: DiscordClient["createGuildApplicationCommand"]
   editGuildApplicationCommand: DiscordClient["editGuildApplicationCommand"]
@@ -1651,11 +1653,18 @@ function channelCreationRuntimeOptions(options: ConnectorServiceOptions["channel
 
 function snapshotChannelCreationRequest(request: ChannelCreationRequest): ChannelCreationRequest {
   normalizeChannelCreationRequest(request)
+  if (Object.hasOwn(request, "initialOverwrites")) return captureInitialChannelOverwriteValue(request)
   try {
     return structuredClone(request)
   } catch {
     throw new RangeError("Discord channel creation requires structured request data")
   }
+}
+
+function channelCreationRequestOptions(request: ChannelCreationRequest, options: RequestOptions): RequestOptions {
+  if (Object.hasOwn(request, "initialOverwrites")) return captureInitialChannelOverwriteRequestOptions(options)
+  const signal = options.signal
+  return signal === undefined ? {} : { signal }
 }
 
 function snapshotDirectMessageChangeRequest(request: DirectMessageChangeRequest): DirectMessageChangeRequest {
@@ -5079,9 +5088,8 @@ export class ConnectorService {
     options: RequestOptions = {},
   ): Promise<ChannelCreationPlan> {
     const capturedRequest = snapshotChannelCreationRequest(request)
-    const signal = options.signal
-    const capturedOptions: RequestOptions = signal === undefined ? {} : { signal }
-    if (Object.hasOwn(capturedRequest, "position")) {
+    const capturedOptions = channelCreationRequestOptions(capturedRequest, options)
+    if (Object.hasOwn(capturedRequest, "position") || Object.hasOwn(capturedRequest, "initialOverwrites")) {
       return this.#channelAdministrationService.plan(this.#config.expectedBotId ?? "", capturedRequest, capturedOptions)
     }
     const identity = await this.#verifyIdentity(capturedOptions)
@@ -5424,10 +5432,9 @@ export class ConnectorService {
     options: RequestOptions = {},
   ): Promise<ChannelCreationResult> {
     const capturedRequest = snapshotChannelCreationRequest(request)
-    const signal = options.signal
-    const capturedOptions: RequestOptions = signal === undefined ? {} : { signal }
-    if (!REVIEWED_PLAN_DIGEST_PATTERN.test(planDigest)) throw new RangeError("Discord channel creation digest is invalid")
-    const botId = Object.hasOwn(capturedRequest, "position")
+    const capturedOptions = channelCreationRequestOptions(capturedRequest, options)
+    if (typeof planDigest !== "string" || !REVIEWED_PLAN_DIGEST_PATTERN.test(planDigest)) throw new RangeError("Discord channel creation digest is invalid")
+    const botId = (Object.hasOwn(capturedRequest, "position") || Object.hasOwn(capturedRequest, "initialOverwrites"))
       ? this.#config.expectedBotId ?? ""
       : (await this.#verifyIdentity(capturedOptions)).bot.id
     return this.#coordinateWrite(

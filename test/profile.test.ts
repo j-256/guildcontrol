@@ -620,3 +620,15 @@ test("portable profiles reject webhook avatar write authority and image roots", 
   }
   assert.doesNotThrow(() => profile({ capabilities: { webhookAvatars: false } }))
 })
+
+
+test("portable profiles reject initial channel overwrite authority and all own target scopes", () => {
+  assert.throws(() => profile({ capabilities: { channelInitialOverwrites: true } }), ProfileError)
+  for (const name of ["channelInitialOverwriteRoleIds", "channelInitialOverwriteUserIds"]) {
+    for (const values of [[], [GUILD_ID]]) {
+      const value = profile()
+      assert.throws(() => parseConnectorProfile({ ...value, scopes: { ...value.scopes, [name]: values } }), ProfileError)
+    }
+  }
+  assert.doesNotThrow(() => profile({ capabilities: { channelInitialOverwrites: false } }))
+})

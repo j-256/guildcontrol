@@ -147,7 +147,7 @@ export function initialPositionEvidenceView(evidence: GuildChannelEvidence, posi
   }
 }
 
-interface ExpectedCreation { parentId: string | null; type: number; position: number }
+interface ExpectedCreation { parentId: string | null; type: number; position?: number; allowUnspecifiedPosition?: true }
 
 export class InitialChannelPositionWatch {
   readonly #source: GatewayChannelLayoutSource
@@ -160,10 +160,12 @@ export class InitialChannelPositionWatch {
   #failed = false
   #armed = false
   #createdId: string | null = null
+  #candidatePosition: number | null = null
   #candidateId: string | null = null
   #closed = false
 
   constructor(source: GatewayChannelLayoutSource, baseline: GatewayChannelLayoutSnapshot, expected: ExpectedCreation, timeoutMs: number) {
+    if (expected.position === undefined && expected.allowUnspecifiedPosition !== true) throw new InitialChannelPositionEvidenceError()
     this.#source = source
     this.#baseline = frozenInitialPositionValue(strictInitialPositionLayout(baseline, baseline.guildId))
     this.#latest = this.#baseline
@@ -188,9 +190,11 @@ export class InitialChannelPositionWatch {
       if (added.length === 1) {
         const channel = added[0]!
         if (!this.#armed || layout.revision <= this.#baseline.revision || channel.obfuscated
-          || channel.type !== this.#expected.type || channel.parentChannelId !== this.#expected.parentId || channel.position !== this.#expected.position
+          || channel.type !== this.#expected.type || channel.parentChannelId !== this.#expected.parentId || this.#expected.position !== undefined && channel.position !== this.#expected.position
+          || this.#candidatePosition !== null && channel.position !== this.#candidatePosition
           || this.#candidateId !== null && this.#candidateId !== channel.channelId
           || this.#createdId !== null && this.#createdId !== channel.channelId) throw new InitialChannelPositionEvidenceError()
+        this.#candidatePosition = channel.position
         this.#candidateId = channel.channelId
       }
       this.#latest = layout
@@ -203,7 +207,17 @@ export class InitialChannelPositionWatch {
     this.#assertHealthy()
     if (!this.#armed || this.#candidateId !== null || this.#createdId !== null || !isDeepStrictEqual(this.#latest, this.#baseline)) throw new InitialChannelPositionEvidenceError()
   }
-  expect(id: string): void { canonicalInitialPositionId(id); this.#createdId = id; if (this.#candidateId !== null && this.#candidateId !== id) this.#failed = true; this.#observe(); this.#assertHealthy() }
+  expect(id: string, position?: number): void {
+    canonicalInitialPositionId(id)
+    if (this.#expected.allowUnspecifiedPosition) {
+      if (!Number.isSafeInteger(position) || position! < 0 || position! > DISCORD_LIMITS.channelPosition) this.#failed = true
+      else this.#expected.position = position!
+    }
+    this.#createdId = id
+    if (this.#candidateId !== null && this.#candidateId !== id) this.#failed = true
+    this.#observe()
+    this.#assertHealthy()
+  }
   #assertHealthy(): void { if (this.#failed || this.#closed) throw new InitialChannelPositionEvidenceError() }
   async wait(signal?: AbortSignal): Promise<void> {
     this.#observe(); this.#assertHealthy()

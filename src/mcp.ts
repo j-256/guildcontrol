@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { normalizeInitialChannelOverwrites, INITIAL_CHANNEL_OVERWRITE_LIMITS } from "./channel-initial-overwrites.js"
 import { normalizeGuildMediaChangeRequest, type GuildMediaChangeRequest } from "./guild-media-service.js"
 import { normalizeGuildBotProfileChangeRequest, type GuildBotProfileChangeRequest } from "./guild-bot-profile-service.js"
 import { FiniteVoiceDirectoryError } from "./finite-voice-directory.js"
@@ -5148,7 +5149,41 @@ const channelCreationForumSettingsSchema = z.strictObject({
     context.addIssue({ code: "custom", message: "Provide explicit supported initial forum settings" })
   }
 })
+const initialChannelOverwriteTargetSchema = z.union([
+  z.strictObject({ kind: z.literal("everyone") }),
+  z.strictObject({ kind: z.literal("role"), roleId: canonicalPositiveSnowflakeSchema }),
+  z.strictObject({ kind: z.literal("member"), userId: canonicalPositiveSnowflakeSchema }),
+  z.strictObject({ kind: z.literal("connector") }),
+])
+const initialChannelOverwriteBaseFields = {
+  base: z.enum(["empty", "parent"]),
+  acknowledgeParentReplacement: z.literal(true).optional(),
+}
+const initialChannelOverwritesSchema = z.union([
+  z.strictObject({
+    ...initialChannelOverwriteBaseFields,
+    mode: z.literal("explicit"),
+    targets: z.array(z.strictObject({
+      target: initialChannelOverwriteTargetSchema,
+      changes: z.array(channelPermissionOverwriteChangeSchema).min(1).max(DISCORD_CHANNEL_PERMISSION_NAMES.length),
+    })).max(INITIAL_CHANNEL_OVERWRITE_LIMITS.rows),
+  }),
+  z.strictObject({
+    ...initialChannelOverwriteBaseFields,
+    mode: z.literal("restricted-view"),
+    audience: z.array(z.union([
+      z.strictObject({ kind: z.literal("role"), roleId: canonicalPositiveSnowflakeSchema }),
+      z.strictObject({ kind: z.literal("member"), userId: canonicalPositiveSnowflakeSchema }),
+    ])).max(INITIAL_CHANNEL_OVERWRITE_LIMITS.rows),
+    connectorView: z.literal("allow"),
+  }),
+]).superRefine((value, context) => {
+  try { normalizeInitialChannelOverwrites(value) } catch {
+    context.addIssue({ code: "custom", message: "Provide one closed supported initial overwrite selection with unique exact targets and permissions" })
+  }
+})
 const channelCreationFields = {
+  initialOverwrites: initialChannelOverwritesSchema.optional(),
   auditReason: auditReasonSchema,
   defaultAutoArchiveDuration: channelDefaultAutoArchiveDurationSchema.optional(),
   guildId: snowflakeSchema,
@@ -5173,6 +5208,7 @@ const channelCreationFields = {
 }
 function channelCreationRules(
   input: {
+    initialOverwrites?: z.infer<typeof initialChannelOverwritesSchema> | undefined
     defaultAutoArchiveDuration?: number | undefined
     guildId: string
     kind: ChannelCreationRequest["kind"]
@@ -5186,9 +5222,16 @@ function channelCreationRules(
   },
   context: z.RefinementCtx,
 ): void {
-  if (input.position !== undefined) {
-    if (!canonicalPositiveSnowflakeSchema.safeParse(input.guildId).success) context.addIssue({ code: "custom", message: "Initial position requires a canonical positive guild ID", path: ["guildId"] })
-    if (input.parentId !== undefined && !canonicalPositiveSnowflakeSchema.safeParse(input.parentId).success) context.addIssue({ code: "custom", message: "Initial position requires a canonical positive parent ID", path: ["parentId"] })
+  if (input.position !== undefined || Object.hasOwn(input, "initialOverwrites")) {
+    if (!canonicalPositiveSnowflakeSchema.safeParse(input.guildId).success) context.addIssue({ code: "custom", message: "Selected initial channel settings require a canonical positive guild ID", path: ["guildId"] })
+    if (input.parentId !== undefined && !canonicalPositiveSnowflakeSchema.safeParse(input.parentId).success) context.addIssue({ code: "custom", message: "Selected initial channel settings require a canonical positive parent ID", path: ["parentId"] })
+  }
+  if (Object.hasOwn(input, "initialOverwrites")) {
+    const selected = input.initialOverwrites
+    if (selected === undefined || selected.base === "parent" && (input.parentId === undefined || Object.hasOwn(selected, "acknowledgeParentReplacement"))
+      || selected.base === "empty" && (input.parentId === undefined ? Object.hasOwn(selected, "acknowledgeParentReplacement") : selected.acknowledgeParentReplacement !== true)) {
+      context.addIssue({ code: "custom", message: "Parent mode requires an exact parent; replacing parent policy requires explicit acknowledgement only when a parent is selected", path: ["initialOverwrites"] })
+    }
   }
   if (input.forumSettings !== undefined) {
     if (input.kind !== "forum" && input.kind !== "media") {
@@ -9052,6 +9095,7 @@ const guildPruneRequestStateSchema = z.strictObject({
   planDigest: z.string().regex(REVIEWED_PLAN_DIGEST_PATTERN),
 })
 const channelCreationRequestStateSchema = z.strictObject({
+  initialOverwrites: initialChannelOverwritesSchema.optional(),
   auditReason: auditReasonSchema,
   defaultAutoArchiveDuration: channelDefaultAutoArchiveDurationSchema.nullable(),
   guildId: snowflakeSchema,
@@ -18404,6 +18448,7 @@ function channelCreationRequest(
     | z.infer<typeof channelCreationExecuteInputSchema>,
 ): ChannelCreationRequest {
   return {
+    ...(input.initialOverwrites === undefined ? {} : { initialOverwrites: normalizeInitialChannelOverwrites(input.initialOverwrites) }),
     ...(input.voiceSettings ? { voiceSettings: normalizeChannelVoiceCreationSettings(input.voiceSettings) } : {}),
     ...(input.forumSettings !== undefined && (input.kind === "forum" || input.kind === "media")
       ? { forumSettings: normalizeChannelForumCreationSettings(input.forumSettings, input.kind) } : {}),
@@ -18446,6 +18491,15 @@ function channelCreationConfirmationMessage(
       `Complete Gateway topology: ${reviewLiteral(plan.initialPositionEvidence ?? null)}`,
       "Every existing survivor must retain its raw position, type, parent and obfuscation state unchanged",
       "Visual rank and sibling index are not guaranteed; provider renumbering is uncertain and will not trigger a repair reorder",
+    ]),
+    ...(plan.target.initialOverwrites === undefined ? [] : [
+      `Initial permission overwrites: ${reviewLiteral(plan.target.initialOverwrites)}`,
+      `Initial permission evidence: ${reviewLiteral(plan.initialOverwriteEvidence ?? null)}`,
+      "Review every named output row, retained positive grant, discarded parent rule, changed deny and exact audience before approving",
+      "Guild owner and administrator bypass, connected voice visibility, category-child visibility, role membership changes and preserved member denies limit audience claims",
+      "Matching parent policy can remain synced; an explicit array does not force independent future permissions",
+      "One create request includes the full reviewed policy. Provider atomic visibility and live empty-array/category behavior are unverified; exact disagreement is uncertain without retry, repair or rollback",
+      "Standard receipt completion can precede a terminal activity failure and normal coordination retirement; this selection adds no durable outcome guard",
     ]),
     `Channel name: ${JSON.stringify(plan.target.name)}`,
     `Parent category ID: ${plan.target.parentId ?? "none"}`,
@@ -32087,7 +32141,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "plan_channel_creation",
     {
       annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
-      description: "Prepare a process-bound keyed plan for one additive Discord category, text, forum, voice, Stage, announcement, or media channel in an exact allowlisted guild. Verifies pinned bot identity, guild and optional parent permissions, visible logical-name collisions, type-specific settings, and visible capacity without writing or persisting Discord content. Optional initial raw position requires complete Gateway topology and unchanged-survivor proof; no visual rank is guaranteed.",
+      description: "Prepare a process-bound keyed plan for one additive Discord category, text, forum, voice, Stage, announcement, or media channel in an exact allowlisted guild. Verifies pinned bot identity, guild and optional parent permissions, visible logical-name collisions, type-specific settings, and visible capacity without writing or persisting Discord content. Optional initial raw position requires complete Gateway topology and unchanged-survivor proof; no visual rank is guaranteed. Optional initialOverwrites selects separately scoped named permissions, explicit parent-policy preservation or replacement, and a restricted-VIEW preset with full audience limitations and complete topology/readback proof.",
       inputSchema: channelCreationPlanInputSchema,
       outputSchema: toolOutputSchema,
       title: "Plan additive Discord channel creation",
@@ -32111,7 +32165,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "execute_channel_creation",
     {
       annotations: WRITE_ANNOTATIONS,
-      description: "Create one reviewed additive Discord category, text, forum, voice, Stage, announcement, or media channel after a fresh matching plan, signed interactive approval, a unique one-shot operation-key reservation, pending content-free audit records, and exact post-write readback. Selected initial raw position requires full post-pending review, exact response/GET agreement and a newer complete layout with unchanged survivor positions. Provider renumbering is uncertain; no repair reorder, retry or rollback is performed.",
+      description: "Create one reviewed additive Discord category, text, forum, voice, Stage, announcement, or media channel after a fresh matching plan, signed interactive approval, a unique one-shot operation-key reservation, pending content-free audit records, and exact post-write readback. Selected initial raw position requires full post-pending review, exact response/GET agreement and a newer complete layout with unchanged survivor positions. Provider renumbering is uncertain; no repair reorder, retry or rollback is performed. Selected initialOverwrites sends one complete reviewed policy with the create request, checks fresh exact principal scope and guild permission subsets, and requires exact overwrite readback plus unchanged modeled visible survivors. No atomic visibility or exclusive human-audience guarantee.",
       inputSchema: channelCreationExecuteInputSchema,
       outputSchema: toolOutputSchema,
       title: "Execute reviewed Discord channel creation",

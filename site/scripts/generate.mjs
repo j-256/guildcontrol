@@ -142,6 +142,7 @@ const REFERENCE_GROUPS = Object.freeze([
       "Reviewed exact channel retirement",
       "Reviewed atomic channel cloning",
       "Reviewed additive channel creation",
+      "Reviewed initial channel permissions",
       "Reviewed forum-tag lifecycle",
       "Reviewed forum posts",
       "Role inventory and reviewed additive role creation",

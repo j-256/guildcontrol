@@ -290,6 +290,7 @@ export const DISCORD_REST_OPERATIONS = Object.freeze({
   create_guild_auto_moderation_rule: "POST",
   create_guild_ban: "PUT",
   create_guild_channel: "POST",
+  create_guild_channel_with_initial_overwrites: "POST",
   create_positioned_guild_channel: "POST",
   get_guild_channel_creation_inventory: "GET",
   get_created_guild_channel: "GET",

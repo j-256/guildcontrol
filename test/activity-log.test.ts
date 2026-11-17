@@ -5699,3 +5699,30 @@ test("selected webhook avatar activities refuse private fields and callbacks bef
   assert.equal(callbacks, 0)
   await assert.rejects(readFile(file, "utf8"), { code: "ENOENT" })
 })
+
+test("initial channel overwrite activity records retain only selected mode and exact outcomes", async context => {
+  const root = await mkdtemp(join(tmpdir(), "guildcontrol-initial-overwrite-activity-"))
+  context.after(() => rm(root, { recursive: true, force: true }))
+  const file = join(root, "activity.jsonl")
+  const store = new JsonlActivityLog(file)
+  for (const [index, status] of ["pending", "completed", "failed", "uncertain"].entries()) {
+    await store.append({ ...channelCreation(String(index + 1), status as ChannelCreationActivity["status"]), initialOverwriteMode: index % 2 === 0 ? "explicit" : "restricted-view", ...(status === "failed" || status === "uncertain" ? { error: "InitialOverwriteEvidenceError" } : {}) } as never)
+  }
+  await store.append(channelCreation("5", "completed"))
+  const observed = await store.list()
+  assert.equal(observed.entries.filter(entry => Object.hasOwn(entry, "initialOverwriteMode")).length, 4)
+  assert.equal(Object.hasOwn(observed.entries.find(entry => entry.id === "5")!, "initialOverwriteMode"), false)
+  const base = { ...channelCreation("6", "completed"), initialOverwriteMode: "explicit" }
+  for (const change of [{ initialOverwriteMode: undefined }, { initialOverwriteMode: null }, { initialOverwriteMode: "private" }, { name: "private-name" }, { overwrites: [] }, { auditReason: "private-reason" }, { initialOverwriteEvidence: {} }, { status: "completed-with-drift", verification: "drift" }, { guildId: "0100" }, { channelId: "0" }, { timestamp: "2026-02-30T00:00:00.000Z" }, { error: "PrivateError" }]) {
+    await assert.rejects(store.append({ ...base, ...change } as never))
+  }
+  let callbacks = 0
+  for (const key of ["kind", "initialOverwriteMode", "error"]) {
+    const entry = { ...base }
+    Object.defineProperty(entry, key, { enumerable: true, get() { callbacks++; throw new Error("private-marker") } })
+    await assert.rejects(store.append(entry as never))
+  }
+  await assert.rejects(store.append(new Proxy(base, { get() { callbacks++; throw new Error("private-marker") }, ownKeys() { callbacks++; throw new Error("private-marker") }, getOwnPropertyDescriptor() { callbacks++; throw new Error("private-marker") } }) as never))
+  assert.equal(callbacks, 0)
+  assert.doesNotMatch(await readFile(file, "utf8"), /private-|overwrites|initialOverwriteEvidence|name|reason/u)
+})

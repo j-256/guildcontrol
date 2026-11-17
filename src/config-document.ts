@@ -203,6 +203,7 @@ export const CONFIG_CAPABILITY_NAMES = Object.freeze([
   "bulkBans",
   "bulkMemberRoleChanges",
   "channelCreation",
+  "channelInitialOverwrites",
   "channelDeletionAudit",
   "channelDeletions",
   "channelCloneAudit",
@@ -333,6 +334,8 @@ export const CONFIG_SCOPE_NAMES = Object.freeze([
   "bulkMemberRoleGuildIds",
   "bulkMemberRoleIds",
   "channelCreationGuildIds",
+  "channelInitialOverwriteRoleIds",
+  "channelInitialOverwriteUserIds",
   "channelDeletionIds",
   "channelCloneGuildIds",
   "channelCloneSourceIds",
@@ -537,6 +540,7 @@ const CHANNEL_SCOPE_NAMES = Object.freeze([
 ] satisfies readonly ConnectorConfigScopeName[])
 
 const ROLE_SCOPE_NAMES = Object.freeze([
+  "channelInitialOverwriteRoleIds",
   "roleNotificationRoleIds",
   "bulkMemberRoleIds",
   "guildPruneIncludeRoleIds",
@@ -547,6 +551,7 @@ const ROLE_SCOPE_NAMES = Object.freeze([
 ] satisfies readonly ConnectorConfigScopeName[])
 
 const USER_SCOPE_NAMES = Object.freeze([
+  "channelInitialOverwriteUserIds",
   "applicationConsumableEntitlementUserIds",
   "applicationEntitlementUserIds",
   "applicationSubscriptionUserIds",
@@ -869,6 +874,8 @@ function capabilityDescription(documentKey: string): string {
 }
 
 function scopeDescription(documentKey: string): string {
+  if (documentKey === "channelInitialOverwriteRoleIds") return "Exact canonical positive role IDs for reviewed initial channel overwrite selections, inherited grants and discarded parent policy"
+  if (documentKey === "channelInitialOverwriteUserIds") return "Exact canonical positive user IDs for reviewed initial channel overwrite selections, inherited grants and discarded parent policy; protected users remain denied"
   if (documentKey === "guildMediaGuildIds") return "Exact canonical positive guild IDs for independently reviewed server media changes; must be a subset of guild profile audit scope"
   if (documentKey === "componentLinkOrigins") {
     return "Exact canonical HTTPS origin allowlist for Components V2 link buttons"

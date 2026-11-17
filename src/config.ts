@@ -94,6 +94,7 @@ export interface ConnectorConfig {
   allowChannelCloneAudit: boolean
   allowChannelCloning: boolean
   allowChannelCreation: boolean
+  allowChannelInitialOverwrites: boolean
   allowChannelDeletionAudit: boolean
   allowChannelDeletions: boolean
   allowChannelMetadataChanges: boolean
@@ -216,6 +217,8 @@ export interface ConnectorConfig {
   channelCloneGuildIds: ReadonlySet<string>
   channelCloneSourceIds: ReadonlySet<string>
   channelCreationGuildIds: ReadonlySet<string>
+  channelInitialOverwriteRoleIds: ReadonlySet<string>
+  channelInitialOverwriteUserIds: ReadonlySet<string>
   channelDeletionIds: ReadonlySet<string>
   channelMetadataIds: ReadonlySet<string>
   channelOrderingGuildIds: ReadonlySet<string>
@@ -585,6 +588,13 @@ export function loadConnectorConfigDocument(
   )
   const adminGuildIds = configScope(document, "adminGuildIds")
   const channelCreationGuildIds = configScope(document, "channelCreationGuildIds")
+  const channelInitialOverwriteRoleIds = configScope(document, "channelInitialOverwriteRoleIds")
+  const channelInitialOverwriteUserIds = configScope(document, "channelInitialOverwriteUserIds")
+  for (const ids of [channelInitialOverwriteRoleIds, channelInitialOverwriteUserIds]) {
+    if ([...ids].some(id => BigInt(id) < 1n || BigInt(id).toString() !== id)) {
+      throw new ConfigurationError("Initial channel overwrite target scopes require canonical positive IDs")
+    }
+  }
   const channelCloneGuildIds = configScope(
     document,
     "channelCloneGuildIds",
@@ -1531,6 +1541,7 @@ export function loadConnectorConfigDocument(
     allowChannelCloneAudit,
     allowChannelCloning,
     allowChannelCreation: configCapability(document, "channelCreation"),
+    allowChannelInitialOverwrites: configCapability(document, "channelInitialOverwrites"),
     allowChannelDeletionAudit,
     allowChannelDeletions,
     allowChannelMetadataChanges: configCapability(document, "channelMetadataChanges"),
@@ -1669,6 +1680,8 @@ export function loadConnectorConfigDocument(
     channelCloneGuildIds,
     channelCloneSourceIds,
     channelCreationGuildIds,
+    channelInitialOverwriteRoleIds,
+    channelInitialOverwriteUserIds,
     channelDeletionIds,
     channelMetadataIds,
     channelOrderingGuildIds,

@@ -428,6 +428,7 @@ export type ChannelCreationActivityStatus =
   | "uncertain"
 
 export interface ChannelCreationActivity {
+  initialOverwriteMode?: "explicit" | "restricted-view"
   channelId: string | null
   channelKind: StandaloneChannelCreationKind
   error: string | null
@@ -7325,6 +7326,35 @@ function parseStageInstanceActivity(
   }
 }
 
+const INITIAL_CHANNEL_OVERWRITE_ACTIVITY_FIELDS = Object.freeze([
+  "channelId", "channelKind", "error", "guildId", "id", "initialOverwriteMode", "kind",
+  "operationKeyHash", "parentId", "planDigest", "schemaVersion", "status", "timestamp", "verification",
+])
+
+function parseInitialChannelOverwriteActivity(value: object): ChannelCreationActivity | undefined {
+  const prototype = Object.getPrototypeOf(value)
+  if (prototype !== Object.prototype && prototype !== null) return undefined
+  const keys = Reflect.ownKeys(value)
+  if (keys.length !== INITIAL_CHANNEL_OVERWRITE_ACTIVITY_FIELDS.length
+    || keys.some(key => typeof key !== "string" || !(INITIAL_CHANNEL_OVERWRITE_ACTIVITY_FIELDS as readonly string[]).includes(key))) return undefined
+  const record: Record<string, unknown> = {}
+  for (const key of INITIAL_CHANNEL_OVERWRITE_ACTIVITY_FIELDS) {
+    const descriptor = Object.getOwnPropertyDescriptor(value, key)
+    if (!descriptor || !("value" in descriptor) || !descriptor.enumerable
+      || !(descriptor.value === null || ["string", "number"].includes(typeof descriptor.value))) return undefined
+    record[key] = descriptor.value
+  }
+  if (!["explicit", "restricted-view"].includes(record.initialOverwriteMode as string)
+    || !["pending", "completed", "failed", "uncertain"].includes(record.status as string)
+    || typeof record.timestamp !== "string" || !isExplicitOffsetIso8601Timestamp(record.timestamp)
+    || [record.guildId, ...(record.channelId === null ? [] : [record.channelId]), ...(record.parentId === null ? [] : [record.parentId])]
+      .some(id => typeof id !== "string" || !positiveActivitySnowflake(id) || BigInt(id).toString() !== id)
+    || ["pending", "failed"].includes(record.status as string) && record.channelId !== null
+    || ["pending", "completed"].includes(record.status as string) && record.error !== null) return undefined
+  const parsed = parseChannelCreationActivity(record)
+  return parsed ? { ...parsed, initialOverwriteMode: record.initialOverwriteMode as "explicit" | "restricted-view" } : undefined
+}
+
 const WEBHOOK_AVATAR_ACTIVITY_FIELDS = Object.freeze([
   "avatarAction", "channelId", "error", "guildId", "id", "kind", "operationKeyHash",
   "planDigest", "schemaVersion", "status", "timestamp", "verification", "webhookId",
@@ -7357,6 +7387,7 @@ function parseWebhookAvatarActivity(value: object): WebhookCreationActivity | We
 function parseActivityEntry(value: unknown): ActivityEntry | undefined {
   if (value && typeof value === "object") {
     if (utilTypes.isProxy(value)) return undefined
+    if (Object.hasOwn(value, "initialOverwriteMode")) return parseInitialChannelOverwriteActivity(value)
     if (Object.hasOwn(value, "avatarAction")) return parseWebhookAvatarActivity(value)
   }
   return parseBroadcastMessageActivity(value)
@@ -7439,7 +7470,7 @@ export class JsonlActivityLog implements ActivityStore {
 
   async append(entry: ActivityEntry): Promise<void> {
     const normalized = parseActivityEntry(entry) || (
-      !utilTypes.isProxy(entry) && !Object.hasOwn(entry, "avatarAction") && entry.kind === "member-verification-change"
+      !utilTypes.isProxy(entry) && !Object.hasOwn(entry, "avatarAction") && !Object.hasOwn(entry, "initialOverwriteMode") && entry.kind === "member-verification-change"
         ? parseMemberVerificationActivity({
             desiredBypassesVerification: entry.desiredBypassesVerification,
             error: entry.error,
