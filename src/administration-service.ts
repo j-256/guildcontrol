@@ -36,6 +36,8 @@ import {
   type DiscordPermissionName,
   type GuildMemberPermissionResult,
 } from "./permissions.js"
+import { stableString } from "./normalize.js"
+import { isExplicitOffsetIso8601Timestamp } from "./iso-timestamp.js"
 import type { ScopePolicy } from "./policy.js"
 import {
   createReviewedPlanKey,
@@ -52,12 +54,14 @@ import type {
 } from "./types.js"
 
 const STATE_UNAVAILABLE = "administration-state-unavailable"
+const SECONDS_REQUEST_DOMAIN = "guildcontrol-member-moderation-seconds-request.v1"
 const ACTIONS: ReadonlySet<string> = new Set(MEMBER_MODERATION_ACTIONS)
 const REQUEST_KEYS = [
   "action",
   "auditReason",
   "deleteMessageSeconds",
   "durationMinutes",
+  "durationSeconds",
   "guildId",
   "operationKey",
   "userId",
@@ -68,6 +72,7 @@ export interface MemberModerationRequest {
   auditReason: string
   deleteMessageSeconds?: number
   durationMinutes?: number
+  durationSeconds?: number
   guildId: string
   operationKey: string
   userId: string
@@ -78,6 +83,7 @@ export interface NormalizedMemberModerationRequest {
   auditReason: string
   deleteMessageSeconds: number | null
   durationMinutes: number | null
+  durationSeconds?: number
   guildId: string
   operationKey: string
   operationKeyHash: string
@@ -113,6 +119,7 @@ export interface MemberModerationPlan {
   parameters: {
     deleteMessageSeconds: number | null
     durationMinutes: number | null
+    durationSeconds?: number
     estimatedTimeoutUntil: string | null
   }
   permission: {
@@ -209,6 +216,13 @@ interface ModerationReadback {
   verification: "drift" | "match"
 }
 
+interface SecondsPendingProof {
+  readonly applicationId: string
+  readonly botId: string
+  readonly receipt: Readonly<OperationReceipt>
+  readonly requestDigest: string
+}
+
 type ModerationTargetOutcome = "settled" | "uncertain"
 
 interface ModerationLockState {
@@ -279,7 +293,16 @@ export function normalizeMemberModerationRequest(
 
   let deleteMessageSeconds: number | null = null
   let durationMinutes: number | null = null
-  if (request.action === "ban") {
+  let durationSeconds: number | undefined
+  if (Object.hasOwn(request, "durationSeconds")) {
+    if (request.action !== "timeout" || Object.hasOwn(request, "durationMinutes")) {
+      throw new RangeError("Discord timeout seconds require the timeout action and exactly one duration unit")
+    }
+    const selectedSeconds = request.durationSeconds
+    assertIntegerRange(selectedSeconds as number, 1, ADMINISTRATION_LIMITS.timeoutSeconds, "Discord timeout durationSeconds")
+    durationSeconds = selectedSeconds
+    if (request.deleteMessageSeconds !== undefined) throw new RangeError("Discord timeout does not accept deleteMessageSeconds")
+  } else if (request.action === "ban") {
     deleteMessageSeconds = request.deleteMessageSeconds ?? 0
     assertIntegerRange(
       deleteMessageSeconds,
@@ -316,6 +339,7 @@ export function normalizeMemberModerationRequest(
     auditReason: request.auditReason,
     deleteMessageSeconds,
     durationMinutes,
+    ...(durationSeconds !== undefined ? { durationSeconds } : {}),
     guildId: request.guildId,
     operationKey: request.operationKey,
     operationKeyHash: operationKeyHash(request.operationKey),
@@ -372,7 +396,11 @@ async function optionalDiscordEntity<T>(promise: Promise<T>): Promise<T | undefi
   }
 }
 
-function timeoutState(member: DiscordGuildMember | undefined): string | null {
+function timeoutState(member: DiscordGuildMember | undefined, strict = false): string | null {
+  if (strict && (!member || !Object.hasOwn(member, "communication_disabled_until")
+    || !(member.communication_disabled_until === null || isExplicitOffsetIso8601Timestamp(member.communication_disabled_until)))) {
+    throw new AdministrationStateError("Discord returned incomplete member timeout evidence")
+  }
   const value = member?.communication_disabled_until ?? null
   if (value === null) return null
   if (Number.isNaN(Date.parse(value))) {
@@ -414,9 +442,21 @@ function roleSnapshot(
     .sort((left, right) => left.id.localeCompare(right.id))
 }
 
-function safeErrorCode(error: unknown): string {
+function safeErrorCode(error: unknown, strict = false): string {
   if (error instanceof DiscordApiError) {
+    if (strict) {
+      const status = Number.isSafeInteger(error.status) && error.status >= 100 && error.status <= 599 ? error.status : "unknown"
+      const code = Number.isSafeInteger(error.code) && (error.code as number) >= 0 ? error.code : "unknown"
+      return `DiscordApiError.${status}.${code}`
+    }
     return `DiscordApiError.${error.status}.${error.code ?? "unknown"}`
+  }
+  if (strict) {
+    if (error instanceof AdministrationStateError) return "AdministrationStateError"
+    if (error instanceof AdministrationPlanChangedError) return "AdministrationPlanChangedError"
+    if (error instanceof AdministrationOperationConflictError) return "AdministrationOperationConflictError"
+    if (error instanceof DOMException && error.name === "AbortError") return "AbortError"
+    return "Error"
   }
   const name = error instanceof Error ? error.name : "UnknownError"
   const normalized = name.replace(/[^A-Za-z0-9._:-]/gu, "").slice(0, 128)
@@ -471,6 +511,7 @@ function activityEntry(options: {
     action: options.request.action,
     deleteMessageSeconds: options.request.deleteMessageSeconds,
     durationMinutes: options.request.durationMinutes,
+    ...(options.request.durationSeconds !== undefined ? { durationSeconds: options.request.durationSeconds } : {}),
     error: options.error ?? null,
     guildId: options.request.guildId,
     id: options.activityId,
@@ -510,6 +551,18 @@ function operationReceipt(options: {
     timestamp: options.timestamp,
     verification: options.verification ?? null,
   }
+}
+
+function ownPendingMatches(actual: OperationReceipt | undefined, expected: Readonly<OperationReceipt>): boolean {
+  if (!actual || typeof actual !== "object" || Array.isArray(actual)) return false
+  const actualKeys = Reflect.ownKeys(actual)
+  const expectedKeys = Reflect.ownKeys(expected)
+  return actualKeys.length === expectedKeys.length
+    && actualKeys.every(key => typeof key === "string" && Object.hasOwn(expected, key))
+    && stableString(actual) === stableString(expected)
+    && expected.kind === "member-moderation" && expected.status === "pending"
+    && expected.resourceId === null && expected.schemaVersion === 1
+    && expected.error === null && expected.verification === null
 }
 
 function targetKey(guildId: string, userId: string): string {
@@ -594,11 +647,16 @@ export class AdministrationService {
     )
   }
 
+  #secondsRequestDigest(applicationId: string, botId: string, request: NormalizedMemberModerationRequest): string {
+    return reviewedPlanDigest(this.#planKey, { domain: SECONDS_REQUEST_DOMAIN, applicationId, botId, request })
+  }
+
   async #state(
     applicationId: string,
     botId: string,
     request: NormalizedMemberModerationRequest,
     options: RequestOptions,
+    proof?: SecondsPendingProof,
   ): Promise<ModerationState> {
     if (!positiveSnowflake(applicationId) || !positiveSnowflake(botId)) {
       throw new RangeError(
@@ -613,7 +671,14 @@ export class AdministrationService {
       "member-moderation",
       request.operationKeyHash,
     )
-    if (receipt) throw new AdministrationOperationConflictError(receiptView(receipt))
+    if (proof) {
+      if (request.durationSeconds === undefined || proof.applicationId !== applicationId || proof.botId !== botId
+        || proof.receipt.guildId !== request.guildId || proof.receipt.operationKeyHash !== request.operationKeyHash
+        || proof.requestDigest !== this.#secondsRequestDigest(applicationId, botId, request)
+        || !ownPendingMatches(receipt, proof.receipt)) {
+        throw new AdministrationStateError("Discord timeout seconds pending receipt ownership changed")
+      }
+    } else if (receipt) throw new AdministrationOperationConflictError(receiptView(receipt))
 
     const [guild, botMember, roles] = await Promise.all([
       this.#client.getGuild(request.guildId, options),
@@ -725,7 +790,7 @@ export class AdministrationService {
       )
     }
 
-    const currentTimeoutUntil = timeoutState(targetMember)
+    const currentTimeoutUntil = timeoutState(targetMember, request.durationSeconds !== undefined)
     if (request.action === "remove-timeout") {
       if (!currentTimeoutUntil || Date.parse(currentTimeoutUntil) <= this.#clock().getTime()) {
         throw new AdministrationStateError(
@@ -751,14 +816,17 @@ export class AdministrationService {
     botId: string,
     request: NormalizedMemberModerationRequest,
     options: RequestOptions,
+    proof?: SecondsPendingProof,
   ): Promise<MemberModerationPlan> {
-    const state = await this.#state(applicationId, botId, request, options)
+    const state = await this.#state(applicationId, botId, request, options, proof)
     const createdAt = this.#clock()
     const currentTimeoutUntil = timeoutState(state.targetMember)
-    const estimatedTimeoutUntil = request.durationMinutes === null
+    const durationMilliseconds = request.durationSeconds !== undefined ? request.durationSeconds * 1_000
+      : request.durationMinutes === null ? null : request.durationMinutes * 60_000
+    const estimatedTimeoutUntil = durationMilliseconds === null
       ? null
       : new Date(
-          createdAt.getTime() + request.durationMinutes * 60_000,
+          createdAt.getTime() + durationMilliseconds,
         ).toISOString()
     const relevantRoleIds = new Set([
       ...state.botPermissions.appliedRoleIds,
@@ -802,6 +870,7 @@ export class AdministrationService {
       "Username, global name, and nickname are transient untrusted Discord content",
       "The operation key is one-shot and cannot be retried after reservation",
       "This workflow performs one exact non-retried mutation, one exact fresh readback, and never rolls back",
+      ...(request.durationSeconds !== undefined ? ["Timeout seconds are measured from final dispatch; the displayed expiration is an estimate, not a fixed reviewed deadline"] : []),
     ]
     const digest = reviewedPlanDigest(this.#planKey, {
       action: request.action,
@@ -813,7 +882,8 @@ export class AdministrationService {
       botPermissions: state.botPermissions.effectivePermissions,
       deleteMessageSeconds: request.deleteMessageSeconds,
       durationMinutes: request.durationMinutes,
-      domain: "guildcontrol-member-moderation-plan.v2",
+      ...(request.durationSeconds !== undefined ? { durationSeconds: request.durationSeconds } : {}),
+      domain: request.durationSeconds !== undefined ? "guildcontrol-member-moderation-seconds-plan.v1" : "guildcontrol-member-moderation-plan.v2",
       guildId: request.guildId,
       guildOwnerId: state.guild.owner_id,
       operationKeyHash: request.operationKeyHash,
@@ -843,6 +913,7 @@ export class AdministrationService {
       parameters: {
         deleteMessageSeconds: request.deleteMessageSeconds,
         durationMinutes: request.durationMinutes,
+        ...(request.durationSeconds !== undefined ? { durationSeconds: request.durationSeconds } : {}),
         estimatedTimeoutUntil,
       },
       permission,
@@ -901,7 +972,7 @@ export class AdministrationService {
       request.userId,
       "timeout readback target",
     )
-    const observedTimeoutUntil = timeoutState(member)
+    const observedTimeoutUntil = timeoutState(member, request.durationSeconds !== undefined)
     const expectedTime = desiredTimeoutUntil === null
       ? null
       : Date.parse(desiredTimeoutUntil)
@@ -966,6 +1037,8 @@ export class AdministrationService {
     expectedDigest: string,
     options: RequestOptions,
   ): Promise<MemberModerationResult> {
+    const secondsMode = request.durationSeconds !== undefined
+    const sanitizedError = (error: unknown) => safeErrorCode(error, secondsMode)
     let plan: MemberModerationPlan
     try {
       plan = await this.#planNormalized(
@@ -995,15 +1068,25 @@ export class AdministrationService {
       userId: request.userId,
     }
     const activityId = this.#randomId()
-    const reservation = await this.#operationStore.reserve(operationReceipt({
+    const pending = operationReceipt({
       activityId,
       plan,
       request,
       status: "pending",
       timestamp: this.#clock().toISOString(),
-    }))
+    })
+    const proof: SecondsPendingProof | undefined = secondsMode ? Object.freeze({
+      applicationId, botId, requestDigest: this.#secondsRequestDigest(applicationId, botId, request),
+      receipt: Object.freeze(structuredClone(pending)),
+    }) : undefined
+    const reservation = await this.#operationStore.reserve(secondsMode ? structuredClone(pending) : pending)
     if (!reservation.created) {
       throw new AdministrationOperationConflictError(receiptView(reservation.receipt))
+    }
+    if (proof && !ownPendingMatches(reservation.receipt, proof.receipt)) {
+      throw new AdministrationExecutionError("Discord timeout seconds reservation ownership is uncertain", {
+        ...baseResult, activityId, error: "AdministrationStateError", status: "uncertain",
+      })
     }
     try {
       await this.#activityStore.append(activityEntry({
@@ -1018,21 +1101,21 @@ export class AdministrationService {
       try {
         await this.#operationStore.finish(operationReceipt({
           activityId,
-          error: safeErrorCode(error),
+          error: sanitizedError(error),
           plan,
           request,
           status: "failed",
           timestamp: this.#clock().toISOString(),
         }))
       } catch (receiptError) {
-        operationRecordError = safeErrorCode(receiptError)
+        operationRecordError = sanitizedError(receiptError)
       }
       throw new AdministrationExecutionError(
         "Discord member moderation was blocked because pending activity could not be recorded",
         {
           ...baseResult,
           activityId,
-          error: safeErrorCode(error),
+          error: sanitizedError(error),
           operationRecordError,
           status: "blocked-audit-failed",
         },
@@ -1046,6 +1129,14 @@ export class AdministrationService {
     let responseTimeoutUntil: string | null = null
     let readback: ModerationReadback
     try {
+      if (proof) {
+        const fresh = await this.#planNormalized(applicationId, botId, request, options, proof)
+        if (fresh.digest !== expectedDigest) throw new AdministrationPlanChangedError(expectedDigest, fresh.digest)
+        if (!ownPendingMatches(await this.#operationStore.get("member-moderation", request.operationKeyHash), proof.receipt)) {
+          throw new AdministrationStateError("Discord timeout seconds pending receipt ownership changed")
+        }
+        options.signal?.throwIfAborted()
+      }
       mutationStarted = true
       if (request.action === "kick") {
         await this.#client.removeGuildMember(
@@ -1072,7 +1163,7 @@ export class AdministrationService {
       } else {
         timeoutUntil = request.action === "timeout"
           ? new Date(
-              this.#clock().getTime() + (request.durationMinutes as number) * 60_000,
+              this.#clock().getTime() + (request.durationSeconds !== undefined ? request.durationSeconds * 1_000 : (request.durationMinutes as number) * 60_000),
             ).toISOString()
           : null
         const member = await this.#client.modifyGuildMemberTimeout(
@@ -1084,7 +1175,7 @@ export class AdministrationService {
         )
         mutationReturned = true
         responseTimeoutUntil = timeoutState(
-          exactMember(member, request.userId, "timeout mutation response target"),
+          exactMember(member, request.userId, "timeout mutation response target"), secondsMode,
         )
       }
       mutationReturned = true
@@ -1101,8 +1192,9 @@ export class AdministrationService {
         && error.status >= 400
         && error.status < 500
         && error.status !== 429
-      const status = definiteMutationRefusal ? "failed" : "uncertain"
-      const errorCode = safeErrorCode(error)
+        && (!secondsMode || Number.isSafeInteger(error.status) && error.status !== 408)
+      const status = secondsMode && !mutationStarted || definiteMutationRefusal ? "failed" : "uncertain"
+      const errorCode = sanitizedError(error)
       let operationRecordError: string | null = null
       try {
         await this.#operationStore.finish(operationReceipt({
@@ -1114,7 +1206,7 @@ export class AdministrationService {
           timestamp: this.#clock().toISOString(),
         }))
       } catch (receiptError) {
-        operationRecordError = safeErrorCode(receiptError)
+        operationRecordError = sanitizedError(receiptError)
       }
       let activityRecordError: string | null = null
       try {
@@ -1128,7 +1220,7 @@ export class AdministrationService {
           timestamp: this.#clock().toISOString(),
         }))
       } catch (activityError) {
-        activityRecordError = safeErrorCode(activityError)
+        activityRecordError = sanitizedError(activityError)
       }
       throw new AdministrationExecutionError(
         "Discord member moderation did not complete with a verified outcome",
@@ -1173,7 +1265,7 @@ export class AdministrationService {
       try {
         await this.#activityStore.append(activityEntry({
           activityId,
-          error: safeErrorCode(error),
+          error: sanitizedError(error),
           plan,
           request,
           status: "uncertain",
@@ -1181,7 +1273,7 @@ export class AdministrationService {
           timestamp: this.#clock().toISOString(),
         }))
       } catch (activityError) {
-        activityRecordError = safeErrorCode(activityError)
+        activityRecordError = sanitizedError(activityError)
       }
       throw new AdministrationExecutionError(
         "Discord member moderation completed but the operation receipt failed",
@@ -1189,7 +1281,7 @@ export class AdministrationService {
           ...baseResult,
           activityId,
           activityRecordError,
-          operationRecordError: safeErrorCode(error),
+          operationRecordError: sanitizedError(error),
           status: "completed-operation-record-failed",
           timeoutUntil,
           verification: readback.verification,
@@ -1212,7 +1304,7 @@ export class AdministrationService {
         "Discord member moderation completed but the final activity record failed",
         {
           ...result,
-          activityRecordError: safeErrorCode(error),
+          activityRecordError: sanitizedError(error),
           status: "completed-audit-failed",
         },
         { cause: error },

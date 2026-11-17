@@ -764,8 +764,10 @@ export const DISCORD_GATEWAY_INTENT_MASK = DISCORD_GATEWAY_INTENTS.guilds
   | DISCORD_GATEWAY_INTENTS.guildMessagePolls
   | DISCORD_GATEWAY_INTENTS.guildMessageReactions
 
+const MEMBER_TIMEOUT_MINUTES = 28 * 24 * 60 - 1
 export const ADMINISTRATION_LIMITS = Object.freeze({
-  timeoutMinutes: 28 * 24 * 60 - 1,
+  timeoutMinutes: MEMBER_TIMEOUT_MINUTES,
+  timeoutSeconds: MEMBER_TIMEOUT_MINUTES * 60,
 })
 
 export const CHANNEL_CREATION_KINDS = [

@@ -7966,6 +7966,38 @@ test("service coordinates component edits only when the exact message changes", 
   assert.equal(calls.editComponentMessage, 0)
 })
 
+test("service snapshots reviewed timeout seconds before coordinator callbacks", async () => {
+  const targetId = "700000000000000002"
+  const botRoleId = "800000000000000001"
+  const targetRoleId = "800000000000000002"
+  const request = { action: "timeout" as const, auditReason: "Reviewed finite timeout", durationSeconds: 61, guildId: GUILD_ID, operationKey: "timeout-seconds-facade-0001", userId: targetId }
+  let observedExpiry: string | null = null
+  const writes: string[] = []
+  const { service } = serviceFixture({ client: {
+    async getGuild() { return { ...guild(), owner_id: "700000000000000001" } },
+    async getGuildMember(_guildId, userId) {
+      return { communication_disabled_until: userId === BOT_ID ? null : observedExpiry, roles: [userId === BOT_ID ? botRoleId : targetRoleId], user: { id: userId, username: "private target" } }
+    },
+    async getGuildRoles() { return [role(GUILD_ID, 0n, "everyone"), { ...role(botRoleId, DISCORD_PERMISSIONS.MODERATE_MEMBERS, "bot"), position: 10 }, { ...role(targetRoleId, 0n, "target"), position: 1 }] },
+    async modifyGuildMemberTimeout(_guildId, userId, input) {
+      writes.push(userId)
+      observedExpiry = input.communicationDisabledUntil
+      return { communication_disabled_until: observedExpiry, roles: [targetRoleId], user: { id: userId, username: "private target" } }
+    },
+  }, configOverrides: { capabilities: { administration: true }, readScope: { guildIds: [GUILD_ID] }, scopes: { adminGuildIds: [GUILD_ID] } },
+  operationStore: new MemoryOperationStore(),
+  writeCoordinator: { async run(_intent, operation) {
+    request.userId = OTHER_GUILD_ID
+    request.durationSeconds = 62
+    return operation()
+  } } })
+  const planned = await service.planMemberModeration(request)
+  const result = await service.executeMemberModeration(request, planned.digest)
+  assert.equal(result.status, "completed")
+  assert.equal(result.userId, targetId)
+  assert.deepEqual(writes, [targetId])
+})
+
 test("service coordinates exact member moderation after verifying identity", async () => {
   const targetId = "700000000000000002"
   const botRoleId = "800000000000000001"

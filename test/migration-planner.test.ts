@@ -445,3 +445,14 @@ test("audited source audit tools map to bounded forward and target-filtered read
     assert.match(mapping.instruction, /bounded observation.*absence/u)
   }
 })
+
+
+test("source timeout outcomes preserve reviewed duration units and qualify absolute expiry", async () => {
+  const plan = await createMigrationPlan("thestreamcode@0.2.0", { checkCatalog: checkDiscordCatalog })
+  const mapping = plan.mappings.find(({ sourceTools }) => sourceTools.includes("discord_timeout_member"))
+  assert.ok(mapping)
+  assert.ok(mapping.targetTools.includes("plan_member_moderation"))
+  assert.match(mapping.instruction, /durationMinutes or durationSeconds, never both/u)
+  assert.match(mapping.instruction, /actual expiry calculated at final dispatch/u)
+  assert.match(mapping.instruction, /absolute communication_disabled_until values are not imported/u)
+})

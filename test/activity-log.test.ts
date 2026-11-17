@@ -5617,3 +5617,25 @@ test("JSONL guild media activity stores only exact identity canonical field name
   }
   assert.doesNotMatch(await readFile(file, "utf8"), /private-hash|private\/image|private-reason|iconChanged/u)
 })
+
+
+test("JSONL moderation activity preserves legacy records and exact seconds-only numeric evidence", async (context) => {
+  const root = await mkdtemp(join(tmpdir(), "guildcontrol-timeout-seconds-"))
+  context.after(() => rm(root, { force: true, recursive: true }))
+  const file = join(root, "activity.jsonl")
+  const store = new JsonlActivityLog(file)
+  await store.append(moderation("1", "pending"))
+  await store.append({ ...moderation("2", "completed"), durationMinutes: null, durationSeconds: 61 })
+  for (const extra of [{ durationSeconds: 0 }, { durationSeconds: 1.5 }, { durationSeconds: 2_419_141 }, { durationSeconds: null },
+    { durationSeconds: 61, durationMinutes: 1 }, { durationSeconds: 61, action: "kick" }, { durationSeconds: 61, privateReason: "private detail" }, { durationSeconds: 61, timeoutUntil: "2026-02-31T00:00:00Z" }]) {
+    await appendFile(file, `${JSON.stringify({ ...moderation("3", "completed"), durationMinutes: null, ...extra })}\n`)
+  }
+  const result = await store.list()
+  assert.deepEqual(result.entries.map(entry => entry.id), ["2", "1"])
+  assert.equal(result.skippedLines, 8)
+  const seconds = result.entries[0] as MemberModerationActivity
+  assert.equal(seconds.durationSeconds, 61)
+  assert.equal(seconds.durationMinutes, null)
+  assert.equal(Object.hasOwn(result.entries[1]!, "durationSeconds"), false)
+  assert.doesNotMatch(JSON.stringify(result), /private detail|privateReason/u)
+})

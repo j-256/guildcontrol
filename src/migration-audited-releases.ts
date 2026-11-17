@@ -2,6 +2,8 @@ import type { MigrationGroupDefinition, MigrationSourceDefinition } from "./migr
 
 export const FORUM_MEDIA_STARTER_MIGRATION_INSTRUCTION = " For starter creation, use plan_forum_post and execute_forum_post for one exact independently allowlisted observed forum or media parent. Review pinned application and bot, complete permissions, tags, settings, notifications, and final freshness after pending audit. Completion requires matching response and independent thread and starter reads. Owned local-file starters require the same exact parent in independent attachment scope, configured owned roots and byte limits, and ATTACH_FILES. Review ordered paths, upload names, descriptions, bytes and disclosure before one atomic multipart POST. Readback verifies attachment IDs and metadata, not remote byte hashes. Authored embeds, components, stickers, remote media, transported file data, and compound tag replacement remain unfinished variants; media entitlement and live server acceptance remain qualified."
 
+const TIMEOUT_SECONDS_MIGRATION_INSTRUCTION = " For timeout, explicitly choose durationMinutes or durationSeconds, never both; seconds retain the same conservative maximum duration. Review the original unit and value, with actual expiry calculated at final dispatch and independently verified. Source absolute communication_disabled_until values are not imported; removal uses remove-timeout."
+
 const AUDIT_QUERY_MIGRATION_INSTRUCTION = " Re-author audit selectors explicitly: descending beforeEntryId or ascending afterEntryId (zero starts oldest-first), with exact targetId, actor and action filters. One bounded observation and its proven lookahead cursor do not establish history completeness or target absence. Target filtering has schema-only provider support with live honoring unverified; a mismatching page fails without a scan or target-resource fetch. Reasons remain transient opt-in content."
 
 const THREAD_MEMBER_DIRECTORY_INSTRUCTION = "Enable separate exact threadMemberDirectory discovery authority within audited readable thread scope and require usable application GUILD_MEMBERS capability. Call list_thread_members for one bounded exact-ID page, retain its afterUserId cursor explicitly, and inspect non-atomic coverage. Discord v10 member expansion is received and immediately discarded. Raw profiles, source display labels, fuzzy lookup, and complete snapshot semantics are not imported."
@@ -221,7 +223,7 @@ const CAPPYEO_GROUPS = Object.freeze([
   {
     disposition: "review-required",
     id: "members",
-    instruction: "Enable only the exact member read, moderation, role, nickname, or bulk workflow required. Route members_bulk_add_role through the separately scoped reviewed bulk member-role plan and execution. Separate nickname, role, moderation, verification, and voice intent. Atomic multi-field member updates, whole-role-set replacement, and unknown member flags are not migrated.",
+    instruction: "Enable only the exact member read, moderation, role, nickname, or bulk workflow required. Route members_bulk_add_role through the separately scoped reviewed bulk member-role plan and execution. Separate nickname, role, moderation, verification, and voice intent. Atomic multi-field member updates, whole-role-set replacement, and unknown member flags are not migrated." + TIMEOUT_SECONDS_MIGRATION_INSTRUCTION,
     outcome: "Member inspection and administration",
     recipes: ["incident-response"],
     sourceNames: ["members_add_role", "members_ban", "members_bulk_add_role", "members_bulk_ban", "members_get", "members_get_ban", "members_get_current_user", "members_kick", "members_list", "members_list_bans", "members_modify", "members_modify_current", "members_remove_role", "members_search", "members_unban"],
@@ -474,7 +476,7 @@ const ORYGN_GROUPS = Object.freeze([
   {
     disposition: "review-required",
     id: "member-administration",
-    instruction: "Review the exact source outcome and independently configure only the named target route. Exact member IDs replace friendly resolution; protected-user rules, complete hierarchy, fresh signed review, one-shot coordination and exact readback apply.",
+    instruction: "Review the exact source outcome and independently configure only the named target route. Exact member IDs replace friendly resolution; protected-user rules, complete hierarchy, fresh signed review, one-shot coordination and exact readback apply." + TIMEOUT_SECONDS_MIGRATION_INSTRUCTION,
     outcome: "Member reads, moderation, nicknames, role assignment, voice and prune",
     recipes: ["incident-response"],
     sourceNames: ["ban_member", "bulk_ban", "disconnect_member", "kick_member", "list_bans", "prune_members", "remove_timeout", "timeout_member", "unban_member", "update_member"],
@@ -679,7 +681,7 @@ const PASYMPA_GROUPS = Object.freeze([
   {
     disposition: "review-required",
     id: "member-role-and-moderation",
-    instruction: "Select the narrow role, nickname, moderation, bulk-ban, or prune workflow and configure its exact scope.",
+    instruction: "Select the narrow role, nickname, moderation, bulk-ban, or prune workflow and configure its exact scope." + TIMEOUT_SECONDS_MIGRATION_INSTRUCTION,
     outcome: "Member roles, nicknames, moderation, bulk bans, and pruning",
     recipes: ["incident-response"],
     sourceNames: ["discord_add_role", "discord_ban_member", "discord_bulk_ban", "discord_kick_member", "discord_list_bans", "discord_prune_members", "discord_remove_role", "discord_set_nickname", "discord_timeout_member", "discord_unban_member"],
@@ -1086,7 +1088,7 @@ const PR5IAS_GROUPS = Object.freeze([
   {
     disposition: "review-required",
     id: "roles-and-members",
-    instruction: "Inspect exact source intent, author new exact scope, and follow the named reviewed target lifecycle; do not copy arguments or authority. Not migrated: No loosely named target or arbitrary multi-role replacement; Source unguarded immediate role/voice changes do not carry target authority.",
+    instruction: "Inspect exact source intent, author new exact scope, and follow the named reviewed target lifecycle; do not copy arguments or authority. Not migrated: No loosely named target or arbitrary multi-role replacement; Source unguarded immediate role/voice changes do not carry target authority." + TIMEOUT_SECONDS_MIGRATION_INSTRUCTION,
     outcome: "Role and member administration",
     recipes: ["incident-response"],
     sourceNames: ["ban_member", "create_role", "delete_role", "edit_member", "edit_role", "kick_member", "prune_members", "reorder_roles", "set_member_roles", "timeout_member", "unban_user"],
@@ -1219,7 +1221,7 @@ const QUNGTAI_GROUPS = Object.freeze([
   {
     disposition: "review-required",
     id: "member-administration",
-    instruction: "Review the exact source outcome and independently configure only the named target route. Exact member IDs replace friendly resolution; protected-user rules, complete hierarchy, fresh signed review, one-shot coordination and exact readback apply. Reauthor a verification-bypass change separately; arbitrary member flags and atomic multi-field changes are not migrated. For update-my-guild-member, self nickname remains separate from avatar/banner overrides, which require exact guild scope, owned local image files, signed review, and metadata-only readback. Bio is not migrated. Whole-role-set replacement requires separate exact role deltas and intermediate-state review.",
+    instruction: "Review the exact source outcome and independently configure only the named target route. Exact member IDs replace friendly resolution; protected-user rules, complete hierarchy, fresh signed review, one-shot coordination and exact readback apply. Reauthor a verification-bypass change separately; arbitrary member flags and atomic multi-field changes are not migrated. For update-my-guild-member, self nickname remains separate from avatar/banner overrides, which require exact guild scope, owned local image files, signed review, and metadata-only readback. Bio is not migrated. Whole-role-set replacement requires separate exact role deltas and intermediate-state review." + TIMEOUT_SECONDS_MIGRATION_INSTRUCTION,
     outcome: "Member reads, moderation, nicknames, role assignment, voice and prune",
     recipes: ["incident-response"],
     sourceNames: ["discord_add_guild_member_role", "discord_ban_user_from_guild", "discord_bulk_ban_users_from_guild", "discord_delete_guild_member", "discord_delete_guild_member_role", "discord_get_guild_ban", "discord_get_guild_member", "discord_list_guild_bans", "discord_list_guild_members", "discord_preview_prune_guild", "discord_prune_guild", "discord_search_guild_members", "discord_unban_user_from_guild", "discord_update_guild_member", "discord_update_my_guild_member"],
@@ -1372,7 +1374,7 @@ const STREAMCODE_GROUPS = Object.freeze([
   {
     disposition: "review-required",
     id: "member-moderation",
-    instruction: "Inspect exact source intent, author new exact scope, and follow the named reviewed target lifecycle; do not copy arguments or authority.",
+    instruction: "Inspect exact source intent, author new exact scope, and follow the named reviewed target lifecycle; do not copy arguments or authority." + TIMEOUT_SECONDS_MIGRATION_INSTRUCTION,
     outcome: "Moderation and bulk bans",
     recipes: ["incident-response"],
     sourceNames: ["discord_ban_member", "discord_bulk_ban_members", "discord_kick_member", "discord_timeout_member", "discord_unban_member"],
