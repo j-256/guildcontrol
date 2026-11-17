@@ -4012,12 +4012,18 @@ function forumTagPlan(
   effect: "change" | "none" = "change",
 ): ForumTagChangePlan {
   const current = forumTagObserved()
-  const target = request.action === "create"
+  if (request.action === "reorder") {
+    current.tags.push({ ...current.tags[0]!, id: CREATED_FORUM_TAG_ID, position: 1 })
+    current.inventory.returned = current.tags.length
+  }
+  const target = request.action === "reorder" ? null : request.action === "create"
     ? effect === "none" ? current.tags[0] as ForumTagObservedState["tags"][number] : null
     : current.tags.find(({ id }) => id === request.tagId) || current.tags[0]!
   const targetId = target?.id
   let desiredTags: PlannedForumTagView[] = current.tags.map((tag) => ({ ...tag }))
-  if (effect === "change" && request.action === "create") {
+  if (effect === "change" && request.action === "reorder") {
+    desiredTags = request.orderedTagIds.map((id, position) => ({ ...current.tags.find((tag) => tag.id === id)!, position }))
+  } else if (effect === "change" && request.action === "create") {
     desiredTags = [...desiredTags, {
       emoji: request.customEmojiId
         ? { kind: "custom", emojiId: request.customEmojiId }
@@ -4074,7 +4080,7 @@ function forumTagPlan(
     createdAt: "2026-08-22T18:00:00.000Z",
     currentInventory: current.inventory,
     currentTags: current.tags,
-    ...(request.action !== "delete" && request.customEmojiId ? { customEmojiEvidence: { inventoryCount: 1, inventoryDigest: DIGEST, selectedId: request.customEmojiId } } : {}),
+    ...((request.action === "create" || request.action === "update-metadata") && request.customEmojiId ? { customEmojiEvidence: { inventoryCount: 1, inventoryDigest: DIGEST, selectedId: request.customEmojiId } } : {}),
     desiredInventory: {
       returned: desiredTags.length,
       safetyLimit: 20,
@@ -4094,7 +4100,7 @@ function forumTagPlan(
       forumTags: 20,
       mediaChannels: false,
       nameCharacters: 20,
-      reorder: false,
+      reorder: true,
     },
     mutation: effect === "none" ? "none" : request.action,
     operationKeyHash: OPERATION_KEY_HASH,
@@ -12950,7 +12956,7 @@ function serviceFixture(overrides: {
         planDigest,
         overrides.forumTagEffect,
       )
-      const tagId = request.action === "create"
+      const tagId = request.action === "reorder" ? null : request.action === "create"
         ? planned.target?.id || CREATED_FORUM_TAG_ID
         : request.tagId
       return {
@@ -43090,4 +43096,40 @@ test("MCP thread directory exposes bounded evidence categories without partial m
   assert.equal((content.error as Record<string, unknown>).reasonCode, "page-evidence")
   assert.equal(Object.hasOwn(content, "members"), false)
   assert.doesNotMatch(JSON.stringify(content), /"members"\s*:|"username"|"avatar"|"joinedAt"/u)
+})
+
+
+test("MCP forum-tag reorder reviews exact full order and rejects raw tag metadata", async (context) => {
+  let confirmation = ""
+  const fixture = await connectedFixture(context, { elicitationHandler: async (request) => {
+    confirmation = request.params.message
+    return { action: "accept", content: { approve: true } }
+  } })
+  const request = { action: "reorder", orderedTagIds: [CREATED_FORUM_TAG_ID, FORUM_TAG_ID], auditReason: AUDIT_REASON,
+    guildId: GUILD_ID, channelId: CHANNEL_ID, operationKey: FORUM_TAG_OPERATION_KEY }
+  const result = await fixture.client.callTool({ name: "execute_forum_tag_change", arguments: { ...request, planDigest: DIGEST } })
+  assert.equal(structuredContent(result).status, "completed")
+  assert.equal(structuredContent(result).tagId, null)
+  assert.ok(confirmation.includes("reorder"))
+  assert.ok(confirmation.includes("Desired ordered tags"))
+  assert.doesNotMatch(JSON.stringify(result.content), /tag null/u)
+  for (const extra of [{ name: "Injected" }, { tagId: FORUM_TAG_ID }, { tags: [] }, { orderedTagIds: [FORUM_TAG_ID, FORUM_TAG_ID] }]) {
+    const invalid = await fixture.client.callTool({ name: "plan_forum_tag_change", arguments: { ...request, ...extra } })
+    assert.equal(invalid.isError, true)
+  }
+})
+
+test("MCP forum-tag reorder signed state rejects a changed ordering", async (context) => {
+  const fixture = await connectedModernStdioFixture(context)
+  const request = { action: "reorder", orderedTagIds: [CREATED_FORUM_TAG_ID, FORUM_TAG_ID], auditReason: AUDIT_REASON,
+    guildId: GUILD_ID, channelId: CHANNEL_ID, operationKey: FORUM_TAG_OPERATION_KEY }
+  const initial = await fixture.client.request({ method: "tools/call", params: { name: "execute_forum_tag_change", arguments: request } },
+    withInputRequired(specTypeSchemas.CallToolResult), { allowInputRequired: true })
+  assert.equal(initial.resultType, "input_required")
+  const result = await fixture.client.request({ method: "tools/call", params: {
+    name: "execute_forum_tag_change", arguments: { ...request, orderedTagIds: [FORUM_TAG_ID, CREATED_FORUM_TAG_ID] }, requestState: initial.requestState,
+    inputResponses: { confirm_forum_tag_change: { action: "accept", content: { approve: true } } },
+  } }, specTypeSchemas.CallToolResult)
+  assert.equal(structuredContent(result).status, "confirmation-invalid")
+  assert.equal(fixture.calls.forumTagExecute, 0)
 })

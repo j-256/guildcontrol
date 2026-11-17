@@ -5533,3 +5533,16 @@ test("JSONL deliberate notifications persist only reviewed audience kind and con
   await assert.rejects(log.append({ ...entry, status: "completed", messageId: null, verification: "match" } as never))
   await assert.rejects(log.append({ ...entry, audienceKind: "all" } as never))
 })
+
+test("JSONL forum-tag reorder records no invented tag target or ordered metadata", async (context) => {
+  const directory = await mkdtemp(join(tmpdir(), "guildcontrol-tag-order-log-"))
+  context.after(() => rm(directory, { recursive: true, force: true }))
+  const file = join(directory, "activity.jsonl")
+  const store = new JsonlActivityLog(file)
+  await store.append({ ...forumTagChange("1", "pending"), action: "reorder", tagId: null })
+  await store.append({ ...forumTagChange("2", "completed"), action: "reorder", tagId: null, orderedTagIds: ["private-order"] } as never)
+  const result = await store.list(10)
+  assert.equal(result.entries.length, 2)
+  assert.doesNotMatch(await readFile(file, "utf8"), /private-order|orderedTagIds/u)
+  await assert.rejects(store.append({ ...forumTagChange("3", "completed"), action: "reorder" }))
+})
