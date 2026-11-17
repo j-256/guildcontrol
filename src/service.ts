@@ -1,4 +1,13 @@
 import {
+  GuildMediaService,
+  normalizeGuildMediaChangeRequest,
+  type GuildMediaAuditResult,
+  type GuildMediaChangePlan,
+  type GuildMediaChangeRequest,
+  type GuildMediaChangeResult,
+  type GuildMediaServiceOptions,
+} from "./guild-media-service.js"
+import {
   GuildBotProfileService,
   normalizeGuildBotProfileChangeRequest,
   type GuildBotProfileAuditResult,
@@ -1058,6 +1067,8 @@ export interface DiscordServiceClient {
   getGatewayBot?: DiscordClient["getGatewayBot"]
   getCurrentApplication: DiscordClient["getCurrentApplication"]
   getGuildBotProfile?: DiscordClient["getGuildBotProfile"]
+  getGuildMedia?: DiscordClient["getGuildMedia"]
+  modifyGuildMedia?: DiscordClient["modifyGuildMedia"]
   modifyCurrentGuildBotProfile?: DiscordClient["modifyCurrentGuildBotProfile"]
   getCurrentBotProfile: DiscordClient["getCurrentBotProfile"]
   getCurrentUserVoiceState: DiscordClient["getCurrentUserVoiceState"]
@@ -1224,6 +1235,7 @@ export interface ConnectorServiceOptions {
     "clock" | "planKey" | "randomId"
   >
   guildBotProfileOptions?: Pick<GuildBotProfileServiceOptions, "clock" | "planKey" | "randomId">
+  guildMediaOptions?: Pick<GuildMediaServiceOptions, "clock" | "planKey" | "randomId">
   botProfileOptions?: Pick<
     BotProfileServiceOptions,
     "clock" | "planKey" | "randomId"
@@ -1650,6 +1662,7 @@ export class ConnectorService {
   readonly #applicationMonetizationAuditService: ApplicationMonetizationAuditService
   readonly #applicationIntentService: ApplicationIntentService
   readonly #guildBotProfileService: GuildBotProfileService
+  readonly #guildMediaService: GuildMediaService
   readonly #botProfileService: BotProfileService
   readonly #botInstallationAuditService: BotInstallationAuditService
   readonly #componentMessageService: ComponentMessageService
@@ -1914,6 +1927,14 @@ export class ConnectorService {
       operationStore,
       policy: this.#policy,
       ...options.applicationIntentOptions,
+    })
+    this.#guildMediaService = new GuildMediaService({
+      activityStore: this.#activityStore,
+      client: this.#client,
+      fileRoots: options.config.guildMediaRoots,
+      operationStore,
+      policy: this.#policy,
+      ...options.guildMediaOptions,
     })
     this.#guildBotProfileService = new GuildBotProfileService({
       activityStore: this.#activityStore,
@@ -2563,6 +2584,33 @@ export class ConnectorService {
     options: RequestOptions = {},
   ): Promise<ApplicationPostureResult> {
     return this.#applicationPosture(await this.#verifyIdentity(options))
+  }
+
+  async getGuildMedia(guildId: string, options: RequestOptions = {}): Promise<GuildMediaAuditResult> {
+    this.#policy.assertGuildProfileAuditable(guildId)
+    const identity = await this.#verifyIdentity(options)
+    return this.#guildMediaService.get(identity.application.id, identity.bot.id, guildId, options)
+  }
+
+  async planGuildMediaChange(request: GuildMediaChangeRequest, options: RequestOptions = {}): Promise<GuildMediaChangePlan> {
+    normalizeGuildMediaChangeRequest(request)
+    this.#policy.assertGuildMediaChangeAllowed(request.guildId)
+    const identity = await this.#verifyIdentity(options)
+    return this.#guildMediaService.plan(identity.application.id, identity.bot.id, request, options)
+  }
+
+  async executeGuildMediaChange(request: GuildMediaChangeRequest, planDigest: string, options: RequestOptions = {}): Promise<GuildMediaChangeResult> {
+    normalizeGuildMediaChangeRequest(request)
+    if (!REVIEWED_PLAN_DIGEST_PATTERN.test(planDigest)) throw new RangeError("Guild media plan digest is invalid")
+    this.#policy.assertGuildMediaChangeAllowed(request.guildId)
+    const identity = await this.#verifyIdentity(options)
+    return this.#coordinateWrite(
+      "guild-media-change", request.operationKey, planDigest,
+      [writeGuildCollectionTarget("guild-settings", request.guildId), writeGuildCollectionTarget("community", request.guildId),
+        writeGuildCollectionTarget("roles", request.guildId), writeGuildCollectionTarget("members", request.guildId),
+        writeResourceTarget("member", identity.bot.id)],
+      () => this.#guildMediaService.execute(identity.application.id, identity.bot.id, request, planDigest, options),
+    )
   }
 
   async getGuildBotProfile(guildId: string, options: RequestOptions = {}): Promise<GuildBotProfileAuditResult> {

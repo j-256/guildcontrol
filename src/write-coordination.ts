@@ -14,6 +14,7 @@ import { dirname, isAbsolute, join, resolve } from "node:path"
 
 import {
   CONNECTOR_LIMITS,
+  CONTENT_FREE_IDENTIFIER_PATTERN,
   DISCORD_LIMITS,
   DISCORD_SNOWFLAKE_MAX,
   DISCORD_SNOWFLAKE_PATTERN,
@@ -24,6 +25,7 @@ import {
   WriteCoordinationResolutionError,
   WriteCoordinationStateError,
   GuildBotProfileExecutionError,
+  GuildMediaExecutionError,
 } from "./errors.js"
 import {
   OPERATION_KEY_HASH_PATTERN,
@@ -197,6 +199,16 @@ const RESOLUTION_SCHEMA_VERSION = 1
 const CLAIM_ID_PATTERN = /^claim_[a-f0-9]{32}$/
 const TARGET_HASH_PATTERN = /^[a-f0-9]{64}$/
 const GUILD_BOT_PROFILE_TARGETS = 2
+const GUILD_MEDIA_TARGETS = 5
+const GUILD_MEDIA_COLLECTIONS = ["guild-settings", "community", "roles", "members"] as const
+
+function requiresOutcomeGuard(kind: OperationKind): boolean {
+  return kind === "guild-bot-profile-change" || kind === "guild-media-change"
+}
+
+function canonicalPositiveId(value: unknown): value is string {
+  return typeof value === "string" && /^[1-9][0-9]{0,19}$/u.test(value) && BigInt(value) <= DISCORD_SNOWFLAKE_MAX
+}
 const OUTCOME_GUARD_FILE = "guard.json"
 const MAX_CLAIM_BYTES = 16_384
 const MAX_RESOLUTION_BYTES = 32_768
@@ -342,6 +354,9 @@ function normalizeTargets(
   let minimum = 1
   if (kind === "message-deletion") {
     maximum = MAX_DELETION_TARGETS
+  } else if (kind === "guild-media-change") {
+    maximum = GUILD_MEDIA_TARGETS
+    minimum = GUILD_MEDIA_TARGETS
   } else if (kind === "guild-bot-profile-change") {
     maximum = GUILD_BOT_PROFILE_TARGETS
     minimum = GUILD_BOT_PROFILE_TARGETS
@@ -374,6 +389,19 @@ function normalizeTargets(
       )
     }
     byDescriptor.set(targetDescriptor(target), target)
+  }
+  if (kind === "guild-media-change") {
+    const targets = [...byDescriptor.values()]
+    const member = targets.filter((target) => target.kind === "member")
+    const selectedMember = member[0]
+    const collections = targets.filter((target) => target.kind === "guild-collection")
+    const guildId = collections[0]?.guildId
+    if (byDescriptor.size !== values.length || member.length !== 1 || selectedMember?.kind !== "member" || !canonicalPositiveId(selectedMember.id)
+      || collections.length !== GUILD_MEDIA_COLLECTIONS.length || !canonicalPositiveId(guildId)
+      || collections.some((target) => target.guildId !== guildId)
+      || GUILD_MEDIA_COLLECTIONS.some((collection) => !collections.some((target) => target.collection === collection))) {
+      throw new WriteCoordinationStateError("Guild media coordination requires exact settings Community roles members and bot member targets")
+    }
   }
   if (kind === "guild-bot-profile-change") {
     const targets = [...byDescriptor.values()]
@@ -1065,7 +1093,7 @@ export class FileWriteCoordinator implements WriteCoordinator {
       throw new WriteCoordinationStateError("Discord write outcome guard has unexpected entries")
     }
     const record = parseClaim(await readPrivateRecord(join(directory, OUTCOME_GUARD_FILE), MAX_CLAIM_BYTES, false))
-    if (record.kind !== "guild-bot-profile-change" || record.claimId !== claimId) {
+    if (!requiresOutcomeGuard(record.kind) || record.claimId !== claimId) {
       throw new WriteCoordinationStateError("Discord write outcome guard changed exact claim identity")
     }
     return record
@@ -1104,7 +1132,7 @@ export class FileWriteCoordinator implements WriteCoordinator {
   }
 
   async #removeOutcomeGuard(record: WriteClaimRecord): Promise<void> {
-    if (record.kind !== "guild-bot-profile-change" || !await inspectPrivateDirectory(this.#outcomeGuardsDirectory, true)) return
+    if (!requiresOutcomeGuard(record.kind) || !await inspectPrivateDirectory(this.#outcomeGuardsDirectory, true)) return
     const guard = await this.#readOutcomeGuard(record.claimId, true)
     if (!guard) return
     if (!sameClaim(guard, record)) throw new WriteCoordinationStateError("Discord write outcome guard changed identity before release")
@@ -1253,10 +1281,20 @@ export class FileWriteCoordinator implements WriteCoordinator {
     }
   }
 
-  async #retireOwnedClaim(record: WriteClaimRecord): Promise<number> {
-    if (record.kind === "guild-bot-profile-change" && await inspectPrivateDirectory(this.#outcomeGuardsDirectory, true)) {
-      const guard = await this.#readOutcomeGuard(record.claimId, true)
-      if (guard && !sameClaim(guard, record)) throw new WriteCoordinationStateError("Discord write outcome guard changed identity before claim release")
+  async #retireOwnedClaim(record: WriteClaimRecord, requireOutcomeGuard = false): Promise<number> {
+    if (requiresOutcomeGuard(record.kind)) {
+      if (requireOutcomeGuard) {
+        try {
+          await inspectPrivateDirectory(this.#outcomeGuardsDirectory, false)
+          const guard = await this.#readOutcomeGuard(record.claimId, false)
+          if (!guard || !sameClaim(guard, record)) throw new WriteCoordinationQuarantinedError(record.claimId)
+        } catch {
+          throw new WriteCoordinationQuarantinedError(record.claimId)
+        }
+      } else if (await inspectPrivateDirectory(this.#outcomeGuardsDirectory, true)) {
+        const guard = await this.#readOutcomeGuard(record.claimId, true)
+        if (guard && !sameClaim(guard, record)) throw new WriteCoordinationStateError("Discord write outcome guard changed identity before claim release")
+      }
     }
     let released = 0
     for (const target of record.targets) {
@@ -1319,9 +1357,9 @@ export class FileWriteCoordinator implements WriteCoordinator {
     return released
   }
 
-  async #receiptEvidence(record: WriteClaimRecord, localGuildBotSettlement = false): Promise<ReceiptEvidence> {
+  async #receiptEvidence(record: WriteClaimRecord, localGuardedSettlement = false, expectedActivityId?: string): Promise<ReceiptEvidence> {
     try {
-      if (record.kind === "guild-bot-profile-change" && !localGuildBotSettlement) {
+      if (requiresOutcomeGuard(record.kind) && !localGuardedSettlement) {
         if (!await inspectPrivateDirectory(this.#outcomeGuardsDirectory, true)) return "unreadable"
         const guard = await this.#readOutcomeGuard(record.claimId, true)
         return guard && sameClaim(guard, record) ? "uncertain" : "unreadable"
@@ -1349,12 +1387,13 @@ export class FileWriteCoordinator implements WriteCoordinator {
               record.operationKeyHash,
             )
       if (!receipt) return "missing"
-      if (record.kind === "guild-bot-profile-change") {
+      if (requiresOutcomeGuard(record.kind)) {
         const member = record.targets.find((target) => target.kind === "member")
         const guild = record.targets.find((target) => target.kind === "guild-collection")
         if (receipt.kind !== record.kind || member?.kind !== "member" || guild?.kind !== "guild-collection"
-          || !("guildId" in receipt) || receipt.guildId !== guild.guildId || receipt.resourceId !== member.id
+          || !("guildId" in receipt) || receipt.guildId !== guild.guildId || receipt.resourceId !== (record.kind === "guild-media-change" ? guild.guildId : member.id)
           || receipt.operationKeyHash !== record.operationKeyHash
+          || record.kind === "guild-media-change" && (receipt.schemaVersion !== CLAIM_SCHEMA_VERSION || expectedActivityId !== undefined && receipt.activityId !== expectedActivityId)
           || receipt.status === "completed" && (receipt.verification !== "match" || receipt.error !== null)
           || receipt.status === "failed" && (receipt.verification !== null || receipt.error === null)) return "unreadable"
       }
@@ -1377,7 +1416,7 @@ export class FileWriteCoordinator implements WriteCoordinator {
     }
   }
 
-  async #settledGuildBotCallback(record: WriteClaimRecord, value: unknown, failed: boolean): Promise<boolean> {
+  async #settledGuardedCallback(record: WriteClaimRecord, value: unknown, failed: boolean): Promise<boolean> {
     const guard = await this.#readOutcomeGuard(record.claimId, true)
     if (!guard || !sameClaim(guard, record)) return false
     if (!value || typeof value !== "object" || Array.isArray(value)) return false
@@ -1388,8 +1427,10 @@ export class FileWriteCoordinator implements WriteCoordinator {
       || result.botId !== member.id || result.guildId !== guild.guildId
       || result.operationKeyHash !== record.operationKeyHash || result.planDigest !== record.planDigest
       || result.schemaVersion !== CLAIM_SCHEMA_VERSION) return false
-    const evidence = await this.#receiptEvidence(record, true)
-    if (failed) return ["failed", "blocked-audit-failed"].includes(String(result.status)) && evidence === "failed"
+    if (record.kind === "guild-media-change" && (!canonicalPositiveId(result.applicationId)
+      || result.status !== "already-current" && (typeof result.activityId !== "string" || !CONTENT_FREE_IDENTIFIER_PATTERN.test(result.activityId)))) return false
+    const evidence = await this.#receiptEvidence(record, true, record.kind === "guild-media-change" && typeof result.activityId === "string" ? result.activityId : undefined)
+    if (failed) return (record.kind === "guild-media-change" ? result.status === "failed" : ["failed", "blocked-audit-failed"].includes(String(result.status))) && evidence === "failed"
     return result.status === "completed" && evidence === "completed"
       || result.status === "already-current" && evidence === "missing" && result.activityId === null
         && Array.isArray(result.changedFields) && result.changedFields.length === 0
@@ -1721,16 +1762,19 @@ export class FileWriteCoordinator implements WriteCoordinator {
     ACTIVE_LOCAL_CLAIMS.set(activeKey, localDone)
     try {
       await this.#acquire(record)
-      if (record.kind === "guild-bot-profile-change") await this.#armOutcomeGuard(record)
+      if (requiresOutcomeGuard(record.kind)) await this.#armOutcomeGuard(record)
       let result: T
       try {
         result = await operation()
       } catch (error) {
-        if (record.kind === "guild-bot-profile-change") {
-          if (!(error instanceof GuildBotProfileExecutionError) || !await this.#settledGuildBotCallback(record, error.result, true)) {
+        if (requiresOutcomeGuard(record.kind)) {
+          const typedResult = record.kind === "guild-media-change"
+            ? error instanceof GuildMediaExecutionError ? error.result : undefined
+            : error instanceof GuildBotProfileExecutionError ? error.result : undefined
+          if (!await this.#settledGuardedCallback(record, typedResult, true)) {
             throw new WriteCoordinationQuarantinedError(record.claimId, { cause: error })
           }
-          await this.#retireOwnedClaim(record)
+          await this.#retireOwnedClaim(record, true)
           throw error
         }
         const evidence = await this.#receiptEvidence(record)
@@ -1740,9 +1784,9 @@ export class FileWriteCoordinator implements WriteCoordinator {
         await this.#retireOwnedClaim(record)
         throw error
       }
-      if (record.kind === "guild-bot-profile-change") {
-        if (!await this.#settledGuildBotCallback(record, result, false)) throw new WriteCoordinationQuarantinedError(record.claimId)
-        await this.#retireOwnedClaim(record)
+      if (requiresOutcomeGuard(record.kind)) {
+        if (!await this.#settledGuardedCallback(record, result, false)) throw new WriteCoordinationQuarantinedError(record.claimId)
+        await this.#retireOwnedClaim(record, true)
         return result
       }
       const evidence = await this.#receiptEvidence(record)

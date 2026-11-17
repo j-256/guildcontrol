@@ -61,6 +61,13 @@ import {
   type ModifyCurrentGuildBotProfileInput,
 } from "./guild-bot-profile.js"
 import {
+  GUILD_MEDIA_PRESERVATION_KEY_BYTES,
+  guildMediaBody,
+  projectGuildMedia,
+  type DiscordGuildMediaState,
+  type ModifyGuildMediaInput,
+} from "./guild-media.js"
+import {
   assertCompiledEmbedLayout,
   type DiscordStaticEmbed,
 } from "./embed-layout.js"
@@ -1754,6 +1761,8 @@ type QueryScalar = boolean | number | string
 type QueryValue = QueryScalar | readonly QueryScalar[] | undefined
 
 const CONTENT_SENSITIVE_REST_OPERATIONS: ReadonlySet<DiscordRestOperation> = new Set([
+  "get_guild_media",
+  "modify_guild_media",
   "get_guild_bot_profile",
   "modify_current_guild_bot_profile",
   "add_own_reaction",
@@ -9184,6 +9193,7 @@ function projectGuildApplicationCommandPermissions(
 }
 
 export class DiscordClient {
+  readonly #guildMediaPreservationKey = randomBytes(GUILD_MEDIA_PRESERVATION_KEY_BYTES)
   readonly #guildBotProfilePreservationKey = randomBytes(GUILD_BOT_PROFILE_PRESERVATION_KEY_BYTES)
   readonly #apiBaseUrl: string
   readonly #fetch: FetchImplementation
@@ -9522,6 +9532,42 @@ export class DiscordClient {
       },
     )
     return projectCurrentBotProfile(response, expectedBotId)
+  }
+
+  async getGuildMedia(guildId: string, options: RequestOptions = {}): Promise<DiscordGuildMediaState> {
+    assertPositiveSnowflake(guildId, "Discord guild media guild ID")
+    if (BigInt(guildId).toString() !== guildId) throw new RangeError("Discord guild media requires an exact positive guild ID")
+    const response = await this.#request<unknown>("get_guild_media", `/guilds/${guildId}`, {
+      ...(options.signal ? { signal: options.signal } : {}),
+      diagnosticRoute: "/guilds/{guild.id}",
+      maxResponseBytes: CONNECTOR_LIMITS.guildMediaResponseBytes,
+      expectedSuccessStatus: 200,
+      suppressFailureCause: true,
+    })
+    return projectGuildMedia(response, guildId, this.#guildMediaPreservationKey)
+  }
+
+  async modifyGuildMedia(
+    guildId: string,
+    input: ModifyGuildMediaInput,
+    auditReason: string,
+    options: RequestOptions = {},
+  ): Promise<DiscordGuildMediaState> {
+    assertPositiveSnowflake(guildId, "Discord guild media guild ID")
+    if (BigInt(guildId).toString() !== guildId) throw new RangeError("Discord guild media requires an exact positive guild ID")
+    if (typeof auditReason !== "string") throw new RangeError("Discord guild media audit reason must be a string")
+    encodeDiscordAuditReason(auditReason)
+    const response = await this.#request<unknown>("modify_guild_media", `/guilds/${guildId}`, {
+      ...(options.signal ? { signal: options.signal } : {}),
+      body: guildMediaBody(input),
+      auditReason,
+      automaticRateLimitRetry: false,
+      diagnosticRoute: "/guilds/{guild.id}",
+      maxResponseBytes: CONNECTOR_LIMITS.guildMediaResponseBytes,
+      expectedSuccessStatus: 200,
+      suppressFailureCause: true,
+    })
+    return projectGuildMedia(response, guildId, this.#guildMediaPreservationKey)
   }
 
   async getGuildBotProfile(

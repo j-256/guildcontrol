@@ -67,6 +67,10 @@
           "type": "boolean",
           "description": "Allow reviewed exact-guild self bot avatar/banner changes with independent local authority"
         },
+        "guildMediaChanges": {
+          "type": "boolean",
+          "description": "Allow separately reviewed server icon, banner, invite splash and discovery splash changes in exact guild media scope"
+        },
         "botProfileAudit": {
           "type": "boolean",
           "description": "Enable privacy-bounded reads of the authenticated current bot profile"
@@ -1016,6 +1020,24 @@
             ]
           },
           "description": "Exact Discord ID allowlist for guild bot profile guild ids; exact guilds groups may be referenced as @name"
+        },
+        "guildMediaGuildIds": {
+          "minItems": 0,
+          "maxItems": 1000,
+          "type": "array",
+          "items": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[0-9]{1,20}$"
+              },
+              {
+                "type": "string",
+                "pattern": "^@[a-z0-9](?:[a-z0-9._-]{0,62}[a-z0-9])?$"
+              }
+            ]
+          },
+          "description": "Exact canonical positive guild IDs for independently reviewed server media changes; must be a subset of guild profile audit scope; exact guilds groups may be referenced as @name"
         },
         "roleNotificationGuildIds": {
           "minItems": 0,
@@ -2749,6 +2771,16 @@
           },
           "description": "Owned local image roots for reviewed guild-specific bot avatar/banner changes"
         },
+        "guildMediaRoots": {
+          "maxItems": 32,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 4096
+          },
+          "description": "Owned local image roots for separately reviewed exact-guild server media changes"
+        },
         "botProfileRoots": {
           "maxItems": 32,
           "type": "array",
@@ -2845,7 +2877,7 @@
         },
         "toolsets": {
           "minItems": 1,
-          "maxItems": 76,
+          "maxItems": 77,
           "type": "array",
           "items": {
             "type": "string",
@@ -2865,6 +2897,7 @@
               "bans",
               "bot-profile",
               "guild-bot-profile",
+              "guild-media",
               "bulk-bans",
               "channel-creation",
               "channel-deletion",

@@ -11575,3 +11575,80 @@ test("Discord preferred guild locale dispatches once for refusal ambiguity serve
     assert.equal(sleeps, 0)
   }
 })
+
+function rawGuildMediaFixture() {
+  return { id: "100", owner_id: "200", name: "Private server media name", description: "Private server description",
+    icon: null, banner: null, splash: null, discovery_splash: null,
+    features: ["BANNER", "DISCOVERABLE", "INVITE_SPLASH"], preferred_locale: "en-US" }
+}
+
+test("Discord server media uses bounded projected GET and sparse fixed-origin PATCH", async () => {
+  const raw = rawGuildMediaFixture()
+  const requests: Array<{ url: string; method: string; body: unknown; reason: string | null }> = []
+  const client = new DiscordClient({ token: TOKEN, fetchImplementation: async (input, init) => {
+    const body = init?.body ? JSON.parse(init.body as string) : null
+    requests.push({ url: String(input), method: init?.method ?? "GET", body, reason: new Headers(init?.headers).get("X-Audit-Log-Reason") })
+    return jsonResponse({ ...raw, ...(body?.icon ? { icon: "a".repeat(32) } : {}) })
+  } })
+  const before = await client.getGuildMedia("100")
+  const after = await client.modifyGuildMedia("100", {
+    icon: { kind: "image", bytes: roleIconPng(), format: "png" }, banner: { kind: "clear" },
+  }, "Reviewed / media")
+  assert.deepEqual(requests.map(({ url, method }) => ({ url, method })), [
+    { url: "https://discord.com/api/v10/guilds/100", method: "GET" },
+    { url: "https://discord.com/api/v10/guilds/100", method: "PATCH" },
+  ])
+  assert.equal(requests[0]?.body, null)
+  assert.deepEqual(requests[1]?.body, { icon: `data:image/png;base64,${Buffer.from(roleIconPng()).toString("base64")}`, banner: null })
+  assert.equal(requests[1]?.reason, "Reviewed%20%2F%20media")
+  assert.equal(after.guildId, "100")
+  assert.equal(after.guildPreservationDigest, before.guildPreservationDigest)
+  assert.deepEqual(after.media.icon, { observed: true, hash: "a".repeat(32) })
+  assert.doesNotMatch(JSON.stringify([before, after]), /Private server|description|preferred_locale|en-US/u)
+})
+
+test("Discord server media rejects invalid selectors and aliases before HTTP", async () => {
+  let calls = 0
+  const client = new DiscordClient({ token: TOKEN, fetchImplementation: async () => { calls += 1; return jsonResponse(rawGuildMediaFixture()) } })
+  for (const input of [{}, { icon: undefined }, { icon: null }, { icon: { kind: "clear", extra: true } },
+    { icon: { kind: "image", bytes: new Uint8Array(), format: "png" } }, { name: "private" },
+    { icon: { kind: "image", bytes: roleIconPng(), format: "gif" } }, { banner: "data:image/png;base64,private" }]) {
+    await assert.rejects(() => client.modifyGuildMedia("100", input as never, "Reviewed"))
+  }
+  await assert.rejects(() => client.getGuildMedia("0100"), RangeError)
+  await assert.rejects(() => client.modifyGuildMedia("0100", { icon: { kind: "clear" } }, "Reviewed"), RangeError)
+  assert.equal(calls, 0)
+})
+
+test("Discord server media projects each response with a private client-bound preservation witness", async () => {
+  const raw = rawGuildMediaFixture()
+  const first = new DiscordClient({ token: TOKEN, fetchImplementation: async () => jsonResponse(raw) })
+  const second = new DiscordClient({ token: TOKEN, fetchImplementation: async () => jsonResponse(raw) })
+  const before = await first.getGuildMedia("100")
+  assert.equal(before.guildPreservationDigest, (await first.getGuildMedia("100")).guildPreservationDigest)
+  assert.notEqual(before.guildPreservationDigest, (await second.getGuildMedia("100")).guildPreservationDigest)
+  raw.description = "Private changed description"
+  assert.notEqual(before.guildPreservationDigest, (await first.getGuildMedia("100")).guildPreservationDigest)
+})
+
+test("Discord server media never retries ambiguous writes and keeps failures private", async () => {
+  for (const status of [403, 408, 429, 503, null]) {
+    let calls = 0
+    const client = new DiscordClient({ token: TOKEN, maxRetries: 3, fetchImplementation: async () => {
+      calls += 1
+      if (status === null) throw new Error("private server media transport", { cause: new Error("private nested cause") })
+      return jsonResponse({ message: "private server refusal", retry_after: 0.001 }, status)
+    } })
+    await assert.rejects(() => client.modifyGuildMedia("100", { icon: { kind: "clear" } }, "Reviewed"), (error: unknown) => {
+      assert.ok(error instanceof Error)
+      assert.equal(error.cause, undefined)
+      assert.doesNotMatch(error.message, /private server|private nested/u)
+      return true
+    })
+    assert.equal(calls, 1)
+  }
+  const oversized = new DiscordClient({ token: TOKEN, fetchImplementation: async () => jsonResponse({
+    ...rawGuildMediaFixture(), padding: "x".repeat(1_048_576),
+  }) })
+  await assert.rejects(() => oversized.getGuildMedia("100"))
+})

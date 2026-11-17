@@ -19,6 +19,7 @@ import {
   FORUM_TAG_ACTIONS,
   GUILD_INCIDENT_ACTION_FIELDS,
   GUILD_PROFILE_FIELDS,
+  GUILD_MEDIA_FIELDS,
   GUILD_SETTINGS_FIELDS,
   GUILD_COMMUNITY_CHANGE_FIELDS,
   type GuildCommunityChangeField,
@@ -37,6 +38,7 @@ import {
   type ForumTagAction,
   type GuildIncidentActionField,
   type GuildProfileField,
+  type GuildMediaField,
   type GuildSettingsField,
   type MemberModerationAction,
   type MemberRoleAction,
@@ -1366,6 +1368,12 @@ export interface BotProfileActivity {
   verification: "match" | null
 }
 
+export interface GuildMediaActivityEntry extends Omit<BotProfileActivity, "kind" | "usernameChanged" | "avatarChanged" | "bannerChanged"> {
+  guildId: string
+  requestedFields: GuildMediaField[]
+  kind: "guild-media-change"
+}
+
 export interface GuildBotProfileActivityEntry extends Omit<BotProfileActivity, "kind" | "usernameChanged"> {
   guildId: string
   kind: "guild-bot-profile-change"
@@ -1863,6 +1871,7 @@ export type ActivityEntry =
   | GlobalApplicationCommandActivity
   | GuildApplicationCommandActivity
   | GuildBotProfileActivityEntry
+  | GuildMediaActivityEntry
   | GuildCommunityActivity
   | GuildDepartureActivity
   | GuildExpressionActivity
@@ -5858,6 +5867,24 @@ function parseBotProfileActivity(
   }
 }
 
+function parseGuildMediaActivity(value: unknown): GuildMediaActivityEntry | undefined {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return undefined
+  const record = value as Record<string, unknown>
+  const keys = ["applicationId", "botId", "error", "guildId", "id", "kind", "operationKeyHash", "planDigest", "requestedFields", "schemaVersion", "status", "timestamp", "verification"].sort()
+  if (record.kind !== "guild-media-change" || Reflect.ownKeys(record).some((key) => typeof key !== "string")
+    || Reflect.ownKeys(record).length !== keys.length || Object.keys(record).sort().join("\0") !== keys.join("\0")
+    || [record.applicationId, record.botId, record.guildId].some((id) => typeof id !== "string" || !positiveActivitySnowflake(id) || BigInt(id).toString() !== id)
+    || !Array.isArray(record.requestedFields) || record.requestedFields.length < 1 || record.requestedFields.length > GUILD_MEDIA_FIELDS.length) return undefined
+  const fields = Array.from(record.requestedFields)
+  const canonical = GUILD_MEDIA_FIELDS.filter((field) => fields.includes(field))
+  if (canonical.length !== fields.length || fields.some((field, index) => field !== canonical[index])) return undefined
+  const { guildId, requestedFields: _requestedFields, ...base } = record
+  const parsed = parseBotProfileActivity({ ...base, kind: "bot-profile-change", avatarChanged: true, bannerChanged: false, usernameChanged: false })
+  if (!parsed) return undefined
+  const { avatarChanged: _avatarChanged, bannerChanged: _bannerChanged, usernameChanged: _usernameChanged, ...entry } = parsed
+  return { ...entry, kind: "guild-media-change", guildId: guildId as string, requestedFields: [...canonical] }
+}
+
 function parseGuildBotProfileActivity(value: unknown): GuildBotProfileActivityEntry | undefined {
   if (!value || typeof value !== "object" || Array.isArray(value)) return undefined
   const record = value as Record<string, unknown>
@@ -7321,6 +7348,7 @@ function parseActivityEntry(value: unknown): ActivityEntry | undefined {
     || parseApplicationIntentActivity(value)
     || parseBotProfileActivity(value)
     || parseGuildBotProfileActivity(value)
+    || parseGuildMediaActivity(value)
     || parseApplicationRoleConnectionMetadataActivity(value)
     || parseGuildExpressionActivity(value)
     || parseScheduledEventActivity(value)

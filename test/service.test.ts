@@ -391,6 +391,7 @@ function serviceFixture(overrides: {
   guildDepartureOptions?: ConnectorServiceOptions["guildDepartureOptions"]
   guildIncidentOptions?: ConnectorServiceOptions["guildIncidentOptions"]
   guildProfileOptions?: ConnectorServiceOptions["guildProfileOptions"]
+  guildMediaOptions?: ConnectorServiceOptions["guildMediaOptions"]
   guildScaffoldOptions?: ConnectorServiceOptions["guildScaffoldOptions"]
   guildSettingsOptions?: ConnectorServiceOptions["guildSettingsOptions"]
   guildTemplateOptions?: ConnectorServiceOptions["guildTemplateOptions"]
@@ -1159,6 +1160,7 @@ function serviceFixture(overrides: {
       activityStore,
       client,
       config,
+      ...(overrides.guildMediaOptions ? { guildMediaOptions: overrides.guildMediaOptions } : {}),
       ...(overrides.useDefaultWriteCoordinator
         ? {}
         : { writeCoordinator: overrides.writeCoordinator || PASSTHROUGH_WRITE_COORDINATOR }),
@@ -5299,6 +5301,63 @@ test("service reviews preferred guild locale under the existing exact settings a
   assert.equal(calls.application, 1)
   assert.equal(calls.user, 1)
   assert.doesNotMatch(JSON.stringify([calls.activityEntries, operationStore.receipt]), /es-419|en-US|Private locale review|Private Guild/u)
+})
+
+test("service reviews server media with independent scope and all authority coordination targets", async () => {
+  const operationStore = new MemoryOperationStore()
+  const intents: WriteCoordinationIntent[] = []
+  const media = {
+    guildId: GUILD_ID, ownerId: "700000000000000001", features: [],
+    media: { icon: { observed: true as const, hash: "a".repeat(32) as string | null },
+      banner: { observed: true as const, hash: null }, inviteSplash: { observed: true as const, hash: null }, discoverySplash: { observed: false as const } },
+    guildPreservationDigest: `hmac-sha256:${"e".repeat(64)}`, unknownGuildFieldCount: 0,
+  }
+  let reads = 0
+  let writes = 0
+  const { calls, service } = serviceFixture({
+    client: {
+      async getGuildMedia(guildId) { assert.equal(guildId, GUILD_ID); reads += 1; return structuredClone(media) },
+      async getGuildMember() { return { roles: [], user: bot() } },
+      async getGuildRoles() { return [role(GUILD_ID, DISCORD_PERMISSIONS.MANAGE_GUILD, "@everyone")] },
+      async modifyGuildMedia(guildId, input) {
+        assert.equal(guildId, GUILD_ID)
+        assert.deepEqual(input, { icon: { kind: "clear" } })
+        writes += 1
+        media.media.icon.hash = null
+        return structuredClone(media)
+      },
+    },
+    configOverrides: {
+      capabilities: { guildProfileAudit: true, guildMediaChanges: true },
+      readScope: { guildIds: [GUILD_ID] }, scopes: { guildProfileGuildIds: [GUILD_ID], guildMediaGuildIds: [GUILD_ID] },
+    },
+    guildMediaOptions: { planKey: new Uint8Array(32).fill(71), randomId: () => "activity-guild-media" },
+    operationStore,
+    writeCoordinator: { async run(intent, operation) { intents.push(intent); return operation() } },
+  })
+  const input = { auditReason: "Private media review", guildId: GUILD_ID,
+    operationKey: "guild-media-service-attempt-0001", icon: { action: "clear" as const } }
+  await assert.rejects(() => service.getGuildMedia(OTHER_GUILD_ID))
+  await assert.rejects(() => service.planGuildMediaChange({ ...input, guildId: OTHER_GUILD_ID }))
+  assert.equal(reads, 0)
+  assert.equal(calls.application, 0)
+  const audit = await service.getGuildMedia(GUILD_ID)
+  assert.equal(audit.access.complete, false)
+  const plan = await service.planGuildMediaChange(input)
+  assert.equal(plan.applicationId, APPLICATION_ID)
+  assert.equal(plan.botId, BOT_ID)
+  assert.equal((await service.executeGuildMediaChange(input, plan.digest)).status, "completed")
+  assert.equal(writes, 1)
+  assert.equal(intents.length, 1)
+  assert.equal(intents[0]?.kind, "guild-media-change")
+  assert.deepEqual(intents[0]?.targets, [
+    { kind: "guild-collection", collection: "guild-settings", guildId: GUILD_ID },
+    { kind: "guild-collection", collection: "community", guildId: GUILD_ID },
+    { kind: "guild-collection", collection: "roles", guildId: GUILD_ID },
+    { kind: "guild-collection", collection: "members", guildId: GUILD_ID },
+    { kind: "member", id: BOT_ID },
+  ])
+  assert.doesNotMatch(JSON.stringify([calls.activityEntries, operationStore.receipt]), /Private media review|guildPreservationDigest|features|"hash"/u)
 })
 
 test("service pins identity through reviewed guild Community state", async () => {

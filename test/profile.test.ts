@@ -550,6 +550,31 @@ test("portable profiles cannot carry guild-specific bot presentation policy or l
   assert.throws(() => parseConnectorProfile(input), /portable profiles|private local configuration/)
 })
 
+test("portable profiles reject independent guild server media write policy and roots", async (context) => {
+  assert.throws(() => profile({ capabilities: { guildMediaChanges: true } }), /portable profiles|private local configuration/u)
+  assert.throws(() => profile({ scopes: { guildMediaGuildIds: [GUILD_ID] } }), /portable profiles|private local configuration/u)
+  const input = profile()
+  Object.assign(input.storage, { guildMediaRoots: ["/test/images"] })
+  assert.throws(() => parseConnectorProfile(input), /portable profiles|private local configuration/u)
+  const directory = await profileRoot(context)
+  const candidate = profile()
+  await saveProfile(candidate, { directory })
+  const active = await activateProfile(candidate.name, { directory, environment: { [ALIAS]: TOKEN } })
+  assert.equal(active.config.allowGuildMediaChanges, false)
+  assert.equal(active.config.guildMediaGuildIds.size, 0)
+  assert.deepEqual(active.config.guildMediaRoots, [])
+  const path = profilePath(candidate.name, { directory })
+  const baseline = await readFile(path, "utf8")
+  for (const field of ["changes", "scope", "roots"]) {
+    const payload = JSON.parse(baseline)
+    if (field === "changes") payload.capabilities.guildMediaChanges = true
+    if (field === "scope") payload.scopes.guildMediaGuildIds = [GUILD_ID]
+    if (field === "roots") payload.storage.guildMediaRoots = ["/test/images"]
+    await writeFile(path, `${JSON.stringify(payload)}\n`, { mode: 0o600 })
+    await assert.rejects(() => loadProfile(candidate.name, { directory }), /portable profiles|private local configuration/u)
+  }
+})
+
 test("profile activation leaves guild bot presentation disabled and rejects persisted authority", async (context) => {
   const directory = await profileRoot(context)
   const candidate = profile()

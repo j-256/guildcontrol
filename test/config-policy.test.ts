@@ -218,6 +218,9 @@ test("configuration strictly parses the MCP tool surface and risk-separated tool
     applicationConsumableEntitlementUserIds: [],
     applicationEntitlementConsumptionEnabled: false,
     applicationIntentChangesEnabled: false,
+    guildMediaChangesEnabled: false,
+    guildMediaGuildIds: [],
+    guildMediaRootCount: 0,
     guildBotProfileAuditEnabled: false,
     guildBotProfileChangesEnabled: false,
     guildBotProfileGuildIds: [],
@@ -1760,6 +1763,9 @@ test("configuration and policy require an exact administration guild and protect
     applicationConsumableEntitlementUserIds: [],
     applicationEntitlementConsumptionEnabled: false,
     applicationIntentChangesEnabled: false,
+    guildMediaChangesEnabled: false,
+    guildMediaGuildIds: [],
+    guildMediaRootCount: 0,
     guildBotProfileAuditEnabled: false,
     guildBotProfileChangesEnabled: false,
     guildBotProfileGuildIds: [],
@@ -5817,6 +5823,9 @@ test("scope policy enforces guild, read channel, and deletion channel allowlists
     applicationConsumableEntitlementUserIds: [],
     applicationEntitlementConsumptionEnabled: false,
     applicationIntentChangesEnabled: false,
+    guildMediaChangesEnabled: false,
+    guildMediaGuildIds: [],
+    guildMediaRootCount: 0,
     guildBotProfileAuditEnabled: false,
     guildBotProfileChangesEnabled: false,
     guildBotProfileGuildIds: [],
@@ -7136,4 +7145,37 @@ test("guild-specific bot presentation has independent exact guild authority and 
   assert.throws(() => policy.assertGuildBotProfileChangeAllowed(OTHER_GUILD_ID), PolicyError)
   assert.throws(() => loadConnectorConfig({ ...base, capabilities: { guildBotProfileChanges: true } }))
   assert.throws(() => loadConnectorConfig({ ...base, capabilities: { guildBotProfileAudit: true }, scopes: { guildBotProfileGuildIds: [OTHER_GUILD_ID] } }))
+})
+
+test("guild server media needs independent exact write scope and local owned roots", async (context) => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), "guildcontrol-guild-media-policy-")))
+  context.after(() => rm(root, { recursive: true, force: true }))
+  const base = {
+    token: TOKEN, readScope: { guildIds: [GUILD_ID] },
+    scopes: { guildProfileGuildIds: [GUILD_ID], guildMediaGuildIds: [GUILD_ID] },
+  }
+  const textOnly = new ScopePolicy(loadConnectorConfig({
+    ...base, capabilities: { guildProfileAudit: true, guildProfileChanges: true },
+  }))
+  assert.throws(() => textOnly.assertGuildMediaChangeAllowed(GUILD_ID), PolicyError)
+  const config = loadConnectorConfig({ ...base,
+    capabilities: { guildProfileAudit: true, guildMediaChanges: true },
+    storage: { guildMediaRoots: [root] },
+  })
+  const policy = new ScopePolicy(config)
+  assert.deepEqual(config.guildMediaRoots, [root])
+  assert.equal(config.allowGuildProfileChanges, false)
+  assert.doesNotThrow(() => policy.assertGuildMediaChangeAllowed(GUILD_ID))
+  assert.throws(() => policy.assertGuildMediaChangeAllowed(OTHER_GUILD_ID), PolicyError)
+  assert.equal(policy.describe().guildMediaChangesEnabled, true)
+  assert.deepEqual(policy.describe().guildMediaGuildIds, [GUILD_ID])
+  assert.equal(policy.describe().guildMediaRootCount, 1)
+  assert.throws(() => loadConnectorConfig({ ...base, capabilities: { guildMediaChanges: true } }))
+  assert.throws(() => loadConnectorConfig({ ...base, scopes: { guildMediaGuildIds: [GUILD_ID] } }), /subset/u)
+  assert.throws(() => loadConnectorConfig({ ...base, scopes: { ...base.scopes, guildMediaGuildIds: [OTHER_GUILD_ID] } }), /subset/u)
+  for (const guildId of ["0", `0${GUILD_ID}`]) {
+    assert.throws(() => loadConnectorConfig({ token: TOKEN,
+      readScope: { guildIds: [guildId] }, scopes: { guildProfileGuildIds: [guildId], guildMediaGuildIds: [guildId] },
+    }), /canonical positive/u)
+  }
 })

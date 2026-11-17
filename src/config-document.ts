@@ -189,6 +189,7 @@ export const CONFIG_CAPABILITY_NAMES = Object.freeze([
   "applicationRoleConnectionMetadataChanges",
   "guildBotProfileAudit",
   "guildBotProfileChanges",
+  "guildMediaChanges",
   "botProfileAudit",
   "botProfileChanges",
   "announcementCrossposts",
@@ -302,6 +303,7 @@ export const CONFIG_CAPABILITY_NAMES = Object.freeze([
 
 export const CONFIG_SCOPE_NAMES = Object.freeze([
   "guildBotProfileGuildIds",
+  "guildMediaGuildIds",
   "roleNotificationGuildIds",
   "roleNotificationChannelIds",
   "roleNotificationRoleIds",
@@ -422,6 +424,7 @@ export const CONFIG_STORAGE_NAMES = Object.freeze([
   "attachmentRoots",
   "auditFile",
   "guildBotProfileRoots",
+  "guildMediaRoots",
   "botProfileRoots",
   "guildExpressionRoots",
   "inviteCapabilityRoots",
@@ -449,6 +452,7 @@ export interface ConnectorConfigDocumentScopeGroups {
 
 const GUILD_SCOPE_NAMES = Object.freeze([
   "guildBotProfileGuildIds",
+  "guildMediaGuildIds",
   "roleNotificationGuildIds",
   "broadcastNotificationGuildIds",
   "adminGuildIds",
@@ -563,6 +567,7 @@ export interface ConnectorConfigDocumentStorage {
   attachmentRoots?: readonly string[]
   auditFile?: string
   guildBotProfileRoots?: readonly string[]
+  guildMediaRoots?: readonly string[]
   botProfileRoots?: readonly string[]
   guildExpressionRoots?: readonly string[]
   inviteCapabilityRoots?: readonly string[]
@@ -781,6 +786,7 @@ function capabilityDescription(documentKey: string): string {
   if (documentKey === "applicationRoleConnectionMetadataChanges") {
     return APPLICATION_ROLE_CONNECTION_METADATA_CHANGES_CAPABILITY_DESCRIPTION
   }
+  if (documentKey === "guildMediaChanges") return "Allow separately reviewed server icon, banner, invite splash and discovery splash changes in exact guild media scope"
   if (documentKey === "guildBotProfileAudit") return "Allow exact-guild inspection of the pinned bot member avatar/banner override metadata"
   if (documentKey === "guildBotProfileChanges") return "Allow reviewed exact-guild self bot avatar/banner changes with independent local authority"
   if (documentKey === "botProfileAudit") {
@@ -857,6 +863,7 @@ function capabilityDescription(documentKey: string): string {
 }
 
 function scopeDescription(documentKey: string): string {
+  if (documentKey === "guildMediaGuildIds") return "Exact canonical positive guild IDs for independently reviewed server media changes; must be a subset of guild profile audit scope"
   if (documentKey === "componentLinkOrigins") {
     return "Exact canonical HTTPS origin allowlist for Components V2 link buttons"
   }
@@ -952,6 +959,7 @@ function authoredScopeDescription(name: ConnectorConfigScopeName): string {
 }
 
 function storageDescription(documentKey: string): string {
+  if (documentKey === "guildMediaRoots") return "Owned local image roots for separately reviewed exact-guild server media changes"
   if (documentKey === "guildBotProfileRoots") return "Owned local image roots for reviewed guild-specific bot avatar/banner changes"
   if (documentKey === "botProfileRoots") {
     return BOT_PROFILE_ROOT_DESCRIPTION
