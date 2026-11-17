@@ -8,9 +8,12 @@ import type {
 } from "../src/activity-log.js"
 import {
   DISCORD_CHANNEL_TYPES,
+  DISCORD_LIMITS,
 } from "../src/constants.js"
-import type {
-  CreatePollInput,
+import {
+  DiscordClient,
+  type DiscordGuildEmojiEligibility,
+  type CreatePollInput,
 } from "../src/discord-client.js"
 import {
   DiscordApiError,
@@ -32,6 +35,7 @@ import {
   normalizePollCreationRequest,
   normalizePollEndRequest,
   pollNonce,
+  PollCustomEmojiEvidenceError,
   PollService,
   type PollCreationRequest,
   type PollEndRequest,
@@ -72,6 +76,8 @@ const QUESTION = "Which release theme should we choose?"
 const ANSWER_ONE = "Reliability"
 const ANSWER_TWO = "Usability"
 const PLAN_KEY = new Uint8Array(32).fill(17)
+const CUSTOM_EMOJI_ID = "900000000000000001"
+const OTHER_EMOJI_ID = "900000000000000002"
 
 const CREATE_PERMISSIONS = DISCORD_PERMISSIONS.VIEW_CHANNEL
   | DISCORD_PERMISSIONS.READ_MESSAGE_HISTORY
@@ -81,6 +87,10 @@ const CREATE_PERMISSIONS = DISCORD_PERMISSIONS.VIEW_CHANNEL
 function role(id: string, permissions: bigint, position = 0): DiscordRole {
   return {
     id,
+    color: 0,
+    flags: 0,
+    hoist: false,
+    mentionable: false,
     managed: id === BOT_ROLE_ID,
     name: id === GUILD_ID ? "@everyone" : "connector",
     permissions: permissions.toString(),
@@ -316,6 +326,8 @@ interface FixtureState {
   created: DiscordMessage
   endCalls: number
   endError: unknown
+  emojiCalls: number
+  emojis: DiscordGuildEmojiEligibility[]
   ended: DiscordMessage
   getMessageCalls: number
   guild: DiscordGuild
@@ -345,6 +357,8 @@ function fixture(options: {
     created: pollMessage(),
     endCalls: 0,
     endError: null,
+    emojiCalls: 0,
+    emojis: [{ id: CUSTOM_EMOJI_ID, available: true, managed: false, roleIds: [] }],
     ended: endedMessage(),
     getMessageCalls: 0,
     guild: {
@@ -407,6 +421,11 @@ function fixture(options: {
     async getGuildRoles() {
       return structuredClone(state.roles)
     },
+    async listGuildEmojiEligibility(guildId) {
+      assert.equal(guildId, GUILD_ID)
+      state.emojiCalls += 1
+      return structuredClone(state.emojis)
+    },
     async getMessage() {
       state.getMessageCalls += 1
       return structuredClone(state.message)
@@ -453,6 +472,270 @@ function discordError(status: number): DiscordApiError {
   })
 }
 
+function customRequest(overrides: Partial<PollCreationRequest> = {}): PollCreationRequest {
+  return creationRequest({ answers: [{ text: ANSWER_ONE, customEmojiId: CUSTOM_EMOJI_ID }, { text: ANSWER_TWO }], ...overrides })
+}
+
+function customFixture(channelId = CHANNEL_ID) {
+  const created = pollMessage(MESSAGE_ID, { channel_id: channelId })
+  created.poll!.answers[0]!.poll_media.emoji = { id: CUSTOM_EMOJI_ID, name: "private_custom" }
+  return fixture({ state: { channel: textChannel(channelId), created } })
+}
+
+test("poll custom emoji requests normalize exact exclusive selectors without weakening other validation", () => {
+  assert.deepEqual(normalizePollCreationRequest(customRequest()).answers, [
+    { text: ANSWER_ONE, customEmojiId: CUSTOM_EMOJI_ID, emoji: null },
+    { text: ANSWER_TWO, customEmojiId: null, emoji: null },
+  ])
+  for (const first of [
+    { text: ANSWER_ONE, customEmojiId: CUSTOM_EMOJI_ID, emoji: "🔒" },
+    ...["0", "01", "18446744073709551616", "<:name:123>", "name", null, undefined].map((customEmojiId) => ({ text: ANSWER_ONE, customEmojiId })),
+    { text: ANSWER_ONE, customEmojiId: CUSTOM_EMOJI_ID, animated: true },
+    { text: ANSWER_ONE, customEmojiId: CUSTOM_EMOJI_ID, name: "private_custom" },
+  ]) assert.throws(() => normalizePollCreationRequest(customRequest({ answers: [first, { text: ANSWER_TWO }] } as unknown as PollCreationRequest)), RangeError)
+  const sparse = new Array(2); sparse[0] = { text: ANSWER_ONE }
+  assert.throws(() => normalizePollCreationRequest(customRequest({ answers: sparse })), RangeError)
+})
+
+test("poll custom emoji same-guild eligibility is minimized, managed-aware, canonical and exact on both responses", async () => {
+  for (const managed of [false, true]) {
+    const f = customFixture()
+    f.state.emojis = [{ id: OTHER_EMOJI_ID, available: false, managed: false, roleIds: [] },
+      { id: CUSTOM_EMOJI_ID, available: true, managed, roleIds: [BOT_ROLE_ID, GUILD_ID] }]
+    const request = customRequest()
+    const plan = await f.service.planCreation(APPLICATION_ID, BOT_ID, request)
+    assert.deepEqual(plan.customEmojiEvidence?.selectedIds, [CUSTOM_EMOJI_ID])
+    assert.equal(plan.customEmojiEvidence?.inventoryCount, 2)
+    assert.match(plan.customEmojiEvidence!.inventoryDigest, /^hmac-sha256:[a-f0-9]{64}$/u)
+    f.state.emojis.reverse(); f.state.emojis[0]!.roleIds.reverse()
+    assert.equal((await f.service.planCreation(APPLICATION_ID, BOT_ID, request)).digest, plan.digest)
+    const result = await f.service.executeCreation(APPLICATION_ID, BOT_ID, request, plan.digest)
+    assert.equal(result.verification, "match")
+    assert.equal(result.responseMatched, true)
+    assert.equal(result.readbackMatched, true)
+    assert.deepEqual(f.state.createInput?.answers[0], { text: ANSWER_ONE, customEmojiId: CUSTOM_EMOJI_ID })
+    assert.equal(f.state.emojiCalls, 4)
+    const persisted = JSON.stringify([f.activityStore.entries, [...f.operationStore.receipts.values()]])
+    for (const privateValue of [QUESTION, ANSWER_ONE, "private_custom", "🔒", OPERATION_KEY]) assert.equal(persisted.includes(privateValue), false)
+  }
+  const legacy = fixture()
+  const plan = await legacy.service.planCreation(APPLICATION_ID, BOT_ID, creationRequest())
+  assert.equal(plan.customEmojiEvidence, null)
+  assert.equal(legacy.state.emojiCalls, 0)
+})
+
+test("poll custom emoji rejects unavailable, foreign, restricted and incomplete inventory before reservation", async () => {
+  const valid = { id: CUSTOM_EMOJI_ID, available: true, managed: false, roleIds: [] }
+  const malformed: unknown[] = [
+    [], [{ id: OTHER_EMOJI_ID, available: true, managed: false, roleIds: [] }],
+    [{ id: CUSTOM_EMOJI_ID, available: false, managed: false, roleIds: [] }],
+    [{ id: CUSTOM_EMOJI_ID, available: true, managed: false, roleIds: [OWNER_ID] }],
+    [{ id: CUSTOM_EMOJI_ID, available: true, roleIds: [] }],
+    [{ id: CUSTOM_EMOJI_ID, available: true, managed: false }],
+    [{ id: CUSTOM_EMOJI_ID, managed: false, roleIds: [] }],
+    [{ id: CUSTOM_EMOJI_ID, available: true, managed: false, roleIds: [BOT_ROLE_ID, BOT_ROLE_ID] }],
+    new Array(1),
+    [valid, valid],
+    Array.from({ length: DISCORD_LIMITS.guildEmojis + 1 }, () => valid),
+  ]
+  for (const inventory of malformed) {
+    const f = customFixture(); f.state.emojis = inventory as DiscordGuildEmojiEligibility[]
+    await assert.rejects(f.service.planCreation(APPLICATION_ID, BOT_ID, customRequest()), PollCustomEmojiEvidenceError)
+    assert.equal(f.state.createCalls, 0)
+    assert.equal(f.operationStore.reserveCalls, 0)
+  }
+  const restricted = customFixture()
+  restricted.state.roles.push(role(OWNER_ID, 0n, 2))
+  restricted.state.emojis[0]!.roleIds = [OWNER_ID]
+  await assert.rejects(restricted.service.planCreation(APPLICATION_ID, BOT_ID, customRequest()), PollCustomEmojiEvidenceError)
+})
+
+test("poll custom emoji requires full dense known-role evidence without raw error causes", async () => {
+  for (const mutate of [
+    (f: ReturnType<typeof customFixture>) => { f.state.roles.splice(1, 0, undefined as unknown as DiscordRole) },
+    (f: ReturnType<typeof customFixture>) => { Reflect.deleteProperty(f.state.roles, "1") },
+    (f: ReturnType<typeof customFixture>) => { f.state.member.roles = new Array(1) },
+    (f: ReturnType<typeof customFixture>) => { f.state.roles[1]!.permissions = (1n << 63n).toString() },
+    (f: ReturnType<typeof customFixture>) => { f.state.roles[1]!.name = "\ud800" },
+    (f: ReturnType<typeof customFixture>) => { Reflect.deleteProperty(f.state.roles[1]!, "managed") },
+  ]) {
+    const f = customFixture(); mutate(f)
+    await assert.rejects(f.service.planCreation(APPLICATION_ID, BOT_ID, customRequest()), (error: unknown) =>
+      error instanceof PollEvidenceError && error.cause === undefined)
+    assert.equal(f.state.createCalls, 0)
+  }
+})
+
+test("poll custom eligibility wraps only known lower evidence errors without retaining raw data", async () => {
+  for (const raw of [
+    { id: CUSTOM_EMOJI_ID, managed: false, roles: [] },
+    { id: CUSTOM_EMOJI_ID, available: true, roles: [] },
+    { id: CUSTOM_EMOJI_ID, available: true, managed: false },
+  ]) {
+    const real = new DiscordClient({ token: "synthetic-private-token", fetchImplementation: async () => new Response(JSON.stringify([{ ...raw, name: "private-profile" }]), { status: 200 }) })
+    const f = fixture({ client: { listGuildEmojiEligibility: real.listGuildEmojiEligibility.bind(real) } })
+    await assert.rejects(f.service.planCreation(APPLICATION_ID, BOT_ID, customRequest()), (error: unknown) =>
+      error instanceof PollCustomEmojiEvidenceError && error.reasonCode === "inventory-evidence" && error.cause === undefined && !JSON.stringify(error).includes("private-profile"))
+  }
+  const failure = discordError(403)
+  const f = fixture({ client: { async listGuildEmojiEligibility() { throw failure } } })
+  await assert.rejects(f.service.planCreation(APPLICATION_ID, BOT_ID, customRequest()), (error) => error === failure)
+})
+
+test("poll custom eligibility and complete authority refresh after pending audit before dispatch", async () => {
+  for (const mutate of [
+    (f: ReturnType<typeof customFixture>) => { f.state.emojis[0]!.available = false },
+    (f: ReturnType<typeof customFixture>) => { f.state.emojis[0]!.managed = true },
+    (f: ReturnType<typeof customFixture>) => { f.state.emojis = [] },
+    (f: ReturnType<typeof customFixture>) => { f.state.member.roles = [] },
+    (f: ReturnType<typeof customFixture>) => { f.state.roles[1]!.permissions = "0" },
+    (f: ReturnType<typeof customFixture>) => { f.state.channel.parent_id = PARENT_ID },
+    (f: ReturnType<typeof customFixture>) => { [...f.operationStore.receipts.values()][0]!.activityId = "foreign-owner" },
+  ]) {
+    const f = customFixture(); const request = customRequest(); const plan = await f.service.planCreation(APPLICATION_ID, BOT_ID, request)
+    const append = f.activityStore.append.bind(f.activityStore)
+    f.activityStore.append = async (entry) => { await append(entry); if (entry.status === "pending") mutate(f) }
+    await assert.rejects(f.service.executeCreation(APPLICATION_ID, BOT_ID, request, plan.digest), (error: unknown) =>
+      error instanceof PollExecutionError && (error.result as { status: string }).status === "failed")
+    assert.equal(f.state.createCalls, 0)
+    assert.equal([...f.operationStore.receipts.values()][0]?.status, "failed")
+    if (!f.state.emojis[0]?.available) {
+      const error = [...f.operationStore.receipts.values()][0]?.error
+      assert.match(error!, /^PollCustomEmojiEvidenceError\.(?:ineligible|inventory-evidence)$/u)
+      assert.equal((f.activityStore.entries.at(-1) as { error: string }).error, error)
+    }
+  }
+})
+
+test("poll custom emoji pre-reservation changes invalidate the plan and swapped reserve returns never reach audit", async () => {
+  for (const field of ["available", "managed"] as const) {
+    const f = customFixture(); const request = customRequest(); const plan = await f.service.planCreation(APPLICATION_ID, BOT_ID, request)
+    f.state.emojis[0]![field] = !f.state.emojis[0]![field]
+    await assert.rejects(f.service.executeCreation(APPLICATION_ID, BOT_ID, request, plan.digest), PollPlanChangedError)
+    assert.equal(f.operationStore.reserveCalls, 0)
+  }
+  const f = customFixture(); const request = customRequest(); const plan = await f.service.planCreation(APPLICATION_ID, BOT_ID, request)
+  const reserve = f.operationStore.reserve.bind(f.operationStore)
+  f.operationStore.reserve = async (receipt) => { const result = await reserve(receipt); return { ...result, receipt: { ...result.receipt, resourceId: MESSAGE_ID } } }
+  await assert.rejects(f.service.executeCreation(APPLICATION_ID, BOT_ID, request, plan.digest), PollOperationConflictError)
+  assert.equal(f.state.createCalls, 0)
+  assert.deepEqual(f.activityStore.entries, [])
+})
+
+test("poll custom IDs and unexpected decorations are compared independently in POST and GET", async () => {
+  for (const [index, source] of ["response", "readback", "unexpected"].entries()) {
+    const channelId = `41000000000000000${index}`
+    const f = customFixture(channelId)
+    const request = source === "unexpected" ? creationRequest({ channelId, answers: [{ text: ANSWER_ONE }, { text: ANSWER_TWO }] }) : customRequest({ channelId })
+    const service = new PollService({ activityStore: f.activityStore, operationStore: f.operationStore,
+      client: {
+        async getChannel() { return structuredClone(f.state.channel) }, async getGuild() { return structuredClone(f.state.guild) },
+        async getGuildMember() { return structuredClone(f.state.member) }, async getGuildRoles() { return structuredClone(f.state.roles) },
+        async listGuildEmojiEligibility() { return structuredClone(f.state.emojis) },
+        async createPoll(_id, input) { f.state.createCalls += 1; const value = structuredClone(f.state.created); value.nonce = input.nonce
+          if (source === "response") value.poll!.answers[0]!.poll_media.emoji!.id = OTHER_EMOJI_ID; return value },
+        async getMessage() { const value = structuredClone(f.state.created); delete value.nonce
+          if (source === "readback") value.poll!.answers[0]!.poll_media.emoji!.id = OTHER_EMOJI_ID; return value },
+        async getThreadMember() { return structuredClone(f.state.threadMember) }, async listPollAnswerVoters() { return f.state.voters },
+        async endPoll() { throw new Error("Unexpected end") },
+      }, clock: () => new Date(NOW), limiter: new InteractionLimiter({ minWriteIntervalMs: 0, maxWritesPerMinute: 10 }),
+      planKey: PLAN_KEY, policy: policy({ allowedChannelIds: [channelId], pollChannelIds: [channelId] }) })
+    const plan = await service.planCreation(APPLICATION_ID, BOT_ID, request)
+    const result = await service.executeCreation(APPLICATION_ID, BOT_ID, request, plan.digest)
+    assert.equal(result.verification, "drift")
+    assert.equal(result.responseMatched, source === "readback")
+    assert.equal(result.readbackMatched, source === "response")
+  }
+})
+
+test("poll custom selectors compose with Unicode and repeated IDs without assuming answer IDs", async () => {
+  const f = customFixture()
+  f.state.created.poll!.answers[1]!.poll_media.emoji = { id: CUSTOM_EMOJI_ID, name: "private_custom", animated: true }
+  const request = customRequest({ answers: [{ text: ANSWER_ONE, customEmojiId: CUSTOM_EMOJI_ID }, { text: ANSWER_TWO, customEmojiId: CUSTOM_EMOJI_ID }] })
+  const plan = await f.service.planCreation(APPLICATION_ID, BOT_ID, request)
+  assert.deepEqual(plan.customEmojiEvidence?.selectedIds, [CUSTOM_EMOJI_ID])
+  assert.equal((await f.service.executeCreation(APPLICATION_ID, BOT_ID, request, plan.digest)).verification, "match")
+  const mixed = customFixture()
+  mixed.state.created.poll!.answers[1]!.poll_media.emoji = { id: null, name: "🔒" }
+  const mixedRequest = customRequest({ answers: [{ text: ANSWER_ONE, customEmojiId: CUSTOM_EMOJI_ID }, { text: ANSWER_TWO, emoji: "🔒" }] })
+  const mixedPlan = await mixed.service.planCreation(APPLICATION_ID, BOT_ID, mixedRequest)
+  assert.equal((await mixed.service.executeCreation(APPLICATION_ID, BOT_ID, mixedRequest, mixedPlan.digest)).verification, "match")
+})
+
+test("poll custom metadata absent names remain uncertain and ambiguous 408/429 are never retried", async () => {
+  for (const [index, status] of [null, 408, 429].entries()) {
+    const channelId = `42000000000000000${index}`
+    const f = customFixture(channelId)
+    if (status === null) delete f.state.created.poll!.answers[0]!.poll_media.emoji!.name
+    else f.state.createError = discordError(status)
+    const request = customRequest({ channelId }); const plan = await f.service.planCreation(APPLICATION_ID, BOT_ID, request)
+    await assert.rejects(f.service.executeCreation(APPLICATION_ID, BOT_ID, request, plan.digest), (error: unknown) =>
+      error instanceof PollExecutionError && (error.result as { status: string }).status === "uncertain")
+    assert.equal(f.state.createCalls, 1)
+    assert.equal([...f.operationStore.receipts.values()][0]?.status, "uncertain")
+    const retry = { ...request, operationKey: SECOND_OPERATION_KEY }
+    const retryPlan = await f.service.planCreation(APPLICATION_ID, BOT_ID, retry)
+    await assert.rejects(f.service.executeCreation(APPLICATION_ID, BOT_ID, retry, retryPlan.digest), /prior same-channel/u)
+    assert.equal(f.state.createCalls, 1)
+  }
+})
+
+test("poll custom emoji explicitly unknown response names remain null and exact IDs still verify", async () => {
+  const f = customFixture()
+  f.state.created.poll!.answers[0]!.poll_media.emoji!.name = null
+  const read = normalizeDiscordPollMessage(f.state.created, CHANNEL_ID, GUILD_ID, MESSAGE_ID, new Date(NOW))
+  assert.deepEqual(read.poll.answers[0]!.emoji, { type: "custom", id: CUSTOM_EMOJI_ID, name: null, animated: null })
+  const request = customRequest(); const plan = await f.service.planCreation(APPLICATION_ID, BOT_ID, request)
+  assert.equal((await f.service.executeCreation(APPLICATION_ID, BOT_ID, request, plan.digest)).verification, "match")
+  const endPlan = await f.service.planEnd(APPLICATION_ID, BOT_ID, endRequest({ operationKey: SECOND_OPERATION_KEY }))
+  assert.equal(endPlan.poll.answers[0]!.emoji!.name, null)
+  f.state.message.poll!.answers[0]!.poll_media.emoji!.name = "known_name"
+  assert.notEqual((await f.service.planEnd(APPLICATION_ID, BOT_ID, endRequest({ operationKey: SECOND_OPERATION_KEY }))).digest, endPlan.digest)
+})
+
+test("poll response emoji rejects absent names, invalid custom IDs and null Unicode names", () => {
+  for (const emoji of [
+    { id: CUSTOM_EMOJI_ID }, { id: CUSTOM_EMOJI_ID, name: undefined }, { id: "01", name: null },
+    { id: "0", name: null }, { id: "18446744073709551616", name: null }, { id: CUSTOM_EMOJI_ID, name: "bad name" },
+    { id: null, name: null }, { name: null }, { id: null, name: "not-emoji" },
+  ]) {
+    const message = pollMessage(); Object.assign(message.poll!.answers[0]!.poll_media, { emoji })
+    assert.throws(() => normalizeDiscordPollMessage(message, CHANNEL_ID, GUILD_ID, MESSAGE_ID, new Date(NOW)), PollEvidenceError)
+  }
+})
+
+test("poll response normalization rejects sparse answer arrays instead of claiming a complete poll", () => {
+  const message = pollMessage()
+  message.poll!.answers[0]!.poll_media.emoji = { id: CUSTOM_EMOJI_ID, name: null }
+  delete message.poll!.results
+  Reflect.deleteProperty(message.poll!.answers, "1")
+  assert.throws(() => normalizeDiscordPollMessage(message, CHANNEL_ID, GUILD_ID, MESSAGE_ID, new Date(NOW)), PollEvidenceError)
+})
+
+test("poll records discard arbitrary error names from mutation failures and caller abort reasons", async () => {
+  for (const [index, phase] of ["create", "pending-abort"].entries()) {
+    const channelId = `43000000000000000${index}`
+    const f = customFixture(channelId)
+    const failure = new Error("Private poll answer and caller diagnostics")
+    failure.name = "PrivatePollAnswerName"
+    const controller = new AbortController()
+    if (phase === "create") f.state.createError = failure
+    else {
+      const append = f.activityStore.append.bind(f.activityStore)
+      f.activityStore.append = async (entry) => { await append(entry); if (entry.status === "pending") controller.abort(failure) }
+    }
+    const request = customRequest({ channelId })
+    const plan = await f.service.planCreation(APPLICATION_ID, BOT_ID, request)
+    await assert.rejects(f.service.executeCreation(APPLICATION_ID, BOT_ID, request, plan.digest, { signal: controller.signal }), PollExecutionError)
+    assert.equal(f.state.createCalls, phase === "create" ? 1 : 0)
+    const receipt = [...f.operationStore.receipts.values()][0]!
+    assert.equal(receipt.error, "Error")
+    assert.equal((f.activityStore.entries.at(-1) as { error: string }).error, "Error")
+    const durable = JSON.stringify([f.activityStore.entries, [...f.operationStore.receipts.values()]])
+    for (const value of [failure.name, failure.message, QUESTION, ANSWER_ONE, "private_custom", OPERATION_KEY]) assert.equal(durable.includes(value), false)
+  }
+})
+
 test("poll request normalization is bounded, exact, and canonical", () => {
   const defaultRequest = creationRequest()
   delete defaultRequest.allowMultiselect
@@ -461,8 +744,8 @@ test("poll request normalization is bounded, exact, and canonical", () => {
   assert.equal(normalized.allowMultiselect, false)
   assert.equal(normalized.durationHours, 24)
   assert.deepEqual(normalized.answers, [
-    { emoji: "🔒", text: ANSWER_ONE },
-    { emoji: null, text: ANSWER_TWO },
+    { customEmojiId: null, emoji: "🔒", text: ANSWER_ONE },
+    { customEmojiId: null, emoji: null, text: ANSWER_TWO },
   ])
   assert.match(normalized.operationKeyHash, /^sha256:[a-f0-9]{64}$/u)
   assert.equal(normalized.operationKey, OPERATION_KEY)

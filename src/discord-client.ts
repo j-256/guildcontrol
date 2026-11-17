@@ -1092,6 +1092,8 @@ const WEBHOOK_FORBIDDEN_NAME_PATTERN = /(?:clyde|discord)/iu
 const WEBHOOK_REPEATED_WHITESPACE_PATTERN = /\s{2,}/u
 const CREATE_WEBHOOK_INPUT_KEYS = ["name"] as const
 const MODIFY_WEBHOOK_INPUT_KEYS = ["channelId", "name"] as const
+const CREATE_POLL_INPUT_KEYS: ReadonlySet<string> = new Set(["allowMultiselect", "answers", "durationHours", "nonce", "question"])
+const CREATE_POLL_ANSWER_KEYS: ReadonlySet<string> = new Set(["text", "emoji", "customEmojiId"])
 const POLL_TEXT_CONTROL_PATTERN = /[\u0000-\u001F\u007F]/u
 const VOICE_CHANNEL_STATUS_CONTROL_PATTERN = /[\u0000-\u001F\u007F]/u
 const POLL_EMOJI_CONTROL_OR_SPACE_PATTERN = /[\u0000-\u0020\u007F]/u
@@ -1313,6 +1315,7 @@ export interface CreateEmbedMessageInput {
 export interface CreatePollInput {
   allowMultiselect: boolean
   answers: ReadonlyArray<{
+    customEmojiId?: string
     emoji?: string
     text: string
   }>
@@ -6889,6 +6892,10 @@ function assertPollEmoji(value: string): void {
 }
 
 function assertCreatePollInput(input: CreatePollInput): void {
+  if (!input || typeof input !== "object" || Array.isArray(input)
+    || Object.keys(input).some((key) => !CREATE_POLL_INPUT_KEYS.has(key) || (input as unknown as Record<string, unknown>)[key] === undefined)) {
+    throw new RangeError("Discord poll input must contain only explicit supported fields")
+  }
   assertPollText(input.question, POLL_LIMITS.questionCharacters, "Discord poll question")
   if (
     !Array.isArray(input.answers)
@@ -6901,8 +6908,9 @@ function assertCreatePollInput(input: CreatePollInput): void {
   }
   const logicalAnswers = new Set<string>()
   for (const answer of input.answers) {
-    if (!answer || typeof answer !== "object" || Array.isArray(answer)) {
-      throw new RangeError("Discord poll answers must be objects")
+    if (!answer || typeof answer !== "object" || Array.isArray(answer)
+      || Object.keys(answer).some((key) => !CREATE_POLL_ANSWER_KEYS.has(key) || (answer as Record<string, unknown>)[key] === undefined)) {
+      throw new RangeError("Discord poll answers must contain only explicit supported fields")
     }
     assertPollText(answer.text, POLL_LIMITS.answerCharacters, "Discord poll answer")
     const logical = answer.text.normalize("NFKC").toLocaleLowerCase("en-US")
@@ -6910,6 +6918,11 @@ function assertCreatePollInput(input: CreatePollInput): void {
       throw new RangeError("Discord poll answers must be logically unique")
     }
     logicalAnswers.add(logical)
+    if (Object.hasOwn(answer, "emoji") && Object.hasOwn(answer, "customEmojiId")) throw new RangeError("Discord poll emoji selectors are mutually exclusive")
+    if (answer.customEmojiId !== undefined) {
+      assertPositiveSnowflake(answer.customEmojiId, "Discord poll custom emoji ID")
+      if (BigInt(answer.customEmojiId).toString() !== answer.customEmojiId) throw new RangeError("Discord poll custom emoji ID must be canonical")
+    }
     if (answer.emoji !== undefined) assertPollEmoji(answer.emoji)
   }
   if (
@@ -14150,7 +14163,8 @@ export class DiscordClient {
           allow_multiselect: input.allowMultiselect,
           answers: input.answers.map((answer) => ({
             poll_media: {
-              ...(answer.emoji !== undefined ? { emoji: { name: answer.emoji } } : {}),
+              ...(answer.customEmojiId !== undefined ? { emoji: { id: answer.customEmojiId } }
+                : answer.emoji !== undefined ? { emoji: { name: answer.emoji } } : {}),
               text: answer.text,
             },
           })),
