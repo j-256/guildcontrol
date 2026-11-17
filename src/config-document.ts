@@ -289,6 +289,7 @@ export const CONFIG_CAPABILITY_NAMES = Object.freeze([
   "voiceDirectory",
   "welcomeScreenAudit",
   "welcomeScreenChanges",
+  "webhookAvatars",
   "webhookAudit",
   "webhookChanges",
   "webhookCreation",
@@ -431,6 +432,7 @@ export const CONFIG_STORAGE_NAMES = Object.freeze([
   "inviteCapabilityRoots",
   "scheduledEventRoots",
   "soundboardRoots",
+  "webhookAvatarRoots",
   "webhookCredentialRoot",
 ] as const)
 
@@ -574,6 +576,7 @@ export interface ConnectorConfigDocumentStorage {
   inviteCapabilityRoots?: readonly string[]
   scheduledEventRoots?: readonly string[]
   soundboardRoots?: readonly string[]
+  webhookAvatarRoots?: readonly string[]
   webhookCredentialRoot?: string
 }
 
@@ -787,6 +790,7 @@ function capabilityDescription(documentKey: string): string {
   if (documentKey === "applicationRoleConnectionMetadataChanges") {
     return APPLICATION_ROLE_CONNECTION_METADATA_CHANGES_CAPABILITY_DESCRIPTION
   }
+  if (documentKey === "webhookAvatars") return "Allow separately reviewed static local-image default avatar set or clear for exact Incoming webhook administration"
   if (documentKey === "stickerCatalogAudit") return "Allow a bounded read of the standard sticker-pack catalog without purchase, download or sending authority"
   if (documentKey === "guildMediaChanges") return "Allow separately reviewed server icon, banner, invite splash and discovery splash changes in exact guild media scope"
   if (documentKey === "guildBotProfileAudit") return "Allow exact-guild inspection of the pinned bot member avatar/banner override metadata"
@@ -972,6 +976,7 @@ function storageDescription(documentKey: string): string {
   if (documentKey === "inviteCapabilityRoots") {
     return INVITE_CAPABILITY_ROOT_DESCRIPTION
   }
+  if (documentKey === "webhookAvatarRoots") return "Owned local static-image roots for independently enabled reviewed default webhook avatars"
   if (documentKey === "webhookCredentialRoot") {
     return "Canonical process-owned 0700 root for exact-ID webhook credential files with stable 0600 custody"
   }

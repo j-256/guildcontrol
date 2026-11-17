@@ -790,12 +790,12 @@ export const MCP_TOOL_CATALOG = Object.freeze({
     workflow: "webhook-message-deletion",
   },
   execute_webhook_change: {
-    keywords: ["channel", "execute", "move", "name", "rename", "update", "webhook"],
+    keywords: ["avatar", "branding", "image", "channel", "execute", "move", "name", "rename", "update", "webhook"],
     toolset: "webhooks",
     workflow: "webhook-change",
   },
   execute_webhook_creation: {
-    keywords: ["create", "credential", "execute", "incoming", "integration", "webhook"],
+    keywords: ["avatar", "branding", "image", "create", "credential", "execute", "incoming", "integration", "webhook"],
     toolset: "webhooks",
     workflow: "webhook-creation",
   },
@@ -1471,12 +1471,12 @@ export const MCP_TOOL_CATALOG = Object.freeze({
     workflow: "webhook-message-deletion",
   },
   plan_webhook_change: {
-    keywords: ["channel", "move", "name", "plan", "rename", "review", "update", "webhook"],
+    keywords: ["avatar", "branding", "image", "channel", "move", "name", "plan", "rename", "review", "update", "webhook"],
     toolset: "webhooks",
     workflow: "webhook-change",
   },
   plan_webhook_creation: {
-    keywords: ["create", "credential", "incoming", "integration", "plan", "review", "webhook"],
+    keywords: ["avatar", "branding", "image", "create", "credential", "incoming", "integration", "plan", "review", "webhook"],
     toolset: "webhooks",
     workflow: "webhook-creation",
   },

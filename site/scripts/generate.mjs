@@ -93,6 +93,7 @@ const REFERENCE_GROUPS = Object.freeze([
       "Reviewed native message forwarding",
       "Reviewed announcement subscriptions",
       "Native polls",
+      "Reviewed default webhook avatars",
       "Credential-safe webhook audit, administration, and private messages",
     ],
   },

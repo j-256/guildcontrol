@@ -927,3 +927,12 @@ test("verified webhook deletion reports local terminal-record failures safely", 
     ),
   )
 })
+
+test("legacy webhook normalization refuses selected avatar fields instead of dropping intent", async () => {
+  const { normalizeWebhookCreationRequest, normalizeWebhookChangeRequest } = await import("../src/webhook-service.js")
+  const common = { auditReason: AUDIT_REASON, channelId: CHANNEL_ID, operationKey: "webhook-avatar-legacy-veto-001" }
+  for (const avatar of [undefined, { action: "clear" }, { action: "set", filePath: "/test/avatar.png" }]) {
+    assert.throws(() => normalizeWebhookCreationRequest({ ...common, name: "Operator relay", avatar } as never), /avatar/u)
+    assert.throws(() => normalizeWebhookChangeRequest({ ...common, webhookId: WEBHOOK_ID, name: "Operator relay", avatar } as never), /avatar/u)
+  }
+})

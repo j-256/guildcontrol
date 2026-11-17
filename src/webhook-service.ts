@@ -1,3 +1,4 @@
+import type { WebhookAvatarAction } from "./webhook-avatar.js"
 import { randomUUID } from "node:crypto"
 
 import type {
@@ -101,6 +102,7 @@ export interface WebhookDeletionRequest {
 }
 
 export interface WebhookCreationRequest {
+  avatar?: WebhookAvatarAction
   auditReason: string
   channelId: string
   name: string
@@ -112,6 +114,7 @@ export interface NormalizedWebhookCreationRequest extends WebhookCreationRequest
 }
 
 export interface WebhookChangeRequest {
+  avatar?: WebhookAvatarAction
   auditReason: string
   channelId: string
   destinationChannelId?: string
@@ -420,6 +423,7 @@ export function normalizeWebhookCreationRequest(
   if (!request || typeof request !== "object") {
     throw new RangeError("Discord webhook creation request must be an object")
   }
+  if (Object.hasOwn(request, "avatar")) throw new RangeError("Webhook avatar intent requires the separate reviewed avatar service")
   assertSnowflake(request.channelId, "Discord webhook channel ID")
   if (typeof request.auditReason !== "string") {
     throw new RangeError("Discord webhook creation audit reason must be a string")
@@ -440,6 +444,7 @@ export function normalizeWebhookChangeRequest(
   if (!request || typeof request !== "object") {
     throw new RangeError("Discord webhook change request must be an object")
   }
+  if (Object.hasOwn(request, "avatar")) throw new RangeError("Webhook avatar intent requires the separate reviewed avatar service")
   assertSnowflake(request.channelId, "Discord webhook source channel ID")
   assertSnowflake(request.webhookId, "Discord webhook ID")
   if (typeof request.auditReason !== "string") {

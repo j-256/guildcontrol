@@ -13005,3 +13005,293 @@ test("Discord guild resource reads refuse a successful body arriving after captu
     assert.equal(requests, 1)
   }
 })
+
+async function withWebhookAvatarOfflineTraffic(run: () => Promise<void>): Promise<void> {
+  const original = globalThis.fetch
+  let globalCalls = 0
+  globalThis.fetch = async () => { globalCalls++; throw new Error("Unexpected global fetch in offline avatar test") }
+  try { await run() } finally { globalThis.fetch = original; assert.equal(globalCalls, 0) }
+}
+
+function webhookAvatarTestClient(
+  fetchImplementation: NonNullable<ConstructorParameters<typeof DiscordClient>[0]["fetchImplementation"]>,
+  options: Partial<ConstructorParameters<typeof DiscordClient>[0]> = {},
+): DiscordClient {
+  return new DiscordClient({
+    maxRetries: 0,
+    ...options,
+    apiBaseUrl: "https://webhook-avatar.invalid/api/v10",
+    token: TOKEN,
+    fetchImplementation: async (input, init) => {
+      assert.equal(new URL(String(input)).hostname, "webhook-avatar.invalid")
+      return fetchImplementation(input, init)
+    },
+  })
+}
+
+function webhookAvatarResponse(changes: Record<string, unknown> = {}): Record<string, unknown> {
+  return { id: "300", type: 1, channel_id: "200", guild_id: "100", application_id: null,
+    name: "Relay", avatar: "opaque-provider-avatar", token: "private-webhook-test-token",
+    user: { id: "400", username: "private-profile" }, ...changes }
+}
+
+test("Discord webhook avatar transports send exact sparse bodies and privately retain avatar observations", () => withWebhookAvatarOfflineTraffic(async () => {
+  const requests: Array<{ method: string | undefined; url: string; body: unknown; reason: string | null; redirect: RequestInit["redirect"] }> = []
+  const observations: RecordedObservation[] = []
+  const custody: unknown[] = []
+  const client = webhookAvatarTestClient(async (input, init) => {
+    requests.push({ method: init?.method, url: String(input), body: init?.body ? JSON.parse(String(init.body)) : null,
+      reason: new Headers(init?.headers).get("X-Audit-Log-Reason"), redirect: init?.redirect })
+    return jsonResponse(String(input).endsWith("/channels/200/webhooks") && init?.method === "GET"
+      ? [webhookAvatarResponse()] : webhookAvatarResponse())
+  }, { observer: recordingObserver(observations) })
+  const bytes = roleIconPng()
+  const created = await client.createWebhookWithAvatar("200", { name: "Relay", avatar: { kind: "image", bytes, format: "png" } }, async (identity, token) => {
+    assert.equal(Object.isFrozen(identity), true)
+    custody.push({ identity, token })
+  }, "Reviewed / avatar")
+  await client.modifyWebhookAvatar("300", { avatar: { kind: "clear" } }, "Reviewed clear")
+  const exact = await client.getWebhookAvatarState("300")
+  const inventory = await client.listChannelWebhookAvatarStates("200")
+  assert.equal(created.avatarHash, "opaque-provider-avatar")
+  assert.equal(exact.avatarHash, created.avatarHash)
+  assert.equal(inventory.length, 1)
+  assert.deepEqual(custody, [{ identity: { webhookId: "300", channelId: "200", guildId: "100", type: 1 }, token: "private-webhook-test-token" }])
+  assert.deepEqual(requests, [
+    { method: "POST", url: "https://webhook-avatar.invalid/api/v10/channels/200/webhooks", body: { name: "Relay", avatar: `data:image/png;base64,${Buffer.from(bytes).toString("base64")}` }, reason: "Reviewed%20%2F%20avatar", redirect: "error" },
+    { method: "PATCH", url: "https://webhook-avatar.invalid/api/v10/webhooks/300", body: { avatar: null }, reason: "Reviewed%20clear", redirect: "error" },
+    { method: "GET", url: "https://webhook-avatar.invalid/api/v10/webhooks/300", body: null, reason: null, redirect: "error" },
+    { method: "GET", url: "https://webhook-avatar.invalid/api/v10/channels/200/webhooks", body: null, reason: null, redirect: "error" },
+  ])
+  assert.doesNotMatch(JSON.stringify([created, exact, inventory, observations]), /private-webhook-test-token|private-profile|test-discord-token/)
+  assert.deepEqual(observations.map(row => row.operation), ["create_webhook_with_avatar", "modify_webhook_avatar", "get_webhook_avatar_state", "list_channel_webhook_avatar_states"])
+}))
+
+test("Discord webhook avatar creation confirms minimal private custody before deeper response validation", () => withWebhookAvatarOfflineTraffic(async () => {
+  for (const avatar of [undefined, 42, {}]) {
+    let calls = 0
+    let sinks = 0
+    const client = webhookAvatarTestClient(async () => { calls++; return jsonResponse(webhookAvatarResponse({ avatar })) })
+    await assert.rejects(client.createWebhookWithAvatar("200", { name: "Relay", avatar: { kind: "clear" } }, async (identity, token) => {
+      sinks++
+      assert.equal(identity.webhookId, "300")
+      assert.equal(token, "private-webhook-test-token")
+    }, "Reviewed"), error => {
+      const evidence = error as { reasonCode?: string; webhookId?: string; credentialStored?: boolean }
+      assert.equal(evidence.reasonCode, "response-evidence")
+      assert.equal(evidence.webhookId, "300")
+      assert.equal(evidence.credentialStored, true)
+      assert.doesNotMatch(JSON.stringify(error), /private|opaque-provider-avatar|Relay/)
+      assert.equal("cause" in (error as object), false)
+      return true
+    })
+    assert.equal(calls, 1)
+    assert.equal(sinks, 1)
+  }
+  let deep: unknown = 0
+  for (let index = 0; index < 25; index++) deep = { nested: deep }
+  let deepSinks = 0
+  const deepClient = webhookAvatarTestClient(async () => jsonResponse(webhookAvatarResponse({ unknown: deep })))
+  await assert.rejects(deepClient.createWebhookWithAvatar("200", { name: "Relay", avatar: { kind: "clear" } }, async () => { deepSinks++ }, "Reviewed"), error => {
+    assert.equal((error as { webhookId?: string }).webhookId, "300")
+    assert.equal((error as { credentialStored?: boolean }).credentialStored, true)
+    return true
+  })
+  assert.equal(deepSinks, 1)
+  let stored = false
+  const client = webhookAvatarTestClient(async () => jsonResponse(webhookAvatarResponse()))
+  await assert.rejects(client.createWebhookWithAvatar("200", { name: "Relay", avatar: { kind: "clear" } }, async () => {
+    stored = true
+    const error = new Error("private sink failure after possible write")
+    error.name = "private-sink-name"
+    throw error
+  }, "Reviewed"), error => {
+    assert.equal(stored, true)
+    const evidence = error as { reasonCode?: string; webhookId?: string; credentialStored?: boolean }
+    assert.equal(evidence.reasonCode, "custody")
+    assert.equal(evidence.webhookId, "300")
+    assert.equal(evidence.credentialStored, false)
+    assert.doesNotMatch(JSON.stringify(error), /private|Relay|opaque-provider-avatar/)
+    assert.equal("cause" in (error as object), false)
+    return true
+  })
+}))
+
+test("Discord webhook avatar creation refuses wrong minimal identity without capability custody", () => withWebhookAvatarOfflineTraffic(async () => {
+  for (const changes of [{ type: 2 }, { channel_id: "201" }, { guild_id: null }, { id: "0300" }, { token: undefined }, { token: "private token with spaces" }]) {
+    let sinks = 0
+    const client = webhookAvatarTestClient(async () => jsonResponse(webhookAvatarResponse(changes)))
+    await assert.rejects(client.createWebhookWithAvatar("200", { name: "Relay", avatar: { kind: "clear" } }, async () => { sinks++ }, "Reviewed"), error => {
+      const evidence = error as { reasonCode?: string; webhookId?: string | null; credentialStored?: boolean }
+      assert.equal(evidence.reasonCode, "response-evidence")
+      assert.equal(evidence.webhookId, changes.id ? null : "300")
+      assert.equal(evidence.credentialStored, false)
+      assert.doesNotMatch(JSON.stringify(error), /private|Relay|opaque-provider-avatar/)
+      return true
+    })
+    assert.equal(sinks, 0)
+  }
+}))
+
+test("Discord webhook avatar mutations close input and bytes before options or asynchronous work", () => withWebhookAvatarOfflineTraffic(async () => {
+  let calls = 0
+  let callbacks = 0
+  const bytes = roleIconPng()
+  const expected = Buffer.from(bytes).toString("base64")
+  const input = { name: "Relay", avatar: { kind: "image" as const, bytes, format: "png" as const } }
+  const client = webhookAvatarTestClient(async (_url, init) => {
+    calls++
+    input.name = "Changed"
+    bytes.fill(0)
+    assert.deepEqual(JSON.parse(String(init?.body)), { name: "Relay", avatar: `data:image/png;base64,${expected}` })
+    return jsonResponse(webhookAvatarResponse())
+  })
+  await client.createWebhookWithAvatar("200", input, async () => {}, "Reviewed")
+  const proxy = new Proxy({}, { getPrototypeOf() { callbacks++; return Object.prototype }, ownKeys() { callbacks++; return [] } })
+  const accessor = Object.defineProperty({ name: "Relay" }, "avatar", { enumerable: true, get() { callbacks++; return { kind: "clear" } } })
+  const toJSON = { name: "Relay", avatar: { kind: "clear" }, toJSON() { callbacks++; return {} } }
+  for (const invalid of [proxy, accessor, toJSON, { name: "Relay", avatar: undefined }, { name: "Relay", avatar: { kind: "clear", extra: true } }, { name: "Relay", avatar: { kind: "image", bytes: new Uint8Array(1_048_577), format: "png" } }]) {
+    await assert.rejects(client.createWebhookWithAvatar("200", invalid as never, async () => {}, "Reviewed"))
+  }
+  for (const id of ["0", "0200", "18446744073709551616"]) {
+    await assert.rejects(client.createWebhookWithAvatar(id, { name: "Relay", avatar: { kind: "clear" } }, async () => {}, "Reviewed"))
+    await assert.rejects(client.getWebhookAvatarState(id))
+    await assert.rejects(client.listChannelWebhookAvatarStates(id))
+  }
+  await assert.rejects(client.modifyWebhookAvatar("300", { avatar: { kind: "clear" }, name: "Unreviewed" } as never, "Reviewed"))
+  assert.equal(calls, 1)
+  assert.equal(callbacks, 0)
+}))
+
+test("Discord webhook avatar transports capture native cancellation without signal callbacks", () => withWebhookAvatarOfflineTraffic(async () => {
+  let callbacks = 0
+  let calls = 0
+  const client = webhookAvatarTestClient(async () => { calls++; return jsonResponse(webhookAvatarResponse()) })
+  const prototypeSignal = new AbortController().signal
+  Object.setPrototypeOf(prototypeSignal, new Proxy(AbortSignal.prototype, { getPrototypeOf() { callbacks++; return AbortSignal.prototype } }))
+  const getterOptions = Object.defineProperty({}, "signal", { enumerable: true, get() { callbacks++; return new AbortController().signal } })
+  for (const options of [getterOptions, { signal: prototypeSignal }, { maxResponseBytes: 1e9 }]) {
+    await assert.rejects(client.getWebhookAvatarState("300", options))
+    await assert.rejects(client.listChannelWebhookAvatarStates("200", options))
+    await assert.rejects(client.modifyWebhookAvatar("300", { avatar: { kind: "clear" } }, "Reviewed", options))
+    await assert.rejects(client.createWebhookWithAvatar("200", { name: "Relay", avatar: { kind: "clear" } }, async () => {}, "Reviewed", options))
+  }
+  assert.equal(calls, 0)
+  assert.equal(callbacks, 0)
+  const controller = new AbortController()
+  const options: { signal?: AbortSignal } = { signal: controller.signal }
+  let sinks = 0
+  const lateAbort = webhookAvatarTestClient(async () => {
+    const response = jsonResponse(webhookAvatarResponse())
+    Object.defineProperty(response, "text", { value: async () => {
+      delete options.signal
+      Object.defineProperty(controller.signal, "aborted", { get() { callbacks++; return false } })
+      controller.abort(new Error("private late cancellation"))
+      return JSON.stringify(webhookAvatarResponse())
+    } })
+    return response
+  })
+  await assert.rejects(lateAbort.createWebhookWithAvatar("200", { name: "Relay", avatar: { kind: "clear" } }, async () => { sinks++ }, "Reviewed", options), error => {
+    assert.equal((error as { webhookId?: string }).webhookId, "300")
+    assert.equal((error as { credentialStored?: boolean }).credentialStored, true)
+    assert.doesNotMatch(JSON.stringify(error), /private/)
+    return true
+  })
+  assert.equal(sinks, 1)
+  assert.equal(callbacks, 0)
+}))
+
+test("Discord webhook avatar transports enforce UTF-8 record and inventory bounds with no defaults", () => withWebhookAvatarOfflineTraffic(async () => {
+  let text = ""
+  let sinks = 0
+  const client = webhookAvatarTestClient(async () => new Response(text))
+  for (const operation of ["create", "modify", "get", "list"] as const) {
+    const invoke = () => operation === "create" ? client.createWebhookWithAvatar("200", { name: "Relay", avatar: { kind: "clear" } }, async () => { sinks++ }, "Reviewed")
+      : operation === "modify" ? client.modifyWebhookAvatar("300", { avatar: { kind: "clear" } }, "Reviewed")
+      : operation === "get" ? client.getWebhookAvatarState("300") : client.listChannelWebhookAvatarStates("200")
+    const cap = operation === "list" ? 2_500_000 : 262_144
+    const prefix = (operation === "list" ? "[" : "") + JSON.stringify(webhookAvatarResponse()).slice(0, -1) + ',"unknown":"'
+    const suffix = '"}' + (operation === "list" ? "]" : "")
+    text = prefix + "a".repeat(cap - Buffer.byteLength(prefix + suffix, "utf8") - 2) + "é" + suffix
+    assert.equal(Buffer.byteLength(text, "utf8"), cap)
+    await invoke()
+    text += " "
+    await assert.rejects(invoke, /exceeded its local response bound/)
+    text = "{"
+    await assert.rejects(invoke)
+    text = JSON.stringify(operation === "list" ? [webhookAvatarResponse({ avatar: undefined })] : webhookAvatarResponse({ avatar: undefined }))
+    await assert.rejects(invoke)
+  }
+  assert.ok(sinks > 0)
+}))
+
+test("Discord webhook avatar mutations never retry and keep errors numeric and content-free", () => withWebhookAvatarOfflineTraffic(async () => {
+  for (const operation of ["create", "modify", "get", "list"] as const) for (const status of [403, 408, 429, 503, "network", "body", "redirect"] as const) {
+    let calls = 0
+    const observations: RecordedObservation[] = []
+    const client = webhookAvatarTestClient(async () => {
+      calls++
+      if (status === "network") throw new Error("private network detail")
+      const response = jsonResponse({ code: "private-code", message: "private provider detail", retry_after: 0.001 }, status === "body" ? 200 : status === "redirect" ? 302 : status)
+      if (status === "body") Object.defineProperty(response, "text", { value: async () => { throw new Error("private body detail") } })
+      return response
+    }, { maxRetries: operation === "create" || operation === "modify" ? 3 : 0, sleep: async () => assert.fail("Unexpected mutation retry"), observer: recordingObserver(observations) })
+    const promise = operation === "create" ? client.createWebhookWithAvatar("200", { name: "Relay", avatar: { kind: "clear" } }, async () => assert.fail("No custody on error"), "private audit reason")
+      : operation === "modify" ? client.modifyWebhookAvatar("300", { avatar: { kind: "clear" } }, "private audit reason")
+      : operation === "get" ? client.getWebhookAvatarState("300") : client.listChannelWebhookAvatarStates("200")
+    await assert.rejects(promise, error => {
+      assert.ok(error instanceof Error)
+      assert.equal("cause" in error, false)
+      assert.doesNotMatch(JSON.stringify(error), /private|Relay|test-discord-token/)
+      if (error instanceof DiscordApiError) assert.equal(error.code, undefined)
+      return true
+    })
+    assert.equal(calls, 1)
+    assert.doesNotMatch(JSON.stringify(observations), /private|Relay|test-discord-token/)
+  }
+  for (const code of [50013, -1, 1.5, Number.MAX_SAFE_INTEGER + 1, null]) {
+    const client = webhookAvatarTestClient(async () => jsonResponse({ code, message: "private" }, 403))
+    await assert.rejects(client.getWebhookAvatarState("300"), error => {
+      assert.ok(error instanceof DiscordApiError)
+      assert.equal(error.code, code === 50013 ? 50013 : undefined)
+      return true
+    })
+  }
+}))
+
+test("Discord webhook avatar reads retain bounded GET retry semantics without anonymous fallback", () => withWebhookAvatarOfflineTraffic(async () => {
+  for (const list of [false, true]) {
+    let calls = 0
+    const waits: number[] = []
+    const client = webhookAvatarTestClient(async (input, init) => {
+      calls++
+      assert.equal(init?.method, "GET")
+      assert.equal(new Headers(init?.headers).get("Authorization"), `Bot ${TOKEN}`)
+      assert.equal(new URL(String(input)).search, "")
+      return calls === 1 ? jsonResponse({ retry_after: 0.001, code: 429 }, 429)
+        : jsonResponse(list ? [webhookAvatarResponse()] : webhookAvatarResponse())
+    }, { maxRetries: 3, sleep: async delay => { waits.push(delay) } })
+    await (list ? client.listChannelWebhookAvatarStates("200") : client.getWebhookAvatarState("300"))
+    assert.equal(calls, 2)
+    assert.deepEqual(waits, [1])
+  }
+}))
+
+test("Discord webhook avatar mutations reject callback-bearing audit reasons with fixed private errors", () => withWebhookAvatarOfflineTraffic(async () => {
+  let callbacks = 0
+  let calls = 0
+  const client = webhookAvatarTestClient(async () => { calls++; return jsonResponse(webhookAvatarResponse()) })
+  const reason = { trim() { callbacks++; throw new Error("private reason callback") } }
+  for (const auditReason of [reason, "\ud800", null, " "]) {
+    for (const create of [true, false]) await assert.rejects(create
+      ? client.createWebhookWithAvatar("200", { name: "Relay", avatar: { kind: "clear" } }, async () => assert.fail("No custody"), auditReason as string)
+      : client.modifyWebhookAvatar("300", { avatar: { kind: "clear" } }, auditReason as string), error => {
+        assert.ok(error instanceof RangeError)
+        assert.equal("cause" in error, false)
+        assert.doesNotMatch(error.message, /private|\ud800/)
+        return true
+      })
+  }
+  assert.equal(callbacks, 0)
+  assert.equal(calls, 0)
+}))

@@ -5,6 +5,7 @@ import {
   stat,
 } from "node:fs/promises"
 import { dirname } from "node:path"
+import { types as utilTypes } from "node:util"
 import { isExplicitOffsetIso8601Timestamp } from "./iso-timestamp.js"
 
 import {
@@ -1071,6 +1072,7 @@ export interface WebhookDeletionActivity {
 export type WebhookCreationActivityStatus = WebhookDeletionActivityStatus
 
 export interface WebhookCreationActivity {
+  avatarAction?: "set" | "clear"
   channelId: string
   error: string | null
   guildId: string
@@ -1088,6 +1090,7 @@ export interface WebhookCreationActivity {
 export type WebhookChangeActivityStatus = WebhookDeletionActivityStatus
 
 export interface WebhookChangeActivity {
+  avatarAction?: "set" | "clear"
   channelId: string
   destinationChannelId: string | null
   error: string | null
@@ -7322,7 +7325,40 @@ function parseStageInstanceActivity(
   }
 }
 
+const WEBHOOK_AVATAR_ACTIVITY_FIELDS = Object.freeze([
+  "avatarAction", "channelId", "error", "guildId", "id", "kind", "operationKeyHash",
+  "planDigest", "schemaVersion", "status", "timestamp", "verification", "webhookId",
+])
+
+function parseWebhookAvatarActivity(value: object): WebhookCreationActivity | WebhookChangeActivity | undefined {
+  const prototype = Object.getPrototypeOf(value)
+  if (prototype !== Object.prototype && prototype !== null) return undefined
+  const kind = Object.getOwnPropertyDescriptor(value, "kind")
+  if (!kind || !("value" in kind) || !["webhook-creation", "webhook-change"].includes(kind.value)) return undefined
+  const fields = kind.value === "webhook-change" ? [...WEBHOOK_AVATAR_ACTIVITY_FIELDS, "destinationChannelId"] : [...WEBHOOK_AVATAR_ACTIVITY_FIELDS]
+  const keys = Reflect.ownKeys(value)
+  if (keys.length !== fields.length || keys.some(key => typeof key !== "string" || !fields.includes(key))) return undefined
+  const record: Record<string, unknown> = {}
+  for (const key of fields) {
+    const descriptor = Object.getOwnPropertyDescriptor(value, key)
+    if (!descriptor || !("value" in descriptor) || !descriptor.enumerable || !(descriptor.value === null || ["string", "number"].includes(typeof descriptor.value))) return undefined
+    record[key] = descriptor.value
+  }
+  if (!["set", "clear"].includes(record.avatarAction as string)
+    || !["pending", "completed", "failed", "uncertain"].includes(record.status as string)
+    || typeof record.timestamp !== "string" || !isExplicitOffsetIso8601Timestamp(record.timestamp)
+    || [record.guildId, record.channelId, ...(record.webhookId === null && kind.value === "webhook-creation" ? [] : [record.webhookId])].some(id => typeof id !== "string" || !positiveActivitySnowflake(id) || BigInt(id).toString() !== id)
+    || kind.value === "webhook-change" && record.destinationChannelId !== null && record.destinationChannelId !== record.channelId
+    || ["pending", "completed"].includes(record.status as string) && record.error !== null) return undefined
+  const parsed = kind.value === "webhook-creation" ? parseWebhookCreationActivity(record) : parseWebhookChangeActivity(record)
+  return parsed ? { ...parsed, avatarAction: record.avatarAction as "set" | "clear" } : undefined
+}
+
 function parseActivityEntry(value: unknown): ActivityEntry | undefined {
+  if (value && typeof value === "object") {
+    if (utilTypes.isProxy(value)) return undefined
+    if (Object.hasOwn(value, "avatarAction")) return parseWebhookAvatarActivity(value)
+  }
   return parseBroadcastMessageActivity(value)
     || parseAnnouncementCrosspostActivity(value)
     || parseBulkGuildBanActivity(value)
@@ -7403,7 +7439,7 @@ export class JsonlActivityLog implements ActivityStore {
 
   async append(entry: ActivityEntry): Promise<void> {
     const normalized = parseActivityEntry(entry) || (
-      entry.kind === "member-verification-change"
+      !utilTypes.isProxy(entry) && !Object.hasOwn(entry, "avatarAction") && entry.kind === "member-verification-change"
         ? parseMemberVerificationActivity({
             desiredBypassesVerification: entry.desiredBypassesVerification,
             error: entry.error,

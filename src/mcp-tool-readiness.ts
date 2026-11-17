@@ -830,6 +830,16 @@ function exactRequirement(
   name: McpToolName,
   toolset: McpToolsetName,
 ): RequirementSource | undefined {
+  if (["plan_webhook_creation", "execute_webhook_creation", "plan_webhook_change", "execute_webhook_change"].includes(name)) {
+    const creation = name === "plan_webhook_creation" || name === "execute_webhook_creation"
+    return channel([
+      "$.capabilities.webhookAudit", creation ? "$.capabilities.webhookCreation" : "$.capabilities.webhookChanges",
+      "$.capabilities.webhookAvatars", "$.scopes.webhookChannelIds", "$.storage.webhookAvatarRoots",
+      ...(creation ? ["$.storage.webhookCredentialRoot"] : []),
+    ], ["VIEW_CHANNEL", "MANAGE_WEBHOOKS"], {
+      conditions: [condition("default-avatar-selection-requires-independent-avatar-policy", []), condition("set-default-avatar-requires-owned-image-roots", [])],
+    })
+  }
   if (LOCAL_TOOL_NAMES.has(name)) {
     if (name === "get_gateway_events" || name === "get_gateway_status") {
       return local([GATEWAY_ENABLED, "$.gateway.eventBufferSize"])

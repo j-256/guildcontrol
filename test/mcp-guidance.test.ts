@@ -2521,6 +2521,8 @@ function guidanceService(options: {
         threadMessageWriteMode: "exact",
         threadParentIds: [],
         threadReadMode: "inherit",
+        webhookAvatarsEnabled: false,
+        webhookAvatarRootCount: 0,
         webhookAuditEnabled: (options.webhookGuildIds?.length ?? 0) > 0,
         webhookChannelIds: [],
         webhookGuildIds: [...(options.webhookGuildIds ?? [])],
@@ -8790,4 +8792,19 @@ test("guild media guidance keeps audit read scope and independent reviewed write
   assert.match(JSON.stringify(writeEntry.requirements), /guildMediaGuildIds/u)
   assert.match(JSON.stringify(writeEntry.requirements), /guildMediaRoots/u)
   assert.equal(totalCalls(calls), 0)
+})
+
+test("webhook avatar prompts remain plan-only with explicit local set or clear selectors", async context => {
+  const { client } = await connectedFixture(context)
+  const base = { channelId: CHANNEL_ID, auditReason: "Selected operator branding", operationKey: OPERATION_KEY }
+  const set = promptText(await client.getPrompt({ name: MCP_PROMPT_NAMES.reviewWebhookCreation, arguments: { ...base, name: "Operator relay", avatarAction: "set", avatarFilePath: "/test/avatar.png" } }))
+  assert.deepEqual(JSON.parse(set.split("\n")[1] || "").avatar, { action: "set", filePath: "/test/avatar.png" })
+  assert.match(set, /metadata-only/u)
+  assert.match(set, /Do not call execute_webhook_creation/u)
+  const clear = promptText(await client.getPrompt({ name: MCP_PROMPT_NAMES.reviewWebhookChange, arguments: { ...base, webhookId: WEBHOOK_ID, avatarAction: "clear" } }))
+  assert.deepEqual(JSON.parse(clear.split("\n")[1] || "").avatar, { action: "clear" })
+  assert.match(clear, /Do not call execute_webhook_change/u)
+  for (const fields of [{ avatarAction: "set" }, { avatarAction: "clear", avatarFilePath: "/test/avatar.png" }, { avatarFilePath: "/test/avatar.png" }, { avatarAction: "set", avatarFilePath: "relative.png" }, { avatarAction: "clear", name: "Mixed rename" }, { avatarAction: "clear", destinationChannelId: CHANNEL_ID }]) {
+    await assert.rejects(client.getPrompt({ name: MCP_PROMPT_NAMES.reviewWebhookChange, arguments: { ...base, webhookId: WEBHOOK_ID, ...fields } }))
+  }
 })

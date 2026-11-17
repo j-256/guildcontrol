@@ -251,6 +251,8 @@ export interface PolicyDescription {
   welcomeScreenAuditEnabled: boolean
   welcomeScreenChangesEnabled: boolean
   welcomeScreenGuildIds: string[]
+  webhookAvatarsEnabled: boolean
+  webhookAvatarRootCount: number
   webhookAuditEnabled: boolean
   webhookChannelIds: string[]
   webhookGuildIds: string[]
@@ -428,6 +430,8 @@ export class ScopePolicy {
   readonly #allowThreadRetirement: boolean
   readonly #allowWelcomeScreenAudit: boolean
   readonly #allowWelcomeScreenChanges: boolean
+  readonly #allowWebhookAvatars: boolean
+  readonly #webhookAvatarRoots: readonly string[]
   readonly #allowWebhookAudit: boolean
   readonly #allowWebhookChanges: boolean
   readonly #allowWebhookCreation: boolean
@@ -680,6 +684,7 @@ export class ScopePolicy {
     | "allowBroadcastNotifications"
     | "allowWelcomeScreenAudit"
     | "allowWelcomeScreenChanges"
+    | "allowWebhookAvatars"
     | "allowWebhookAudit"
     | "allowWebhookChanges"
     | "allowWebhookCreation"
@@ -799,6 +804,7 @@ export class ScopePolicy {
     | "broadcastNotificationChannelIds"
     | "threadMemberUserIds"
     | "welcomeScreenGuildIds"
+    | "webhookAvatarRoots"
     | "webhookChannelIds"
     | "webhookGuildIds"
     | "webhookMessageChannelIds"
@@ -940,6 +946,8 @@ export class ScopePolicy {
     this.#allowBroadcastNotifications = config.allowBroadcastNotifications ?? false
     this.#allowWelcomeScreenAudit = config.allowWelcomeScreenAudit ?? false
     this.#allowWelcomeScreenChanges = config.allowWelcomeScreenChanges ?? false
+    this.#allowWebhookAvatars = config.allowWebhookAvatars ?? false
+    this.#webhookAvatarRoots = config.webhookAvatarRoots ?? []
     this.#allowWebhookAudit = config.allowWebhookAudit ?? false
     this.#allowWebhookChanges = config.allowWebhookChanges ?? false
     this.#allowWebhookCreation = config.allowWebhookCreation ?? false
@@ -1502,6 +1510,8 @@ export class ScopePolicy {
         && this.#allowWelcomeScreenChanges
         && this.#welcomeScreenGuildIds.size > 0,
       welcomeScreenGuildIds: [...this.#welcomeScreenGuildIds].sort(),
+      webhookAvatarsEnabled: this.#allowWebhookAvatars && this.#allowWebhookAudit && (this.#allowWebhookCreation || this.#allowWebhookChanges) && this.#webhookChannelIds.size > 0,
+      webhookAvatarRootCount: this.#webhookAvatarRoots.length,
       webhookAuditEnabled: this.#allowWebhookAudit
         && (this.#webhookChannelIds.size > 0 || this.#webhookGuildIds.size > 0),
       webhookChannelIds: [...this.#webhookChannelIds].sort(),
@@ -3225,6 +3235,16 @@ export class ScopePolicy {
   assertChannelWebhookChangeable(channel: DiscordChannel): string {
     this.assertChannelWebhookIdChangeable(channel.id)
     return this.assertChannelWebhookAuditable(channel)
+  }
+
+  assertChannelWebhookAvatarChangeable(channelId: string): void {
+    this.assertChannelWebhookIdChangeable(channelId)
+    if (!this.#allowWebhookAvatars) throw new PolicyError("Discord default webhook avatars are disabled by connector configuration")
+  }
+
+  assertChannelWebhookAvatarCreatable(channelId: string): void {
+    this.assertChannelWebhookIdCreatable(channelId)
+    if (!this.#allowWebhookAvatars) throw new PolicyError("Discord default webhook avatars are disabled by connector configuration")
   }
 
   assertChannelWebhookIdChangeable(channelId: string): void {

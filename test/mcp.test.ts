@@ -2143,6 +2143,34 @@ function webhookEndpoint(
   }
 }
 
+function fixtureWebhookAvatarPlan(request: WebhookCreationRequest | WebhookChangeRequest, kind: "creation" | "change", digest = DIGEST): import("../src/webhook-avatar-service.js").WebhookAvatarPlan {
+  assert.ok(request.avatar)
+  return {
+    mode: "avatar", kind, action: kind === "creation" ? "create" : "update",
+    applicationId: APPLICATION_ID, botId: BOT_ID, auditReason: request.auditReason,
+    channel: { id: request.channelId, guildId: GUILD_ID, name: "Private channel", parentId: null, type: 0 },
+    guild: { id: GUILD_ID, name: "Private guild" }, createdAt: "2026-11-17T00:00:00.000Z",
+    digest, operationKeyHash: OPERATION_KEY_HASH, requestedFields: ["avatar"], avatarAction: request.avatar.action,
+    webhookId: "webhookId" in request ? request.webhookId : null,
+    ...("name" in request && request.name !== undefined ? { name: request.name } : {}),
+    current: kind === "change" ? { observed: true, isSet: true, verification: "metadata-only" } : null,
+    currentWebhook: kind === "change" ? { name: "Private relay", applicationId: null, creatorObserved: false, creatorUserId: null, type: "incoming" } : null,
+    desired: { isSet: request.avatar.action === "set" },
+    ...(request.avatar.action === "set" ? { file: { animated: false as const, durationSeconds: null, format: "png" as const, height: 1, width: 1, mediaType: "image/png" as const, verification: "metadata-only" as const, sizeBytes: 68 } } : {}),
+    permission: webhookEndpoint(request.channelId, []).permission, inventory: { returned: 0, safetyLimit: 100 },
+    credentialCustodyRequired: kind === "creation", status: "planned", writeRequired: true, schemaVersion: 1,
+    warnings: ["Avatar verification is metadata-only; no CDN byte proof"],
+  }
+}
+
+function fixtureWebhookAvatarResult(request: WebhookCreationRequest | WebhookChangeRequest, kind: "creation" | "change", planDigest: string): import("../src/webhook-avatar-service.js").WebhookAvatarResult {
+  assert.ok(request.avatar)
+  return { mode: "avatar", kind, activityId: "activity-webhook-avatar", channelId: request.channelId, guildId: GUILD_ID,
+    webhookId: "webhookId" in request ? request.webhookId : projectedWebhook(request.channelId).webhookId,
+    operationKeyHash: OPERATION_KEY_HASH, planDigest, avatar: { observed: true, isSet: request.avatar.action === "set", verification: "metadata-only" },
+    responseMatched: true, readbackMatched: true, inventoryMatched: true, credentialStored: kind === "creation" ? true : null, schemaVersion: 1, status: "completed" }
+}
+
 function webhookCreationPlan(
   request: WebhookCreationRequest,
   digest = DIGEST,
@@ -9760,6 +9788,8 @@ function fixturePolicy(): PolicyDescription {
     threadMessageWriteMode: "exact",
     threadParentIds: [],
     threadReadMode: "inherit",
+    webhookAvatarsEnabled: false,
+    webhookAvatarRootCount: 0,
     webhookAuditEnabled: false,
     webhookChannelIds: [],
     webhookGuildIds: [],
@@ -12781,6 +12811,7 @@ function serviceFixture(overrides: {
     async executeWebhookCreation(request, planDigest) {
       if (overrides.webhookCreationError) throw overrides.webhookCreationError
       calls.webhookCreationExecute += 1
+      if (request.avatar !== undefined) return fixtureWebhookAvatarResult(request, "creation", planDigest)
       const created = {
         ...projectedWebhook(request.channelId),
         name: request.name,
@@ -12804,6 +12835,7 @@ function serviceFixture(overrides: {
     async executeWebhookChange(request, planDigest) {
       if (overrides.webhookChangeError) throw overrides.webhookChangeError
       calls.webhookChangeExecute += 1
+      if (request.avatar !== undefined) return fixtureWebhookAvatarResult(request, "change", planDigest)
       const plan = webhookChangePlan(
         request,
         planDigest,
@@ -12937,6 +12969,7 @@ function serviceFixture(overrides: {
     },
     async planWebhookChange(request) {
       calls.webhookChangePlan += 1
+      if (request.avatar !== undefined) return fixtureWebhookAvatarPlan(request, "change", overrides.webhookChangePlanDigest || DIGEST)
       return webhookChangePlan(
         request,
         overrides.webhookChangePlanDigest || DIGEST,
@@ -12945,6 +12978,7 @@ function serviceFixture(overrides: {
     },
     async planWebhookCreation(request) {
       calls.webhookCreationPlan += 1
+      if (request.avatar !== undefined) return fixtureWebhookAvatarPlan(request, "creation", overrides.webhookCreationPlanDigest || DIGEST)
       return webhookCreationPlan(
         request,
         overrides.webhookCreationPlanDigest || DIGEST,
@@ -44393,5 +44427,56 @@ test("MCP scoped preview and standard catalog reads use strict schemas without w
   for (const name of ["get_guild_preview", "list_sticker_packs"]) {
     assert.equal(listedTool(tools, name).annotations?.readOnlyHint, true)
     assert.equal(listedTool(tools, name).annotations?.destructiveHint, false)
+  }
+})
+
+test("MCP webhook avatar review keeps file actions explicit and binds their signed state", async context => {
+  const target = await connectedModernStdioFixture(context)
+  const input = { channelId: CHANNEL_ID, name: "Operator relay", auditReason: AUDIT_REASON, operationKey: WEBHOOK_CREATION_OPERATION_KEY, avatar: { action: "set", filePath: "/test/avatar.png" } }
+  const plan = await target.client.callTool({ name: "plan_webhook_creation", arguments: input })
+  assert.equal(plan.isError, undefined)
+  assert.equal(structuredContent(plan).mode, "avatar")
+  assert.doesNotMatch(JSON.stringify(plan), /avatar.png|canonicalPath|avatarHash/u)
+  const initial = await target.client.request({ method: "tools/call", params: { name: "execute_webhook_creation", arguments: input } }, withInputRequired(specTypeSchemas.CallToolResult), { allowInputRequired: true })
+  assert.equal(typeof initial.requestState, "string")
+  const review = JSON.stringify(initial.inputRequests)
+  assert.match(review, /metadata-only/u)
+  assert.match(review, /private credential/u)
+  assert.doesNotMatch(review, /avatar.png|canonicalPath|avatarHash/u)
+  for (const change of [{ avatar: { action: "clear" } }, { avatar: { action: "set", filePath: "/test/other.png" } }, { channelId: "400000000000000009" }, { name: "Other relay" }, { auditReason: "Changed rationale" }, { operationKey: "webhook-avatar-other-attempt-001" }, { planDigest: DIFFERENT_DIGEST }]) {
+    const response = await target.client.request({ method: "tools/call", params: { name: "execute_webhook_creation", arguments: { ...input, ...change }, requestState: initial.requestState,
+      inputResponses: { confirm_webhook_creation: { action: "accept", content: { approve: true } } } } }, specTypeSchemas.CallToolResult)
+    assert.equal(structuredContent(response).status, "confirmation-invalid")
+  }
+  const completed = await target.client.request({ method: "tools/call", params: { name: "execute_webhook_creation", arguments: input, requestState: initial.requestState,
+    inputResponses: { confirm_webhook_creation: { action: "accept", content: { approve: true } } } } }, specTypeSchemas.CallToolResult)
+  assert.equal(structuredContent(completed).status, "completed")
+  assert.equal(structuredContent(completed).mode, "avatar")
+  const change = { channelId: CHANNEL_ID, webhookId: WEBHOOK_ID, auditReason: AUDIT_REASON, operationKey: WEBHOOK_CHANGE_OPERATION_KEY, avatar: { action: "clear" } }
+  const clear = await target.client.callTool({ name: "plan_webhook_change", arguments: change })
+  assert.equal(clear.isError, undefined)
+  assert.equal(structuredContent(clear).mode, "avatar")
+  const changeInitial = await target.client.request({ method: "tools/call", params: { name: "execute_webhook_change", arguments: change } }, withInputRequired(specTypeSchemas.CallToolResult), { allowInputRequired: true })
+  assert.equal(typeof changeInitial.requestState, "string")
+  for (const fields of [{ webhookId: "400000000000000009" }, { avatar: { action: "set", filePath: "/test/avatar.png" } }, { channelId: "400000000000000009" }, { operationKey: "avatar-other-change-operation-001" }]) {
+    const result = await target.client.request({ method: "tools/call", params: { name: "execute_webhook_change", arguments: { ...change, ...fields }, requestState: changeInitial.requestState,
+      inputResponses: { confirm_webhook_change: { action: "accept", content: { approve: true } } } } }, specTypeSchemas.CallToolResult)
+    assert.equal(structuredContent(result).status, "confirmation-invalid")
+  }
+  const changed = await target.client.request({ method: "tools/call", params: { name: "execute_webhook_change", arguments: change, requestState: changeInitial.requestState,
+    inputResponses: { confirm_webhook_change: { action: "accept", content: { approve: true } } } } }, specTypeSchemas.CallToolResult)
+  assert.equal(structuredContent(changed).status, "completed")
+  assert.equal(structuredContent(changed).mode, "avatar")
+  assert.doesNotMatch(JSON.stringify(changed), /channel undefined/u)
+  const legacy = { channelId: input.channelId, name: input.name, auditReason: input.auditReason, operationKey: input.operationKey }
+  const crossed = await target.client.request({ method: "tools/call", params: { name: "execute_webhook_creation", arguments: legacy, requestState: initial.requestState,
+    inputResponses: { confirm_webhook_creation: { action: "accept", content: { approve: true } } } } }, specTypeSchemas.CallToolResult)
+  assert.equal(structuredContent(crossed).status, "confirmation-invalid")
+  const legacyInitial = await target.client.request({ method: "tools/call", params: { name: "execute_webhook_creation", arguments: legacy } }, withInputRequired(specTypeSchemas.CallToolResult), { allowInputRequired: true })
+  const reversed = await target.client.request({ method: "tools/call", params: { name: "execute_webhook_creation", arguments: input, requestState: legacyInitial.requestState,
+    inputResponses: { confirm_webhook_creation: { action: "accept", content: { approve: true } } } } }, specTypeSchemas.CallToolResult)
+  assert.equal(structuredContent(reversed).status, "confirmation-invalid")
+  for (const fields of [{ name: "Mixed rename" }, { destinationChannelId: CHANNEL_ID }, { avatar: { action: "url", url: "https://example.invalid/a.png" } }, { avatar: { action: "clear", filePath: "/test/avatar.png" } }, { channelId: "01" }, { webhookId: "01" }]) {
+    assert.equal((await target.client.callTool({ name: "plan_webhook_change", arguments: { ...change, ...fields } })).isError, true)
   }
 })
