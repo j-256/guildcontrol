@@ -1036,3 +1036,11 @@ test("scaffold normalization rejects standalone initial forum settings", () => {
   Object.assign(request.channels[0]!, { forumSettings: { defaultSortOrder: "creation-date" } })
   assert.throws(() => normalizeGuildScaffoldRequest(request), /standalone|forumSettings|unsupported/)
 })
+
+test("scaffold rejects selected or undefined initial position rather than discarding it", () => {
+  for (const position of [0, undefined]) {
+    const request = scaffoldRequest()
+    Object.assign(request.channels[0]!, { position })
+    assert.throws(() => normalizeGuildScaffoldRequest(request), /standalone|position/u)
+  }
+})

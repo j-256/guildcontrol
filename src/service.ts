@@ -302,7 +302,7 @@ import type {
   ChannelCreationRequest,
   ChannelCreationResult,
 } from "./channel-administration-service.js"
-import { ChannelAdministrationService } from "./channel-administration-service.js"
+import { ChannelAdministrationService, normalizeChannelCreationRequest } from "./channel-administration-service.js"
 import type {
   ChannelClonePlan,
   ChannelCloneRequest,
@@ -1128,6 +1128,8 @@ export interface DiscordServiceClient {
   listThreadMemberDirectory: DiscordClient["listThreadMemberDirectory"]
   getThreadState: DiscordClient["getThreadState"]
   getCreatedForumChannel?: DiscordClient["getCreatedForumChannel"]
+  getGuildChannelCreationInventory?: DiscordClient["getGuildChannelCreationInventory"]
+  getCreatedGuildChannel?: DiscordClient["getCreatedGuildChannel"]
   getForumPostThread?: DiscordClient["getForumPostThread"]
   getForumPostStarterMessage?: DiscordClient["getForumPostStarterMessage"]
   getUser: DiscordClient["getUser"]
@@ -1319,7 +1321,7 @@ export interface ConnectorServiceOptions {
   >
   channelAdministrationOptions?: Pick<
     ChannelAdministrationServiceOptions,
-    "clock" | "planKey" | "randomId"
+    "clock" | "planKey" | "randomId" | "verificationTimeoutMs"
   >
   channelCloneOptions?: Pick<
     ChannelCloneServiceOptions,
@@ -1612,6 +1614,25 @@ function snapshotAttachmentPublicationRequest(request: AttachmentPublicationRequ
   }
   normalizeAttachmentMessageRequest(captured)
   return captured
+}
+
+function channelCreationRuntimeOptions(options: ConnectorServiceOptions["channelAdministrationOptions"]) {
+  const { clock, planKey, randomId, verificationTimeoutMs } = options ?? {}
+  return {
+    ...(clock === undefined ? {} : { clock }),
+    ...(planKey === undefined ? {} : { planKey }),
+    ...(randomId === undefined ? {} : { randomId }),
+    ...(verificationTimeoutMs === undefined ? {} : { verificationTimeoutMs }),
+  }
+}
+
+function snapshotChannelCreationRequest(request: ChannelCreationRequest): ChannelCreationRequest {
+  normalizeChannelCreationRequest(request)
+  try {
+    return structuredClone(request)
+  } catch {
+    throw new RangeError("Discord channel creation requires structured request data")
+  }
 }
 
 function snapshotDirectMessageChangeRequest(request: DirectMessageChangeRequest): DirectMessageChangeRequest {
@@ -2075,7 +2096,10 @@ export class ConnectorService {
       client: this.#client,
       operationStore,
       policy: this.#policy,
-      ...options.channelAdministrationOptions,
+      ...channelCreationRuntimeOptions(options.channelAdministrationOptions),
+      layoutSource: gateway,
+      ...(options.config.expectedApplicationId === undefined ? {} : { expectedApplicationId: options.config.expectedApplicationId }),
+      ...(options.config.expectedBotId === undefined ? {} : { expectedBotId: options.config.expectedBotId }),
     })
     this.#channelCloneService = new ChannelCloneService({
       activityStore: this.#activityStore,
@@ -4983,8 +5007,14 @@ export class ConnectorService {
     request: ChannelCreationRequest,
     options: RequestOptions = {},
   ): Promise<ChannelCreationPlan> {
-    const identity = await this.#verifyIdentity(options)
-    return this.#channelAdministrationService.plan(identity.bot.id, request, options)
+    const capturedRequest = snapshotChannelCreationRequest(request)
+    const signal = options.signal
+    const capturedOptions: RequestOptions = signal === undefined ? {} : { signal }
+    if (Object.hasOwn(capturedRequest, "position")) {
+      return this.#channelAdministrationService.plan(this.#config.expectedBotId ?? "", capturedRequest, capturedOptions)
+    }
+    const identity = await this.#verifyIdentity(capturedOptions)
+    return this.#channelAdministrationService.plan(identity.bot.id, capturedRequest, capturedOptions)
   }
 
   async planRoleCreation(
@@ -5322,23 +5352,22 @@ export class ConnectorService {
     planDigest: string,
     options: RequestOptions = {},
   ): Promise<ChannelCreationResult> {
-    const identity = await this.#verifyIdentity(options)
+    const capturedRequest = snapshotChannelCreationRequest(request)
+    const signal = options.signal
+    const capturedOptions: RequestOptions = signal === undefined ? {} : { signal }
+    if (!REVIEWED_PLAN_DIGEST_PATTERN.test(planDigest)) throw new RangeError("Discord channel creation digest is invalid")
+    const botId = Object.hasOwn(capturedRequest, "position")
+      ? this.#config.expectedBotId ?? ""
+      : (await this.#verifyIdentity(capturedOptions)).bot.id
     return this.#coordinateWrite(
       "channel-creation",
-      request.operationKey,
+      capturedRequest.operationKey,
       planDigest,
       [
-        writeGuildCollectionTarget("channels", request.guildId),
-        ...(request.parentId
-          ? [writeResourceTarget("channel", request.parentId)]
-          : []),
+        writeGuildCollectionTarget("channels", capturedRequest.guildId),
+        ...(capturedRequest.parentId ? [writeResourceTarget("channel", capturedRequest.parentId)] : []),
       ],
-      () => this.#channelAdministrationService.execute(
-        identity.bot.id,
-        request,
-        planDigest,
-        options,
-      ),
+      () => this.#channelAdministrationService.execute(botId, capturedRequest, planDigest, capturedOptions),
     )
   }
 

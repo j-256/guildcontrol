@@ -312,6 +312,7 @@ export const DISCORD_LIMITS = Object.freeze({
   applicationEmojis: 2_000,
   attachmentBytes: 10 * 1_024 * 1_024,
   channelMessageFiles: 10,
+  channelPosition: 2_147_483_647,
   attachmentDescriptionCharacters: 1_024,
   attachmentFilenameCharacters: 240,
   autoModerationActions: 3,

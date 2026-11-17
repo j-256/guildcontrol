@@ -6614,6 +6614,7 @@ function channelPlan(
 ) {
   const category = request.kind === "category"
   const observed = {
+    ...(request.position === undefined ? {} : { position: request.position }),
     ...(request.forumSettings ? { forumSettings: {
       ...request.forumSettings,
       availableTags: (request.forumSettings.availableTags ?? []).map((tag, index) => ({
@@ -6638,6 +6639,13 @@ function channelPlan(
     createdAt: "2026-08-14T00:00:00.000Z",
     digest,
     existingChannel: action === "none" ? observed : null,
+    ...(request.position === undefined ? {} : { initialPositionEvidence: {
+      gatewayChannelCount: 8, httpChannelCount: 8, httpMode: "complete" as const,
+      layoutRevision: 1, layoutUpdatedAt: "2026-11-17T10:00:00.000Z",
+      metadataCoverage: "complete" as const, obfuscatedChannelCount: 0, trustedMetadataCount: 8,
+      requestedPosition: request.position, topologyDigest: DIGEST, topologyCoverage: "complete" as const,
+      tiedChannels: [], survivorsMustRemainUnchanged: true as const, visualRankGuaranteed: false as const,
+    } }),
     guild: {
       id: request.guildId,
       name: "Guild",
@@ -6645,7 +6653,7 @@ function channelPlan(
     },
     operationKeyHash: OPERATION_KEY_HASH,
     parent: request.parentId
-      ? { id: request.parentId, name: "Parent", visibleChildren: 2 }
+      ? { id: request.parentId, name: "Parent", visibleChildren: 2, ...(request.position === undefined ? {} : { completeChildren: 2 }) }
       : null,
     permission: {
       botAdministrator: false,
@@ -6657,6 +6665,7 @@ function channelPlan(
     schemaVersion: 1,
     status: action === "none" ? "already-current" as const : "planned" as const,
     target: {
+      ...(request.position === undefined ? {} : { position: request.position }),
       defaultAutoArchiveDuration: observed.defaultAutoArchiveDuration,
       ...(request.forumSettings ? { forumSettings: request.forumSettings } : {}),
       ...(request.voiceSettings ? { voiceSettings: request.voiceSettings } : {}),
@@ -44286,4 +44295,59 @@ test("MCP attachment file collection signed state binds order metadata content a
   } }, specTypeSchemas.CallToolResult)
   assert.equal(structuredContent(accepted).status, "completed")
   assert.equal(target.calls.attachmentExecute, 1)
+})
+
+test("MCP initial channel position preserves zero and reviews complete raw topology", async context => {
+  let confirmation = ""
+  const target = await connectedFixture(context, { elicitationHandler: async request => {
+    confirmation = request.params.message
+    return { action: "accept", content: { approve: true } }
+  } })
+  const request = { guildId: GUILD_ID, kind: "text", name: "reviewed-position", auditReason: AUDIT_REASON, operationKey: OPERATION_KEY, parentId: PARENT_ID, position: 0 }
+  const planned = structuredContent(await target.client.callTool({ name: "plan_channel_creation", arguments: request }))
+  assert.equal((planned.target as { position: number }).position, 0)
+  await target.client.callTool({ name: "execute_channel_creation", arguments: request })
+  assert.match(confirmation, /Initial raw sorting position: 0/u)
+  assert.match(confirmation, /Complete Gateway topology/u)
+  assert.match(confirmation, /Complete parent children: 2/u)
+  assert.match(confirmation, /survivor.*unchanged/iu)
+  assert.match(confirmation, /visual rank.*not guaranteed/iu)
+})
+
+
+test("MCP initial channel position signed state binds zero and explicit placement presence", async context => {
+  const target = await connectedModernStdioFixture(context)
+  const input = { guildId: GUILD_ID, kind: "text", name: "reviewed-position", auditReason: AUDIT_REASON, operationKey: OPERATION_KEY, position: 0 }
+  const initial = await target.client.request({ method: "tools/call", params: { name: "execute_channel_creation", arguments: input } }, withInputRequired(specTypeSchemas.CallToolResult), { allowInputRequired: true })
+  assert.equal(initial.resultType, "input_required")
+  const { position, ...omitted } = input
+  void position
+  for (const argumentsValue of [{ ...input, position: 1 }, omitted, { ...input, parentId: PARENT_ID }, { ...input, planDigest: DIFFERENT_DIGEST }]) {
+    const result = await target.client.request({ method: "tools/call", params: {
+      name: "execute_channel_creation", arguments: argumentsValue, requestState: initial.requestState,
+      inputResponses: { confirm_channel_creation: { action: "accept", content: { approve: true } } },
+    } }, specTypeSchemas.CallToolResult)
+    assert.equal(structuredContent(result).status, "confirmation-invalid")
+  }
+  assert.equal(target.calls.channelCreationExecute, 0)
+  for (const position of [null, -1, 0.5, 2147483648]) {
+    const refused = await target.client.callTool({ name: "plan_channel_creation", arguments: { ...input, position } })
+    assert.equal(refused.isError, true)
+  }
+})
+
+
+test("MCP channel creation prompt renders canonical initial raw position without executing", async context => {
+  const target = await connectedFixture(context)
+  const input = { guildId: GUILD_ID, kind: "text", name: "positioned", position: "0", auditReason: AUDIT_REASON, operationKey: OPERATION_KEY }
+  const result = await target.client.getPrompt({ name: "review_channel_creation", arguments: input })
+  const text = JSON.stringify(result)
+  assert.match(text, /position/u)
+  assert.match(text, /complete Gateway topology/u)
+  assert.match(text, /Visual rank/u)
+  assert.equal(target.calls.channelCreationPlan, 0)
+  assert.equal(target.calls.channelCreationExecute, 0)
+  for (const position of ["00", "01", "-1", "0.5", "2147483648"]) {
+    await assert.rejects(target.client.getPrompt({ name: "review_channel_creation", arguments: { ...input, position } }))
+  }
 })

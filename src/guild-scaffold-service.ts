@@ -482,6 +482,9 @@ export function normalizeGuildScaffoldRequest(
 
   const categoryKeys = new Set<string>()
   for (const channel of request.channels) {
+    if (Object.hasOwn(channel, "position")) {
+      throw new RangeError("Initial position is limited to standalone channel creation")
+    }
     if (Object.hasOwn(channel, "forumSettings")) {
       throw new RangeError("Initial forumSettings are limited to standalone channel creation")
     }

@@ -2527,3 +2527,162 @@ test("attachment receipts validate their available identities without inventing 
   assert.equal(await new FileWriteCoordinator(target.directory, store).run(intent(undefined, { kind: "attachment-message" }), async () => "backend owns guild and message proof"), "backend owns guild and message proof")
   assert.deepEqual(await claimFiles(target.directory), [])
 })
+
+function channelCreationTargets(parent = true): WriteCoordinationTarget[] {
+  return [writeGuildCollectionTarget("channels", GUILD_ID), ...(parent ? [writeResourceTarget("channel", CHANNEL_ID)] : [])]
+}
+function coordinatedChannelCreationReceipt(status: OperationReceipt["status"] = "completed"): StandardOperationReceipt {
+  return { ...receipt(status, { kind: "channel-creation" }), resourceId: status === "completed" ? MESSAGE_ID : null }
+}
+
+test("channel creation coordination rejects malformed foreign or mismatched receipts across restart", async (context) => {
+  let getterReads = 0
+  const changes: Array<[string, (value: StandardOperationReceipt) => unknown]> = [
+    ["null", () => null],
+    ["primitive", () => true],
+    ["kind", value => ({ ...value, kind: "channel-metadata-change" })],
+    ["schema", value => ({ ...value, schemaVersion: 2 })],
+    ["key", value => ({ ...value, operationKeyHash: operationKeyHash(OTHER_OPERATION_KEY) })],
+    ["plan", value => ({ ...value, planDigest: OTHER_PLAN_DIGEST })],
+    ["foreign guild", value => ({ ...value, guildId: OTHER_CHANNEL_ID })],
+    ["noncanonical guild", value => ({ ...value, guildId: "01" })],
+    ["zero resource", value => ({ ...value, resourceId: "0" })],
+    ["noncanonical resource", value => ({ ...value, resourceId: "0300" })],
+    ["overflow resource", value => ({ ...value, resourceId: "18446744073709551616" })],
+    ["empty activity", value => ({ ...value, activityId: "" })],
+    ["private activity", value => ({ ...value, activityId: "private channel name" })],
+    ["invalid timestamp", value => ({ ...value, timestamp: "not-a-timestamp" })],
+    ["impossible timestamp", value => ({ ...value, timestamp: "2026-02-31T00:00:00.000Z" })],
+    ["extra key", value => ({ ...value, privatePayload: undefined })],
+    ["symbol", value => ({ ...value, [Symbol("private")]: "unrequested" })],
+    ["nonenumerable extra", value => Object.defineProperty({ ...value }, "private", { value: undefined })],
+    ["inherited", value => Object.create(value)],
+    ["custom prototype", value => Object.assign(Object.create({ private: "unrequested" }), value)],
+    ["accessor", value => Object.defineProperty({ ...value }, "status", { enumerable: true, get() { getterReads++; return "completed" } })],
+    ["missing field", value => { const { verification, ...rest } = value; void verification; return rest }],
+    ["completed missing resource", value => ({ ...value, resourceId: null })],
+    ["completed missing verification", value => ({ ...value, verification: null })],
+    ["completed error", value => ({ ...value, error: "Error" })],
+    ["pending resource", value => ({ ...value, status: "pending", verification: null })],
+    ["pending error", value => ({ ...value, status: "pending", resourceId: null, error: "Error", verification: null })],
+    ["failed resource", value => ({ ...value, status: "failed", error: "Error", verification: null })],
+    ["failed missing error", value => ({ ...value, status: "failed", resourceId: null, verification: null })],
+    ["failed verification", value => ({ ...value, status: "failed", resourceId: null, error: "Error" })],
+    ["uncertain missing error", value => ({ ...value, status: "uncertain", verification: null })],
+    ["uncertain verification", value => ({ ...value, status: "uncertain", error: "Error" })],
+    ["private error", value => ({ ...value, status: "uncertain", error: "private channel name", verification: null })],
+    ["unknown status", value => ({ ...value, status: "approved" })],
+  ]
+  for (const [label, change] of changes) {
+    await context.test(label, async caseContext => {
+      const target = await fixture(caseContext)
+      const disk = new FileOperationStore(join(target.root, "operations"))
+      const store: OperationStore = {
+        reserve: value => disk.reserve(value), finish: value => disk.finish(value),
+        async get(kind, hash) { const value = await disk.get(kind, hash); return value ? change(value as StandardOperationReceipt) as OperationReceipt : undefined },
+      }
+      const coordinator = new FileWriteCoordinator(target.directory, store, { ownerPid: DEAD_PID, processAlive: () => false })
+      await assert.rejects(coordinator.run(intent(channelCreationTargets(), { kind: "channel-creation" }), async () => {
+        await disk.reserve(coordinatedChannelCreationReceipt("pending"))
+        await disk.finish(coordinatedChannelCreationReceipt())
+        throw new Error("terminal recording failure")
+      }), WriteCoordinationQuarantinedError)
+      assert.equal((await claimFiles(target.directory)).length, 2)
+      const restarted = new FileWriteCoordinator(target.directory, store, { processAlive: () => false })
+      assert.equal((await restarted.list()).claims[0]?.receiptState, "unreadable")
+      await assert.rejects(restarted.run(intent([writeResourceTarget("channel", CHANNEL_ID)], { operationKey: OTHER_OPERATION_KEY }), async () => assert.fail("Invalid creation receipt cannot release parent")), WriteCoordinationQuarantinedError)
+      assert.equal((await claimFiles(target.directory)).length, 2)
+    })
+  }
+  assert.equal(getterReads, 0)
+})
+
+test("channel creation coordination requires one exact channels collection and optional canonical parent", async context => {
+  const guild = writeGuildCollectionTarget("channels", GUILD_ID)
+  const parent = writeResourceTarget("channel", CHANNEL_ID)
+  for (const targets of [
+    [], [parent], [writeGuildCollectionTarget("roles", GUILD_ID)],
+    [guild, guild], [guild, writeGuildCollectionTarget("channels", OTHER_CHANNEL_ID)],
+    [guild, writeResourceTarget("member", MESSAGE_ID)], [guild, parent, parent],
+    [guild, parent, writeResourceTarget("channel", OTHER_CHANNEL_ID)],
+    [writeGuildCollectionTarget("channels", "0100")], [writeGuildCollectionTarget("channels", "0")],
+    [guild, writeResourceTarget("channel", "0200")], [guild, writeResourceTarget("channel", "0")],
+  ]) {
+    const target = await fixture(context)
+    await assert.rejects(target.coordinator.run(intent(targets, { kind: "channel-creation" }), async () => assert.fail("Invalid creation topology must not run")), WriteCoordinationStateError)
+    assert.deepEqual(await claimFiles(target.directory), [])
+  }
+})
+
+test("strict standard coordination receipt snapshots reject proxies without reflecting payload fields", async context => {
+  for (const kind of ["attachment-message", "channel-creation"] as const) {
+    const target = await fixture(context)
+    let traps = 0
+    const value = new Proxy(kind === "attachment-message" ? coordinatedAttachmentReceipt() : coordinatedChannelCreationReceipt(), {
+      getPrototypeOf() { traps++; return Object.prototype },
+      ownKeys(value) { traps++; return Reflect.ownKeys(value) },
+      get(value, key) {
+        if (key === "then") return undefined
+        traps++
+        return Reflect.get(value, key)
+      },
+    })
+    const store: OperationStore = Object.assign(target.operationStore, { async get() { return value } })
+    const coordinator = new FileWriteCoordinator(target.directory, store)
+    const targets = kind === "attachment-message" ? [writeResourceTarget("channel", CHANNEL_ID)] : channelCreationTargets()
+    await assert.rejects(coordinator.run(intent(targets, { kind }), async () => "must not settle"), WriteCoordinationQuarantinedError)
+    assert.equal(traps, 0)
+    assert.equal((await claimFiles(target.directory)).length, targets.length)
+  }
+})
+
+test("channel creation terminal disk receipts preserve match drift failure and recording-failure settlement", async context => {
+  for (const parent of [false, true]) {
+    for (const outcome of ["match", "drift", "failed"] as const) {
+      for (const throws of [false, true]) {
+        const target = await fixture(context)
+        const disk = new FileOperationStore(join(target.root, "operations"))
+        const coordinator = new FileWriteCoordinator(target.directory, disk)
+        const recordingError = new Error("terminal recording failed")
+        const run = coordinator.run(intent(channelCreationTargets(parent), { kind: "channel-creation" }), async () => {
+          await disk.reserve(coordinatedChannelCreationReceipt("pending"))
+          await disk.finish(outcome === "failed" ? coordinatedChannelCreationReceipt("failed") : { ...coordinatedChannelCreationReceipt(), verification: outcome })
+          if (throws) throw recordingError
+          return "settled"
+        })
+        if (throws) await assert.rejects(run, error => error === recordingError)
+        else assert.equal(await run, "settled")
+        assert.deepEqual(await claimFiles(target.directory), [])
+        assert.equal((await disk.get("channel-creation", operationKeyHash(OPERATION_KEY)))?.status, outcome === "failed" ? "failed" : "completed")
+      }
+    }
+  }
+})
+
+test("channel creation pending and uncertain disk receipts retain guild and parent claims across restart", async context => {
+  for (const [status, resourceId] of [["pending", null], ["uncertain", null], ["uncertain", MESSAGE_ID]] as const) {
+    const target = await fixture(context)
+    const disk = new FileOperationStore(join(target.root, "operations"))
+    const coordinator = new FileWriteCoordinator(target.directory, disk, { ownerPid: DEAD_PID, processAlive: () => false })
+    await assert.rejects(coordinator.run(intent(channelCreationTargets(), { kind: "channel-creation" }), async () => {
+      await disk.reserve(coordinatedChannelCreationReceipt("pending"))
+      if (status === "uncertain") await disk.finish({ ...coordinatedChannelCreationReceipt(status), resourceId })
+      return "interrupted"
+    }), WriteCoordinationQuarantinedError)
+    const restarted = new FileWriteCoordinator(target.directory, new FileOperationStore(join(target.root, "operations")), { processAlive: () => false })
+    assert.equal((await restarted.list()).claims[0]?.receiptState, status)
+    for (const blocked of channelCreationTargets()) {
+      await assert.rejects(restarted.run(intent([blocked], { operationKey: OTHER_OPERATION_KEY }), async () => assert.fail("Unresolved creation must block every claimed target")), WriteCoordinationQuarantinedError)
+    }
+    assert.equal((await claimFiles(target.directory)).length, 2)
+  }
+})
+
+test("channel creation missing-receipt cleanup remains compatible without inventing a terminal guard", async context => {
+  const target = await fixture(context)
+  const failure = new Error("before receipt reservation")
+  await assert.rejects(target.coordinator.run(intent(channelCreationTargets(), { kind: "channel-creation" }), async () => { throw failure }), error => error === failure)
+  assert.deepEqual(await claimFiles(target.directory), [])
+  assert.equal(await target.coordinator.run(intent(channelCreationTargets(false), { kind: "channel-creation", operationKey: OTHER_OPERATION_KEY }), async () => "record-free verified no-op"), "record-free verified no-op")
+  assert.deepEqual(await claimFiles(target.directory), [])
+})
