@@ -30799,7 +30799,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "execute_channel_metadata_change",
     {
       annotations: EDIT_ANNOTATIONS,
-      description: "Apply one exact reviewed partial Discord channel metadata, forum-default, named tag requirement/search policy, or voice-setting change only after a fresh matching keyed plan and signed interactive approval. Reserves a one-shot key, records pending content-free evidence, performs one non-retried PATCH, validates the complete response, and performs one fresh complete GET readback. Never deletes, moves, reorders, converts, replaces overwrites or forum tags, mutates threads, retries, or rolls back.",
+      description: "Apply one exact reviewed partial Discord channel metadata, forum-default, named tag requirement/search policy, or voice-setting change only after a fresh matching keyed plan and signed interactive approval. Selected forum/media defaults repeat full review after pending audit and recheck exact receipt ownership immediately before dispatch; response or readback mismatch is uncertain. Reserves a one-shot key, records pending content-free evidence, performs one non-retried PATCH, validates the complete response, and performs one fresh complete GET readback. Never deletes, moves, reorders, converts, replaces overwrites or forum tags, mutates threads, retries, or rolls back.",
       inputSchema: channelMetadataExecuteInputSchema,
       outputSchema: toolOutputSchema,
       title: "Execute reviewed Discord channel metadata change",

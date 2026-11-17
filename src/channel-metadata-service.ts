@@ -32,6 +32,7 @@ import {
   ChannelMetadataPlanChangedError,
   DiscordApiError,
   errorMessage,
+  PolicyError,
 } from "./errors.js"
 import {
   FORUM_DEFAULT_LAYOUTS,
@@ -99,6 +100,18 @@ export const CHANNEL_METADATA_FIELD_NAMES = [
 export type ChannelMetadataFieldName = typeof CHANNEL_METADATA_FIELD_NAMES[number]
 
 const STATE_UNAVAILABLE = "channel-metadata-state-unavailable"
+const PENDING_REQUEST_DOMAIN = "guildcontrol-channel-metadata-pending-request.v1"
+const STRICT_FORUM_SETTING_FIELDS: ReadonlySet<ChannelMetadataFieldName> = new Set([
+  "defaultReactionEmoji",
+  "defaultSortOrder",
+  "defaultForumLayout",
+  "defaultThreadRateLimitPerUser",
+  "defaultAutoArchiveDuration",
+  "rateLimitPerUser",
+  "requireTag",
+  "defaultTagFilter",
+])
+const FORUM_EMOJI_ELIGIBILITY_KEYS = ["id", "available", "managed", "roleIds"] as const
 const AMBIGUOUS_CLIENT_ERROR_STATUSES: ReadonlySet<number> = new Set([408, 429])
 const GUILD_NAME_CHARACTERS = 100
 const USERNAME_CHARACTERS = 32
@@ -402,6 +415,13 @@ interface ChannelMetadataState {
   priorReceipt: OperationReceipt | null
   regions: DiscordVoiceRegion[] | null
   roles: DiscordRole[]
+}
+
+interface ChannelMetadataPendingProof {
+  readonly applicationId: string
+  readonly botId: string
+  readonly receipt: Readonly<OperationReceipt>
+  readonly requestDigest: string
 }
 
 interface BuiltChannelMetadataPlan {
@@ -1375,13 +1395,39 @@ function metadataMatches(
   return stableString(metadataSnapshot(observed)) === stableString(metadataSnapshot(desired))
 }
 
+function requiresStrictForumSettingsReview(
+  request: NormalizedChannelMetadataChangeRequest,
+  channelType: number,
+): boolean {
+  return (channelType === DISCORD_CHANNEL_TYPES.forum || channelType === DISCORD_CHANNEL_TYPES.media)
+    && request.requestedFields.some((field) => STRICT_FORUM_SETTING_FIELDS.has(field))
+}
+
+function pendingReceiptMatches(
+  actual: OperationReceipt | undefined,
+  expected: Readonly<OperationReceipt>,
+): boolean {
+  return !!actual && expected.kind === "channel-metadata-change" && expected.status === "pending"
+    && expected.resourceId === null && expected.error === null && expected.verification === null
+    && expected.schemaVersion === SCHEMA_VERSION
+    && stableString(actual) === stableString(expected)
+}
+
 function safeErrorCode(error: unknown): string {
   if (error instanceof DiscordApiError) {
-    return `DiscordApiError.${error.status}.${error.code ?? "unknown"}`
+    const status = Number.isSafeInteger(error.status) && error.status >= 100 && error.status <= 599
+      ? error.status : "unknown"
+    const code = Number.isSafeInteger(error.code) && (error.code as number) >= 0
+      ? error.code : "unknown"
+    return `DiscordApiError.${status}.${code}`
   }
-  const name = error instanceof Error ? error.name : "UnknownError"
-  const normalized = name.replace(/[^A-Za-z0-9._:-]/g, "").slice(0, 128)
-  return normalized || "UnknownError"
+  if (error instanceof ChannelMetadataEvidenceError) return "ChannelMetadataEvidenceError"
+  if (error instanceof ChannelMetadataExecutionError) return "ChannelMetadataExecutionError"
+  if (error instanceof ChannelMetadataOperationConflictError) return "ChannelMetadataOperationConflictError"
+  if (error instanceof ChannelMetadataPlanChangedError) return "ChannelMetadataPlanChangedError"
+  if (error instanceof PolicyError) return "PolicyError"
+  if (error instanceof DOMException && error.name === "AbortError") return "AbortError"
+  return "UnexpectedError"
 }
 
 function receiptView(receipt: OperationReceipt) {
@@ -1535,12 +1581,31 @@ export class ChannelMetadataService {
     }
   }
 
+  #assertPendingProof(
+    applicationId: string,
+    botId: string,
+    request: NormalizedChannelMetadataChangeRequest,
+    proof: ChannelMetadataPendingProof,
+    receipt: OperationReceipt | undefined,
+  ): void {
+    if (proof.applicationId !== applicationId || proof.botId !== botId
+      || proof.receipt.guildId !== request.guildId
+      || proof.receipt.operationKeyHash !== request.operationKeyHash
+      || proof.requestDigest !== reviewedPlanDigest(this.#planKey, {
+        domain: PENDING_REQUEST_DOMAIN, applicationId, botId, request,
+      })
+      || !pendingReceiptMatches(receipt, proof.receipt)) {
+      throw new ChannelMetadataEvidenceError("Channel metadata pending operation ownership changed")
+    }
+  }
+
   async #state(
+    applicationId: string,
     botId: string,
     request: NormalizedChannelMetadataChangeRequest,
     options: RequestOptions,
     allowCompletedReceipt = false,
-    ownPendingReceipt?: OperationReceipt,
+    ownPendingProof?: ChannelMetadataPendingProof,
   ): Promise<ChannelMetadataState> {
     const metadata = exactMetadata(
       await this.#client.getGuildChannelMetadata(request.channelId, options),
@@ -1558,13 +1623,11 @@ export class ChannelMetadataService {
       "channel-metadata-change",
       request.operationKeyHash,
     )
-    if (ownPendingReceipt && (!existingReceipt || ownPendingReceipt.status !== "pending"
-      || ownPendingReceipt.operationKeyHash !== request.operationKeyHash || ownPendingReceipt.guildId !== request.guildId
-      || stableString(existingReceipt) !== stableString(ownPendingReceipt))) throw new ChannelMetadataEvidenceError("Channel metadata pending operation ownership changed")
+    if (ownPendingProof) this.#assertPendingProof(applicationId, botId, request, ownPendingProof, existingReceipt)
     if (
       existingReceipt
       && !(
-        ownPendingReceipt && stableString(existingReceipt) === stableString(ownPendingReceipt)
+        ownPendingProof && pendingReceiptMatches(existingReceipt, ownPendingProof.receipt)
         || allowCompletedReceipt
         && existingReceipt.status === "completed"
         && existingReceipt.verification === "match"
@@ -1600,19 +1663,24 @@ export class ChannelMetadataService {
     }
   }
 
-  #forumEmojiEvidence(state: ChannelMetadataState, request: NormalizedChannelMetadataChangeRequest) {
+  #forumDefaultReactionEmojiEvidence(state: ChannelMetadataState, request: NormalizedChannelMetadataChangeRequest) {
     const selectedId = request.defaultReactionEmoji?.emojiId
     if (!selectedId) return null
     const inventory = state.emojis
     if (!Array.isArray(inventory) || inventory.length > DISCORD_LIMITS.guildEmojis) {
       throw new ChannelMetadataEvidenceError("Discord forum reaction emoji inventory is incomplete")
     }
+    const roleIds = new Set(state.roles.map(({ id }) => id))
     const seen = new Set<string>()
-    const evidence = inventory.map((emoji) => {
-      if (!emoji || !positiveSnowflake(emoji.id) || seen.has(emoji.id)
+    const evidence = Array.from(inventory).map((emoji) => {
+      if (!emoji || typeof emoji !== "object" || Array.isArray(emoji)
+        || Object.keys(emoji).length !== FORUM_EMOJI_ELIGIBILITY_KEYS.length
+        || FORUM_EMOJI_ELIGIBILITY_KEYS.some((key) => !Object.hasOwn(emoji, key))
+        || !positiveSnowflake(emoji.id) || seen.has(emoji.id)
         || typeof emoji.available !== "boolean" || typeof emoji.managed !== "boolean"
         || !Array.isArray(emoji.roleIds) || emoji.roleIds.length > DISCORD_LIMITS.guildRoles
-        || emoji.roleIds.some((id) => !positiveSnowflake(id)) || new Set(emoji.roleIds).size !== emoji.roleIds.length) {
+        || Array.from(emoji.roleIds).some((id) => !positiveSnowflake(id) || !roleIds.has(id))
+        || new Set(emoji.roleIds).size !== emoji.roleIds.length) {
         throw new ChannelMetadataEvidenceError("Discord returned invalid forum reaction emoji evidence")
       }
       seen.add(emoji.id)
@@ -1634,19 +1702,20 @@ export class ChannelMetadataService {
     request: NormalizedChannelMetadataChangeRequest,
     options: RequestOptions,
     allowCompletedReceipt = false,
-    ownPendingReceipt?: OperationReceipt,
+    ownPendingProof?: ChannelMetadataPendingProof,
   ): Promise<BuiltChannelMetadataPlan> {
     assertPositiveSnowflake(applicationId, "Discord connector application ID")
     assertPositiveSnowflake(botId, "Discord connector bot ID")
     const state = await this.#state(
+      applicationId,
       botId,
       request,
       options,
       allowCompletedReceipt,
-      ownPendingReceipt,
+      ownPendingProof,
     )
     const desired = desiredMetadata(state.metadata, request)
-    const forumEmojiEvidence = this.#forumEmojiEvidence(state, request)
+    const forumEmojiEvidence = this.#forumDefaultReactionEmojiEvidence(state, request)
     const voiceSettings = voiceSettingsEvidence({
       guild: state.guild,
       metadata: state.metadata,
@@ -1746,7 +1815,7 @@ export class ChannelMetadataService {
       voiceSettings,
       writeRequired: changes.length > 0,
     }
-    if (state.priorReceipt && plan.writeRequired && !ownPendingReceipt) {
+    if (state.priorReceipt && plan.writeRequired && !ownPendingProof) {
       throw new ChannelMetadataOperationConflictError(
         receiptView(state.priorReceipt),
       )
@@ -1825,7 +1894,6 @@ export class ChannelMetadataService {
     expectedDigest: string,
     options: RequestOptions,
   ): Promise<ChannelMetadataChangeResult> {
-    const strictPostingPolicy = request.requireTag !== undefined || request.defaultTagFilter !== undefined
     let built: BuiltChannelMetadataPlan
     try {
       built = await this.#buildPlan(applicationId, botId, request, options)
@@ -1840,6 +1908,7 @@ export class ChannelMetadataService {
       throw error
     }
     const { plan, state } = built
+    const strictForumSettings = requiresStrictForumSettingsReview(request, state.metadata.type)
     if (plan.digest !== expectedDigest) {
       throw new ChannelMetadataPlanChangedError(expectedDigest, plan.digest)
     }
@@ -1871,11 +1940,19 @@ export class ChannelMetadataService {
       status: "pending",
       timestamp: this.#clock().toISOString(),
     })
+    const ownPendingProof: ChannelMetadataPendingProof = Object.freeze({
+      applicationId,
+      botId,
+      receipt: Object.freeze(structuredClone(pendingReceipt)),
+      requestDigest: reviewedPlanDigest(this.#planKey, {
+        domain: PENDING_REQUEST_DOMAIN, applicationId, botId, request,
+      }),
+    })
     const reservation = await this.#operationStore.reserve(structuredClone(pendingReceipt))
     if (!reservation.created) {
       throw new ChannelMetadataOperationConflictError(receiptView(reservation.receipt))
     }
-    if (strictPostingPolicy && stableString(reservation.receipt) !== stableString(pendingReceipt)) {
+    if (strictForumSettings && !pendingReceiptMatches(reservation.receipt, ownPendingProof.receipt)) {
       throw new ChannelMetadataOperationConflictError(receiptView(reservation.receipt))
     }
     try {
@@ -1921,17 +1998,28 @@ export class ChannelMetadataService {
     let responseMatched: boolean | null = null
     let readbackMatched: boolean | null = null
     try {
-      if (strictPostingPolicy) {
+      let dispatchState = state
+      let dispatchChangedFields = plan.changedFields
+      if (strictForumSettings) {
         options.signal?.throwIfAborted()
-        const fresh = await this.#buildPlan(applicationId, botId, request, options, false, pendingReceipt)
+        const fresh = await this.#buildPlan(applicationId, botId, request, options, false, ownPendingProof)
         if (fresh.plan.digest !== expectedDigest) throw new ChannelMetadataPlanChangedError(expectedDigest, fresh.plan.digest)
+        dispatchState = fresh.state
+        dispatchChangedFields = fresh.plan.changedFields
+      }
+      const desired = desiredMetadata(dispatchState.metadata, request)
+      const input = patchInput(desired, dispatchChangedFields)
+      if (strictForumSettings) {
+        this.#assertPendingProof(applicationId, botId, request, ownPendingProof, await this.#operationStore.get(
+          "channel-metadata-change", request.operationKeyHash,
+        ))
         options.signal?.throwIfAborted()
       }
       mutationAttempted = true
       const response = exactMetadata(
         await this.#client.modifyGuildChannelMetadata(
           request.channelId,
-          patchInput(desiredMetadata(state.metadata, request), plan.changedFields),
+          input,
           request.auditReason,
           options,
         ),
@@ -1943,7 +2031,7 @@ export class ChannelMetadataService {
           "Discord channel metadata response changed guild identity",
         )
       }
-      responseMatched = metadataMatches(response, desiredMetadata(state.metadata, request))
+      responseMatched = metadataMatches(response, desired)
       const readback = exactMetadata(
         await this.#client.getGuildChannelMetadata(request.channelId, options),
         request.channelId,
@@ -1954,8 +2042,8 @@ export class ChannelMetadataService {
         )
       }
       observed = metadataView(readback)
-      readbackMatched = metadataMatches(readback, desiredMetadata(state.metadata, request))
-      if (strictPostingPolicy && (!responseMatched || !readbackMatched)) throw new ChannelMetadataEvidenceError("Discord forum posting response or readback did not match reviewed policy")
+      readbackMatched = metadataMatches(readback, desired)
+      if (strictForumSettings && (!responseMatched || !readbackMatched)) throw new ChannelMetadataEvidenceError("Discord forum settings response or readback did not match reviewed metadata")
     } catch (error) {
       const status = !mutationAttempted || !mutationCompleted
         && error instanceof DiscordApiError
