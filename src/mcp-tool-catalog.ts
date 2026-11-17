@@ -565,7 +565,7 @@ export const MCP_TOOL_CATALOG = Object.freeze({
     workflow: "channel-permission-sync",
   },
   execute_forum_post: {
-    keywords: ["create", "execute", "forum", "post", "thread"],
+    keywords: ["create", "execute", "forum", "media", "post", "thread"],
     toolset: "forum-posts",
     workflow: "forum-post",
   },
@@ -1242,7 +1242,7 @@ export const MCP_TOOL_CATALOG = Object.freeze({
     workflow: "bot-profile-change",
   },
   plan_forum_post: {
-    keywords: ["create", "forum", "plan", "post", "review", "thread"],
+    keywords: ["create", "forum", "media", "plan", "post", "review", "thread"],
     toolset: "forum-posts",
     workflow: "forum-post",
   },

@@ -22,6 +22,7 @@ import {
   ChannelMetadataEvidenceError,
   DirectMessageEvidenceError,
   DiscordApiError,
+  ForumPostEvidenceError,
   MemberVoiceEvidenceError,
   OnboardingEvidenceError,
   RoleConfigurationEvidenceError,
@@ -5457,6 +5458,115 @@ test("Discord client sends one narrow forum-post body with fixed telemetry", asy
     runs: 1,
   }])
   assert.equal(JSON.stringify(records).includes("200"), false)
+})
+
+test("Discord forum and media text post transport requires canonical positive parent IDs before HTTP", () => {
+  let calls = 0
+  const client = new DiscordClient({ token: TOKEN, fetchImplementation: async () => { calls += 1; return jsonResponse({}) } })
+  const input = { allowedMentions: { parse: [], replied_user: false }, content: "Private reviewed body", name: "Private reviewed name" } as const
+  for (const id of ["0", "01", "18446744073709551616", "invalid", undefined]) {
+    assert.throws(() => client.createForumPost(id as string, input, "Private reviewed reason"), RangeError)
+  }
+  assert.equal(calls, 0)
+})
+
+test("Discord forum and media text post transport bounds the complete thread and starter response", async () => {
+  const maximum = 65_536
+  assert.equal(DISCORD_LIMITS.forumPostResponseBytes, maximum)
+  const client = new DiscordClient({ token: TOKEN, fetchImplementation: async () => new Response("x".repeat(maximum + 1), { status: 200 }) })
+  await assert.rejects(client.createForumPost("200", { allowedMentions: { parse: [], replied_user: false },
+    content: "Private reviewed body", name: "Private reviewed name" }, "Private reviewed reason"), /exceeded its local response bound/u)
+})
+
+test("Discord forum and media text post failures never retry or retain private diagnostic details", async () => {
+  const channelId = "200000000000000001"
+  const privateText = "private reviewed content and reason"
+  for (const status of [400, 408, 429, null]) {
+    let calls = 0
+    let sleeps = 0
+    const records: RecordedObservation[] = []
+    const client = new DiscordClient({ token: TOKEN, maxRetries: 3, observer: recordingObserver(records),
+      sleep: async () => { sleeps += 1 }, fetchImplementation: async () => {
+        calls += 1
+        if (status === null) throw new Error(`${privateText} /channels/${channelId}/threads`)
+        return jsonResponse({ message: `${privateText} ${channelId}`, retry_after: 0.001 }, status)
+      } })
+    await assert.rejects(client.createForumPost(channelId, { allowedMentions: { parse: [], replied_user: false },
+      content: privateText, name: "Private reviewed name" }, privateText), (error: unknown) => {
+      assert.ok(error instanceof Error)
+      assert.equal(error.cause, undefined)
+      assert.match(error.message, /\/channels\/\{channel.id\}\/threads/u)
+      for (const value of [privateText, channelId, TOKEN]) assert.equal(error.message.includes(value), false)
+      if (error instanceof DiscordApiError) assert.equal(error.route, "/channels/{channel.id}/threads")
+      return true
+    })
+    assert.equal(calls, 1)
+    assert.equal(sleeps, 0)
+    assert.equal(records[0]!.retries, 0)
+    assert.equal(JSON.stringify(records).includes(privateText), false)
+    assert.equal(JSON.stringify(records).includes(channelId), false)
+  }
+})
+
+test("Discord bounded forum post verification reads use exact thread and starter routes", async () => {
+  const urls: string[] = []
+  const records: RecordedObservation[] = []
+  const client = new DiscordClient({ token: TOKEN, observer: recordingObserver(records), fetchImplementation: async (input, init) => {
+    assert.equal(init?.method, "GET")
+    urls.push(String(input))
+    return jsonResponse({ id: "300" })
+  } })
+  assert.deepEqual(await client.getForumPostThread("300"), { id: "300" })
+  assert.deepEqual(await client.getForumPostStarterMessage("300"), { id: "300" })
+  assert.deepEqual(urls, ["https://discord.com/api/v10/channels/300", "https://discord.com/api/v10/channels/300/messages/300"])
+  assert.deepEqual(records.map(({ operation }) => operation), ["get_forum_post_thread", "get_forum_post_starter_message"])
+  for (const invalid of ["0", "01", "18446744073709551616", "invalid", undefined]) {
+    await assert.rejects(client.getForumPostThread(invalid as string), RangeError)
+    await assert.rejects(client.getForumPostStarterMessage(invalid as string), RangeError)
+  }
+  assert.equal(urls.length, 2)
+})
+
+test("Discord bounded forum post verification reads reject malformed JSON, non-record bodies and overflow", async () => {
+  for (const body of ["{", "null", "[]", '"private-starter-body"', "1", "x".repeat(DISCORD_LIMITS.forumPostResponseBytes + 1)]) {
+    const client = new DiscordClient({ token: TOKEN, fetchImplementation: async () => new Response(body, { status: 200 }) })
+    for (const read of [() => client.getForumPostThread("300"), () => client.getForumPostStarterMessage("300")]) {
+      await assert.rejects(read(), (error: unknown) => {
+        assert.ok(error instanceof Error)
+        assert.equal(error.cause, undefined)
+        if (body.length > DISCORD_LIMITS.forumPostResponseBytes) assert.match(error.message, /exceeded its local response bound/u)
+        else assert.ok(error instanceof ForumPostEvidenceError)
+        assert.equal(error.message.includes("private-starter-body"), false)
+        return true
+      })
+    }
+  }
+})
+
+test("Discord bounded forum post verification reads suppress private HTTP, transport and cancellation details", async () => {
+  const threadId = "300000000000000001"
+  const privateText = "private thread or starter content"
+  for (const method of ["getForumPostThread", "getForumPostStarterMessage"] as const) {
+    for (const phase of ["http", "transport", "cancelled"] as const) {
+      let calls = 0
+      const controller = new AbortController()
+      const client = new DiscordClient({ token: TOKEN, maxRetries: 0, fetchImplementation: async (_input, init) => {
+        calls += 1
+        assert.ok(init?.signal instanceof AbortSignal)
+        if (phase === "cancelled") { controller.abort(new Error(privateText)); throw init.signal.reason }
+        if (phase === "transport") throw new Error(`${privateText} ${threadId}`)
+        return jsonResponse({ message: `${privateText} ${threadId}` }, 403)
+      } })
+      await assert.rejects(client[method](threadId, { signal: controller.signal }), (error: unknown) => {
+        assert.ok(error instanceof Error)
+        assert.equal(error.cause, undefined)
+        assert.match(error.message, /\/channels\/\{thread.id\}/u)
+        for (const value of [privateText, threadId, TOKEN]) assert.equal(error.message.includes(value), false)
+        return true
+      })
+      assert.equal(calls, 1)
+    }
+  }
 })
 
 test("Discord client never retries a rate-limited forum post", async () => {

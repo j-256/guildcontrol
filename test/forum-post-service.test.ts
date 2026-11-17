@@ -5,6 +5,7 @@ import type { ActivityEntry, ActivityStore } from "../src/activity-log.js"
 import {
   DISCORD_CHANNEL_FLAGS,
   DISCORD_CHANNEL_TYPES,
+  DISCORD_MESSAGE_FLAGS,
 } from "../src/constants.js"
 import type {
   CreateForumPostInput,
@@ -40,6 +41,7 @@ import type {
   DiscordRole,
 } from "../src/types.js"
 
+const APPLICATION_ID = "900000000000000001"
 const GUILD_ID = "100000000000000001"
 const FORUM_ID = "200000000000000001"
 const THREAD_ID = "300000000000000001"
@@ -115,6 +117,11 @@ function message(overrides: Partial<DiscordMessage> = {}): DiscordMessage {
     channel_id: THREAD_ID,
     components: [],
     content: CONTENT,
+    flags: 0,
+    mention_everyone: false,
+    mention_roles: [],
+    mentions: [{ id: NOTIFY_USER_ID, username: "notified-user" }],
+    tts: false,
     guild_id: GUILD_ID,
     id: THREAD_ID,
     timestamp: NOW,
@@ -245,6 +252,7 @@ interface FixtureState {
   guild: DiscordGuild
   message: DiscordMessage
   operationStore: MemoryOperationStore
+  pendingEffect: (() => void) | null
   readback: DiscordChannel
   roles: DiscordRole[]
 }
@@ -279,6 +287,7 @@ function fixture(options: {
     },
     message: message(),
     operationStore: new MemoryOperationStore(events),
+    pendingEffect: null,
     readback: thread(),
     roles: [
       role(GUILD_ID, 0n, 0),
@@ -294,6 +303,7 @@ function fixture(options: {
         && activities.length === state.activityFailureAt
       ) throw new Error("activity unavailable")
       activities.push(entry)
+      if (entry.status === "pending") state.pendingEffect?.()
     },
     async list() {
       return { entries: [...activities], file: "/test/activity.jsonl", skippedLines: 0 }
@@ -383,7 +393,7 @@ test("forum-post normalization canonicalizes bounded exact inputs", () => {
 
 test("forum-post planning binds exact tags, permissions, content, and private key hash", async () => {
   const { service, state } = fixture()
-  const plan = await service.plan(BOT_ID, request())
+  const plan = await service.plan(APPLICATION_ID, BOT_ID, request())
 
   assert.equal(plan.parent.id, FORUM_ID)
   assert.equal(plan.parent.requireTag, false)
@@ -407,7 +417,7 @@ test("forum-post planning binds exact tags, permissions, content, and private ke
       name: "Renamed support",
     }],
   })
-  const changed = await service.plan(BOT_ID, request({
+  const changed = await service.plan(APPLICATION_ID, BOT_ID, request({
     operationKey: "forum-post-operation-0002",
   }))
   assert.notEqual(changed.digest, plan.digest)
@@ -420,7 +430,7 @@ test("forum-post planning binds exact tags, permissions, content, and private ke
       ],
     },
   })
-  const administratorPlan = await administrator.service.plan(BOT_ID, request())
+  const administratorPlan = await administrator.service.plan(APPLICATION_ID, BOT_ID, request())
   assert.equal(
     administratorPlan.warnings.some((warning) => warning.includes("ADMINISTRATOR")),
     true,
@@ -434,8 +444,8 @@ test("forum-post plans bind reviewed authorization for unlisted exact notificati
   })
   const { service, state } = fixture({ policy: configured })
   const input = request()
-  const plan = await service.plan(BOT_ID, input)
-  await service.execute(BOT_ID, input, plan.digest)
+  const plan = await service.plan(APPLICATION_ID, BOT_ID, input)
+  await service.execute(APPLICATION_ID, BOT_ID, input, plan.digest)
 
   assert.deepEqual(plan.notificationAuthorization, {
     replyAuthor: null,
@@ -454,21 +464,21 @@ test("forum-post plans bind reviewed authorization for unlisted exact notificati
 
 test("forum-post policy, tag, and permission evidence fail closed", async () => {
   await assert.rejects(
-    fixture({ policy: policy({ enabled: false }) }).service.plan(BOT_ID, request()),
+    fixture({ policy: policy({ enabled: false }) }).service.plan(APPLICATION_ID, BOT_ID, request()),
     /disabled/,
   )
   await assert.rejects(
-    fixture({ policy: policy({ allowedForumIds: [THREAD_ID] }) }).service.plan(BOT_ID, request()),
+    fixture({ policy: policy({ allowedForumIds: [THREAD_ID] }) }).service.plan(APPLICATION_ID, BOT_ID, request()),
     /outside the forum-post scope/,
   )
   await assert.rejects(
-    fixture().service.plan(BOT_ID, request({ appliedTagIds: [OWNER_ID] })),
+    fixture().service.plan(APPLICATION_ID, BOT_ID, request({ appliedTagIds: [OWNER_ID] })),
     ForumPostEvidenceError,
   )
   await assert.rejects(
     fixture({
       state: { forum: forum({ flags: DISCORD_CHANNEL_FLAGS.requireTag }) },
-    }).service.plan(BOT_ID, request({ appliedTagIds: [] })),
+    }).service.plan(APPLICATION_ID, BOT_ID, request({ appliedTagIds: [] })),
     /requires at least one/,
   )
   const noManage = fixture({
@@ -477,13 +487,13 @@ test("forum-post policy, tag, and permission evidence fail closed", async () => 
     },
   })
   await assert.rejects(
-    noManage.service.plan(BOT_ID, request({ appliedTagIds: [MODERATED_TAG_ID] })),
+    noManage.service.plan(APPLICATION_ID, BOT_ID, request({ appliedTagIds: [MODERATED_TAG_ID] })),
     /MANAGE_THREADS/,
   )
   const missingOverwrites = forum()
   delete missingOverwrites.permission_overwrites
   await assert.rejects(
-    fixture({ state: { forum: missingOverwrites } }).service.plan(BOT_ID, request()),
+    fixture({ state: { forum: missingOverwrites } }).service.plan(APPLICATION_ID, BOT_ID, request()),
     ForumPostEvidenceError,
   )
   await assert.rejects(
@@ -496,7 +506,7 @@ test("forum-post policy, tag, and permission evidence fail closed", async () => 
           ],
         }),
       },
-    }).service.plan(BOT_ID, request()),
+    }).service.plan(APPLICATION_ID, BOT_ID, request()),
     ForumPostEvidenceError,
   )
 })
@@ -504,9 +514,9 @@ test("forum-post policy, tag, and permission evidence fail closed", async () => 
 test("forum-post execution journals before one write and verifies exact readback", async () => {
   const { service, state } = fixture()
   const input = request()
-  const plan = await service.plan(BOT_ID, input)
+  const plan = await service.plan(APPLICATION_ID, BOT_ID, input)
   state.events.length = 0
-  const result = await service.execute(BOT_ID, input, plan.digest)
+  const result = await service.execute(APPLICATION_ID, BOT_ID, input, plan.digest)
 
   assert.equal(result.status, "completed")
   assert.equal(result.verification, "match")
@@ -542,37 +552,38 @@ test("forum-post execution journals before one write and verifies exact readback
   ]) assert.equal(persisted.includes(secret), false)
 })
 
-test("forum-post execution reports safe drift without echoing content", async () => {
+test("forum-post execution treats valid readback drift as uncertain without echoing content", async () => {
   const { service, state } = fixture()
   state.readback = thread({ name: "Need help adjusted", rate_limit_per_user: 20 })
   state.message = message({ content: "Discord-adjusted body" })
   const input = request()
-  const plan = await service.plan(BOT_ID, input)
-  const result = await service.execute(BOT_ID, input, plan.digest)
-
-  assert.equal(result.status, "completed-with-drift")
-  assert.deepEqual(result.driftFields, ["name", "content", "rate-limit-per-user"])
-  assert.equal(JSON.stringify(result).includes("Discord-adjusted body"), false)
-  assert.equal(state.operationStore.receipt?.verification, "drift")
-  assert.equal(state.activities.at(-1)?.status, "completed-with-drift")
+  const plan = await service.plan(APPLICATION_ID, BOT_ID, input)
+  await assert.rejects(
+    () => service.execute(APPLICATION_ID, BOT_ID, input, plan.digest),
+    (error: unknown) => error instanceof ForumPostExecutionError
+      && (error.result as { status: string }).status === "uncertain"
+      && !JSON.stringify(error.result).includes("Discord-adjusted body"),
+  )
+  assert.equal(state.operationStore.receipt?.status, "uncertain")
+  assert.equal(state.activities.at(-1)?.status, "uncertain")
 })
 
 test("forum-post execution rejects stale plans and spent operation keys", async () => {
   const stale = fixture()
   const input = request()
   await assert.rejects(
-    stale.service.execute(BOT_ID, input, "invalid-digest"),
+    stale.service.execute(APPLICATION_ID, BOT_ID, input, "invalid-digest"),
     /plan digest is invalid/,
   )
-  const plan = await stale.service.plan(BOT_ID, input)
+  const plan = await stale.service.plan(APPLICATION_ID, BOT_ID, input)
   stale.state.forum = forum({ flags: DISCORD_CHANNEL_FLAGS.requireTag })
   await assert.rejects(
-    stale.service.execute(BOT_ID, input, plan.digest),
+    stale.service.execute(APPLICATION_ID, BOT_ID, input, plan.digest),
     ForumPostPlanChangedError,
   )
 
   const spent = fixture()
-  const spentPlan = await spent.service.plan(BOT_ID, input)
+  const spentPlan = await spent.service.plan(APPLICATION_ID, BOT_ID, input)
   const previousReceipt: OperationReceipt = {
     activityId: "previous-activity",
     error: null,
@@ -592,13 +603,13 @@ test("forum-post execution rejects stale plans and spent operation keys", async 
     previousReceipt,
   )
   await assert.rejects(
-    spent.service.execute(BOT_ID, input, spentPlan.digest),
+    spent.service.execute(APPLICATION_ID, BOT_ID, input, spentPlan.digest),
     ForumPostOperationConflictError,
   )
 
   const raced = fixture()
   const racedInput = request({ operationKey: "forum-post-operation-0002" })
-  const racedPlan = await raced.service.plan(BOT_ID, racedInput)
+  const racedPlan = await raced.service.plan(APPLICATION_ID, BOT_ID, racedInput)
   raced.state.operationStore.reserveConflict = {
     activityId: "concurrent-activity",
     error: null,
@@ -613,7 +624,7 @@ test("forum-post execution rejects stale plans and spent operation keys", async 
     verification: null,
   }
   await assert.rejects(
-    raced.service.execute(BOT_ID, racedInput, racedPlan.digest),
+    raced.service.execute(APPLICATION_ID, BOT_ID, racedInput, racedPlan.digest),
     ForumPostOperationConflictError,
   )
   assert.equal(raced.state.events.includes("discord:create"), false)
@@ -649,9 +660,9 @@ test("forum-post execution classifies rejected, uncertain, and malformed outcome
   ] as const) {
     const target = fixture({ state: { createError: scenario.error } })
     const input = request()
-    const plan = await target.service.plan(BOT_ID, input)
+    const plan = await target.service.plan(APPLICATION_ID, BOT_ID, input)
     await assert.rejects(
-      target.service.execute(BOT_ID, input, plan.digest),
+      target.service.execute(APPLICATION_ID, BOT_ID, input, plan.digest),
       (error: unknown) => (
         error instanceof ForumPostExecutionError
         && (error.result as { status: string }).status === scenario.status
@@ -667,9 +678,9 @@ test("forum-post execution classifies rejected, uncertain, and malformed outcome
     },
   })
   const malformedInput = request()
-  const malformedPlan = await malformed.service.plan(BOT_ID, malformedInput)
+  const malformedPlan = await malformed.service.plan(APPLICATION_ID, BOT_ID, malformedInput)
   await assert.rejects(
-    malformed.service.execute(BOT_ID, malformedInput, malformedPlan.digest),
+    malformed.service.execute(APPLICATION_ID, BOT_ID, malformedInput, malformedPlan.digest),
     (error: unknown) => (
       error instanceof ForumPostExecutionError
       && (error.result as { status: string; threadId: string }).status === "uncertain"
@@ -681,10 +692,10 @@ test("forum-post execution classifies rejected, uncertain, and malformed outcome
     state: { created: thread() as DiscordCreatedForumPost },
   })
   const missingStarterInput = request()
-  const missingStarterPlan = await missingStarter.service.plan(BOT_ID, missingStarterInput)
+  const missingStarterPlan = await missingStarter.service.plan(APPLICATION_ID, BOT_ID, missingStarterInput)
   await assert.rejects(
     missingStarter.service.execute(
-      BOT_ID,
+      APPLICATION_ID, BOT_ID,
       missingStarterInput,
       missingStarterPlan.digest,
     ),
@@ -698,9 +709,9 @@ test("forum-post execution classifies rejected, uncertain, and malformed outcome
 test("forum-post pending activity failure blocks Discord and spends the key", async () => {
   const target = fixture({ state: { activityFailureAt: 0 } })
   const input = request()
-  const plan = await target.service.plan(BOT_ID, input)
+  const plan = await target.service.plan(APPLICATION_ID, BOT_ID, input)
   await assert.rejects(
-    target.service.execute(BOT_ID, input, plan.digest),
+    target.service.execute(APPLICATION_ID, BOT_ID, input, plan.digest),
     (error: unknown) => (
       error instanceof ForumPostExecutionError
       && (error.result as { status: string }).status === "blocked-audit-failed"
@@ -713,10 +724,10 @@ test("forum-post pending activity failure blocks Discord and spends the key", as
 test("forum-post completion reports local receipt and activity failures safely", async () => {
   const receiptFailure = fixture()
   const receiptInput = request()
-  const receiptPlan = await receiptFailure.service.plan(BOT_ID, receiptInput)
+  const receiptPlan = await receiptFailure.service.plan(APPLICATION_ID, BOT_ID, receiptInput)
   receiptFailure.state.operationStore.finishFailure = new Error("receipt unavailable")
   await assert.rejects(
-    receiptFailure.service.execute(BOT_ID, receiptInput, receiptPlan.digest),
+    receiptFailure.service.execute(APPLICATION_ID, BOT_ID, receiptInput, receiptPlan.digest),
     (error: unknown) => (
       error instanceof ForumPostExecutionError
       && (error.result as { status: string }).status
@@ -735,9 +746,9 @@ test("forum-post completion reports local receipt and activity failures safely",
 
   const activityFailure = fixture({ state: { activityFailureAt: 1 } })
   const activityInput = request({ operationKey: "forum-post-operation-0002" })
-  const activityPlan = await activityFailure.service.plan(BOT_ID, activityInput)
+  const activityPlan = await activityFailure.service.plan(APPLICATION_ID, BOT_ID, activityInput)
   await assert.rejects(
-    activityFailure.service.execute(BOT_ID, activityInput, activityPlan.digest),
+    activityFailure.service.execute(APPLICATION_ID, BOT_ID, activityInput, activityPlan.digest),
     (error: unknown) => (
       error instanceof ForumPostExecutionError
       && (error.result as { status: string }).status === "completed-audit-failed"
@@ -774,17 +785,17 @@ test("forum-post same-target lock blocks a queued write after an uncertain outco
   const firstInput = request()
   const secondInput = request({ operationKey: "forum-post-operation-0002" })
   const [firstPlan, secondPlan] = await Promise.all([
-    target.service.plan(BOT_ID, firstInput),
-    target.service.plan(BOT_ID, secondInput),
+    target.service.plan(APPLICATION_ID, BOT_ID, firstInput),
+    target.service.plan(APPLICATION_ID, BOT_ID, secondInput),
   ])
   const firstOutcome = target.service.execute(
-    BOT_ID,
+    APPLICATION_ID, BOT_ID,
     firstInput,
     firstPlan.digest,
   ).catch((error: unknown) => error)
   await firstStarted
   const secondOutcome = target.service.execute(
-    BOT_ID,
+    APPLICATION_ID, BOT_ID,
     secondInput,
     secondPlan.digest,
   ).catch((error: unknown) => error)
@@ -810,4 +821,353 @@ test("forum-post same-target lock blocks a queued write after an uncertain outco
     "blocked-prior-uncertain",
   )
   assert.equal(createCalls, 1)
+})
+
+test("forum/media text plans bind pinned application identity and exact observed parent type", async () => {
+  for (const type of [DISCORD_CHANNEL_TYPES.forum, DISCORD_CHANNEL_TYPES.media]) {
+    const target = fixture({ state: { forum: forum({ type }) } })
+    const input = request()
+    const plan = await target.service.plan(APPLICATION_ID, BOT_ID, input)
+    assert.deepEqual(plan.application, { id: APPLICATION_ID, botId: BOT_ID })
+    assert.equal(plan.parent.type, type)
+    const other = await target.service.plan(OWNER_ID, BOT_ID, input)
+    assert.notEqual(other.digest, plan.digest)
+    await assert.rejects(
+      () => target.service.execute(OWNER_ID, BOT_ID, input, plan.digest),
+      ForumPostPlanChangedError,
+    )
+    assert.equal(target.state.createInput, null)
+    const result = await target.service.execute(APPLICATION_ID, BOT_ID, input, plan.digest)
+    assert.equal(result.status, "completed")
+    assert.equal(result.verification, "match")
+    assert.equal(target.state.events.filter((event) => event === "discord:create").length, 1)
+  }
+})
+
+test("forum/media text plans require explicit safe flags and dense known authorization and tags", async () => {
+  for (const invalid of ["flags-missing", "flags-null", "obfuscated", "tags-sparse", "tags-unknown", "overwrites-sparse", "overwrite-unknown", "roles-sparse", "membership-sparse", "requested-sparse"] as const) {
+    const target = fixture({ state: { forum: forum({ type: DISCORD_CHANNEL_TYPES.media }) } })
+    const input = request()
+    if (invalid === "flags-missing") delete target.state.forum.flags
+    if (invalid === "flags-null") target.state.forum.flags = null as never
+    if (invalid === "obfuscated") target.state.forum.flags = DISCORD_CHANNEL_FLAGS.channelObfuscated
+    if (invalid === "tags-sparse") target.state.forum.available_tags = new Array(1)
+    if (invalid === "tags-unknown") Object.assign(target.state.forum.available_tags![0]!, { future_permission: true })
+    if (invalid === "overwrites-sparse") target.state.forum.permission_overwrites = new Array(1)
+    if (invalid === "overwrite-unknown") target.state.forum.permission_overwrites = [{ id: GUILD_ID, type: 0, allow: "0", deny: "0", future_permission: true } as never]
+    if (invalid === "roles-sparse") target.state.roles = new Array(1)
+    if (invalid === "membership-sparse") target.state.botMember.roles = new Array(1)
+    if (invalid === "requested-sparse") input.appliedTagIds = new Array(1)
+    await assert.rejects(() => target.service.plan(APPLICATION_ID, BOT_ID, input))
+    assert.equal(target.state.createInput, null)
+  }
+  for (const field of ["files", "embeds", "flags", "message"] as const) {
+    assert.throws(() => normalizeForumPostRequest({ ...request(), [field]: [] } as ForumPostRequest))
+  }
+})
+
+test("forum/media creation rechecks complete HMAC evidence after pending activity before dispatch", async () => {
+  for (const type of [DISCORD_CHANNEL_TYPES.forum, DISCORD_CHANNEL_TYPES.media]) {
+    for (const changed of ["type", "flags", "tags", "permissions", "membership", "request"] as const) {
+      const target = fixture({ state: { forum: forum({ type }) } })
+      const input = request()
+      const plan = await target.service.plan(APPLICATION_ID, BOT_ID, input)
+      target.state.pendingEffect = () => {
+        if (changed === "type") target.state.forum.type = type === DISCORD_CHANNEL_TYPES.forum ? DISCORD_CHANNEL_TYPES.media : DISCORD_CHANNEL_TYPES.forum
+        if (changed === "flags") target.state.forum.flags = DISCORD_CHANNEL_FLAGS.requireTag
+        if (changed === "tags") target.state.forum.available_tags![0]!.name = "Changed after pending"
+        if (changed === "permissions") target.state.roles[1]!.permissions = "0"
+        if (changed === "membership") target.state.botMember.roles = []
+        if (changed === "request") input.content = "Caller mutation after review"
+      }
+      if (changed === "request") {
+        const result = await target.service.execute(APPLICATION_ID, BOT_ID, input, plan.digest)
+        assert.equal(result.status, "completed")
+        assert.equal(target.state.createInput?.content, CONTENT)
+      } else {
+        await assert.rejects(
+          () => target.service.execute(APPLICATION_ID, BOT_ID, input, plan.digest),
+          (error: unknown) => error instanceof ForumPostExecutionError
+            && (error.result as { status: string }).status === "failed",
+        )
+        assert.equal(target.state.createInput, null)
+        assert.equal(target.state.operationStore.receipt?.status, "failed")
+      }
+      await assert.rejects(
+        () => target.service.execute(APPLICATION_ID, BOT_ID, request(), plan.digest),
+        ForumPostOperationConflictError,
+      )
+    }
+  }
+})
+
+test("forum/media final review accepts only the immutable exact own pending reservation", async () => {
+  for (const field of ["activityId", "guildId", "operationKeyHash", "planDigest", "resourceId", "status", "timestamp", "verification", "error", "schemaVersion", "kind"] as const) {
+    const target = fixture({ state: { forum: forum({ type: DISCORD_CHANNEL_TYPES.media }) } })
+    const input = request()
+    const plan = await target.service.plan(APPLICATION_ID, BOT_ID, input)
+    target.state.pendingEffect = () => {
+      const receipt = target.state.operationStore.receipt!
+      const changed = { ...receipt } as Record<string, unknown>
+      changed[field] = field === "schemaVersion" ? 2 : "foreign-pending-value"
+      target.state.operationStore.receipt = changed as unknown as OperationReceipt
+      target.state.operationStore.receipts.set(`forum-post:${plan.operationKeyHash}`, changed as unknown as OperationReceipt)
+    }
+    await assert.rejects(
+      () => target.service.execute(APPLICATION_ID, BOT_ID, input, plan.digest),
+      (error: unknown) => error instanceof ForumPostExecutionError
+        && (error.result as { status: string }).status === "failed",
+    )
+    assert.equal(target.state.createInput, null)
+  }
+  const target = fixture()
+  const input = request()
+  const plan = await target.service.plan(APPLICATION_ID, BOT_ID, input)
+  target.state.pendingEffect = () => { target.state.operationStore.receipt!.activityId = "mutated-reference" }
+  await assert.rejects(() => target.service.execute(APPLICATION_ID, BOT_ID, input, plan.digest), ForumPostExecutionError)
+  assert.equal(target.state.createInput, null)
+})
+
+test("forum/media response and independent GET must each exactly match reviewed text semantics", async () => {
+  for (const fromResponse of [false, true]) {
+    for (const field of ["name", "content", "tags", "archive", "slowmode", "locked", "flags", "mentions", "roles", "tts", "missing-slowmode", "missing-tags"] as const) {
+      const target = fixture({ state: { forum: forum({ type: DISCORD_CHANNEL_TYPES.media }) } })
+      const input = request()
+      const plan = await target.service.plan(APPLICATION_ID, BOT_ID, input)
+      const selectedThread = fromResponse ? target.state.created : target.state.readback
+      const selectedMessage = fromResponse ? target.state.created.message! : target.state.message
+      if (field === "name") selectedThread.name = "Unexpected title"
+      if (field === "content") selectedMessage.content = "Unexpected body"
+      if (field === "tags") selectedThread.applied_tags = []
+      if (field === "archive") selectedThread.thread_metadata!.auto_archive_duration = 60
+      if (field === "slowmode") selectedThread.rate_limit_per_user = 20
+      if (field === "locked") selectedThread.thread_metadata!.locked = true
+      if (field === "flags") selectedMessage.flags = 4
+      if (field === "mentions") selectedMessage.mentions = []
+      if (field === "roles") selectedMessage.mention_roles = [BOT_ROLE_ID]
+      if (field === "tts") selectedMessage.tts = true
+      if (field === "missing-slowmode") delete selectedThread.rate_limit_per_user
+      if (field === "missing-tags") delete selectedThread.applied_tags
+      await assert.rejects(
+        () => target.service.execute(APPLICATION_ID, BOT_ID, input, plan.digest),
+        (error: unknown) => error instanceof ForumPostExecutionError
+          && (error.result as { status: string }).status === "uncertain",
+      )
+      assert.equal(target.state.events.filter((event) => event === "discord:create").length, 1)
+      assert.equal(target.state.operationStore.receipt?.status, "uncertain")
+    }
+  }
+})
+
+test("forum/media predispatch cancellation fails with no POST while 408 and 429 outcomes stay uncertain", async () => {
+  const controller = new AbortController()
+  const target = fixture()
+  const input = request()
+  const plan = await target.service.plan(APPLICATION_ID, BOT_ID, input)
+  target.state.pendingEffect = () => { controller.abort() }
+  await assert.rejects(
+    () => target.service.execute(APPLICATION_ID, BOT_ID, input, plan.digest, { signal: controller.signal }),
+    (error: unknown) => error instanceof ForumPostExecutionError
+      && (error.result as { status: string }).status === "failed",
+  )
+  assert.equal(target.state.createInput, null)
+  for (const status of [408, 429]) {
+    const target = fixture({ state: { createError: new DiscordApiError({ message: "No outcome proof", method: "POST", route: "/channels/{channel.id}/threads", status }) } })
+    const plan = await target.service.plan(APPLICATION_ID, BOT_ID, input)
+    await assert.rejects(
+      () => target.service.execute(APPLICATION_ID, BOT_ID, input, plan.digest),
+      (error: unknown) => error instanceof ForumPostExecutionError
+        && (error.result as { status: string }).status === "uncertain",
+    )
+    assert.equal(target.state.events.filter((event) => event === "discord:create").length, 1)
+  }
+})
+
+test("forum/media failures never retain caller-defined error names", async () => {
+  const failure = new Error("private-failure-body")
+  failure.name = "PrivateUserNameTokenExample"
+  const target = fixture({ state: { createError: failure } })
+  const input = request()
+  const plan = await target.service.plan(APPLICATION_ID, BOT_ID, input)
+  await assert.rejects(() => target.service.execute(APPLICATION_ID, BOT_ID, input, plan.digest), ForumPostExecutionError)
+  const persisted = JSON.stringify({ activity: target.state.activities, receipt: target.state.operationStore.receipt })
+  assert.doesNotMatch(persisted, /PrivateUserNameTokenExample|private-failure-body/u)
+})
+
+test("forum/media starter evidence accepts absent REST guild IDs, nullable timestamps and HAS_THREAD", async () => {
+  for (const type of [DISCORD_CHANNEL_TYPES.forum, DISCORD_CHANNEL_TYPES.media]) {
+    const target = fixture({ state: { forum: forum({ type }) } })
+    delete target.state.created.message!.guild_id
+    delete target.state.message.guild_id
+    target.state.created.message!.flags = DISCORD_MESSAGE_FLAGS.hasThread
+    target.state.message.flags = DISCORD_MESSAGE_FLAGS.hasThread
+    target.state.created.thread_metadata!.archive_timestamp = null as never
+    target.state.readback.thread_metadata!.archive_timestamp = null as never
+    const input = request()
+    const plan = await target.service.plan(APPLICATION_ID, BOT_ID, input)
+    const result = await target.service.execute(APPLICATION_ID, BOT_ID, input, plan.digest)
+    assert.equal(result.status, "completed")
+    assert.equal(result.verification, "match")
+  }
+})
+
+test("forum/media starter rejects conflicting guild IDs or flag observations", async () => {
+  for (const changed of ["response-guild", "get-guild", "flag-mismatch", "unknown-flag"] as const) {
+    const target = fixture()
+    if (changed === "response-guild") target.state.created.message!.guild_id = OWNER_ID
+    if (changed === "get-guild") target.state.message.guild_id = OWNER_ID
+    if (changed === "flag-mismatch") target.state.message.flags = DISCORD_MESSAGE_FLAGS.hasThread
+    if (changed === "unknown-flag") target.state.message.flags = 128
+    const input = request()
+    const plan = await target.service.plan(APPLICATION_ID, BOT_ID, input)
+    await assert.rejects(
+      () => target.service.execute(APPLICATION_ID, BOT_ID, input, plan.digest),
+      (error: unknown) => error instanceof ForumPostExecutionError
+        && (error.result as { status: string }).status === "uncertain",
+    )
+  }
+})
+
+test("forum/media text allows bounded derived link embeds without claiming their contents", async () => {
+  const target = fixture()
+  target.state.created.message!.embeds = [{ title: "First generated preview" }]
+  target.state.message.embeds = [{ title: "Later generated preview" }]
+  const input = request()
+  const plan = await target.service.plan(APPLICATION_ID, BOT_ID, input)
+  const result = await target.service.execute(APPLICATION_ID, BOT_ID, input, plan.digest)
+  assert.equal(result.status, "completed")
+  assert.doesNotMatch(JSON.stringify(result), /generated preview/u)
+})
+
+test("forum/media complete local starter evidence rejects missing arrays and future fields", async () => {
+  for (const changed of ["attachments", "components", "mentions", "mention_roles", "flags", "tts", "mention_everyone", "sparse-mentions", "sparse-embeds"] as const) {
+    const target = fixture()
+    const selected = target.state.message
+    if (changed === "sparse-mentions") selected.mentions = new Array(1)
+    else if (changed === "sparse-embeds") selected.embeds = new Array(1)
+    else delete selected[changed]
+    const input = request()
+    const plan = await target.service.plan(APPLICATION_ID, BOT_ID, input)
+    await assert.rejects(
+      () => target.service.execute(APPLICATION_ID, BOT_ID, input, plan.digest),
+      (error: unknown) => error instanceof ForumPostExecutionError
+        && (error.result as { status: string }).status === "uncertain",
+    )
+  }
+})
+
+test("forum/media post readback preserves the exact original parent type", async () => {
+  for (const type of [DISCORD_CHANNEL_TYPES.forum, DISCORD_CHANNEL_TYPES.media]) {
+    let parentReads = 0
+    const target = fixture({ client: {
+      async getChannel(channelId) {
+        if (channelId !== FORUM_ID) return thread()
+        parentReads += 1
+        return forum({ type: parentReads === 4 ? type === DISCORD_CHANNEL_TYPES.forum ? DISCORD_CHANNEL_TYPES.media : DISCORD_CHANNEL_TYPES.forum : type })
+      },
+    } })
+    const input = request()
+    const plan = await target.service.plan(APPLICATION_ID, BOT_ID, input)
+    await assert.rejects(
+      () => target.service.execute(APPLICATION_ID, BOT_ID, input, plan.digest),
+      (error: unknown) => error instanceof ForumPostExecutionError
+        && (error.result as { status: string }).status === "uncertain",
+    )
+    assert.equal(target.state.events.filter((event) => event === "discord:create").length, 1)
+  }
+})
+
+test("forum/media exact creation prefers injected bounded thread and starter wrappers", async () => {
+  const calls: string[] = []
+  const target = fixture({ client: {
+    async getForumPostThread(threadId) {
+      assert.equal(threadId, THREAD_ID)
+      calls.push("thread")
+      return thread()
+    },
+    async getForumPostStarterMessage(threadId) {
+      assert.equal(threadId, THREAD_ID)
+      calls.push("starter")
+      return message()
+    },
+    async getMessage() { throw new Error("legacy starter fallback must not run") },
+  } })
+  const input = request()
+  const plan = await target.service.plan(APPLICATION_ID, BOT_ID, input)
+  assert.equal((await target.service.execute(APPLICATION_ID, BOT_ID, input, plan.digest)).status, "completed")
+  assert.deepEqual(calls, ["thread", "starter"])
+  assert.equal(target.state.events.includes(`discord:get-channel:${THREAD_ID}`), false)
+})
+
+test("forum/media final reservation ownership is rechecked after fresh network evidence", async () => {
+  let roleReads = 0
+  const target = fixture({ client: {
+    async getGuildRoles() {
+      roleReads += 1
+      if (roleReads === 3) target.state.operationStore.receipt!.activityId = "changed-during-final-fetch"
+      return [role(GUILD_ID, 0n, 0), role(BOT_ROLE_ID, BASE_PERMISSIONS, 1)]
+    },
+  } })
+  const input = request()
+  const plan = await target.service.plan(APPLICATION_ID, BOT_ID, input)
+  await assert.rejects(
+    () => target.service.execute(APPLICATION_ID, BOT_ID, input, plan.digest),
+    (error: unknown) => error instanceof ForumPostExecutionError
+      && (error.result as { status: string }).status === "failed",
+  )
+  assert.equal(target.state.createInput, null)
+})
+
+test("forum/media plain text proof rejects known unrequested decorations independently in POST and GET", async () => {
+  const decorations: Record<string, unknown> = {
+    message_reference: { message_id: OWNER_ID },
+    referenced_message: { id: OWNER_ID },
+    message_snapshots: [{ message: { content: "private-forwarded-content" } }],
+    poll: { question: { text: "Unexpected poll" } },
+    sticker_items: [{ id: TAG_ID }],
+    stickers: [{ id: TAG_ID }],
+    interaction: { id: OWNER_ID },
+    interaction_metadata: { id: OWNER_ID },
+    application_id: APPLICATION_ID,
+    thread: { id: OWNER_ID },
+  }
+  for (const fromResponse of [true, false]) {
+    for (const [field, value] of Object.entries(decorations)) {
+      const target = fixture()
+      const selected = fromResponse ? target.state.created.message! : target.state.message
+      Object.assign(selected, { [field]: value })
+      const input = request()
+      const plan = await target.service.plan(APPLICATION_ID, BOT_ID, input)
+      await assert.rejects(
+        () => target.service.execute(APPLICATION_ID, BOT_ID, input, plan.digest),
+        (error: unknown) => error instanceof ForumPostExecutionError
+          && (error.result as { status: string }).status === "uncertain",
+      )
+      assert.equal(target.state.events.filter((event) => event === "discord:create").length, 1)
+      assert.doesNotMatch(JSON.stringify(target.state.activities), /private-forwarded-content|Unexpected poll/u)
+    }
+  }
+})
+
+test("forum/media plain starter accepts only schema-backed empty and null decoration observations", async () => {
+  const target = fixture()
+  for (const selected of [target.state.created.message!, target.state.message]) {
+    Object.assign(selected, {
+      referenced_message: null,
+      message_snapshots: [],
+      sticker_items: [],
+      stickers: [],
+      thread: { id: THREAD_ID },
+    })
+    selected.flags = DISCORD_MESSAGE_FLAGS.hasThread
+  }
+  const input = request()
+  const plan = await target.service.plan(APPLICATION_ID, BOT_ID, input)
+  assert.equal((await target.service.execute(APPLICATION_ID, BOT_ID, input, plan.digest)).status, "completed")
+  for (const field of ["message_reference", "poll", "interaction", "interaction_metadata", "application_id", "message_snapshots", "sticker_items", "stickers", "thread"]) {
+    const target = fixture()
+    Object.assign(target.state.message, { [field]: null })
+    const plan = await target.service.plan(APPLICATION_ID, BOT_ID, input)
+    await assert.rejects(() => target.service.execute(APPLICATION_ID, BOT_ID, input, plan.digest), ForumPostExecutionError)
+  }
 })

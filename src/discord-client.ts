@@ -62,6 +62,7 @@ import {
   DirectMessageEvidenceError,
   DiscordApiError,
   errorMessage,
+  ForumPostEvidenceError,
   ForumTagEvidenceError,
   GuildExpressionEvidenceError,
   IntegrationEvidenceError,
@@ -1739,6 +1740,9 @@ const CONTENT_SENSITIVE_REST_OPERATIONS: ReadonlySet<DiscordRestOperation> = new
   "crosspost_message",
   "create_application_emoji",
   "create_component_message",
+  "create_forum_post",
+  "get_forum_post_thread",
+  "get_forum_post_starter_message",
   "create_direct_attachment_message",
   "create_guild_auto_moderation_rule",
   "create_guild_application_command",
@@ -10478,12 +10482,8 @@ export class DiscordClient {
     auditReason: string,
     options: RequestOptions = {},
   ): Promise<DiscordCreatedForumPost> {
-    if (
-      typeof channelId !== "string"
-      || !DISCORD_SNOWFLAKE_PATTERN.test(channelId)
-    ) {
-      throw new RangeError("Discord forum-post channel ID must be a snowflake")
-    }
+    assertPositiveSnowflake(channelId, "Discord forum-post channel ID")
+    if (BigInt(channelId).toString() !== channelId) throw new RangeError("Discord forum-post channel ID must be an exact positive snowflake")
     assertCreateForumPostInput(input)
     if (typeof auditReason !== "string") {
       throw new RangeError("Discord forum-post audit reason must be a string")
@@ -10493,6 +10493,9 @@ export class DiscordClient {
       ...options,
       auditReason,
       automaticRateLimitRetry: false,
+      diagnosticRoute: "/channels/{channel.id}/threads",
+      maxResponseBytes: DISCORD_LIMITS.forumPostResponseBytes,
+      suppressFailureCause: true,
       body: {
         ...(input.appliedTagIds !== undefined
           ? { applied_tags: input.appliedTagIds }
@@ -10510,6 +10513,32 @@ export class DiscordClient {
           : {}),
       },
     })
+  }
+
+  async getForumPostThread(threadId: string, options: RequestOptions = {}): Promise<DiscordChannel> {
+    assertPositiveSnowflake(threadId, "Discord forum-post thread ID")
+    if (BigInt(threadId).toString() !== threadId) throw new RangeError("Discord forum-post thread ID must be an exact positive snowflake")
+    const response = await this.#request<unknown>("get_forum_post_thread", `/channels/${threadId}`, {
+      ...(options.signal ? { signal: options.signal } : {}),
+      diagnosticRoute: "/channels/{thread.id}",
+      maxResponseBytes: DISCORD_LIMITS.forumPostResponseBytes,
+      suppressFailureCause: true,
+    })
+    if (!response || typeof response !== "object" || Array.isArray(response)) throw new ForumPostEvidenceError("Discord returned an invalid forum-post thread record")
+    return response as DiscordChannel
+  }
+
+  async getForumPostStarterMessage(threadId: string, options: RequestOptions = {}): Promise<DiscordMessage> {
+    assertPositiveSnowflake(threadId, "Discord forum-post thread ID")
+    if (BigInt(threadId).toString() !== threadId) throw new RangeError("Discord forum-post thread ID must be an exact positive snowflake")
+    const response = await this.#request<unknown>("get_forum_post_starter_message", `/channels/${threadId}/messages/${threadId}`, {
+      ...(options.signal ? { signal: options.signal } : {}),
+      diagnosticRoute: "/channels/{thread.id}/messages/{thread.id}",
+      maxResponseBytes: DISCORD_LIMITS.forumPostResponseBytes,
+      suppressFailureCause: true,
+    })
+    if (!response || typeof response !== "object" || Array.isArray(response)) throw new ForumPostEvidenceError("Discord returned an invalid forum-post starter message record")
+    return response as DiscordMessage
   }
 
   createThreadFromMessage(
