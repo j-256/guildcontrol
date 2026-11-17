@@ -647,3 +647,20 @@ test("channel move sync migration exposes one captured-policy route without clai
     assert.doesNotMatch(mapping.instruction, /move first, inspect intermediate state/u)
   }
 })
+
+
+test("channel type conversion migration maps only audited explicit conversion selectors", async () => {
+  for (const [source, name] of [["cappyeo@0.34.1", "channels_modify"], ["qungtai@0.2.0", "discord_update_channel"]]) {
+    const plan = await createMigrationPlan(source!, { checkCatalog: checkDiscordCatalog })
+    const mapping = plan.mappings.find(row => row.sourceTools.includes(name!))!
+    assert.ok(mapping.targetTools.includes("plan_channel_type_conversion"))
+    assert.ok(mapping.targetTools.includes("execute_channel_type_conversion"))
+    assert.match(mapping.instruction, /text.*announcement.*NEWS/u)
+    assert.match(mapping.instruction, /three.*acknowledgements/u)
+    assert.match(mapping.instruction, /historical.*unverified/u)
+    assert.match(mapping.instruction, /mixed.*unclaimed/u)
+  }
+  const other = await createMigrationPlan("orygn@2.0.0", { checkCatalog: checkDiscordCatalog })
+  const mapping = other.mappings.find(row => row.sourceTools.includes("update_channel"))!
+  assert.ok(!mapping.targetTools.includes("plan_channel_type_conversion"))
+})

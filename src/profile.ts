@@ -101,6 +101,7 @@ export function parseConnectorProfile(
     if (profile.readScope.guildMode !== "allowlist") {
       throw new ProfileError("Profiles require an exact guild read allowlist")
     }
+    if (profile.capabilities.channelTypeConversions || Object.hasOwn(profile.scopes, "channelTypeConversionGuildIds") || Object.hasOwn(profile.scopes, "channelTypeConversionChannelIds")) throw new ProfileError("Channel type conversion authority and scopes must remain outside portable profiles; use a private local configuration")
     if (profile.capabilities.channelMoveSyncChanges || Object.hasOwn(profile.scopes, "channelMoveSyncCategoryIds")) throw new ProfileError("Combined channel move sync authority and destination scope must remain outside portable profiles; use a private local configuration")
     if (profile.capabilities.stageSelfChanges) throw new ProfileError("Self Stage write authority must remain outside portable profiles; use a private local configuration")
     if (profile.capabilities.stageParticipantChanges) throw new ProfileError("Stage participant write authority must remain outside portable profiles; use a private local configuration")

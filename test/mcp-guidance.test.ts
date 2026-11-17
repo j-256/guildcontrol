@@ -2010,6 +2010,8 @@ function guidanceService(options: {
     planBulkMemberRoleChange: unexpected,
     planMemberNicknameChange: unexpected,
     planMemberVerificationChange: unexpected,
+    planChannelTypeConversion: unexpected,
+    executeChannelTypeConversion: unexpected,
     planChannelMoveSync: unexpected,
     executeChannelMoveSync: unexpected,
     getCurrentStageState: unexpected,
@@ -2493,6 +2495,9 @@ function guidanceService(options: {
         onboardingGuildIds: [],
         permissionOverwriteChannelIds: [],
         permissionOverwritesEnabled: false,
+        channelTypeConversionsEnabled: false,
+        channelTypeConversionGuildIds: [],
+        channelTypeConversionChannelIds: [],
         channelMoveSyncChangesEnabled: false,
         channelMoveSyncCategoryIds: [],
         permissionSyncChannelIds: [],
@@ -8889,5 +8894,21 @@ test("channel move sync prompt binds every acknowledgement and stops after compl
   assert.match(text, /structural-only/u)
   assert.match(text, /raw positions.*unchanged/u)
   for (const selected of [{ acknowledgeReparenting: "false" }, { acknowledgeOverwriteReplacement: "false" }, { acknowledgeFutureParentPropagation: "false" }, { acknowledgeConcurrentPermissionChangesStopped: "false" }, { destinationCategoryId: "01" }, { lock_permissions: "true" }, { position: "1" }, { permission_overwrites: "[]" }, { action: "move" }]) await assert.rejects(client.getPrompt({ name: "review_channel_move_sync", arguments: { ...input, ...selected } }))
+  assert.deepEqual(calls, before)
+})
+
+
+test("channel type conversion prompt binds collateral acknowledgements without provider calls", async context => {
+  const { calls, client } = await connectedFixture(context)
+  const before = structuredClone(calls)
+  const input = { guildId: GUILD_ID, channelId: CHANNEL_ID, targetType: "announcement", acknowledgePublishingImpact: "true", acknowledgeUnenumeratedFollowerImpact: "true", acknowledgeUnverifiedHistoryImpact: "true", auditReason: "Reviewed publication capability", operationKey: OPERATION_KEY }
+  const text = promptText(await client.getPrompt({ name: "review_channel_type_conversion", arguments: input }))
+  assert.deepEqual(JSON.parse(text.split("\n")[1] ?? ""), { ...input, acknowledgePublishingImpact: true, acknowledgeUnenumeratedFollowerImpact: true, acknowledgeUnverifiedHistoryImpact: true })
+  assert.match(text, /Call only plan_channel_type_conversion/u)
+  assert.match(text, /Do not call execute_channel_type_conversion/u)
+  assert.match(text, /remote.*followers.*unobserved/u)
+  assert.match(text, /history.*not verified/u)
+  assert.match(text, /Reverse conversion is not rollback/u)
+  for (const selection of [{ targetType: "5" }, { targetType: "voice" }, { acknowledgePublishingImpact: "false" }, { acknowledgeUnenumeratedFollowerImpact: "false" }, { acknowledgeUnverifiedHistoryImpact: "false" }, { channelId: "0200" }, { type: "5" }, { name: "other metadata" }, { parentId: SECOND_CHANNEL_ID }]) await assert.rejects(client.getPrompt({ name: "review_channel_type_conversion", arguments: { ...input, ...selection } }))
   assert.deepEqual(calls, before)
 })

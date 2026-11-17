@@ -1,3 +1,4 @@
+import { normalizeChannelTypeConversionRequest, type ChannelTypeConversionPlan, type ChannelTypeConversionRequest } from "../src/channel-type-conversion-service.js"
 import { normalizeChannelMoveSyncRequest, type ChannelMoveSyncPlan, type ChannelMoveSyncRequest } from "../src/channel-move-sync-service.js"
 import type { StageSelfAuditRequest, StageSelfAuditResult, StageSelfChangeRequest, StageSelfChangePlan } from "../src/stage-self-service.js"
 import { normalizeStageSelfSelection, compileStageSelfPostcondition } from "../src/stage-self.js"
@@ -9806,6 +9807,9 @@ function fixturePolicy(): PolicyDescription {
     onboardingGuildIds: [],
     permissionOverwriteChannelIds: [],
     permissionOverwritesEnabled: false,
+    channelTypeConversionsEnabled: false,
+    channelTypeConversionGuildIds: [],
+    channelTypeConversionChannelIds: [],
     channelMoveSyncChangesEnabled: false,
     channelMoveSyncCategoryIds: [],
     permissionSyncChannelIds: [],
@@ -9929,6 +9933,33 @@ function partialChannelCoverage(evaluatedChannelCount: number) {
       channelId: "900000000000000020", parentChannelId: null, position: 0, type: 20,
     }],
   }
+}
+
+function channelTypeConversionPlan(request: ChannelTypeConversionRequest, digest = DIGEST, writeRequired = true): ChannelTypeConversionPlan {
+  const normalized = normalizeChannelTypeConversionRequest(request)
+  const toType = normalized.targetTypeCode
+  const fromType = writeRequired ? toType === 0 ? 5 : 0 : toType
+  const authority = { effectivePermissions: (DISCORD_PERMISSIONS.VIEW_CHANNEL | DISCORD_PERMISSIONS.MANAGE_CHANNELS | DISCORD_PERMISSIONS.READ_MESSAGE_HISTORY | DISCORD_PERMISSIONS.MANAGE_THREADS | DISCORD_PERMISSIONS.MANAGE_WEBHOOKS).toString(),
+    effectivePermissionNames: ["VIEW_CHANNEL", "MANAGE_CHANNELS", "READ_MESSAGE_HISTORY", "MANAGE_THREADS", "MANAGE_WEBHOOKS"] as Array<"VIEW_CHANNEL" | "MANAGE_CHANNELS" | "READ_MESSAGE_HISTORY" | "MANAGE_THREADS" | "MANAGE_WEBHOOKS">,
+    confidence: "complete" as const, unknownPermissionBits: "0" as const }
+  return { action: "convert", applicationId: APPLICATION_ID, botId: BOT_ID, guild: { id: normalized.guildId, news: true },
+    channel: { id: normalized.channelId, name: "Untrusted conversion child label", type: fromType, parentId: PARENT_ID, position: 7 },
+    parentCategory: { id: PARENT_ID, name: "Untrusted conversion parent" }, parentCategoryId: PARENT_ID,
+    fromType, toType, targetType: normalized.targetType,
+    dependencies: { observedThreadCount: 1, observedWebhookCount: 1, incomingFollowerCount: 0,
+      threads: [{ id: MESSAGE_ID, type: fromType === 5 ? 10 : 11, parentId: normalized.channelId }],
+      webhooks: [{ id: WEBHOOK_ID, type: 1, guildId: normalized.guildId, guildObserved: true, channelId: normalized.channelId, channelObserved: true,
+        applicationId: APPLICATION_ID, applicationObserved: true, unknownFieldCount: 1, discardedFieldCount: 4 }],
+      threadCoverage: { active: "accessible", publicArchived: "current-parent-family", privateArchived: fromType === 0 ? "observed" : "unobserved", atomic: false } },
+    permission: { current: authority, prospective: authority, requiredCurrentAndProspective: ["VIEW_CHANNEL", "MANAGE_CHANNELS"], requiredLocalInspection: ["READ_MESSAGE_HISTORY", "MANAGE_THREADS", "MANAGE_WEBHOOKS"], dependencyInspectionLocal: true },
+    layout: { gatewayChannelCount: 7, httpChannelCount: 6, httpMode: "visibility-bounded", layoutRevision: 4, layoutUpdatedAt: "2026-11-17T00:00:00.000Z", metadataCoverage: "visibility-bounded", obfuscatedChannelCount: 1, trustedMetadataCount: 5, opaqueTypeChannelCount: 1, managementCoverage: "modeled-visible-only" },
+    managementCoverage: { visibleModeledChannelCount: 5, opaqueTopologyCount: 2, unknownFieldCount: 1, excludedVolatileFieldCount: 2, survivorsPreserved: true },
+    acknowledgePublishingImpact: true, acknowledgeUnenumeratedFollowerImpact: true, acknowledgeUnverifiedHistoryImpact: true,
+    messageHistoryPreservationVerified: false, outboundFollowers: "unobserved", auditReason: normalized.auditReason, createdAt: "2026-11-17T00:00:00.000Z", digest, operationKeyHash: normalized.operationKeyHash,
+    writeRequired, status: writeRequired ? "planned" : "already-current", schemaVersion: 1,
+    privacy: { persistence: "content-free-outcomes-only", dependencyNames: "omitted", webhookSecrets: "discarded-at-transport-boundary", unknownValues: "omitted", labels: "transient-untrusted" },
+    risks: ["Publishing behavior changes; remote followers and delivered copies remain unknown", "History preservation is unverified and reverse conversion is not rollback"],
+    warnings: ["Existing descendants are preserved by exact identity and observed metadata only", "Webhook identities do not certify secrets or delivery"] }
 }
 
 function channelMoveSyncPlan(request: ChannelMoveSyncRequest, digest = DIGEST, writeRequired = true): ChannelMoveSyncPlan {
@@ -10163,6 +10194,9 @@ function serviceFixture(overrides: {
   memberRoleError?: Error
   memberRolePlanDigest?: string
   memberVoiceError?: Error
+  channelTypeConversionError?: Error
+  channelTypeConversionPlanDigest?: string
+  channelTypeConversionWriteRequired?: boolean
   channelMoveSyncError?: Error
   channelMoveSyncPlanDigest?: string
   channelMoveSyncWriteRequired?: boolean
@@ -10489,6 +10523,8 @@ function serviceFixture(overrides: {
     memberRoleExecute: 0,
     memberRolePlan: 0,
     memberVoiceExecute: 0,
+    channelTypeConversionPlan: 0,
+    channelTypeConversionExecute: 0,
     channelMoveSyncPlan: 0,
     channelMoveSyncExecute: 0,
     stageSelfGet: 0,
@@ -13970,6 +14006,21 @@ function serviceFixture(overrides: {
             : "match" as const,
       }
     },
+    async planChannelTypeConversion(request) {
+      calls.channelTypeConversionPlan++
+      return channelTypeConversionPlan(request, overrides.channelTypeConversionPlanDigest ?? DIGEST, overrides.channelTypeConversionWriteRequired ?? true)
+    },
+    async executeChannelTypeConversion(request, planDigest) {
+      calls.channelTypeConversionExecute++
+      if (overrides.channelTypeConversionError) throw overrides.channelTypeConversionError
+      const plan = channelTypeConversionPlan(request, planDigest, overrides.channelTypeConversionWriteRequired ?? true)
+      return { action: "convert", activityId: plan.writeRequired ? "activity-channel-type-conversion" : null,
+        guildId: request.guildId, channelId: request.channelId, parentCategoryId: plan.parentCategoryId, fromType: plan.fromType, toType: plan.toType,
+        observedThreadCount: plan.dependencies.observedThreadCount, observedWebhookCount: plan.dependencies.observedWebhookCount,
+        responseMatched: plan.writeRequired, readbackMatched: true, layoutMatched: true, managementMatched: true, threadPreservationMatched: true,
+        webhookIdentitiesMatched: true, messageHistoryPreservationVerified: false, operationKeyHash: plan.operationKeyHash,
+        planDigest, schemaVersion: 1, status: plan.writeRequired ? "completed" : "already-current" }
+    },
     async planChannelMoveSync(request) {
       calls.channelMoveSyncPlan++
       return channelMoveSyncPlan(request, overrides.channelMoveSyncPlanDigest ?? DIGEST, overrides.channelMoveSyncWriteRequired ?? true)
@@ -16471,6 +16522,8 @@ test("MCP server advertises bounded tools with accurate write annotations", asyn
       "execute_role_order",
       "plan_channel_clone",
       "execute_channel_clone",
+      "plan_channel_type_conversion",
+      "execute_channel_type_conversion",
       "plan_channel_move_sync",
       "execute_channel_move_sync",
       "plan_channel_order",
@@ -16910,6 +16963,7 @@ test("MCP server advertises bounded tools with accurate write annotations", asyn
     "audit_forum_tags",
     "audit_channel_order",
     "plan_channel_clone",
+    "plan_channel_type_conversion",
     "plan_channel_move_sync",
     "plan_channel_order",
     "plan_forum_tag_change",
@@ -45242,4 +45296,136 @@ test("progressive discovery enables only the combined move-sync review and execu
   assert.deepEqual((await client.listTools()).tools.map(tool => tool.name), ["plan_channel_move_sync", "execute_channel_move_sync", "discover_discord_tools", "search_guildcontrol_docs"])
   assert.equal(calls.channelMoveSyncPlan, 0)
   assert.equal(calls.channelMoveSyncExecute, 0)
+})
+
+function channelTypeConversionInput() {
+  return { guildId: GUILD_ID, channelId: CHANNEL_ID, targetType: "announcement",
+    acknowledgePublishingImpact: true, acknowledgeUnenumeratedFollowerImpact: true, acknowledgeUnverifiedHistoryImpact: true,
+    auditReason: AUDIT_REASON, operationKey: "channel-type-conversion-reviewed-operation" }
+}
+
+test("MCP channel type conversion plans bounded dependency identities without history or secret preservation claims", async context => {
+  const target = await connectedFixture(context)
+  const result = await target.client.callTool({ name: "plan_channel_type_conversion", arguments: channelTypeConversionInput() })
+  assert.equal(structuredContent(result).status, "planned", JSON.stringify(result))
+  assert.equal(structuredContent(result).messageHistoryPreservationVerified, false)
+})
+
+test("MCP channel type conversion strict schema binds three acknowledgements and refuses compound or unsupported selectors", async context => {
+  const target = await connectedFixture(context)
+  const input = channelTypeConversionInput()
+  for (const field of ["acknowledgePublishingImpact", "acknowledgeUnenumeratedFollowerImpact", "acknowledgeUnverifiedHistoryImpact"]) {
+    for (const selected of [false, "true", null, undefined]) {
+      const value: Record<string, unknown> = { ...input }
+      if (selected === undefined) Reflect.deleteProperty(value, field)
+      else value[field] = selected
+      for (const name of ["plan_channel_type_conversion", "execute_channel_type_conversion"]) assert.equal((await target.client.callTool({ name, arguments: value })).isError, true)
+    }
+  }
+  for (const fields of [{ targetType: 5 }, { targetType: "voice" }, { targetType: null }, { guildId: "01" }, { channelId: "18446744073709551616" },
+    { type: 5 }, { action: "convert" }, { parentId: PARENT_ID }, { permissionOverwrites: [] }, { position: 0 }, { topic: "other metadata" },
+    { name: "renamed" }, { lock_permissions: true }, { threadIds: [MESSAGE_ID] }, { webhooks: [] }, { auditReason: "" }, { extra: true }]) {
+    for (const name of ["plan_channel_type_conversion", "execute_channel_type_conversion"]) assert.equal((await target.client.callTool({ name, arguments: { ...input, ...fields } })).isError, true)
+  }
+  assert.equal(target.calls.channelTypeConversionPlan, 0)
+  assert.equal(target.calls.channelTypeConversionExecute, 0)
+  const tools = (await target.client.listTools()).tools
+  assert.deepEqual(listedTool(tools, "plan_channel_type_conversion").annotations, { destructiveHint: false, idempotentHint: true, openWorldHint: true, readOnlyHint: true })
+  assert.deepEqual(listedTool(tools, "execute_channel_type_conversion").annotations, { destructiveHint: true, idempotentHint: true, openWorldHint: true, readOnlyHint: false })
+  const names = tools.map(tool => tool.name)
+  assert.ok(names.indexOf("plan_channel_type_conversion") < names.indexOf("plan_channel_move_sync"))
+  assert.ok(names.indexOf("execute_channel_type_conversion") < names.indexOf("execute_channel_move_sync"))
+})
+
+test("MCP channel type conversion modern signed review binds exact type all acknowledgements and unknown history impact", async context => {
+  const target = await connectedModernStdioFixture(context)
+  const input = channelTypeConversionInput()
+  const initial = await target.client.request({ method: "tools/call", params: { name: "execute_channel_type_conversion", arguments: input } }, withInputRequired(specTypeSchemas.CallToolResult), { allowInputRequired: true })
+  assert.equal(initial.resultType, "input_required")
+  const review = JSON.stringify(initial)
+  for (const id of [APPLICATION_ID, BOT_ID, GUILD_ID, CHANNEL_ID, PARENT_ID, WEBHOOK_ID, MESSAGE_ID]) assert.match(review, new RegExp(id))
+  for (const text of [/NEWS/u, /Observed type: 0/u, /announcement \(5\)/u, /current-parent-family/u, /untrusted/iu,
+    /publication impact/u, /unenumerated follower impact/u, /unverified history impact/u, /Remote outbound followers/u,
+    /historical published messages\/delivered copies/u, /mismatched-kind archive families/u, /history preservation is not verified/iu,
+    /Reverse conversion is not rollback/u, /does not verify delivery, tokens, avatar\/profile/u,
+    /No message history, thread-member or crosspost endpoint/u, /extra local inspection authority/u,
+    /MANAGE_THREADS/u, /MANAGE_WEBHOOKS/u, /READ_MESSAGE_HISTORY/u, /Gateway\/HTTP coverage/u,
+    /Parent, raw positions, overwrites/u, /Only type is sent/u, /non-retried type-only PATCH/u, /Strict matching200/u, /no invalid-response rescue/u]) assert.match(review, text)
+  assert.match(review, new RegExp(AUDIT_REASON))
+  assert.match(review, new RegExp(DIGEST))
+  assert.doesNotMatch(review, new RegExp(`${input.operationKey}|private-conversion-secret|thread_metadata|session_id`))
+  const approve = { confirm_channel_type_conversion: { action: "accept", content: { approve: true } } }
+  for (const change of [{ guildId: USER_ID }, { channelId: MESSAGE_ID }, { targetType: "text" }, { auditReason: "Changed conversion reason" },
+    { operationKey: "changed-type-conversion-key" }, { planDigest: DIFFERENT_DIGEST }]) {
+    const response = await target.client.request({ method: "tools/call", params: { name: "execute_channel_type_conversion", arguments: { ...input, ...change }, requestState: initial.requestState, inputResponses: approve } }, specTypeSchemas.CallToolResult)
+    assert.equal(structuredContent(response).status, "confirmation-invalid")
+  }
+  for (const field of ["acknowledgePublishingImpact", "acknowledgeUnenumeratedFollowerImpact", "acknowledgeUnverifiedHistoryImpact"]) {
+    for (const selection of [false, undefined]) {
+      const value: Record<string, unknown> = { ...input }
+      if (selection === undefined) Reflect.deleteProperty(value, field)
+      else value[field] = selection
+      const response = await target.client.request({ method: "tools/call", params: { name: "execute_channel_type_conversion", arguments: value, requestState: initial.requestState, inputResponses: approve } }, specTypeSchemas.CallToolResult)
+      assert.equal(response.isError, true)
+    }
+  }
+  const other = await target.client.request({ method: "tools/call", params: { name: "execute_channel_move_sync", arguments: channelMoveSyncInput() } }, withInputRequired(specTypeSchemas.CallToolResult), { allowInputRequired: true })
+  const cross = await target.client.request({ method: "tools/call", params: { name: "execute_channel_type_conversion", arguments: input, requestState: other.requestState, inputResponses: approve } }, specTypeSchemas.CallToolResult)
+  assert.equal(structuredContent(cross).status, "confirmation-invalid")
+  const missing = await target.client.request({ method: "tools/call", params: { name: "execute_channel_type_conversion", arguments: input, requestState: initial.requestState } }, specTypeSchemas.CallToolResult)
+  assert.equal(structuredContent(missing).status, "confirmation-invalid")
+  const falseApproval = await target.client.request({ method: "tools/call", params: { name: "execute_channel_type_conversion", arguments: input, requestState: initial.requestState,
+    inputResponses: { confirm_channel_type_conversion: { action: "accept", content: { approve: false } } } } }, specTypeSchemas.CallToolResult)
+  assert.equal(structuredContent(falseApproval).status, "confirmation-invalid")
+  const unsigned = await target.client.request({ method: "tools/call", params: { name: "execute_channel_type_conversion", arguments: { ...input, planDigest: DIGEST }, inputResponses: approve } }, specTypeSchemas.CallToolResult)
+  assert.equal(structuredContent(unsigned).status, "confirmation-invalid")
+  assert.equal(target.calls.channelTypeConversionExecute, 0)
+  const accepted = await target.client.request({ method: "tools/call", params: { name: "execute_channel_type_conversion", arguments: input, requestState: initial.requestState, inputResponses: approve } }, specTypeSchemas.CallToolResult)
+  assert.equal(structuredContent(accepted).status, "completed")
+  assert.equal(structuredContent(accepted).threadPreservationMatched, true)
+  assert.equal(structuredContent(accepted).messageHistoryPreservationVerified, false)
+  assert.equal(target.calls.channelTypeConversionExecute, 1)
+})
+
+test("MCP channel type conversion decline unavailable host unsigned approval and fresh drift cannot execute while no-op skips elicitation", async context => {
+  const input = channelTypeConversionInput()
+  const decline = await connectedFixture(context, { elicitationHandler: async () => ({ action: "decline" }) })
+  assert.equal(structuredContent(await decline.client.callTool({ name: "execute_channel_type_conversion", arguments: input })).status, "confirmation-declined")
+  assert.equal(decline.calls.channelTypeConversionExecute, 0)
+  const unavailable = await connectedFixture(context)
+  assert.equal((await unavailable.client.callTool({ name: "execute_channel_type_conversion", arguments: input })).isError, true)
+  assert.equal(unavailable.calls.channelTypeConversionExecute, 0)
+  const rejected = await connectedFixture(context, { elicitationHandler: async () => ({ action: "accept", content: { approve: false } }) })
+  assert.equal(structuredContent(await rejected.client.callTool({ name: "execute_channel_type_conversion", arguments: input })).status, "confirmation-invalid")
+  assert.equal(rejected.calls.channelTypeConversionExecute, 0)
+  let confirmations = 0
+  const drift = await connectedFixture(context, { serviceOverrides: { channelTypeConversionPlanDigest: DIFFERENT_DIGEST }, elicitationHandler: async () => { confirmations++; return { action: "accept", content: { approve: true } } } })
+  assert.equal(structuredContent(await drift.client.callTool({ name: "execute_channel_type_conversion", arguments: { ...input, planDigest: DIGEST } })).status, "plan-changed")
+  assert.equal(drift.calls.channelTypeConversionExecute, 0)
+  const noop = await connectedFixture(context, { serviceOverrides: { channelTypeConversionWriteRequired: false }, elicitationHandler: async () => { confirmations++; return { action: "accept", content: { approve: true } } } })
+  const current = await noop.client.callTool({ name: "execute_channel_type_conversion", arguments: input })
+  assert.equal(structuredContent(current).status, "already-current")
+  assert.equal(structuredContent(current).activityId, null)
+  assert.equal(structuredContent(current).responseMatched, false)
+  assert.equal(confirmations, 0)
+})
+
+test("MCP channel type conversion uncertain outcome keeps bounded metadata proof without operation-key or private dependency disclosure", async context => {
+  const input = channelTypeConversionInput()
+  const target = await connectedFixture(context, { elicitationHandler: async () => ({ action: "accept", content: { approve: true } }),
+    serviceOverrides: { channelTypeConversionError: new ChannelOrderingExecutionError("Channel conversion outcome is uncertain", { status: "uncertain", responseMatched: true, guildId: GUILD_ID, channelId: CHANNEL_ID, fromType: 0, toType: 5 }) } })
+  const result = await target.client.callTool({ name: "execute_channel_type_conversion", arguments: input })
+  assert.equal(result.isError, true)
+  assert.equal(structuredContent(result).status, "outcome-uncertain")
+  assert.equal(target.calls.channelTypeConversionExecute, 1)
+  assert.doesNotMatch(JSON.stringify(result), new RegExp(`${input.operationKey}|private-conversion|thread_metadata|webhook-secret`))
+})
+
+test("progressive discovery enables only the reviewed channel type-conversion workflow", async context => {
+  const { client, calls } = await connectedFixture(context, { configOverrides: PROGRESSIVE_TOOL_SURFACE_CONFIG })
+  const discovered = structuredContent(await client.callTool({ name: "discover_discord_tools", arguments: { query: "execute_channel_type_conversion" } }))
+  assert.deepEqual(discovered.newlyEnabledToolNames, ["execute_channel_type_conversion", "plan_channel_type_conversion"])
+  assert.deepEqual((await client.listTools()).tools.map(tool => tool.name), ["plan_channel_type_conversion", "execute_channel_type_conversion", "discover_discord_tools", "search_guildcontrol_docs"])
+  assert.equal(calls.channelTypeConversionPlan, 0)
+  assert.equal(calls.channelTypeConversionExecute, 0)
 })

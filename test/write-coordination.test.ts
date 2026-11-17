@@ -2932,3 +2932,21 @@ test("combined channel move sync coordination validates distinct category union 
   }), WriteCoordinationQuarantinedError)
   assert.equal((await claimFiles(bad.directory)).length, selected.length)
 })
+
+
+test("channel type conversion coordination retains claims for a foreign completion", async context => {
+  const selected = [writeGuildCollectionTarget("channels", GUILD_ID), writeResourceTarget("channel", CHANNEL_ID)]
+  const target = await fixture(context)
+  assert.equal(await target.coordinator.run(intent(selected, { kind: "channel-type-conversion" }), async () => {
+    await target.operationStore.reserve(receipt("pending", { kind: "channel-type-conversion" }))
+    await target.operationStore.finish(receipt("completed", { kind: "channel-type-conversion" }))
+    return "done"
+  }), "done")
+  for (const targets of [selected.slice(1), [...selected, selected[1]!], [...selected, writeResourceTarget("member", MESSAGE_ID)], [writeGuildCollectionTarget("roles", GUILD_ID), selected[1]!], [selected[0]!, writeResourceTarget("channel", "0200")]]) await assert.rejects(target.coordinator.run(intent(targets, { kind: "channel-type-conversion", operationKey: OTHER_OPERATION_KEY }), async () => assert.fail("Invalid conversion targets must refuse before operation")), WriteCoordinationStateError)
+  const bad = await fixture(context)
+  await assert.rejects(bad.coordinator.run(intent(selected, { kind: "channel-type-conversion" }), async () => {
+    await bad.operationStore.reserve(receipt("pending", { kind: "channel-type-conversion" }))
+    await bad.operationStore.finish({ ...receipt("completed", { kind: "channel-type-conversion" }), resourceId: MESSAGE_ID })
+  }), WriteCoordinationQuarantinedError)
+  assert.equal((await claimFiles(bad.directory)).length, selected.length)
+})

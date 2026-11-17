@@ -195,6 +195,9 @@ export interface PolicyDescription {
   onboardingGuildIds: string[]
   permissionOverwriteChannelIds: string[]
   permissionOverwritesEnabled: boolean
+  channelTypeConversionsEnabled: boolean
+  channelTypeConversionGuildIds: string[]
+  channelTypeConversionChannelIds: string[]
   channelMoveSyncChangesEnabled: boolean
   channelMoveSyncCategoryIds: string[]
   permissionSyncChannelIds: string[]
@@ -391,6 +394,9 @@ export class ScopePolicy {
   readonly #allowOnboardingAudit: boolean
   readonly #allowOnboardingChanges: boolean
   readonly #allowPermissionOverwrites: boolean
+  readonly #allowChannelTypeConversions: boolean
+  readonly #channelTypeConversionGuildIds: ReadonlySet<string>
+  readonly #channelTypeConversionChannelIds: ReadonlySet<string>
   readonly #allowChannelMoveSyncChanges: boolean
   readonly #channelMoveSyncCategoryIds: ReadonlySet<string>
   readonly #allowPermissionSyncs: boolean
@@ -672,6 +678,9 @@ export class ScopePolicy {
     | "allowOnboardingChanges"
     | "allowGuildScaffolds"
     | "allowPermissionOverwrites"
+    | "allowChannelTypeConversions"
+    | "channelTypeConversionGuildIds"
+    | "channelTypeConversionChannelIds"
     | "allowChannelMoveSyncChanges"
     | "channelMoveSyncCategoryIds"
     | "allowPermissionSyncs"
@@ -931,6 +940,9 @@ export class ScopePolicy {
     this.#allowOnboardingAudit = config.allowOnboardingAudit ?? false
     this.#allowOnboardingChanges = config.allowOnboardingChanges ?? false
     this.#allowPermissionOverwrites = config.allowPermissionOverwrites ?? false
+    this.#allowChannelTypeConversions = config.allowChannelTypeConversions ?? false
+    this.#channelTypeConversionGuildIds = config.channelTypeConversionGuildIds ?? new Set()
+    this.#channelTypeConversionChannelIds = config.channelTypeConversionChannelIds ?? new Set()
     this.#allowChannelMoveSyncChanges = config.allowChannelMoveSyncChanges ?? false
     this.#channelMoveSyncCategoryIds = config.channelMoveSyncCategoryIds ?? new Set()
     this.#allowPermissionSyncs = config.allowPermissionSyncs ?? false
@@ -1449,6 +1461,9 @@ export class ScopePolicy {
       permissionOverwriteChannelIds: [...this.#permissionOverwriteChannelIds].sort(),
       permissionOverwritesEnabled: this.#allowPermissionOverwrites
         && this.#permissionOverwriteChannelIds.size > 0,
+      channelTypeConversionsEnabled: this.#allowChannelTypeConversions && this.#channelTypeConversionGuildIds.size > 0 && this.#channelTypeConversionChannelIds.size > 0,
+      channelTypeConversionGuildIds: [...this.#channelTypeConversionGuildIds].sort(),
+      channelTypeConversionChannelIds: [...this.#channelTypeConversionChannelIds].sort(),
       channelMoveSyncChangesEnabled: this.#allowChannelMoveSyncChanges && this.#allowChannelOrderingAudit && this.#allowChannelOrderingChanges && this.#allowPermissionSyncs && this.#channelOrderingGuildIds.size > 0 && this.#permissionSyncChannelIds.size > 0 && this.#channelMoveSyncCategoryIds.size > 0,
       channelMoveSyncCategoryIds: [...this.#channelMoveSyncCategoryIds].sort(),
       permissionSyncChannelIds: [...this.#permissionSyncChannelIds].sort(),
@@ -3485,6 +3500,14 @@ export class ScopePolicy {
     if (!this.#permissionOverwriteChannelIds.has(channel.id)) {
       throw new PolicyError(`Discord channel ${channel.id} is outside the permission-overwrite scope`)
     }
+    return guildId
+  }
+
+  assertChannelTypeConversionAllowed(channel: DiscordChannel): string {
+    const guildId = this.assertChannelReadable(channel)
+    if (!this.#allowChannelTypeConversions) throw new PolicyError("Discord channel type conversion is disabled by connector configuration")
+    if (!this.#channelTypeConversionGuildIds.has(guildId) || !this.#channelTypeConversionChannelIds.has(channel.id)) throw new PolicyError("Discord channel is outside the exact type conversion guild/channel scope")
+    if (channel.type !== DISCORD_CHANNEL_TYPES.text && channel.type !== DISCORD_CHANNEL_TYPES.announcement) throw new PolicyError("Discord channel type conversion accepts only existing text or announcement channels")
     return guildId
   }
 

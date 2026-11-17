@@ -603,6 +603,25 @@ export interface MemberVerificationActivity {
   verification: "drift" | "match" | null
 }
 
+export interface ChannelTypeConversionActivity {
+  kind: "channel-type-conversion"
+  action: "convert"
+  guildId: string
+  channelId: string
+  fromType: 0 | 5
+  toType: 0 | 5
+  observedThreadCount: number
+  observedWebhookCount: number
+  id: string
+  operationKeyHash: string
+  planDigest: string
+  schemaVersion: number
+  status: "pending" | "failed" | "uncertain" | "completed"
+  timestamp: string
+  error: string | null
+  verification: "match" | null
+}
+
 export interface ChannelMoveSyncActivity {
   kind: "channel-move-sync"
   action: "move-and-sync"
@@ -1954,6 +1973,7 @@ export type ActivityEntry =
   | MemberRoleActivity
   | MemberVerificationActivity
   | MemberVoiceActivity
+  | ChannelTypeConversionActivity
   | ChannelMoveSyncActivity
   | StageSelfActivity
   | StageParticipantActivity
@@ -3184,6 +3204,29 @@ function parseMemberVerificationActivity(
     userId: record.userId,
     verification: record.verification as "drift" | "match" | null,
   }
+}
+
+const CHANNEL_TYPE_CONVERSION_ACTIVITY_KEYS = new Set(["kind", "action", "guildId", "channelId", "fromType", "toType", "observedThreadCount", "observedWebhookCount", "id", "operationKeyHash", "planDigest", "schemaVersion", "status", "timestamp", "error", "verification"])
+const CHANNEL_TYPE_CONVERSION_ACTIVITY_SELECTORS = Object.freeze(["fromType", "toType", "observedThreadCount", "observedWebhookCount"] as const)
+function parseChannelTypeConversionActivity(value: unknown): ChannelTypeConversionActivity | undefined {
+  try {
+    const record = captureStageParticipantValue(value) as Record<string, unknown>
+    if (!record || typeof record !== "object" || Array.isArray(record) || Object.keys(record).length !== CHANNEL_TYPE_CONVERSION_ACTIVITY_KEYS.size
+      || Object.keys(record).some(key => !CHANNEL_TYPE_CONVERSION_ACTIVITY_KEYS.has(key))
+      || record.kind !== "channel-type-conversion" || record.action !== "convert"
+      || [record.guildId, record.channelId].some(id => typeof id !== "string" || !/^[1-9][0-9]{0,19}$/u.test(id) || BigInt(id) > DISCORD_SNOWFLAKE_MAX)
+      || ![0, 5].includes(record.fromType as number) || ![0, 5].includes(record.toType as number) || record.fromType === record.toType
+      || !Number.isSafeInteger(record.observedThreadCount) || (record.observedThreadCount as number) < 0 || (record.observedThreadCount as number) > CONNECTOR_LIMITS.channelTypeConversionObservedThreads
+      || !Number.isSafeInteger(record.observedWebhookCount) || (record.observedWebhookCount as number) < 0 || (record.observedWebhookCount as number) > DISCORD_LIMITS.webhooksPerChannel
+      || typeof record.id !== "string" || !CONTENT_FREE_IDENTIFIER_PATTERN.test(record.id)
+      || typeof record.operationKeyHash !== "string" || !OPERATION_KEY_HASH_PATTERN.test(record.operationKeyHash)
+      || typeof record.planDigest !== "string" || !REVIEWED_PLAN_DIGEST_PATTERN.test(record.planDigest)
+      || record.schemaVersion !== SCHEMA_VERSION || !["pending", "failed", "uncertain", "completed"].includes(record.status as string)
+      || typeof record.timestamp !== "string" || normalizeExactIsoTimestamp(record.timestamp) !== record.timestamp
+      || (record.status === "pending" || record.status === "completed" ? record.error !== null : typeof record.error !== "string" || !CONTENT_FREE_ERROR_PATTERN.test(record.error))
+      || (record.status === "completed" ? record.verification !== "match" : record.verification !== null)) return undefined
+    return record as unknown as ChannelTypeConversionActivity
+  } catch { return undefined }
 }
 
 const CHANNEL_MOVE_SYNC_ACTIVITY_KEYS = new Set(["kind", "action", "guildId", "channelId", "sourceCategoryId", "destinationCategoryId", "overwriteChangeCount", "id", "operationKeyHash", "planDigest", "schemaVersion", "status", "timestamp", "error", "verification"])
@@ -7553,7 +7596,7 @@ function parseWebhookAvatarActivity(value: object): WebhookCreationActivity | We
   return parsed ? { ...parsed, avatarAction: record.avatarAction as "set" | "clear" } : undefined
 }
 
-function activityOwnFieldSelection(value: unknown, selector: "requestedSuppressed" | typeof STAGE_SELF_ACTIVITY_SELECTORS[number] | typeof CHANNEL_MOVE_SYNC_ACTIVITY_SELECTORS[number]): "selected" | "none" | "invalid" {
+function activityOwnFieldSelection(value: unknown, selector: "requestedSuppressed" | typeof STAGE_SELF_ACTIVITY_SELECTORS[number] | typeof CHANNEL_MOVE_SYNC_ACTIVITY_SELECTORS[number] | typeof CHANNEL_TYPE_CONVERSION_ACTIVITY_SELECTORS[number]): "selected" | "none" | "invalid" {
   if (!value || typeof value !== "object") return "none"
   if (utilTypes.isProxy(value)) return "invalid"
   const own = Object.getOwnPropertyDescriptor(value, selector)
@@ -7571,6 +7614,11 @@ function stageSelfActivitySelection(value: unknown): "selected" | "none" | "inva
   return selected.includes("invalid") ? "invalid" : selected.includes("selected") ? "selected" : "none"
 }
 
+function channelTypeConversionActivitySelection(value: unknown): "selected" | "none" | "invalid" {
+  const selected = CHANNEL_TYPE_CONVERSION_ACTIVITY_SELECTORS.map(selector => activityOwnFieldSelection(value, selector))
+  return selected.includes("invalid") ? "invalid" : selected.includes("selected") ? "selected" : "none"
+}
+
 function channelMoveSyncActivitySelection(value: unknown): "selected" | "none" | "invalid" {
   const selected = CHANNEL_MOVE_SYNC_ACTIVITY_SELECTORS.map(selector => activityOwnFieldSelection(value, selector))
   return selected.includes("invalid") ? "invalid" : selected.includes("selected") ? "selected" : "none"
@@ -7579,12 +7627,15 @@ function channelMoveSyncActivitySelection(value: unknown): "selected" | "none" |
 function parseActivityEntry(value: unknown): ActivityEntry | undefined {
   if (value && typeof value === "object") {
     if (utilTypes.isProxy(value)) return undefined
+    const conversionSelection = channelTypeConversionActivitySelection(value)
+    if (conversionSelection === "invalid") return undefined
     const moveSyncSelection = channelMoveSyncActivitySelection(value)
     if (moveSyncSelection === "invalid") return undefined
     const stageSelection = activityOwnFieldSelection(value, "requestedSuppressed")
     const selfSelection = stageSelfActivitySelection(value)
     if (stageSelection === "invalid" || selfSelection === "invalid") return undefined
     const kind = Object.getOwnPropertyDescriptor(value, "kind")
+    if (conversionSelection === "selected" || kind && "value" in kind && kind.value === "channel-type-conversion") return parseChannelTypeConversionActivity(value)
     if (moveSyncSelection === "selected" || kind && "value" in kind && kind.value === "channel-move-sync") return parseChannelMoveSyncActivity(value)
     if (selfSelection === "selected" || kind && "value" in kind && kind.value === "stage-self-change") return parseStageSelfActivity(value)
     if (stageSelection === "selected" || kind && "value" in kind && kind.value === "stage-participant-change") return parseStageParticipantActivity(value)
@@ -7675,7 +7726,7 @@ export class JsonlActivityLog implements ActivityStore {
 
   async append(entry: ActivityEntry): Promise<void> {
     const normalized = parseActivityEntry(entry) || (
-      !utilTypes.isProxy(entry) && !Object.hasOwn(entry, "avatarAction") && !Object.hasOwn(entry, "initialOverwriteMode") && !Object.hasOwn(entry, "scheduledEventId") && !Object.hasOwn(entry, "requestedTimeoutUntil") && activityOwnFieldSelection(entry, "requestedSuppressed") === "none" && stageSelfActivitySelection(entry) === "none" && channelMoveSyncActivitySelection(entry) === "none" && entry.kind === "member-verification-change"
+      !utilTypes.isProxy(entry) && !Object.hasOwn(entry, "avatarAction") && !Object.hasOwn(entry, "initialOverwriteMode") && !Object.hasOwn(entry, "scheduledEventId") && !Object.hasOwn(entry, "requestedTimeoutUntil") && activityOwnFieldSelection(entry, "requestedSuppressed") === "none" && stageSelfActivitySelection(entry) === "none" && channelMoveSyncActivitySelection(entry) === "none" && channelTypeConversionActivitySelection(entry) === "none" && entry.kind === "member-verification-change"
         ? parseMemberVerificationActivity({
             desiredBypassesVerification: entry.desiredBypassesVerification,
             error: entry.error,

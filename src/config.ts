@@ -102,6 +102,7 @@ export interface ConnectorConfig {
   allowChannelOrderingAudit: boolean
   allowChannelOrderingChanges: boolean
   allowChannelMoveSyncChanges: boolean
+  allowChannelTypeConversions: boolean
   allowDeletions: boolean
   allowDirectMessageAudit: boolean
   allowDirectMessageAttachments: boolean
@@ -286,6 +287,8 @@ export interface ConnectorConfig {
   permissionOverwriteChannelIds: ReadonlySet<string>
   permissionSyncChannelIds: ReadonlySet<string>
   channelMoveSyncCategoryIds: ReadonlySet<string>
+  channelTypeConversionGuildIds: ReadonlySet<string>
+  channelTypeConversionChannelIds: ReadonlySet<string>
   protectedUserIds: ReadonlySet<string>
   pinChannelIds: ReadonlySet<string>
   pollChannelIds: ReadonlySet<string>
@@ -658,6 +661,9 @@ export function loadConnectorConfigDocument(
   const inviteRoleIds = configScope(document, "inviteRoleIds")
   const pinChannelIds = configScope(document, "pinChannelIds")
   const permissionOverwriteChannelIds = configScope(document, "permissionOverwriteChannelIds")
+  const channelTypeConversionGuildIds = configScope(document, "channelTypeConversionGuildIds", CONNECTOR_LIMITS.channelTypeConversionAllowlist)
+  const channelTypeConversionChannelIds = configScope(document, "channelTypeConversionChannelIds", CONNECTOR_LIMITS.channelTypeConversionAllowlist)
+  for (const ids of [channelTypeConversionGuildIds, channelTypeConversionChannelIds]) for (const id of ids) if (!/^[1-9][0-9]{0,19}$/u.test(id) || BigInt(id) > DISCORD_SNOWFLAKE_MAX) throw new ConfigurationError("Channel type conversion scope requires canonical positive uint64 IDs")
   const channelMoveSyncCategoryIds = configScope(document, "channelMoveSyncCategoryIds", CONNECTOR_LIMITS.channelMoveSyncCategoryAllowlist)
   for (const id of channelMoveSyncCategoryIds) if (!/^[1-9][0-9]{0,19}$/u.test(id) || BigInt(id) > DISCORD_SNOWFLAKE_MAX) throw new ConfigurationError("$.scopes.channelMoveSyncCategoryIds requires canonical positive uint64 IDs")
   const permissionSyncChannelIds = configScope(
@@ -811,6 +817,7 @@ export function loadConnectorConfigDocument(
     [configPolicyPath("channelCreationGuildIds"), channelCreationGuildIds],
     [configPolicyPath("channelCloneGuildIds"), channelCloneGuildIds],
     [configPolicyPath("channelOrderingGuildIds"), channelOrderingGuildIds],
+    [configPolicyPath("channelTypeConversionGuildIds"), channelTypeConversionGuildIds],
     [configPolicyPath("guildScaffoldGuildIds"), guildScaffoldGuildIds],
     [configPolicyPath("guildCommunityGuildIds"), guildCommunityGuildIds],
     [configPolicyPath("guildDepartureGuildIds"), guildDepartureGuildIds],
@@ -875,6 +882,7 @@ export function loadConnectorConfigDocument(
     [configPolicyPath("permissionOverwriteChannelIds"), permissionOverwriteChannelIds],
     [configPolicyPath("permissionSyncChannelIds"), permissionSyncChannelIds],
     [configPolicyPath("channelMoveSyncCategoryIds"), channelMoveSyncCategoryIds],
+    [configPolicyPath("channelTypeConversionChannelIds"), channelTypeConversionChannelIds],
     [configPolicyPath("pinChannelIds"), pinChannelIds],
     [configPolicyPath("pollChannelIds"), pollChannelIds],
     [configPolicyPath("reactionChannelIds"), reactionChannelIds],
@@ -1056,6 +1064,8 @@ export function loadConnectorConfigDocument(
       `${configPolicyPath("allowChannelOrderingAudit")} requires ${configPolicyPath("channelOrderingGuildIds")}`,
     )
   }
+  const allowChannelTypeConversions = configCapability(document, "channelTypeConversions")
+  if (allowChannelTypeConversions && (channelTypeConversionGuildIds.size === 0 || channelTypeConversionChannelIds.size === 0)) throw new ConfigurationError("$.capabilities.channelTypeConversions requires $.scopes.channelTypeConversionGuildIds and $.scopes.channelTypeConversionChannelIds")
   const allowChannelMoveSyncChanges = configCapability(document, "channelMoveSyncChanges")
   if (allowChannelMoveSyncChanges && !allowChannelOrderingChanges) throw new ConfigurationError("$.capabilities.channelMoveSyncChanges requires $.capabilities.channelOrderingChanges")
   if (allowChannelMoveSyncChanges && !allowPermissionSyncs) throw new ConfigurationError("$.capabilities.channelMoveSyncChanges requires $.capabilities.permissionSyncs")
@@ -1595,6 +1605,7 @@ export function loadConnectorConfigDocument(
     allowChannelOrderingAudit,
     allowChannelOrderingChanges,
     allowChannelMoveSyncChanges,
+    allowChannelTypeConversions,
     allowDeletions: configCapability(document, "deletions"),
     allowDirectMessageAudit,
     allowDirectMessageAttachments,
@@ -1842,6 +1853,8 @@ export function loadConnectorConfigDocument(
     permissionOverwriteChannelIds,
     permissionSyncChannelIds,
     channelMoveSyncCategoryIds,
+    channelTypeConversionGuildIds,
+    channelTypeConversionChannelIds,
     protectedUserIds,
     pinChannelIds,
     pollChannelIds,

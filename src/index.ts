@@ -1,3 +1,5 @@
+export * from "./channel-type-conversion.js"
+export * from "./channel-type-conversion-service.js"
 import { isMainModule } from "./entrypoint.js"
 
 export * from "./activity-log.js"

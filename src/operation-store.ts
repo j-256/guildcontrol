@@ -49,6 +49,7 @@ export const OPERATION_KINDS = [
   "channel-permission-overwrite",
   "channel-permission-sync",
   "channel-move-sync",
+  "channel-type-conversion",
   "component-message",
   "embed-message",
   "direct-message-change",

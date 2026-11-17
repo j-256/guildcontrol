@@ -1035,3 +1035,29 @@ test("combined move sync access contracts keep review read-only and signed execu
   assert.deepEqual(createMcpToolAccessManifest().workflows["channel-move-sync"], { execute: ["execute_channel_move_sync"], plan: ["plan_channel_move_sync"], verify: [] })
   assert.equal(MCP_TOOL_CATALOG.plan_channel_move_sync.workflow, MCP_TOOL_CATALOG.execute_channel_move_sync.workflow)
 })
+
+
+test("channel type conversion readiness separates native management and local dependency inspection", () => {
+  for (const name of ["plan_channel_type_conversion", "execute_channel_type_conversion"] as const) {
+    assert.equal(MCP_TOOL_CATALOG[name].toolset, "channel-type-conversion")
+    const requirements = mcpToolStaticRequirements(name, "channel-type-conversion")
+    for (const path of ["$.capabilities.channelTypeConversions", "$.scopes.channelTypeConversionGuildIds", "$.scopes.channelTypeConversionChannelIds", "$.gateway.enabled"]) assert.ok(requirements.configuration.policyPaths.includes(path), path)
+    assert.deepEqual([...requirements.discord.permissions].sort(), ["VIEW_CHANNEL", "MANAGE_CHANNELS"].sort())
+    assert.ok(requirements.discord.intents.some(row => row.name === "GUILDS" && row.status === "required"))
+    assert.equal(requirements.discord.hierarchy, "not-applicable")
+    const local = requirements.discord.conditions.find(row => row.case === "local-thread-and-webhook-collateral-inspection")
+    assert.ok(local)
+    assert.deepEqual([...local.permissions].sort(), ["READ_MESSAGE_HISTORY", "MANAGE_THREADS", "MANAGE_WEBHOOKS"].sort())
+    assert.ok(!requirements.discord.permissions.includes("MANAGE_ROLES"))
+  }
+})
+
+test("channel type conversion access metadata exposes only the paired reviewed workflow and no authority grant", () => {
+  assert.equal(MCP_TOOL_CATALOG.plan_channel_type_conversion.toolset, "channel-type-conversion")
+  assert.equal(MCP_TOOL_CATALOG.execute_channel_type_conversion.toolset, "channel-type-conversion")
+  assert.equal(MCP_TOOL_CATALOG.plan_channel_type_conversion.workflow, MCP_TOOL_CATALOG.execute_channel_type_conversion.workflow)
+  const entry = createMcpToolAccessDocument("execute_channel_type_conversion")
+  assert.equal(entry.authorityGranted, false)
+  assert.equal(entry.discordContacted, false)
+  assert.deepEqual(createMcpToolAccessManifest().workflows["channel-type-conversion"], { execute: ["execute_channel_type_conversion"], plan: ["plan_channel_type_conversion"], verify: [] })
+})
