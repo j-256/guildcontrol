@@ -30,6 +30,7 @@ import {
   ForumTagExecutionError,
   ForumTagOperationConflictError,
   ForumTagPlanChangedError,
+  PolicyError,
 } from "./errors.js"
 import { stableString } from "./normalize.js"
 import {
@@ -819,7 +820,7 @@ function limitations(channelType: number): string[] {
       : []),
     "Discord exposes no conditional available-tag update, so external same-channel changes can race a reviewed mutation",
     "Discord exposes no bounded tag-use count; deletion impact on existing posts is not enumerated",
-    "Custom emoji selection requires an available unmanaged same-guild emoji usable by the connector bot; the complete eligibility inventory is freshness-bound",
+    "Custom emoji selection requires an available same-guild emoji usable by the connector bot; managed state and the complete eligibility inventory are freshness-bound",
     "Raw full-array replacement, partial tag orders, fuzzy matching, automatic retry, and rollback are not exposed",
   ]
 }
@@ -1209,10 +1210,19 @@ function receiptView(receipt: OperationReceipt) {
 
 function safeErrorCode(error: unknown): string {
   if (error instanceof DiscordApiError) {
-    return `DiscordApiError.${error.status}.${error.code ?? "unknown"}`
+    const status = Number.isSafeInteger(error.status) && error.status >= 100 && error.status <= 599
+      ? error.status : "unknown"
+    const code = Number.isSafeInteger(error.code) && (error.code as number) >= 0
+      ? error.code : "unknown"
+    return `DiscordApiError.${status}.${code}`
   }
-  const name = error instanceof Error ? error.name : "UnknownError"
-  return name.replace(/[^A-Za-z0-9._:-]/g, "").slice(0, 128) || "UnknownError"
+  if (error instanceof ForumTagEvidenceError) return "ForumTagEvidenceError"
+  if (error instanceof ForumTagExecutionError) return "ForumTagExecutionError"
+  if (error instanceof ForumTagOperationConflictError) return "ForumTagOperationConflictError"
+  if (error instanceof ForumTagPlanChangedError) return "ForumTagPlanChangedError"
+  if (error instanceof PolicyError) return "PolicyError"
+  if (error instanceof DOMException && error.name === "AbortError") return "AbortError"
+  return "UnexpectedError"
 }
 
 function activityEntry(options: {
@@ -1436,12 +1446,12 @@ export class ForumTagService {
     }
     const roleIds = new Set(state.roles.map(({ id }) => id))
     const seen = new Set<string>()
-    const evidence = inventory.map((emoji) => {
+    const evidence = Array.from(inventory).map((emoji) => {
       if (!emoji || typeof emoji !== "object" || Array.isArray(emoji)
         || !positiveSnowflake(emoji.id) || seen.has(emoji.id)
         || typeof emoji.available !== "boolean" || typeof emoji.managed !== "boolean"
         || !Array.isArray(emoji.roleIds) || emoji.roleIds.length > DISCORD_LIMITS.guildRoles
-        || emoji.roleIds.some((id) => !positiveSnowflake(id) || !roleIds.has(id))
+        || Array.from(emoji.roleIds).some((id) => !positiveSnowflake(id) || !roleIds.has(id))
         || new Set(emoji.roleIds).size !== emoji.roleIds.length) {
         throw new ForumTagEvidenceError("Discord returned invalid forum-tag custom emoji eligibility evidence")
       }
@@ -1449,7 +1459,7 @@ export class ForumTagService {
       return { id: emoji.id, available: emoji.available, managed: emoji.managed, roleIds: [...emoji.roleIds].sort(compareSnowflakes) }
     }).sort((left, right) => compareSnowflakes(left.id, right.id))
     const selected = evidence.find(({ id }) => id === selectedId)
-    if (!selected || !selected.available || selected.managed
+    if (!selected || !selected.available
       || selected.roleIds.length > 0 && !selected.roleIds.some((id) => id === request.guildId || state.member.roles.includes(id))) {
       throw new ForumTagEvidenceError("Selected forum-tag custom emoji is unavailable or ineligible for this bot in this guild")
     }

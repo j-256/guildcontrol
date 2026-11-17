@@ -2,6 +2,7 @@ import assert from "node:assert/strict"
 import test from "node:test"
 
 import type { ActivityEntry, ActivityStore } from "../src/activity-log.js"
+import { DISCORD_CHANNEL_TYPES } from "../src/constants.js"
 import type {
   DiscordForumTagState,
   DiscordGuildEmojiEligibility,
@@ -780,14 +781,19 @@ test("forum-tag custom emoji create and update use exact eligible IDs with full 
   }
 })
 
-test("forum-tag custom emoji selection rejects foreign, unavailable, managed, restricted, and incomplete eligibility", async () => {
+test("forum-tag custom emoji selection rejects foreign, unavailable, restricted, and incomplete eligibility", async () => {
   const invalidInventories: unknown[] = [
     null,
     {},
     [null],
     [],
     [{ id: CUSTOM_EMOJI_ID, available: false, managed: false, roleIds: [] }],
-    [{ id: CUSTOM_EMOJI_ID, available: true, managed: true, roleIds: [] }],
+    [{ id: CUSTOM_EMOJI_ID, available: true, roleIds: [] }],
+    [{ id: CUSTOM_EMOJI_ID, available: true, managed: null, roleIds: [] }],
+    [{ id: CUSTOM_EMOJI_ID, available: true, managed: "true", roleIds: [] }],
+    [{ id: CUSTOM_EMOJI_ID, available: false, managed: true, roleIds: [] }],
+    [{ id: CUSTOM_EMOJI_ID, available: true, managed: true, roleIds: [RESTRICTED_ROLE_ID] }],
+    [{ id: CUSTOM_EMOJI_ID, available: true, managed: true, roleIds: [OWNER_ID] }],
     [{ id: CUSTOM_EMOJI_ID, available: true, managed: false, roleIds: [RESTRICTED_ROLE_ID] }],
     [{ id: CUSTOM_EMOJI_ID, available: true, managed: false, roleIds: [OWNER_ID] }],
     [{ id: CUSTOM_EMOJI_ID, managed: false, roleIds: [] }],
@@ -822,7 +828,7 @@ test("forum-tag custom emoji eligibility freshness binds the complete minimized 
   assert.equal(target.operationStore.receipts.size, 0)
 })
 
-test("forum-tag custom emoji eligibility revocation prevents dispatch", async () => {
+test("forum-tag custom emoji eligibility changes invalidate reviewed dispatch", async () => {
   for (const field of ["available", "managed", "roles"] as const) {
     const target = fixture()
     const change = customEmojiRequest()
@@ -1208,4 +1214,80 @@ test("media custom emoji eligibility is refreshed after pending activity before 
   await assert.rejects(() => target.service.execute(APPLICATION_ID, BOT_ID, change, plan.digest),
     (error: unknown) => error instanceof ForumTagExecutionError && (error.result as { status: string }).status === "failed")
   assert.equal(target.patches.length, 0)
+})
+
+test("managed forum/media tag emoji create and update use complete same-guild role eligibility", async () => {
+  for (const type of [DISCORD_CHANNEL_TYPES.forum, DISCORD_CHANNEL_TYPES.media]) {
+    for (const action of ["create", "update-metadata"] as const) {
+      for (const roleIds of [[], [GUILD_ID], [BOT_ROLE_ID]]) {
+        const target = fixture({ state: {
+          forum: forum({ type }),
+          emojis: [{ id: CUSTOM_EMOJI_ID, available: true, managed: true, roleIds }],
+        } })
+        const input = customEmojiRequest(action)
+        const plan = await target.service.plan(APPLICATION_ID, BOT_ID, input)
+        const result = await target.service.execute(APPLICATION_ID, BOT_ID, input, plan.digest)
+        assert.equal(result.status, "completed")
+        assert.equal(result.responseMatched, true)
+        assert.equal(result.readbackMatched, true)
+        assert.equal(target.patches.length, 1)
+        const index = action === "create" ? 2 : 0
+        assert.deepEqual(result.observed.tags[index]?.emoji, { kind: "custom", emojiId: CUSTOM_EMOJI_ID })
+        assert.doesNotMatch(JSON.stringify([target.activities, target.operationStore.lastReceipt]), /Custom selected|roleIds|managed|inventoryDigest|Reviewed forum-tag/u)
+      }
+    }
+  }
+})
+
+test("both managed-state transitions stale tag plans before and after pending audit", async () => {
+  for (const managed of [false, true]) {
+    for (const afterPending of [false, true]) {
+      const target = fixture({ state: { emojis: [{ id: CUSTOM_EMOJI_ID, available: true, managed, roleIds: [] }] } })
+      const input = customEmojiRequest()
+      const plan = await target.service.plan(APPLICATION_ID, BOT_ID, input)
+      if (afterPending) target.state.pendingEffect = () => { target.state.emojis[0]!.managed = !managed }
+      else target.state.emojis[0]!.managed = !managed
+      await assert.rejects(
+        () => target.service.execute(APPLICATION_ID, BOT_ID, input, plan.digest),
+        afterPending
+          ? (error: unknown) => error instanceof ForumTagExecutionError && (error.result as { status: string }).status === "failed"
+          : ForumTagPlanChangedError,
+      )
+      assert.equal(target.patches.length, 0)
+      if (afterPending) {
+        assert.equal(target.operationStore.lastReceipt?.status, "failed")
+        await assert.rejects(() => target.service.execute(APPLICATION_ID, BOT_ID, input, plan.digest), ForumTagOperationConflictError)
+      } else assert.equal(target.operationStore.receipts.size, 0)
+    }
+  }
+})
+
+test("custom tag emoji completeness rejects selected-plus-hole inventories and role restrictions", async () => {
+  const selected = { id: CUSTOM_EMOJI_ID, available: true, managed: false, roleIds: [] as string[] }
+  const sparseInventory = new Array<DiscordGuildEmojiEligibility>(2)
+  sparseInventory[0] = selected
+  const sparseRoles = new Array<string>(2)
+  sparseRoles[0] = BOT_ROLE_ID
+  for (const emojis of [sparseInventory, [{ ...selected, roleIds: sparseRoles }]]) {
+    const target = fixture({ state: { emojis } })
+    await assert.rejects(() => target.service.plan(APPLICATION_ID, BOT_ID, customEmojiRequest()), ForumTagEvidenceError)
+    assert.equal(target.patches.length, 0)
+    assert.equal(target.operationStore.receipts.size, 0)
+  }
+})
+
+test("forum-tag outcome records exclude caller-authored error names and malformed API categories", async () => {
+  const privateError = new Error("private-mutation-error-text")
+  privateError.name = "PrivateUserNameExample"
+  const malformedApi = new DiscordApiError({ message: "private-api-error-text", method: "PATCH", route: "/channels/{channel.id}", status: 503 })
+  Object.assign(malformedApi, { status: "PrivateStatusExample", code: "PrivateCodeExample" })
+  for (const mutationError of [privateError, malformedApi]) {
+    const target = fixture({ state: { mutationError } })
+    const input = request()
+    const plan = await target.service.plan(APPLICATION_ID, BOT_ID, input)
+    await assert.rejects(() => target.service.execute(APPLICATION_ID, BOT_ID, input, plan.digest), ForumTagExecutionError)
+    assert.doesNotMatch(JSON.stringify([target.activities, target.operationStore.lastReceipt]), /PrivateUserNameExample|PrivateStatusExample|PrivateCodeExample|private-mutation-error-text|private-api-error-text/u)
+    assert.equal(target.patches.length, 1)
+    assert.equal(target.operationStore.lastReceipt?.status, "uncertain")
+  }
 })
