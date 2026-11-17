@@ -318,6 +318,10 @@ export function isMcpToolName(value: string): value is McpToolName {
 }
 
 export const MCP_TOOL_CATALOG = Object.freeze({
+  list_thread_members: {
+    keywords: ["directory", "list", "member", "membership", "page", "thread"],
+    toolset: "thread-member-directory",
+  },
   plan_broadcast_message: {
     keywords: ["audience", "broadcast", "everyone", "here", "mention", "notification", "plan", "role"],
     toolset: "broadcast-messages",

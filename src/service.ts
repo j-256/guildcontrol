@@ -1,4 +1,9 @@
 import {
+  ThreadMemberDirectoryService,
+  type ThreadMemberDirectoryListOptions,
+  type ThreadMemberDirectoryResult,
+} from "./thread-member-directory-service.js"
+import {
   BroadcastMessageService,
   normalizeBroadcastMessageRequest,
   type BroadcastMessageRequest,
@@ -1072,6 +1077,7 @@ export interface DiscordServiceClient {
   getWebhookMessage: DiscordClient["getWebhookMessage"]
   getWebhookWithToken: DiscordClient["getWebhookWithToken"]
   getThreadMember: DiscordClient["getThreadMember"]
+  listThreadMemberDirectory: DiscordClient["listThreadMemberDirectory"]
   getThreadState: DiscordClient["getThreadState"]
   getUser: DiscordClient["getUser"]
   joinThread: DiscordClient["joinThread"]
@@ -1582,8 +1588,8 @@ export function applicationPostureRequirementsForConfig(
         ? "recommended"
         : "not-required"
   return {
-    guildMembersIntentRequired: config.allowMemberDirectory
-      && config.memberDirectoryGuildIds.size > 0,
+    guildMembersIntentRequired: (config.allowMemberDirectory && config.memberDirectoryGuildIds.size > 0)
+      || (config.allowThreadMemberDirectory && config.threadMemberDirectoryIds.size > 0 && config.threadGuildIds.size > 0),
     messageContentIntent,
     nativeInteractionIngressRequired: config.allowNativeInteractions,
   }
@@ -1685,6 +1691,7 @@ export class ConnectorService {
   readonly #soundboardPlaybackService: SoundboardPlaybackService
   readonly #stageInstanceService: StageInstanceService
   readonly #threadCreationService: ThreadCreationService
+  readonly #threadMemberDirectoryService: ThreadMemberDirectoryService
   readonly #threadGovernanceService: ThreadGovernanceService
   readonly #voiceRegionService: VoiceRegionService
   readonly #voiceChannelStatusService: VoiceChannelStatusService
@@ -2277,6 +2284,11 @@ export class ConnectorService {
       policy: this.#policy,
       ...options.threadGovernanceOptions,
     })
+    this.#threadMemberDirectoryService = new ThreadMemberDirectoryService({
+      client: this.#client,
+      policy: this.#policy,
+      getThreadStateAudit: (applicationId, botId, guildId, threadId, requestOptions) => this.#threadGovernanceService.getState(applicationId, botId, guildId, threadId, requestOptions),
+    })
     this.#guildAuditLogService = new GuildAuditLogService({
       client: this.#client,
     })
@@ -2828,6 +2840,19 @@ export class ConnectorService {
       guildId,
       userId,
       options,
+    )
+  }
+
+  async listThreadMembers(
+    guildId: string,
+    threadId: string,
+    options: ThreadMemberDirectoryListOptions = {},
+  ): Promise<ThreadMemberDirectoryResult> {
+    this.#policy.assertThreadMemberDirectoryAllowed(guildId, threadId)
+    const identity = await this.#verifyIdentity(options)
+    return this.#threadMemberDirectoryService.list(
+      identity.application.id, identity.bot.id, projectApplicationPrivilegedIntents(identity.application).guildMembers,
+      guildId, threadId, options,
     )
   }
 

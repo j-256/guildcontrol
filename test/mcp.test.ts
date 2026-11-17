@@ -1,4 +1,5 @@
 import { BroadcastMessageExecutionError, broadcastMessageContent, normalizeBroadcastMessageRequest, type BroadcastMessagePlan } from "../src/broadcast-message-service.js"
+import { ThreadMemberDirectoryEvidenceError } from "../src/thread-member-directory-service.js"
 import assert from "node:assert/strict"
 import { Buffer } from "node:buffer"
 import { mkdtemp, realpath, rm } from "node:fs/promises"
@@ -9590,6 +9591,8 @@ function fixturePolicy(): PolicyDescription {
     threadChangesEnabled: false,
     threadRetirementEnabled: false,
     threadRetirementIds: [],
+    threadMemberDirectoryEnabled: false,
+    threadMemberDirectoryIds: [],
     roleNotificationsEnabled: false,
     broadcastNotificationsEnabled: false,
     roleNotificationGuildIds: [],
@@ -11406,6 +11409,17 @@ function serviceFixture(overrides: {
         membership: planned.membership!,
         status: "ok",
         targetPermission: planned.targetPermission!,
+      }
+    },
+    async listThreadMembers(guildId, threadId, options = {}) {
+      return {
+        schemaVersion: 1, status: "ok", applicationId: APPLICATION_ID, botId: BOT_ID,
+        guildId, threadId, parentId: PARENT_ID, members: [],
+        page: { requestedLimit: options.limit ?? 25, returned: 0, afterUserId: options.afterUserId ?? null,
+          nextAfterUserId: null, exhausted: true, snapshotComplete: false, consistency: "non-atomic-page-observation" },
+        privacy: { embeddedGuildMembers: "received-and-discarded", embeddedMembersDiscarded: 0, enumeration: "one-bounded-page", persistence: "none", profiles: "omitted", rawPayloadExposed: false },
+        runtime: { elapsedMs: 1 },
+        warnings: ["This is one page, not a complete snapshot"],
       }
     },
     async getThreadState(guildId, threadId) {
@@ -15663,6 +15677,7 @@ test("MCP server advertises bounded tools with accurate write annotations", asyn
       "get_role",
       "get_guild_member",
       "get_member_voice_state",
+      "list_thread_members",
       "get_thread_state",
       "get_thread_membership",
       "list_guild_members",
@@ -43048,4 +43063,31 @@ test("MCP deliberate notification failure preserves only bounded diagnostic evid
   assert.equal(content.status, "outcome-uncertain")
   assert.match(JSON.stringify(content), /BroadcastMessageEvidenceError.role-mentions/u)
   assert.doesNotMatch(JSON.stringify(content), new RegExp(`Private diagnostic notice|${ROLE_ID}|${OPERATION_KEY}`))
+})
+
+
+test("MCP thread-member directory is a bounded separately discovered read", async (context) => {
+  const fixture = await connectedFixture(context)
+  const tools = await fixture.client.listTools()
+  const tool = tools.tools.find((item) => item.name === "list_thread_members")
+  assert.equal(tool?.annotations?.readOnlyHint, true)
+  const result = await fixture.client.callTool({ name: "list_thread_members", arguments: { guildId: GUILD_ID, threadId: THREAD_ID, limit: 25 } })
+  assert.equal(structuredContent(result).status, "ok")
+  assert.equal((structuredContent(result).page as { snapshotComplete: boolean }).snapshotComplete, false)
+  for (const extra of [{ limit: 0 }, { limit: 101 }, { withMember: false }, { userId: BOT_ID }, { afterUserId: "not-id" }]) {
+    const invalid = await fixture.client.callTool({ name: "list_thread_members", arguments: { guildId: GUILD_ID, threadId: THREAD_ID, ...extra } })
+    assert.equal(invalid.isError, true)
+  }
+})
+
+
+test("MCP thread directory exposes bounded evidence categories without partial members", async (context) => {
+  const fixture = await connectedFixture(context)
+  fixture.service.listThreadMembers = async () => { throw new ThreadMemberDirectoryEvidenceError("page-evidence") }
+  const result = await fixture.client.callTool({ name: "list_thread_members", arguments: { guildId: GUILD_ID, threadId: THREAD_ID } })
+  const content = structuredContent(result)
+  assert.equal(content.status, "evidence-unavailable")
+  assert.equal((content.error as Record<string, unknown>).reasonCode, "page-evidence")
+  assert.equal(Object.hasOwn(content, "members"), false)
+  assert.doesNotMatch(JSON.stringify(content), /"members"\s*:|"username"|"avatar"|"joinedAt"/u)
 })

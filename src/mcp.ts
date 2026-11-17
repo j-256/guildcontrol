@@ -26,6 +26,8 @@ import {
   type BroadcastMessageRequest,
   type BroadcastMessagePlan,
 } from "./broadcast-message-service.js"
+import { THREAD_MEMBER_DIRECTORY_LIMITS } from "./discord-client.js"
+import { ThreadMemberDirectoryEvidenceError } from "./thread-member-directory-service.js"
 import { StdioLifecycle, type StdioShutdownReason } from "./stdio-lifecycle.js"
 import { messageReadToolResult } from "./mcp-message-text.js"
 import type { GuildChannelAnalysisCoverage } from "./guild-channel-coverage.js"
@@ -5767,6 +5769,12 @@ function threadGovernanceRules(
     }
   }
 }
+const threadMemberDirectoryInputSchema = z.strictObject({
+  guildId: positiveSnowflakeSchema,
+  threadId: positiveSnowflakeSchema,
+  afterUserId: positiveSnowflakeSchema.optional(),
+  limit: z.number().int().min(1).max(THREAD_MEMBER_DIRECTORY_LIMITS.maxLimit).default(THREAD_MEMBER_DIRECTORY_LIMITS.defaultLimit),
+})
 const threadStateAuditInputSchema = z.strictObject({
   guildId: positiveSnowflakeSchema,
   threadId: positiveSnowflakeSchema,
@@ -10687,6 +10695,7 @@ const toolOutputSchema = z.looseObject({
 })
 
 export interface DiscordToolService {
+  listThreadMembers: ConnectorService["listThreadMembers"]
   planBroadcastMessage: ConnectorService["planBroadcastMessage"]
   executeBroadcastMessage: ConnectorService["executeBroadcastMessage"]
   addReaction: ConnectorService["addReaction"]
@@ -11472,6 +11481,10 @@ function errorEnvelope(error: unknown, secrets: readonly (string | undefined)[])
   if (error instanceof BroadcastMessageOperationConflictError) {
     details.receipt = { status: error.receipt.status }
     status = "operation-key-conflict"
+  }
+  if (error instanceof ThreadMemberDirectoryEvidenceError) {
+    details.reasonCode = error.reasonCode
+    status = "evidence-unavailable"
   }
   if (error instanceof BroadcastMessageEvidenceError) status = "evidence-unavailable"
   if (error instanceof BroadcastMessageExecutionError) {
@@ -21086,6 +21099,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
       "Voice channel statuses use the existing exact channel-metadata scope and a privacy-minimized Gateway source. Call get_voice_channel_status for one exact ordinary voice channel, or call plan_voice_channel_status_change and review the exact identity, channel, current and desired transient status, bot connection class, complete VIEW_CHANNEL and SET_VOICE_CHANNEL_STATUS evidence, conditional MANAGE_CHANNELS authority, Gateway freshness, privacy boundary, audit reason, risks, warnings, one-shot operation key hash, and keyed digest before execute_voice_channel_status_change. Execution requires signed interactive approval, one non-retried exact PUT, optional exact-channel event settling, and an authoritative fresh exact-channel query. Stage channels, status enumeration, history, retries, rollback, and status-text persistence are unsupported.",
       "Forum-tag audit and changes use a separate exact stable-forum scope. Call audit_forum_tags for the complete ordered transient inventory, or call plan_forum_tag_change and review the exact current and desired tags, target ID, full-inventory replacement boundary, unknown deletion usage, VIEW_CHANNEL and MANAGE_CHANNELS evidence, audit reason, risks, warnings, one-shot operation key hash, and keyed digest before execute_forum_tag_change. Execution requires signed interactive approval, sends one non-retried full available_tags PATCH, and verifies the exact response plus fresh readback. Existing custom emoji IDs are preserved. New customEmojiId selections require complete same-guild emoji eligibility, availability, unmanaged status, and bot role eligibility bound into fresh review. Media channels, fuzzy names, raw replacement, reordering, retries, and rollback are unsupported.",
       "Thread creation uses a separate exact parent-channel scope: call plan_thread_creation for a message-anchored, standalone public, or standalone private thread, review the exact source preview when present, resolved settings, complete permission evidence, audit reason, one-shot operation key hash, warnings, and keyed digest, then call execute_thread_creation with identical inputs and the digest. A source message that already owns a thread produces a no-op without approval or durable records. Writes are never automatically retried, and forum or media parents, lifecycle changes, membership changes, and starter messages are excluded.",
+      "Thread-member discovery uses separate threadMemberDirectory capability and exact threadMemberDirectoryIds within existing audited/readable thread scope. It requires usable application GUILD_MEMBERS capability. Call list_thread_members for one bounded page; retain its cursor explicitly and never treat a short or empty page as atomic complete membership. The v10 paginated endpoint receives embedded guild-member data, which is immediately discarded; output contains only membership IDs, timestamps and flags. Each page is bracketed by fresh exact thread/access proof, is not cached or persisted, and grants no write or notification authority. Existing exact thread lookup paths never request member expansion and never enumerate users.",
       "Thread governance uses separate exact guild, thread, and optional member allowlists and never enumerates members. For one rename, archive, unarchive, lock, unlock, auto-archive, slowmode, invitation-policy, connector join, connector leave, add-member, or remove-member change, call plan_thread_change, review the exact guild, parent, thread and optional member, minimized current and desired state, complete inherited permissions, action-specific MANAGE_THREADS, self-membership, membership, send, or private-thread ownership authority, privacy projection, audit reason, risks, warnings, one-shot operation key hash, and keyed digest, then call execute_thread_change with identical inputs and the digest. Each execution performs one non-retried write and exact readback, never combines metadata fields or rolls back, and an uncertain outcome blocks later same-thread changes in the process. Exact active-thread or forum/media-post deletion additionally requires separate threadRetirement capability and exact audited thread scope, irreversible-content-loss and no-recovery-artifact acknowledgements, fresh VIEW_CHANNEL and MANAGE_THREADS, exact DELETE response identity, and fresh Unknown Channel absence readback. Archived deletion and implicit unarchive are unsupported.",
       "Forum-post creation uses a separate exact forum-channel scope: call plan_forum_post, review the exact title, starter content, tags, settings, notifications, audit reason, complete permission evidence, one-shot operation key hash, warnings, and keyed digest, then call execute_forum_post with identical inputs and the digest. Never retry with the same operation key after reservation or an uncertain outcome.",
       "Guild blueprints coordinate one caller-retained declarative manifest across a fixed additive structure, exact-ID role configuration, bottom-up exact or receipt-bound role and channel ordering, exact-ID channel metadata and permission-overwrite convergence, profile, settings, monotonic Community, Welcome Screen, onboarding, staged AutoMod, and ordered static Components V2 publication sequence. Canonical exact convergence targets receive target-stable derived operation identities, never adopt by name, and retain their standalone capability, exact-scope, permission, receipt, and readback gates. Role- and channel-order chains instead preserve globally unique semantic top-to-bottom references and converge one fresh bottom-up adjacency at a time. Channel moves preserve exact permission overwrites, never synchronize them, and require literal per-chain acknowledgement before any live cross-parent frontier. Exact role permissions replace only the known permission set, preserve unknown future bits, and forbid Administrator. preview_guild_blueprint validates and normalizes the full manifest locally, projects every ordered dependency and reference without returning the raw master key, and grants no authority; its possible stages are not claims about live state. capture_guild_blueprint reads two matching bounded live passes and returns no stored snapshot: a planner-ready caller-retained projection plus short-lived process-bound exact-target recovery attestations for captured roles and channels; it does not automatically add exact-target convergence phases. Each attestation binds verified identity, exact resource and target state, the complete capture digest, and applicable omission codes; it is not an atomic or complete backup, lossless restore, message recovery, original-ID restoration, cross-guild migration, automatic rollback, or proof of caller retention. Requested scaffold resources may become exact ordering, Community, onboarding, AutoMod, Welcome Screen, system-channel, or publication references only after complete exact scaffold evidence. Community enablement requires explicit acknowledgement and temporary guild ownership or complete Administrator authority, preserves every existing feature, and remains separate from routing-only Manage Guild authority. An enabled Welcome Screen or onboarding request is blocked before downstream planning when Community is disabled and no Community phase can establish it. Every AutoMod rule and publication has a stable key and separate derived operation identity. Unbound AutoMod rules never adopt by name: only a matching content-free request-bound creation receipt can recover their exact rule ID. New rules are created disabled, and enabled policy changes advance through separately reviewed disable, configure, and enable stages. Publication recovery likewise verifies a content-free receipt and one exact receipt-bound message without scanning history. A completed matching domain receipt can satisfy only fresh exact state; later drift blocks reuse and requires new reviewed intent. Blocked or drifting receipt evidence stops later phases without writing. Preview the complete intent locally, then call plan_guild_blueprint with the unchanged manifest and master operation key. The live plan overlays every manifest entry as freshly assessed or deferred and identifies only one executable frontier without predicting future Discord IDs or state. Review the aggregate digest plus the complete nested domain frontier, then call execute_guild_blueprint with identical input and the digest. Signed confirmation state contains only keyed request and plan digests, each call can execute only one fresh frontier, and the coordinator delegates every reservation, pending audit, non-retried write, readback, conflict, and uncertainty decision to the hardened domain workflow. Plan again after each frontier, and call verify_guild_blueprint with the same caller-retained manifest only after every phase is current.",
@@ -21940,6 +21954,21 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
           ? `Discord member ${input.userId} is connected to scoped ${result.state.channel?.type} channel ${result.state.channel?.id}`
           : `Discord member ${input.userId} has no active voice state in guild ${input.guildId}`,
       )
+    }, secrets, observability),
+  ))
+
+  trackCanonicalTool("list_thread_members", () => server.registerTool(
+    "list_thread_members", {
+      annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
+      description: "Read one bounded explicit-membership page for an exact separately scoped thread, with affirmative application GUILD_MEMBERS capability and fresh complete inherited access proof. Internally requests paginated member expansion, immediately discards profiles, and returns only exact user IDs, join timestamps, numeric flags, cursor, and coverage. No snapshot completeness, access-directory, recipient, write-authority, or persistence claim follows.",
+      inputSchema: threadMemberDirectoryInputSchema, outputSchema: toolOutputSchema,
+      title: "List exact scoped thread memberships",
+    }, safeToolHandler("list_thread_members", async (input: z.infer<typeof threadMemberDirectoryInputSchema>, context) => {
+      const result = await service.listThreadMembers(input.guildId, input.threadId, {
+        ...(input.afterUserId === undefined ? {} : { afterUserId: input.afterUserId }),
+        limit: input.limit, signal: context.mcpReq.signal,
+      })
+      return toolResult(result, `Observed ${result.members.length} explicit memberships in one bounded thread page; snapshot completeness is unverified`)
     }, secrets, observability),
   ))
 

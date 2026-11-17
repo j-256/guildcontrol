@@ -167,6 +167,7 @@ export interface ConnectorConfig {
   allowThreadAudit: boolean
   allowThreadChanges: boolean
   allowThreadRetirement: boolean
+  allowThreadMemberDirectory: boolean
   allowWelcomeScreenAudit: boolean
   allowWelcomeScreenChanges: boolean
   allowWebhookAudit: boolean
@@ -285,6 +286,7 @@ export interface ConnectorConfig {
   threadGuildIds: ReadonlySet<string>
   threadIds: ReadonlySet<string>
   threadRetirementIds: ReadonlySet<string>
+  threadMemberDirectoryIds: ReadonlySet<string>
   threadMemberUserIds: ReadonlySet<string>
   welcomeScreenGuildIds: ReadonlySet<string>
   webhookChannelIds: ReadonlySet<string>
@@ -632,6 +634,10 @@ export function loadConnectorConfigDocument(
   const threadParentIds = configScope(document, "threadParentIds")
   const threadGuildIds = configScope(document, "threadGuildIds", CONNECTOR_LIMITS.threadGovernanceGuildAllowlist)
   const threadIds = configScope(document, "threadIds", CONNECTOR_LIMITS.threadGovernanceThreadAllowlist)
+  const threadMemberDirectoryIds = configScope(document, "threadMemberDirectoryIds", CONNECTOR_LIMITS.threadGovernanceThreadAllowlist)
+  for (const id of threadMemberDirectoryIds) {
+    if (!threadIds.has(id)) throw new ConfigurationError("Thread member directory scope must be a subset of the exact thread audit scope")
+  }
   const threadRetirementIds = configScope(document, "threadRetirementIds", CONNECTOR_LIMITS.threadGovernanceThreadAllowlist)
   for (const id of threadRetirementIds) {
     if (!threadIds.has(id)) throw new ConfigurationError("Thread retirement scope must be a subset of the exact thread audit scope")
@@ -830,6 +836,7 @@ export function loadConnectorConfigDocument(
     [configPolicyPath("broadcastNotificationChannelIds"), broadcastNotificationChannelIds],
     [configPolicyPath("threadIds"), threadIds],
     [configPolicyPath("threadRetirementIds"), threadRetirementIds],
+    [configPolicyPath("threadMemberDirectoryIds"), threadMemberDirectoryIds],
     [configPolicyPath("webhookChannelIds"), webhookChannelIds],
     [configPolicyPath("webhookMessageChannelIds"), webhookMessageChannelIds],
   ] as const) {
@@ -1424,6 +1431,10 @@ export function loadConnectorConfigDocument(
   }
   const allowThreadAudit = configCapability(document, "threadAudit")
   const allowThreadChanges = configCapability(document, "threadChanges")
+  const allowThreadMemberDirectory = configCapability(document, "threadMemberDirectory")
+  if (allowThreadMemberDirectory && !allowThreadAudit) {
+    throw new ConfigurationError("Thread member directory requires thread audit")
+  }
   const allowThreadRetirement = configCapability(document, "threadRetirement")
   if (allowThreadRetirement && !allowThreadAudit) {
     throw new ConfigurationError("Thread retirement requires thread audit")
@@ -1558,6 +1569,7 @@ export function loadConnectorConfigDocument(
     allowThreadAudit,
     allowThreadChanges,
     allowThreadRetirement,
+    allowThreadMemberDirectory,
     allowRoleNotifications: configCapability(document, "roleNotifications"),
     allowBroadcastNotifications: configCapability(document, "broadcastNotifications"),
     allowWelcomeScreenAudit,
@@ -1748,6 +1760,7 @@ export function loadConnectorConfigDocument(
     threadGuildIds,
     threadIds,
     threadRetirementIds,
+    threadMemberDirectoryIds,
     roleNotificationGuildIds,
     roleNotificationChannelIds,
     roleNotificationRoleIds,

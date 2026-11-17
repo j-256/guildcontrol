@@ -320,3 +320,18 @@ test("migration plan verification rejects any post-plan mutation", async () => {
     planDigest: `sha256:${"0".repeat(64)}`,
   }), false)
 })
+
+
+test("migration offers exact bounded thread-member pages without importing richer source authority", async () => {
+  const targetCatalog = await checkDiscordCatalog()
+  for (const [source, name] of [["cappyeo@0.34.1", "threads_list_members"], ["orygn@2.0.0", "list_thread_members"], ["qungtai@0.2.0", "discord_list_thread_members"]]) {
+    const plan = await createMigrationPlan(source!, { checkCatalog: async () => targetCatalog })
+    const mapping = plan.mappings.find((item) => item.sourceTools.includes(name!))
+    assert.ok(mapping)
+    assert.equal(mapping.disposition, "review-required")
+    assert.deepEqual(mapping.targetTools, ["list_thread_members"])
+    assert.match(mapping.instruction, /GUILD_MEMBERS/u)
+    assert.match(mapping.instruction, /Raw profiles.*not imported/u)
+    assert.match(mapping.trustChange, /no write authority/u)
+  }
+})

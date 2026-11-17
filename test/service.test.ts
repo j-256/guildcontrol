@@ -446,6 +446,7 @@ function serviceFixture(overrides: {
   }
   const ownReactions = new Set<string>()
   const client: DiscordServiceClient = {
+    async listThreadMemberDirectory() { throw new Error("Unexpected thread member enumeration") },
     async createBroadcastMessage() { throw new Error("Unexpected deliberate notification send") },
     async addThreadMember() {
       throw new Error("Unexpected thread-member add")
@@ -8989,6 +8990,239 @@ test("service pins identity through privacy-safe reviewed thread governance", as
     calls.activityEntries.every((entry) => entry.kind === "thread-governance-change"),
     true,
   )
+})
+
+function threadMemberDirectoryFacadeFixture(options: {
+  application?: DiscordApplication
+  botId?: string
+  directoryEnabled?: boolean
+  auditEnabled?: boolean
+  directoryIds?: string[]
+  readChannelIds?: string[]
+  member?: boolean
+  moderator?: boolean
+  drift?: "parent" | "permissions" | "denied-permission"
+} = {}) {
+  const events: string[] = []
+  const botRoleId = "800000000000000023"
+  let enumerated = false
+  const unexpectedPersistence = async (): Promise<never> => {
+    assert.fail("Thread-member directory must not access operation persistence")
+  }
+  const operationStore: OperationStore = {
+    finish: unexpectedPersistence,
+    get: unexpectedPersistence,
+    reserve: unexpectedPersistence,
+  }
+  const target = serviceFixture({
+    application: options.application ?? {
+      ...application(),
+      flags: Number(DISCORD_APPLICATION_FLAGS.gatewayGuildMembers),
+    },
+    currentUser: bot(options.botId ?? BOT_ID),
+    client: {
+      async getGuild(guildId) {
+        events.push("audit:guild")
+        assert.equal(guildId, GUILD_ID)
+        return { ...guild(), owner_id: MEMBER_USER_ID }
+      },
+      async getGuildMember(guildId, userId) {
+        events.push("audit:bot-member")
+        assert.equal(guildId, GUILD_ID)
+        assert.equal(userId, BOT_ID)
+        return { roles: [botRoleId], user: bot() }
+      },
+      async getGuildRoles(guildId) {
+        events.push("audit:roles")
+        assert.equal(guildId, GUILD_ID)
+        let permissions = DISCORD_PERMISSIONS.VIEW_CHANNEL
+        if (enumerated && options.drift === "permissions") permissions |= DISCORD_PERMISSIONS.SEND_MESSAGES
+        if (enumerated && options.drift === "denied-permission") permissions = 0n
+        return [
+          role(GUILD_ID, permissions, "@everyone"),
+          {
+            ...role(botRoleId, options.moderator ? DISCORD_PERMISSIONS.MANAGE_THREADS : 0n, "private-directory-bot-role"),
+            managed: true,
+            position: 10,
+            tags: { bot_id: BOT_ID },
+          },
+        ]
+      },
+      async getThreadState(threadId) {
+        events.push("audit:thread")
+        assert.equal(threadId, THREAD_ID)
+        return {
+          archived: false,
+          autoArchiveDuration: 1_440,
+          guildId: GUILD_ID,
+          id: threadId,
+          invitable: true,
+          locked: false,
+          name: "private-directory-thread-name",
+          ownerId: MEMBER_USER_ID,
+          parentId: enumerated && options.drift === "parent" ? OTHER_CHANNEL_ID : CHANNEL_ID,
+          rateLimitPerUser: 0,
+          type: DISCORD_CHANNEL_TYPES.privateThread,
+          unknownFieldCount: 0,
+          unknownMetadataFieldCount: 0,
+        }
+      },
+      async getChannel(channelId) {
+        events.push("audit:parent")
+        assert.ok([CHANNEL_ID, OTHER_CHANNEL_ID].includes(channelId))
+        return channel({ id: channelId, name: "private-directory-parent-name" })
+      },
+      async getThreadMember(threadId, userId) {
+        events.push("audit:membership")
+        assert.equal(threadId, THREAD_ID)
+        assert.equal(userId, BOT_ID)
+        if (options.member === false) throw new DiscordApiError({
+          code: 10007,
+          message: "Discord request failed",
+          method: "GET",
+          route: "/channels/{channel.id}/thread-members/{user.id}",
+          status: 404,
+        })
+        return { id: threadId, user_id: userId, join_timestamp: "2026-08-21T00:00:00.000Z", flags: 0 }
+      },
+      async listThreadMemberDirectory(threadId, pageOptions) {
+        events.push("directory:page")
+        assert.equal(threadId, THREAD_ID)
+        assert.deepEqual(pageOptions, { afterUserId: BOT_ID, limit: 2 })
+        enumerated = true
+        return {
+          members: [{ threadId, userId: MEMBER_USER_ID, joinedAt: "2026-08-21T00:00:00.000Z", flags: 0, unknownFieldCount: 1 }],
+          nextAfterUserId: MEMBER_USER_ID,
+          pagination: "page-observation-not-snapshot",
+          embeddedMembersDiscarded: 1,
+        }
+      },
+    },
+    configOverrides: {
+      capabilities: { threadAudit: options.auditEnabled ?? true, threadMemberDirectory: options.directoryEnabled ?? true },
+      readScope: { channelIds: options.readChannelIds ?? [CHANNEL_ID, OTHER_CHANNEL_ID, THREAD_ID, SECOND_THREAD_ID], guildIds: [GUILD_ID] },
+      scopes: { threadGuildIds: [GUILD_ID], threadIds: [THREAD_ID, SECOND_THREAD_ID], threadMemberDirectoryIds: options.directoryIds ?? [THREAD_ID] },
+    },
+    operationStore,
+    writeCoordinator: { async run() { assert.fail("Thread-member directory must not coordinate writes") } },
+  })
+  return {
+    ...target,
+    events,
+    list: (guildId = GUILD_ID, threadId = THREAD_ID) => target.service.listThreadMembers(guildId, threadId, { afterUserId: BOT_ID, limit: 2 }),
+  }
+}
+
+test("service thread-member directory pins identity and brackets one private membership page with two fresh audits", async () => {
+  for (const intentFlag of [DISCORD_APPLICATION_FLAGS.gatewayGuildMembers, DISCORD_APPLICATION_FLAGS.gatewayGuildMembersLimited]) {
+    const target = threadMemberDirectoryFacadeFixture({ application: { ...application(), flags: Number(intentFlag) } })
+    const result = await target.list()
+    assert.equal(result.applicationId, APPLICATION_ID)
+    assert.equal(result.botId, BOT_ID)
+    assert.equal(result.guildId, GUILD_ID)
+    assert.equal(result.threadId, THREAD_ID)
+    assert.equal(result.parentId, CHANNEL_ID)
+    assert.equal(result.status, "ok")
+    assert.deepEqual(result.members, [{ threadId: THREAD_ID, userId: MEMBER_USER_ID, joinedAt: "2026-08-21T00:00:00.000Z", flags: 0, unknownFieldCount: 1 }])
+    assert.deepEqual(result.page, { afterUserId: BOT_ID, consistency: "non-atomic-page-observation", exhausted: false, nextAfterUserId: MEMBER_USER_ID, requestedLimit: 2, returned: 1, snapshotComplete: false })
+    assert.deepEqual(result.privacy, { embeddedGuildMembers: "received-and-discarded", embeddedMembersDiscarded: 1, enumeration: "one-bounded-page", persistence: "none", profiles: "omitted", rawPayloadExposed: false })
+    const audit = ["audit:guild", "audit:bot-member", "audit:roles", "audit:thread", "audit:parent", "audit:membership"]
+    assert.deepEqual(target.events, [...audit, "directory:page", ...audit])
+    assert.equal(target.calls.application, 1)
+    assert.equal(target.calls.user, 1)
+    assert.equal(target.calls.activityAppends, 0)
+    assert.deepEqual(target.calls.activityEntries, [])
+    assert.equal(target.calls.createMessage + target.calls.createChannel + target.calls.createRole + target.calls.removeMember, 0)
+    assert.doesNotMatch(JSON.stringify(result), /private-directory|connector-bot|username|avatar|permission_overwrites|thread_metadata/u)
+    assert.ok(result.warnings.some((warning) => /non-atomic.*explicit membership/u.test(warning)))
+  }
+})
+
+test("service thread-member directory denies absent or unknown intent before any thread audit or page", async () => {
+  for (const flags of [0, -1]) {
+    const target = threadMemberDirectoryFacadeFixture({ application: { ...application(), flags } })
+    await assert.rejects(() => target.list(), (error: unknown) => error instanceof Error && "reasonCode" in error && error.reasonCode === "intent-required")
+    assert.deepEqual(target.events, [])
+    assert.equal(target.calls.activityAppends, 0)
+  }
+})
+
+test("service thread-member directory diagnoses its required Guild Members intent in application posture", async () => {
+  const target = threadMemberDirectoryFacadeFixture({ application: { ...application(), flags: 0 } })
+  const posture = await target.service.getApplicationPosture()
+  assert.equal(posture.connectorFit.guildMembersIntent, "blocked")
+  assert.ok(posture.findings.some(({ code }) => code === "required-guild-members-intent-disabled"))
+  assert.deepEqual(target.events, [])
+  assert.equal(target.calls.activityAppends, 0)
+  for (const options of [{ directoryEnabled: false }, { directoryIds: [] }]) {
+    const disabled = threadMemberDirectoryFacadeFixture({ ...options, application: { ...application(), flags: 0 } })
+    assert.equal((await disabled.service.getApplicationPosture()).connectorFit.guildMembersIntent, "not-required")
+    assert.deepEqual(disabled.events, [])
+  }
+})
+
+test("service thread-member directory requires its separate capability and exact discovery and read scopes before enumeration", async () => {
+  for (const options of [
+    { directoryEnabled: false },
+    { directoryIds: [] },
+  ]) {
+    const target = threadMemberDirectoryFacadeFixture(options)
+    await assert.rejects(() => target.list(), PolicyError)
+    assert.deepEqual(target.events, [])
+    assert.equal(target.calls.application, 0)
+    assert.equal(target.calls.activityAppends, 0)
+  }
+  assert.throws(() => threadMemberDirectoryFacadeFixture({ auditEnabled: false }), /Thread member directory requires thread audit/u)
+  assert.throws(() => threadMemberDirectoryFacadeFixture({ readChannelIds: [CHANNEL_ID] }), /threadIds must be a subset.*readScope.channelIds/u)
+  for (const [guildId, threadId] of [[OTHER_GUILD_ID, THREAD_ID], [GUILD_ID, SECOND_THREAD_ID]]) {
+    const target = threadMemberDirectoryFacadeFixture()
+    await assert.rejects(() => target.list(guildId, threadId), PolicyError)
+    assert.deepEqual(target.events, [])
+    assert.equal(target.calls.application, 0)
+  }
+  const unreadableParent = threadMemberDirectoryFacadeFixture({ readChannelIds: [THREAD_ID, SECOND_THREAD_ID] })
+  await assert.rejects(() => unreadableParent.list(), PolicyError)
+  assert.equal(unreadableParent.events.includes("directory:page"), false)
+})
+
+test("service thread-member directory rejects either mismatched pinned identity before directory access", async () => {
+  for (const options of [
+    { application: { ...application(), id: OTHER_GUILD_ID, flags: Number(DISCORD_APPLICATION_FLAGS.gatewayGuildMembers) } },
+    { botId: MEMBER_USER_ID },
+  ]) {
+    const target = threadMemberDirectoryFacadeFixture(options)
+    await assert.rejects(() => target.list(), ConfigurationError)
+    assert.deepEqual(target.events, [])
+    assert.equal(target.calls.activityAppends, 0)
+  }
+})
+
+test("service thread-member directory requires private membership or current moderator authority without joining", async () => {
+  const denied = threadMemberDirectoryFacadeFixture({ member: false })
+  await assert.rejects(() => denied.list(), (error: unknown) => error instanceof Error && "reasonCode" in error && error.reasonCode === "audit-evidence")
+  assert.equal(denied.events.includes("directory:page"), false)
+  assert.equal(denied.calls.activityAppends, 0)
+  const moderator = threadMemberDirectoryFacadeFixture({ member: false, moderator: true })
+  assert.equal((await moderator.list()).status, "ok")
+  assert.equal(moderator.events.filter((event) => event === "directory:page").length, 1)
+  assert.equal(moderator.calls.activityAppends, 0)
+})
+
+test("service thread-member directory withholds the entire page after permission or parent evidence changes", async () => {
+  for (const drift of ["parent", "permissions", "denied-permission"] as const) {
+    const target = threadMemberDirectoryFacadeFixture({ drift })
+    let returned = false
+    await assert.rejects(async () => {
+      await target.list()
+      returned = true
+    }, (error: unknown) => error instanceof Error && "reasonCode" in error
+      && error.reasonCode === (drift === "denied-permission" ? "audit-evidence" : "authority-changed"))
+    assert.equal(returned, false)
+    assert.equal(target.events.filter((event) => event === "directory:page").length, 1)
+    assert.equal(target.events.filter((event) => event === "audit:thread").length, 2)
+    assert.equal(target.calls.activityAppends, 0)
+    assert.deepEqual(target.calls.activityEntries, [])
+  }
 })
 
 function threadRetirementFacadeFixture(options: {

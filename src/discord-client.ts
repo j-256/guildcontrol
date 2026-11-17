@@ -328,6 +328,34 @@ export interface DiscordThreadStateSummary {
   unknownMetadataFieldCount: number
 }
 
+export const THREAD_MEMBER_DIRECTORY_LIMITS = Object.freeze({
+  defaultLimit: 25,
+  maxLimit: 100,
+})
+const THREAD_MEMBER_DIRECTORY_RESPONSE_BYTES = 1_024 * 1_024
+const THREAD_MEMBER_DIRECTORY_OPTION_KEYS = ["afterUserId", "limit", "signal"] as const
+const THREAD_MEMBER_DIRECTORY_ROW_KEYS = ["flags", "id", "join_timestamp", "member", "user_id"] as const
+
+export interface ThreadMemberDirectoryOptions extends RequestOptions {
+  afterUserId?: string
+  limit?: number
+}
+
+export interface DiscordThreadMemberDirectoryRecord {
+  flags: number
+  joinedAt: string
+  threadId: string
+  unknownFieldCount: number
+  userId: string
+}
+
+export interface DiscordThreadMemberDirectoryPage {
+  embeddedMembersDiscarded: number
+  members: DiscordThreadMemberDirectoryRecord[]
+  nextAfterUserId: string | null
+  pagination: "page-observation-not-snapshot"
+}
+
 export type ModifyThreadStateInput =
   | { appliedTagIds: readonly string[] }
   | { archived: boolean }
@@ -1750,6 +1778,7 @@ const CONTENT_SENSITIVE_REST_OPERATIONS: ReadonlySet<DiscordRestOperation> = new
   "get_guild_sticker",
   "get_guild_voice_state",
   "get_thread_member",
+  "list_thread_members",
   "get_thread_state",
   "get_stage_instance",
   "get_channel_metadata",
@@ -6200,6 +6229,67 @@ function projectExactThreadMember(
       ["flags", "id", "join_timestamp", "member", "user_id"],
     ),
     user_id: userId,
+  }
+}
+
+function assertThreadDirectorySnowflake(value: string, name: string): void {
+  assertPositiveSnowflake(value, name)
+  if (value.startsWith("0")) throw new RangeError(`${name} must be canonical`)
+}
+
+function projectThreadMemberDirectory(
+  value: unknown,
+  threadId: string,
+  afterUserId: string | undefined,
+  limit: number,
+): DiscordThreadMemberDirectoryPage {
+  if (!Array.isArray(value) || value.length > limit) throw threadGovernanceEvidenceError()
+  let previousUserId = afterUserId === undefined ? 0n : BigInt(afterUserId)
+  let embeddedMembersDiscarded = 0
+  const members: DiscordThreadMemberDirectoryRecord[] = []
+  for (let index = 0; index < value.length; index += 1) {
+    const candidate: unknown = value[index]
+    if (!Object.hasOwn(value, index) || !candidate || typeof candidate !== "object" || Array.isArray(candidate)) {
+      throw threadGovernanceEvidenceError()
+    }
+    const row = candidate as Record<string, unknown>
+    try {
+      assertThreadDirectorySnowflake(row.id as string, "Discord thread directory thread ID")
+      assertThreadDirectorySnowflake(row.user_id as string, "Discord thread directory user ID")
+      if (row.id !== threadId || BigInt(row.user_id as string) <= previousUserId
+        || typeof row.join_timestamp !== "string" || typeof row.flags !== "number"
+        || !Number.isSafeInteger(row.flags) || row.flags < 0) {
+        throw new RangeError("Discord thread directory row is invalid")
+      }
+      assertIsoTimestamp(row.join_timestamp, "Discord thread directory join timestamp")
+      if (row.member !== undefined) {
+        if (!row.member || typeof row.member !== "object" || Array.isArray(row.member)) {
+          throw new RangeError("Discord thread directory member expansion is invalid")
+        }
+        const user = (row.member as Record<string, unknown>).user
+        if (!user || typeof user !== "object" || Array.isArray(user)
+          || (user as Record<string, unknown>).id !== row.user_id) {
+          throw new RangeError("Discord thread directory expanded identity differs")
+        }
+        embeddedMembersDiscarded += 1
+      }
+    } catch (error) {
+      throw threadGovernanceEvidenceError({ cause: error })
+    }
+    previousUserId = BigInt(row.user_id as string)
+    members.push({
+      flags: row.flags as number,
+      joinedAt: row.join_timestamp as string,
+      threadId,
+      unknownFieldCount: countUnknownFields(row, THREAD_MEMBER_DIRECTORY_ROW_KEYS),
+      userId: row.user_id as string,
+    })
+  }
+  return {
+    embeddedMembersDiscarded,
+    members,
+    nextAfterUserId: members.at(-1)?.userId ?? null,
+    pagination: "page-observation-not-snapshot",
   }
 }
 
@@ -13338,6 +13428,41 @@ export class DiscordClient {
         suppressFailureCause: true,
       },
     )
+  }
+
+  async listThreadMemberDirectory(
+    threadId: string,
+    options: ThreadMemberDirectoryOptions = {},
+  ): Promise<DiscordThreadMemberDirectoryPage> {
+    assertThreadDirectorySnowflake(threadId, "Discord thread directory thread ID")
+    if (!options || typeof options !== "object" || Array.isArray(options)
+      || Reflect.ownKeys(options).some((key) => typeof key !== "string"
+        || !(THREAD_MEMBER_DIRECTORY_OPTION_KEYS as readonly string[]).includes(key))) {
+      throw new RangeError("Discord thread directory options must be an exact object")
+    }
+    const { afterUserId, limit: requestedLimit, ...requestOptions } = options
+    if (afterUserId !== undefined) assertThreadDirectorySnowflake(afterUserId, "Discord thread directory cursor")
+    const limit = requestedLimit === undefined ? THREAD_MEMBER_DIRECTORY_LIMITS.defaultLimit : requestedLimit
+    if (!Number.isInteger(limit) || limit < 1 || limit > THREAD_MEMBER_DIRECTORY_LIMITS.maxLimit) {
+      throw new RangeError("Discord thread directory page limit is invalid")
+    }
+    const query = new URLSearchParams({
+      with_member: "true",
+      ...(afterUserId === undefined ? {} : { after: afterUserId }),
+      limit: String(limit),
+    })
+    const response = await this.#request<unknown>(
+      "list_thread_members",
+      `/channels/${threadId}/thread-members?${query}`,
+      {
+        ...requestOptions,
+        diagnosticRoute: "/channels/{thread.id}/thread-members",
+        expectedSuccessStatus: 200,
+        maxResponseBytes: THREAD_MEMBER_DIRECTORY_RESPONSE_BYTES,
+        suppressFailureCause: true,
+      },
+    )
+    return projectThreadMemberDirectory(response, threadId, afterUserId, limit)
   }
 
   getThreadMember(
