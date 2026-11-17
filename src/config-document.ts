@@ -281,6 +281,7 @@ export const CONFIG_CAPABILITY_NAMES = Object.freeze([
   "soundboardPlayback",
   "stageInstanceAudit",
   "stageInstanceChanges",
+  "stageEventAssociations",
   "stageStartNotifications",
   "threadCreation",
   "threadAudit",
@@ -393,6 +394,7 @@ export const CONFIG_SCOPE_NAMES = Object.freeze([
   "soundboardPlaybackChannelIds",
   "soundboardPlaybackSourceGuildIds",
   "stageChannelIds",
+  "stageEventIds",
   "threadParentIds",
   "threadGuildIds",
   "threadIds",
@@ -874,6 +876,7 @@ function capabilityDescription(documentKey: string): string {
 }
 
 function scopeDescription(documentKey: string): string {
+  if (documentKey === "stageEventIds") return "Exact canonical positive scheduled event IDs for separately reviewed Stage associations, intersected with Stage channel and scheduled-event guild audit scope"
   if (documentKey === "channelInitialOverwriteRoleIds") return "Exact canonical positive role IDs for reviewed initial channel overwrite selections, inherited grants and discarded parent policy"
   if (documentKey === "channelInitialOverwriteUserIds") return "Exact canonical positive user IDs for reviewed initial channel overwrite selections, inherited grants and discarded parent policy; protected users remain denied"
   if (documentKey === "guildMediaGuildIds") return "Exact canonical positive guild IDs for independently reviewed server media changes; must be a subset of guild profile audit scope"

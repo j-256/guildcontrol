@@ -15,6 +15,8 @@ const THREAD_MEMBER_DIRECTORY_TRUST_CHANGE = "Member enumeration becomes a separ
 
 const CHANNEL_FILE_COLLECTION_MIGRATION_INSTRUCTION = " For local file collections use plan_attachment_message and execute_attachment_message with files, an exact independently allowlisted channel, owned roots and one combined byte allowance. Rebuild the ordered paths, filenames, selected descriptions and optional exact plaintext, then review identity, complete permissions, fresh bytes after pending audit and one-shot metadata readback. The files branch suppresses notifications and creates no reply. Server attachment IDs and metadata are verified independently; CDN bytes and rendered order are not. Remote sources, rich composition, edits and retention, explicit spoiler/title/MIME selectors, compound actions and larger uploads remain unclaimed."
 
+const STAGE_ASSOCIATION_MIGRATION_INSTRUCTION = " Reauthor a linked Stage lifecycle with exact scheduledEventId and explicit acknowledgeScheduledEventEffects through the existing reviewed Stage tools. Configure independent Stage event-ID authority plus existing exact Stage channel and event-audit guild scopes; notification capability and budget remain separate. Review creator-sensitive local event permission policy, non-recurring evidence, full private metadata preservation, and the fixed permitted before/after status-name-entity matrix. The matrix permits observed alternatives without promising automatic activation, immediate completion, causation, subscriber delivery or atomic cross-resource state. One write is followed by strict Stage, event and final Stage observations; exact absence is numeric404/10067 and DELETE204empty. No event PATCH, polling, retry, repair or rollback; no-op sends no notification and selected absent end refuses. Raw event metadata and expanded profiles are not imported or persisted, and schema/prose omission conflicts remain qualified."
+
 const INITIAL_CHANNEL_OVERWRITE_MIGRATION_INSTRUCTION = " Reauthor supported initial permission outcomes with optional initialOverwrites through the existing reviewed standalone creation tools. Choose named exact-target explicit changes or restricted VIEW, empty or full reviewed parent base; replacement under a parent requires additional acknowledgement and exact scope for discarded restrictions. Review independent capability, exact ordinary role/user scope, inherited positive grants, explicit connector VIEW, full guild permission subset, complete Gateway topology and final post-pending freshness. One POST includes the complete policy, then strict response, independent GET and unchanged modeled visible survivor evidence must agree. Owner/admin bypass, member denies, connected voice/category-child visibility and future role membership limit audience claims. Do not copy raw masks, source private/read-only sugar, names or authority blindly. Atomic visibility, live empty/category normalization and media acceptance remain unverified; no repair, retry or rollback. Scaffolds, blueprints and clones remain separate."
 
 const INITIAL_CHANNEL_POSITION_MIGRATION_INSTRUCTION = " Reconstruct optional initial raw position through plan_channel_creation and execute_channel_creation with complete ready Gateway topology under explicit policy. Review tied IDs, complete counts and coverage, then require exact POST and independent GET values plus a newer reconciled layout with every survivor unchanged. Zero differs from omission. Visual rank, sibling index and provider normalization are not promised; renumbering or continuity loss is uncertain without retry or repair reorder. Scaffolds, blueprints and clones remain separate; initial permissions have their own independently scoped selection. Live normalization and acceptance remain unverified."
@@ -143,7 +145,7 @@ const CAPPYEO_GROUPS = Object.freeze([
   {
     disposition: "review-required",
     id: "events-stage-and-voice",
-    instruction: "Use the matching exact-guild read or reviewed scheduled-event, Stage, member-voice, or voice-status lifecycle.",
+    instruction: "Use the matching exact-guild read or reviewed scheduled-event, Stage, member-voice, or voice-status lifecycle." + STAGE_ASSOCIATION_MIGRATION_INSTRUCTION,
     outcome: "Scheduled events, Stage instances, voice state, and regions",
     recipes: [],
     sourceNames: ["events_create", "events_delete", "events_get", "events_list", "events_list_users", "events_modify", "stage_instances_create", "stage_instances_delete", "stage_instances_get", "stage_instances_modify", "voice_get_current_user_state", "voice_get_user_state", "voice_list_regions"],
@@ -606,7 +608,7 @@ const ORYGN_GROUPS = Object.freeze([
   {
     disposition: "review-required",
     id: "voice-and-stage",
-    instruction: "Review the exact source outcome and independently configure only the named target route. Review exact Stage or voice targets and permissions independently from ordinary text messaging.",
+    instruction: "Review the exact source outcome and independently configure only the named target route. Review exact Stage or voice targets and permissions independently from ordinary text messaging." + STAGE_ASSOCIATION_MIGRATION_INSTRUCTION,
     outcome: "Stage instances and voice-channel status",
     recipes: [],
     sourceNames: ["end_stage", "list_stages", "set_voice_channel_status", "start_stage", "update_stage"],
@@ -978,7 +980,7 @@ const PR5IAS_GROUPS = Object.freeze([
   {
     disposition: "review-required",
     id: "events-and-stage",
-    instruction: "Inspect exact source intent, author new exact scope, and follow the named reviewed target lifecycle; do not copy arguments or authority.",
+    instruction: "Inspect exact source intent, author new exact scope, and follow the named reviewed target lifecycle; do not copy arguments or authority." + STAGE_ASSOCIATION_MIGRATION_INSTRUCTION,
     outcome: "Scheduled events and Stage sessions",
     recipes: [],
     sourceNames: ["create_event", "delete_event", "edit_event", "end_stage", "list_events", "start_stage"],

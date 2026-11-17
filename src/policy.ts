@@ -234,6 +234,8 @@ export interface PolicyDescription {
   stageChannelIds: string[]
   stageInstanceAuditEnabled: boolean
   stageInstanceChangesEnabled: boolean
+  stageEventAssociationsEnabled: boolean
+  stageEventIds: string[]
   stageStartNotificationsEnabled: boolean
   threadCreationEnabled: boolean
   threadAuditEnabled: boolean
@@ -422,6 +424,7 @@ export class ScopePolicy {
   readonly #allowSoundboardPlayback: boolean
   readonly #allowStageInstanceAudit: boolean
   readonly #allowStageInstanceChanges: boolean
+  readonly #allowStageEventAssociations: boolean
   readonly #allowStageStartNotifications: boolean
   readonly #allowThreadCreation: boolean
   readonly #allowThreadAudit: boolean
@@ -545,6 +548,7 @@ export class ScopePolicy {
   readonly #soundboardPlaybackSourceGuildIds: ReadonlySet<string>
   readonly #soundboardRoots: readonly string[]
   readonly #stageChannelIds: ReadonlySet<string>
+  readonly #stageEventIds: ReadonlySet<string>
   readonly #threadParentIds: ReadonlySet<string>
   readonly #threadMessageWriteMode: ConnectorConfig["threadMessageWriteMode"]
   readonly #threadReadMode: ConnectorConfig["threadReadMode"]
@@ -680,6 +684,7 @@ export class ScopePolicy {
     | "allowSoundboardPlayback"
     | "allowStageInstanceAudit"
     | "allowStageInstanceChanges"
+    | "allowStageEventAssociations"
     | "allowStageStartNotifications"
     | "allowThreadCreation"
     | "allowThreadAudit"
@@ -797,6 +802,7 @@ export class ScopePolicy {
     | "soundboardPlaybackSourceGuildIds"
     | "soundboardRoots"
     | "stageChannelIds"
+    | "stageEventIds"
     | "threadParentIds"
     | "threadMessageWriteMode"
     | "threadReadMode"
@@ -942,6 +948,7 @@ export class ScopePolicy {
     this.#allowSoundboardPlayback = config.allowSoundboardPlayback ?? false
     this.#allowStageInstanceAudit = config.allowStageInstanceAudit ?? false
     this.#allowStageInstanceChanges = config.allowStageInstanceChanges ?? false
+    this.#allowStageEventAssociations = config.allowStageEventAssociations ?? false
     this.#allowStageStartNotifications = config.allowStageStartNotifications ?? false
     this.#allowThreadCreation = config.allowThreadCreation ?? false
     this.#allowThreadAudit = config.allowThreadAudit ?? false
@@ -1076,6 +1083,7 @@ export class ScopePolicy {
     this.#soundboardPlaybackSourceGuildIds = config.soundboardPlaybackSourceGuildIds ?? new Set()
     this.#soundboardRoots = config.soundboardRoots ?? []
     this.#stageChannelIds = config.stageChannelIds ?? new Set()
+    this.#stageEventIds = config.stageEventIds ?? new Set()
     this.#threadParentIds = config.threadParentIds ?? new Set()
     this.#threadMessageWriteMode = config.threadMessageWriteMode ?? "exact"
     this.#threadReadMode = config.threadReadMode ?? "inherit"
@@ -1480,6 +1488,10 @@ export class ScopePolicy {
       ].sort(),
       soundboardRootCount: this.#soundboardRoots.length,
       stageChannelIds: [...this.#stageChannelIds].sort(),
+      stageEventIds: [...this.#stageEventIds].sort(),
+      stageEventAssociationsEnabled: this.#allowStageEventAssociations && this.#allowStageInstanceAudit
+        && this.#allowStageInstanceChanges && this.#allowScheduledEventAudit && this.#stageChannelIds.size > 0
+        && this.#scheduledEventGuildIds.size > 0 && this.#stageEventIds.size > 0,
       stageInstanceAuditEnabled: this.#allowStageInstanceAudit
         && this.#stageChannelIds.size > 0,
       stageInstanceChangesEnabled: this.#allowStageInstanceAudit
@@ -2788,6 +2800,14 @@ export class ScopePolicy {
     }
     if (sendStartNotification && !this.#allowStageStartNotifications) {
       throw new PolicyError("Discord Stage start notifications are disabled by connector configuration")
+    }
+  }
+
+  assertStageEventAssociationAllowed(guildId: string, channelId: string, eventId: string, sendStartNotification = false): void {
+    this.assertStageInstanceChannelIdChangeAllowed(channelId, sendStartNotification)
+    this.assertScheduledEventAuditable(guildId)
+    if (!this.#allowStageEventAssociations || !this.#stageEventIds.has(eventId)) {
+      throw new PolicyError("Scheduled event is outside the separately enabled Stage association scope")
     }
   }
 

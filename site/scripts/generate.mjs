@@ -124,6 +124,7 @@ const REFERENCE_GROUPS = Object.freeze([
       "Privacy-safe AutoMod rules and reviewed changes",
       "Privacy-safe scheduled events, subscriber audit, and reviewed changes",
       "Privacy-safe Stage instances and reviewed lifecycle",
+      "Reviewed Stage and scheduled-event associations",
     ],
   },
   {

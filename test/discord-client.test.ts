@@ -13517,3 +13517,276 @@ test("Discord initial overwrite creation caps unique policy rows at100 before di
   await assert.rejects(client.createGuildChannelWithInitialOverwrites("100", { name: "Reviewed", type: 0, permissionOverwrites: rows }, "Reviewed"), RangeError)
   assert.equal(calls, 1)
 }))
+
+async function withStageAssociationOfflineTraffic(run: () => Promise<void>): Promise<void> {
+  const original = globalThis.fetch
+  let calls = 0
+  globalThis.fetch = async () => {
+    calls++
+    throw new Error("Unexpected global fetch in Stage association test")
+  }
+  try { await run() } finally {
+    globalThis.fetch = original
+    assert.equal(calls, 0)
+  }
+}
+
+function stageAssociationClient(
+  fetchImplementation: NonNullable<ConstructorParameters<typeof DiscordClient>[0]["fetchImplementation"]>,
+  options: Partial<ConstructorParameters<typeof DiscordClient>[0]> = {},
+): DiscordClient {
+  return new DiscordClient({
+    maxRetries: 0,
+    ...options,
+    apiBaseUrl: "https://stage-association.invalid/api/v10",
+    token: TOKEN,
+    fetchImplementation: async (input, init) => {
+      assert.equal(new URL(String(input)).hostname, "stage-association.invalid")
+      assert.equal(init?.redirect, "error")
+      return fetchImplementation(input, init)
+    },
+  })
+}
+
+function stageAssociationResponse(): Record<string, unknown> {
+  return { id: "300", channel_id: "200", guild_id: "100", topic: "  cafe\u0301  ", privacy_level: 2, discoverable_disabled: false, guild_scheduled_event_id: "400" }
+}
+
+function associatedStageInput() {
+  return { channelId: "200", scheduledEventId: "400", topic: "  cafe\u0301  ", sendStartNotification: false }
+}
+
+test("Discord Stage association transport sends only the five exact bounded routes and raw payloads", () => withStageAssociationOfflineTraffic(async () => {
+  const requests: Array<{ path: string; method: string | undefined; body: unknown; reason: string | null }> = []
+  const observations: RecordedObservation[] = []
+  const rawEvent = { id: "400", description: null, creator_id: null, unknown: { ordered: [2, 1] } }
+  const client = stageAssociationClient(async (url, init) => {
+    requests.push({ path: new URL(String(url)).pathname + new URL(String(url)).search, method: init?.method, body: init?.body ? JSON.parse(String(init.body)) : null, reason: new Headers(init?.headers).get("X-Audit-Log-Reason") })
+    if (init?.method === "DELETE") return new Response(null, { status: 204 })
+    return jsonResponse(String(url).includes("scheduled-events") ? rawEvent : stageAssociationResponse())
+  }, { observer: recordingObserver(observations) })
+  assert.deepEqual(await client.createAssociatedStageInstance(associatedStageInput(), "Reviewed / effects"), stageAssociationResponse())
+  assert.deepEqual(await client.modifyAssociatedStageInstance("200", { topic: "  cafe\u0301  " }, "Reviewed"), stageAssociationResponse())
+  assert.deepEqual(await client.getStageInstanceForAssociation("200"), { kind: "present", raw: stageAssociationResponse() })
+  assert.deepEqual(await client.getStageAssociationScheduledEvent("100", "400"), rawEvent)
+  await client.deleteAssociatedStageInstance("200", "Reviewed")
+  assert.deepEqual(requests, [
+    { path: "/api/v10/stage-instances", method: "POST", body: { channel_id: "200", guild_scheduled_event_id: "400", privacy_level: 2, topic: "  cafe\u0301  ", send_start_notification: false }, reason: "Reviewed%20%2F%20effects" },
+    { path: "/api/v10/stage-instances/200", method: "PATCH", body: { topic: "  cafe\u0301  " }, reason: "Reviewed" },
+    { path: "/api/v10/stage-instances/200", method: "GET", body: null, reason: null },
+    { path: "/api/v10/guilds/100/scheduled-events/400", method: "GET", body: null, reason: null },
+    { path: "/api/v10/stage-instances/200", method: "DELETE", body: null, reason: "Reviewed" },
+  ])
+  assert.deepEqual(observations.map(row => row.operation), ["create_associated_stage_instance", "modify_associated_stage_instance", "get_stage_instance_for_association", "get_stage_association_scheduled_event", "delete_associated_stage_instance"])
+  assert.doesNotMatch(JSON.stringify(observations), /cafe|Reviewed|\/200|\/400|test-discord-token/)
+}))
+
+test("Discord Stage association transport recognizes only numeric404 and numeric10067 as absence", () => withStageAssociationOfflineTraffic(async () => {
+  for (const [status, code] of [[404, 10067], [404, 10003], [404, 10070], [404, "10067"], [404, null], [403, 10067]] as const) {
+    let calls = 0
+    const client = stageAssociationClient(async () => { calls++; return jsonResponse({ code, message: "private provider" }, status) })
+    if (status === 404 && code === 10067) assert.deepEqual(await client.getStageInstanceForAssociation("200"), { kind: "absent", status: 404, code: 10067 })
+    else await assert.rejects(client.getStageInstanceForAssociation("200"), error => {
+      assert.ok(error instanceof DiscordApiError)
+      assert.equal(error.code, typeof code === "number" ? code : undefined)
+      assert.doesNotMatch(JSON.stringify(error), /private|\/200/)
+      return true
+    })
+    assert.equal(calls, 1)
+  }
+  const noJson = stageAssociationClient(async () => new Response("private nonJSON", { status: 404 }))
+  await assert.rejects(noJson.getStageInstanceForAssociation("200"), DiscordApiError)
+}))
+
+test("Discord Stage association transport validates exact own inputs before hostile options with zero callbacks", () => withStageAssociationOfflineTraffic(async () => {
+  let calls = 0
+  let callbacks = 0
+  const client = stageAssociationClient(async () => { calls++; return jsonResponse(stageAssociationResponse()) })
+  const getter = Object.defineProperty(associatedStageInput(), "topic", { enumerable: true, get() { callbacks++; return "Changed" } })
+  const proxy = new Proxy({}, { getPrototypeOf() { callbacks++; return Object.prototype }, ownKeys() { callbacks++; return [] } })
+  for (const input of [getter, proxy, Object.create(associatedStageInput()), { ...associatedStageInput(), toJSON() { callbacks++; return {} } }, { ...associatedStageInput(), scheduledEventId: "0400" }, { ...associatedStageInput(), channelId: "0200" }, { ...associatedStageInput(), scheduledEventId: undefined }, { ...associatedStageInput(), sendStartNotification: null }, { ...associatedStageInput(), topic: "x".repeat(101) }, { ...associatedStageInput(), topic: "😀".repeat(51) }, { ...associatedStageInput(), topic: "\ud800" }, { ...associatedStageInput(), topic: "\u0000" }, { ...associatedStageInput(), topic: "  " }]) await assert.rejects(client.createAssociatedStageInstance(input as never, "Reviewed"))
+  const optionGetter = Object.defineProperty({}, "signal", { enumerable: true, get() { callbacks++; return new AbortController().signal } })
+  const signal = new AbortController().signal
+  Object.setPrototypeOf(signal, new Proxy(AbortSignal.prototype, { getPrototypeOf() { callbacks++; return AbortSignal.prototype } }))
+  for (const options of [optionGetter, proxy, { signal }, { includeSubscriberCount: true }, { maxResponseBytes: 1e9 }]) await assert.rejects(client.createAssociatedStageInstance(associatedStageInput(), "Reviewed", options as never))
+  for (const id of ["0", "0200", "18446744073709551616", "-1"]) {
+    await assert.rejects(client.getStageInstanceForAssociation(id))
+    await assert.rejects(client.getStageAssociationScheduledEvent("100", id))
+    await assert.rejects(client.deleteAssociatedStageInstance(id, "Reviewed"))
+  }
+  await assert.rejects(client.modifyAssociatedStageInstance("200", { topic: "Reviewed", scheduledEventId: "400" } as never, "Reviewed"))
+  await assert.rejects(client.createAssociatedStageInstance(associatedStageInput(), { toString() { callbacks++; return "private" } } as never))
+  assert.equal(callbacks, 0)
+  assert.equal(calls, 0)
+  await client.createAssociatedStageInstance({ ...associatedStageInput(), topic: "😀".repeat(50) }, "Reviewed")
+  assert.equal(calls, 1)
+}))
+
+test("Discord Stage association transport bounds UTF8 evidence before parsing and retains safe IDs on deeper rejection", () => withStageAssociationOfflineTraffic(async () => {
+  for (const event of [false, true]) {
+    const maximum = event ? 262_144 : 65_536
+    const prefix = '{"id":"300","unknown":"'
+    let text = prefix + "x".repeat(maximum - prefix.length - 4) + 'é"}'
+    assert.equal(Buffer.byteLength(text), maximum)
+    const client = stageAssociationClient(async () => new Response(text, { status: 200 }))
+    const invoke = () => event ? client.getStageAssociationScheduledEvent("100", "400") : client.getStageInstanceForAssociation("200")
+    await invoke()
+    text += " "
+    await assert.rejects(invoke, /local response bound/)
+  }
+  let unknown: unknown = "private"
+  for (let depth = 0; depth < 20; depth++) unknown = { unknown }
+  for (const raw of [null, [], { id: "300", unknown }, { id: "0300", unknown }]) {
+    const client = stageAssociationClient(async () => jsonResponse(raw))
+    await assert.rejects(client.createAssociatedStageInstance(associatedStageInput(), "Reviewed"), error => {
+      assert.ok(error instanceof Error)
+      assert.equal(error.name, "StageAssociationTransportEvidenceError")
+      assert.equal((error as unknown as { knownStageInstanceId: string | null }).knownStageInstanceId, raw && !Array.isArray(raw) && raw.id === "300" ? "300" : null)
+      assert.equal("cause" in error, false)
+      assert.doesNotMatch(JSON.stringify(error), /private|unknown|Reviewed/)
+      return true
+    })
+  }
+}))
+
+test("Discord Stage association transport requires exact mutation success statuses and empty204 body", () => withStageAssociationOfflineTraffic(async () => {
+  for (const method of ["POST", "PATCH", "DELETE"]) {
+    let calls = 0
+    const client = stageAssociationClient(async () => { calls++; return jsonResponse(stageAssociationResponse(), method === "DELETE" ? 200 : 201) })
+    const invoke = () => method === "POST" ? client.createAssociatedStageInstance(associatedStageInput(), "Reviewed") : method === "PATCH" ? client.modifyAssociatedStageInstance("200", { topic: "Reviewed" }, "Reviewed") : client.deleteAssociatedStageInstance("200", "Reviewed")
+    await assert.rejects(invoke, /unexpected success status/)
+    assert.equal(calls, 1)
+  }
+  const client = stageAssociationClient(async () => {
+    const response = new Response(null, { status: 204 })
+    Object.defineProperty(response, "text", { value: async () => " " })
+    return response
+  })
+  await assert.rejects(client.deleteAssociatedStageInstance("200", "Reviewed"), /unexpected success body/)
+}))
+
+test("Discord Stage association transport never retries mutations and suppresses raw error metadata", () => withStageAssociationOfflineTraffic(async () => {
+  for (const status of [403, 408, 429, 503, 302, "network", "body"] as const) for (const method of ["POST", "PATCH", "DELETE"]) {
+    let calls = 0
+    const client = stageAssociationClient(async () => {
+      calls++
+      if (status === "network") throw new Error("private network cause")
+      const response = jsonResponse({ code: "private-code", message: "private provider", retry_after: 0.001 }, status === "body" ? 200 : status)
+      if (status === "body") Object.defineProperty(response, "text", { value: async () => { throw new Error("private body") } })
+      return response
+    }, { maxRetries: 3, sleep: async () => assert.fail("No mutation retry") })
+    const invoke = () => method === "POST" ? client.createAssociatedStageInstance(associatedStageInput(), "private audit") : method === "PATCH" ? client.modifyAssociatedStageInstance("200", { topic: "Reviewed" }, "private audit") : client.deleteAssociatedStageInstance("200", "private audit")
+    await assert.rejects(invoke, error => {
+      assert.ok(error instanceof Error)
+      assert.equal("cause" in error, false)
+      assert.doesNotMatch(JSON.stringify(error), /private|Reviewed|test-discord-token|\/200/)
+      if (error instanceof DiscordApiError) assert.equal(error.code, undefined)
+      return true
+    })
+    assert.equal(calls, 1)
+  }
+}))
+
+test("Discord Stage association transport captures native cancellation and snapshots before caller mutation", () => withStageAssociationOfflineTraffic(async () => {
+  const controller = new AbortController()
+  controller.abort(new Error("private early cancellation"))
+  let calls = 0
+  let callbacks = 0
+  const client = stageAssociationClient(async () => { calls++; return jsonResponse(stageAssociationResponse()) })
+  for (const invoke of [() => client.createAssociatedStageInstance(associatedStageInput(), "Reviewed", { signal: controller.signal }), () => client.modifyAssociatedStageInstance("200", { topic: "Reviewed" }, "Reviewed", { signal: controller.signal }), () => client.deleteAssociatedStageInstance("200", "Reviewed", { signal: controller.signal }), () => client.getStageInstanceForAssociation("200", { signal: controller.signal }), () => client.getStageAssociationScheduledEvent("100", "400", { signal: controller.signal })]) await assert.rejects(invoke)
+  assert.equal(calls, 0)
+  for (const event of [false, true]) {
+    const late = new AbortController()
+    const options: { signal?: AbortSignal } = { signal: late.signal }
+    const input = associatedStageInput()
+    const lateClient = stageAssociationClient(async (_url, init) => {
+      calls++
+      input.topic = "Changed"
+      if (!event) assert.equal(JSON.parse(String(init?.body)).topic, "  cafe\u0301  ")
+      const response = jsonResponse(stageAssociationResponse())
+      Object.defineProperty(response, "text", { value: async () => {
+        delete options.signal
+        Object.defineProperty(late.signal, "aborted", { get() { callbacks++; return false } })
+        Object.defineProperty(late.signal, "throwIfAborted", { value() { callbacks++ } })
+        late.abort(new Error("private late cancellation"))
+        return JSON.stringify(stageAssociationResponse())
+      } })
+      return response
+    })
+    await assert.rejects(event ? lateClient.getStageAssociationScheduledEvent("100", "400", options) : lateClient.createAssociatedStageInstance(input, "Reviewed", options), error => {
+      assert.ok(error instanceof Error)
+      assert.doesNotMatch(JSON.stringify(error), /private|Changed/)
+      if (!event) assert.equal((error as unknown as { knownStageInstanceId: string | null }).knownStageInstanceId, "300")
+      return true
+    })
+  }
+  assert.equal(calls, 2)
+  assert.equal(callbacks, 0)
+}))
+
+test("Discord Stage association transport rejects bounded graph overflow and keeps only numeric provider codes", () => withStageAssociationOfflineTraffic(async () => {
+  for (const event of [false, true]) {
+    for (const code of [50013, -1, 1.5, "50013", null]) {
+      let calls = 0
+      const client = stageAssociationClient(async () => {
+        calls++
+        return jsonResponse({ code, message: "private event or topic" }, 403)
+      })
+      await assert.rejects(event ? client.getStageAssociationScheduledEvent("100", "400") : client.getStageInstanceForAssociation("200"), error => {
+        assert.ok(error instanceof DiscordApiError)
+        assert.equal(error.code, code === 50013 ? 50013 : undefined)
+        assert.doesNotMatch(JSON.stringify(error), /private|\/200|\/400/)
+        return true
+      })
+      assert.equal(calls, 1)
+    }
+    for (const raw of [
+      { id: "300", values: Array.from({ length: 1001 }, (_, index) => index) },
+      { id: "300", values: Object.fromEntries(Array.from({ length: 129 }, (_, index) => [`field${index}`, index])) },
+    ]) {
+      let calls = 0
+      const client = stageAssociationClient(async () => { calls++; return jsonResponse(raw) })
+      await assert.rejects(event ? client.getStageAssociationScheduledEvent("100", "400") : client.getStageInstanceForAssociation("200"), error => {
+        assert.ok(error instanceof Error)
+        assert.equal(error.name, "StageAssociationTransportEvidenceError")
+        assert.equal((error as unknown as { reasonCode: string }).reasonCode, event ? "event-response" : "stage-response")
+        assert.equal((error as unknown as { knownStageInstanceId: string | null }).knownStageInstanceId, event ? null : "300")
+        return true
+      })
+      assert.equal(calls, 1)
+    }
+  }
+}))
+
+test("Discord Stage association transport refuses non200 read evidence without fallback", () => withStageAssociationOfflineTraffic(async () => {
+  for (const event of [false, true]) {
+    let calls = 0
+    const client = stageAssociationClient(async () => { calls++; return jsonResponse(stageAssociationResponse(), 201) })
+    await assert.rejects(event ? client.getStageAssociationScheduledEvent("100", "400") : client.getStageInstanceForAssociation("200"), /unexpected success status/)
+    assert.equal(calls, 1)
+  }
+}))
+
+test("Discord Stage association transport never accepts late-aborted absence or empty DELETE evidence", () => withStageAssociationOfflineTraffic(async () => {
+  for (const deletion of [false, true]) {
+    const controller = new AbortController()
+    let calls = 0
+    const client = stageAssociationClient(async () => {
+      calls++
+      const response = deletion ? new Response(null, { status: 204 }) : jsonResponse({ code: 10067 }, 404)
+      Object.defineProperty(response, "text", { value: async () => {
+        controller.abort(new Error("private late reason"))
+        return deletion ? "" : '{"code":10067}'
+      } })
+      return response
+    })
+    await assert.rejects(deletion ? client.deleteAssociatedStageInstance("200", "Reviewed", { signal: controller.signal }) : client.getStageInstanceForAssociation("200", { signal: controller.signal }), error => {
+      assert.ok(error instanceof Error)
+      assert.equal(error.name, "StageAssociationTransportEvidenceError")
+      assert.equal((error as unknown as { reasonCode: string }).reasonCode, "cancelled-after-response")
+      assert.doesNotMatch(JSON.stringify(error), /private/)
+      return true
+    })
+    assert.equal(calls, 1)
+  }
+}))

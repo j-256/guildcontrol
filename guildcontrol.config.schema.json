@@ -435,6 +435,10 @@
           "type": "boolean",
           "description": "Enable stage instance changes policy"
         },
+        "stageEventAssociations": {
+          "type": "boolean",
+          "description": "Enable stage event associations policy"
+        },
         "stageStartNotifications": {
           "type": "boolean",
           "description": "Enable stage start notifications policy"
@@ -2558,6 +2562,16 @@
             ]
           },
           "description": "Exact Discord ID allowlist for stage channel ids; exact channels groups may be referenced as @name"
+        },
+        "stageEventIds": {
+          "minItems": 0,
+          "maxItems": 1000,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[0-9]{1,20}$"
+          },
+          "description": "Exact canonical positive scheduled event IDs for separately reviewed Stage associations, intersected with Stage channel and scheduled-event guild audit scope"
         },
         "threadParentIds": {
           "minItems": 0,

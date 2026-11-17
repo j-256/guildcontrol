@@ -14,6 +14,7 @@ import {
   CONNECTOR_LIMITS,
   CONFIG_FILE_ENVIRONMENT_VARIABLE,
   DISCORD_LIMITS,
+  DISCORD_SNOWFLAKE_MAX,
   DISCORD_TOKEN_ENVIRONMENT_PATTERN,
   GUILD_PRUNE_DEFAULTS,
   INTERACTION_DEFAULTS,
@@ -171,6 +172,7 @@ export interface ConnectorConfig {
   allowSoundboardPlayback: boolean
   allowStageInstanceAudit: boolean
   allowStageInstanceChanges: boolean
+  allowStageEventAssociations: boolean
   allowStageStartNotifications: boolean
   allowThreadCreation: boolean
   allowThreadAudit: boolean
@@ -292,6 +294,7 @@ export interface ConnectorConfig {
   soundboardPlaybackSourceGuildIds: ReadonlySet<string>
   soundboardRoots: readonly string[]
   stageChannelIds: ReadonlySet<string>
+  stageEventIds: ReadonlySet<string>
   token: string
   threadParentIds: ReadonlySet<string>
   threadMessageWriteMode: ConnectorConfigThreadScopeMode
@@ -591,7 +594,7 @@ export function loadConnectorConfigDocument(
   const channelInitialOverwriteRoleIds = configScope(document, "channelInitialOverwriteRoleIds")
   const channelInitialOverwriteUserIds = configScope(document, "channelInitialOverwriteUserIds")
   for (const ids of [channelInitialOverwriteRoleIds, channelInitialOverwriteUserIds]) {
-    if ([...ids].some(id => BigInt(id) < 1n || BigInt(id).toString() !== id)) {
+    if ([...ids].some(id => BigInt(id) < 1n || BigInt(id) > DISCORD_SNOWFLAKE_MAX || BigInt(id).toString() !== id)) {
       throw new ConfigurationError("Initial channel overwrite target scopes require canonical positive IDs")
     }
   }
@@ -675,6 +678,10 @@ export function loadConnectorConfigDocument(
     CONNECTOR_LIMITS.threadGovernanceUserAllowlist,
   )
   const stageChannelIds = configScope(document, "stageChannelIds", CONNECTOR_LIMITS.stageInstanceChannels)
+  const stageEventIds = configScope(document, "stageEventIds")
+  if ([...stageEventIds].some(id => BigInt(id) < 1n || BigInt(id) > DISCORD_SNOWFLAKE_MAX || BigInt(id).toString() !== id)) {
+    throw new ConfigurationError("Stage association event scope requires canonical positive IDs")
+  }
   const mentionUserIds = configScope(document, "mentionUserIds", CONNECTOR_LIMITS.mentionUserAllowlist)
   const memberDirectoryGuildIds = configScope(document, "memberDirectoryGuildIds")
   const nicknameGuildIds = configScope(document, "nicknameGuildIds", CONNECTOR_LIMITS.memberNicknameGuildAllowlist)
@@ -1617,6 +1624,7 @@ export function loadConnectorConfigDocument(
     allowSoundboardPlayback,
     allowStageInstanceAudit,
     allowStageInstanceChanges,
+    allowStageEventAssociations: configCapability(document, "stageEventAssociations"),
     allowStageStartNotifications,
     allowThreadCreation: configCapability(document, "threadCreation"),
     allowThreadAudit,
@@ -1810,6 +1818,7 @@ export function loadConnectorConfigDocument(
       "$.storage.soundboardRoots",
     ),
     stageChannelIds,
+    stageEventIds,
     token,
     threadParentIds,
     threadMessageWriteMode: document.threads.messageWrites,

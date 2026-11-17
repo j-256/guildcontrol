@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto"
+import { types as utilTypes } from "node:util"
 
 import type {
   ActivityStore,
@@ -79,6 +80,8 @@ const STAGE_STATE_UNAVAILABLE = "stage-instance-state-unavailable"
 const TEXT_CONTROL_PATTERN = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/u
 
 interface StageInstanceRequestBase {
+  scheduledEventId?: string
+  acknowledgeScheduledEventEffects?: true
   action: StageInstanceAction
   auditReason: string
   channelId: string
@@ -353,9 +356,34 @@ const BASE_REQUEST_KEYS = [
   "operationKey",
 ] as const
 
+const STAGE_ASSOCIATION_SELECTOR_FIELDS = Object.freeze(["scheduledEventId", "acknowledgeScheduledEventEffects"])
+const STAGE_ASSOCIATION_PROTOTYPE_LIMIT = 32
+
+export function hasStageEventAssociationSelection(value: unknown): boolean {
+  if (!value || typeof value !== "object" && typeof value !== "function") return false
+  let current: object | null = value
+  let selected = false
+  for (let depth = 0; current !== null; depth++) {
+    if (depth > STAGE_ASSOCIATION_PROTOTYPE_LIMIT || utilTypes.isProxy(current)) {
+      throw new RangeError("Discord Stage association intent requires closed own request data")
+    }
+    for (const field of STAGE_ASSOCIATION_SELECTOR_FIELDS) {
+      if (Object.getOwnPropertyDescriptor(current, field)) {
+        if (current !== value || typeof value !== "object" || Array.isArray(value)) {
+          throw new RangeError("Discord Stage association selectors must be own request fields")
+        }
+        selected = true
+      }
+    }
+    current = Object.getPrototypeOf(current) as object | null
+  }
+  return selected
+}
+
 export function normalizeStageInstanceChangeRequest(
   request: StageInstanceChangeRequest,
 ): NormalizedStageInstanceChangeRequest {
+  if (hasStageEventAssociationSelection(request)) throw new RangeError("Associated Stage changes require the separately reviewed scheduled-event workflow")
   if (!request || typeof request !== "object" || Array.isArray(request)) {
     throw new RangeError("Discord Stage-instance change request must be an exact object")
   }
@@ -966,6 +994,15 @@ async function mapWithConcurrency<T, U>(
     ),
   )
   return results
+}
+
+export function withStageInstanceChannelLock<T>(
+  operationStore: OperationStore,
+  channelId: string,
+  operation: () => Promise<T>,
+  priorUncertainError: () => StageInstanceExecutionError,
+): Promise<T> {
+  return withChannelLock(stageLocks(operationStore), channelId, operation, priorUncertainError)
 }
 
 export class StageInstanceService {

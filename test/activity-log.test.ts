@@ -5726,3 +5726,28 @@ test("initial channel overwrite activity records retain only selected mode and e
   assert.equal(callbacks, 0)
   assert.doesNotMatch(await readFile(file, "utf8"), /private-|overwrites|initialOverwriteEvidence|name|reason/u)
 })
+
+test("associated Stage activity retains only the selected event ID with strict content-free shape", async context => {
+  const root = await mkdtemp(join(tmpdir(), "guildcontrol-associated-stage-activity-"))
+  context.after(() => rm(root, { recursive: true, force: true }))
+  const file = join(root, "activity.jsonl")
+  const store = new JsonlActivityLog(file)
+  for (const [index, status] of ["pending", "completed", "failed", "uncertain"].entries()) {
+    await store.append({ ...stageInstance(String(index + 1), status as StageInstanceActivity["status"]), scheduledEventId: "400" } as never)
+  }
+  await store.append(stageInstance("5", "completed"))
+  const result = await store.list()
+  assert.equal(result.entries.filter(entry => Object.hasOwn(entry, "scheduledEventId")).length, 4)
+  assert.equal(Object.hasOwn(result.entries.find(entry => entry.id === "5")!, "scheduledEventId"), false)
+  const base = { ...stageInstance("6", "completed"), scheduledEventId: "400" }
+  for (const change of [{ scheduledEventId: undefined }, { scheduledEventId: null }, { scheduledEventId: "0400" }, { topic: "private-stage-topic" }, { name: "private-event-name" }, { rawRemainder: {} }, { image: "private-image-hash" }, { eventEffects: {} }, { status: "completed-with-drift", verification: "drift" }, { timestamp: "2026-02-30T00:00:00.000Z" }, { guildId: "0" }, { error: "PrivateError" }]) await assert.rejects(store.append({ ...base, ...change } as never))
+  let callbacks = 0
+  for (const key of ["kind", "scheduledEventId", "error"]) {
+    const record = { ...base }
+    Object.defineProperty(record, key, { enumerable: true, get() { callbacks++; throw new Error("private-stage-marker") } })
+    await assert.rejects(store.append(record as never))
+  }
+  await assert.rejects(store.append(new Proxy(base, { get() { callbacks++; throw new Error("private-stage-marker") }, ownKeys() { callbacks++; throw new Error("private-stage-marker") }, getOwnPropertyDescriptor() { callbacks++; throw new Error("private-stage-marker") } }) as never))
+  assert.equal(callbacks, 0)
+  assert.doesNotMatch(await readFile(file, "utf8"), /private-|rawRemainder|topic|eventEffects|image/u)
+})

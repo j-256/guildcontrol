@@ -926,3 +926,14 @@ test("initial overwrite readiness reports conditional exact scopes and guild per
     assert.ok(requirements.discord.conditions.some(value => value.case === "initial-overwrites-require-guild-subset-for-all-allow-and-deny-bits"))
   }
 })
+
+test("associated Stage setup reports independent scopes and creator-sensitive local authority", () => {
+  for (const name of ["plan_stage_instance_change", "execute_stage_instance_change"] as const) {
+    const requirements = mcpToolStaticRequirements(name, "stage-instances")
+    for (const path of ["$.capabilities.stageEventAssociations", "$.scopes.stageEventIds", "$.capabilities.scheduledEventAudit", "$.scopes.scheduledEventGuildIds"]) assert.ok(requirements.configuration.policyPaths.includes(path))
+    assert.equal(requirements.configuration.policyPaths.includes("$.capabilities.scheduledEventChanges"), false)
+    assert.equal(requirements.configuration.policyPaths.includes("$.gateway.enabled"), false)
+    assert.ok(requirements.discord.conditions.some(row => row.case === "associated-other-or-unknown-creator-local-policy" && row.permissions.includes("MANAGE_EVENTS")))
+    assert.ok(requirements.discord.conditions.some(row => row.case === "start-notification" && row.permissions.includes("MENTION_EVERYONE")))
+  }
+})

@@ -632,3 +632,12 @@ test("portable profiles reject initial channel overwrite authority and all own t
   }
   assert.doesNotThrow(() => profile({ capabilities: { channelInitialOverwrites: false } }))
 })
+
+test("portable profiles reject Stage association authority and exact event target settings", () => {
+  assert.throws(() => profile({ capabilities: { stageEventAssociations: true } }), ProfileError)
+  for (const values of [[], [GUILD_ID]]) {
+    const value = profile()
+    assert.throws(() => parseConnectorProfile({ ...value, scopes: { ...value.scopes, stageEventIds: values } }), ProfileError)
+  }
+  assert.doesNotThrow(() => profile({ capabilities: { stageEventAssociations: false } }))
+})

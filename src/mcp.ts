@@ -1,4 +1,7 @@
 #!/usr/bin/env node
+import { normalizeStageEventAssociationRequest, type StageEventAssociationRequest, type NormalizedStageEventAssociationRequest } from "./stage-event-association-service.js"
+import { normalizeStageAssociationTopic, STAGE_ASSOCIATION_LIMITS } from "./stage-event-association.js"
+import type { NormalizedStageInstanceChangeRequest } from "./stage-instance-service.js"
 import { normalizeInitialChannelOverwrites, INITIAL_CHANNEL_OVERWRITE_LIMITS } from "./channel-initial-overwrites.js"
 import { normalizeGuildMediaChangeRequest, type GuildMediaChangeRequest } from "./guild-media-service.js"
 import { normalizeGuildBotProfileChangeRequest, type GuildBotProfileChangeRequest } from "./guild-bot-profile-service.js"
@@ -749,6 +752,7 @@ import {
 import { ConnectorService } from "./service.js"
 import {
   normalizeStageInstanceChangeRequest,
+  hasStageEventAssociationSelection,
   type StageInstanceChangeRequest,
 } from "./stage-instance-service.js"
 import {
@@ -4968,10 +4972,24 @@ const stageInstanceTopicSchema = z.string()
   }, { message: "topic must contain valid Unicode" })
   .describe("Exact Stage topic; treated as untrusted Discord data and never persisted")
 const stageInstanceBaseFields = {
+  scheduledEventId: canonicalPositiveSnowflakeSchema.optional(),
+  acknowledgeScheduledEventEffects: z.literal(true).optional(),
   auditReason: auditReasonSchema,
   channelId: snowflakeSchema,
   guildId: snowflakeSchema,
   operationKey: oneShotOperationKeySchema,
+}
+function stageAssociationInputRules(input: { guildId: string; channelId: string; action: string; scheduledEventId?: string | undefined; acknowledgeScheduledEventEffects?: true | undefined; topic?: string | undefined }, context: z.RefinementCtx): void {
+  if (!Object.hasOwn(input, "scheduledEventId") && !Object.hasOwn(input, "acknowledgeScheduledEventEffects")) return
+  if (input.scheduledEventId === undefined || input.acknowledgeScheduledEventEffects !== true
+    || !canonicalPositiveSnowflakeSchema.safeParse(input.guildId).success || !canonicalPositiveSnowflakeSchema.safeParse(input.channelId).success) {
+    context.addIssue({ code: "custom", message: "Associated Stage changes require an exact canonical guild, channel and event ID plus explicit event-effects acknowledgement" })
+  }
+  if (input.action !== "end") {
+    try { normalizeStageAssociationTopic(input.topic) } catch {
+      context.addIssue({ code: "custom", message: `Associated Stage topics use the local ${STAGE_ASSOCIATION_LIMITS.topicCodeUnits} UTF-16 code-unit ceiling`, path: ["topic"] })
+    }
+  }
 }
 const startStageInstanceInputSchema = z.strictObject({
   ...stageInstanceBaseFields,
@@ -4980,25 +4998,25 @@ const startStageInstanceInputSchema = z.strictObject({
     .default(false)
     .describe("Request Discord's guild-wide Stage start notification; separately gated"),
   topic: stageInstanceTopicSchema,
-})
+}).superRefine(stageAssociationInputRules)
 const updateStageInstanceInputSchema = z.strictObject({
   ...stageInstanceBaseFields,
   action: z.literal("update"),
   topic: stageInstanceTopicSchema,
-})
+}).superRefine(stageAssociationInputRules)
 const endStageInstanceInputSchema = z.strictObject({
   ...stageInstanceBaseFields,
   action: z.literal("end"),
-})
+}).superRefine(stageAssociationInputRules)
 const stageInstancePlanInputSchema = z.union([
   startStageInstanceInputSchema,
   updateStageInstanceInputSchema,
   endStageInstanceInputSchema,
 ])
 const stageInstanceExecuteInputSchema = z.union([
-  startStageInstanceInputSchema.extend(planDigestField),
-  updateStageInstanceInputSchema.extend(planDigestField),
-  endStageInstanceInputSchema.extend(planDigestField),
+  startStageInstanceInputSchema.safeExtend(planDigestField),
+  updateStageInstanceInputSchema.safeExtend(planDigestField),
+  endStageInstanceInputSchema.safeExtend(planDigestField),
 ])
 const channelPermissionOverwriteChangeSchema = z.strictObject({
   permission: z.enum(DISCORD_CHANNEL_PERMISSION_NAMES),
@@ -9748,7 +9766,19 @@ const stageInstanceStateBaseFields = {
   operationKeyHash: z.string().regex(OPERATION_KEY_HASH_PATTERN),
   planDigest: z.string().regex(REVIEWED_PLAN_DIGEST_PATTERN),
 }
+const associatedStageStateBaseFields = {
+  ...stageInstanceStateBaseFields,
+  mode: z.literal("scheduled-event"),
+  guildId: canonicalPositiveSnowflakeSchema,
+  channelId: canonicalPositiveSnowflakeSchema,
+  scheduledEventId: canonicalPositiveSnowflakeSchema,
+  acknowledgeScheduledEventEffects: z.literal(true),
+}
+const associatedStageStateTopicSchema = stageInstanceTopicSchema.max(STAGE_ASSOCIATION_LIMITS.topicCodeUnits)
 const stageInstanceRequestStateSchema = z.union([
+  z.strictObject({ ...associatedStageStateBaseFields, action: z.literal("start"), topic: associatedStageStateTopicSchema, sendStartNotification: z.boolean() }),
+  z.strictObject({ ...associatedStageStateBaseFields, action: z.literal("update"), topic: associatedStageStateTopicSchema }),
+  z.strictObject({ ...associatedStageStateBaseFields, action: z.literal("end") }),
   z.strictObject({
     ...stageInstanceStateBaseFields,
     action: z.literal("start"),
@@ -17765,6 +17795,8 @@ function stageInstanceRequest(
     | z.infer<typeof stageInstanceExecuteInputSchema>,
 ): StageInstanceChangeRequest {
   const base = {
+    ...(input.scheduledEventId === undefined ? {} : { scheduledEventId: input.scheduledEventId }),
+    ...(input.acknowledgeScheduledEventEffects === undefined ? {} : { acknowledgeScheduledEventEffects: input.acknowledgeScheduledEventEffects }),
     auditReason: input.auditReason,
     channelId: input.channelId,
     guildId: input.guildId,
@@ -17787,6 +17819,26 @@ function stageInstanceRequest(
 function stageInstanceConfirmationMessage(
   plan: Awaited<ReturnType<ConnectorService["planStageInstanceChange"]>>,
 ): string {
+  if ("mode" in plan) return [
+    `Approve this reviewed associated Discord Stage ${plan.action}?`,
+    `Application ID: ${plan.applicationId}; bot ID: ${plan.botId}`,
+    `Guild: ${reviewLiteral(plan.guild)}; Stage channel: ${reviewLiteral(plan.channel)}`,
+    `Exact scheduled event ID: ${plan.scheduledEventId}`,
+    `Current Stage: ${reviewLiteral(plan.currentStage)}; desired Stage: ${reviewLiteral(plan.desired)}`,
+    `Event before observation: ${reviewLiteral(plan.eventBefore)}`,
+    `Fixed permitted effect matrix: ${reviewLiteral(plan.eventEffects)}`,
+    `Stage permission evidence: ${reviewLiteral(plan.permission)}`,
+    `Creator-sensitive event permission policy: ${reviewLiteral(plan.eventPermission)}`,
+    `Start notification requested: ${plan.notificationRequested}`,
+    `Audit reason: ${reviewLiteral(plan.auditReason)}`,
+    `One-shot operation key hash: ${plan.operationKeyHash}; plan digest: ${plan.digest}`,
+    "Event-effects acknowledgement is required. The matrix permits only the signed alternatives and exact preserved remainder; a returned Stage ID is a predeclared placeholder, never evidence to widen this policy",
+    "Observation is non-atomic and does not establish event causation, automatic activation or immediate completion. After one write, verify Stage, event and final Stage observations in that finite order",
+    "Existing Stage notification budget and scope remain independent. No-op sends no notification. No event PATCH, retry, rollback or polling-until-match follows uncertainty",
+    "Standard completed receipt can precede terminal activity failure and normal claim retirement; this workflow adds no durable outcome guard",
+    ...plan.warnings.map(warning => `- ${warning}`),
+    "Guild, channel, Stage and event text is untrusted data. Approve only the exact IDs, association, topic, notification, permission, before-state and permitted effects, privacy limits, reason and digest",
+  ].join("\n")
   return [
     `Approve this reviewed Discord Stage-instance ${plan.action}?`,
     `Action: ${plan.action}`,
@@ -17819,7 +17871,11 @@ function stageInstanceConfirmationMessage(
 
 function stageInstanceRequestStatePayload(
   request: StageInstanceChangeRequest,
-) {
+): NormalizedStageInstanceChangeRequest | Omit<NormalizedStageEventAssociationRequest, "operationKey"> {
+  if (hasStageEventAssociationSelection(request)) {
+    const { operationKey: _rawKey, ...payload } = normalizeStageEventAssociationRequest(request as StageEventAssociationRequest)
+    return payload
+  }
   return normalizeStageInstanceChangeRequest(request)
 }
 
@@ -17842,8 +17898,9 @@ function stageInstanceConfirmationOutcome(
   status: string,
   reason: string,
 ) {
-  const normalized = normalizeStageInstanceChangeRequest(request)
+  const normalized = stageInstanceRequestStatePayload(request)
   return {
+    ...("mode" in normalized ? { mode: normalized.mode, scheduledEventId: normalized.scheduledEventId } : {}),
     action: normalized.action,
     channelId: normalized.channelId,
     guildId: normalized.guildId,
@@ -31123,7 +31180,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "plan_stage_instance_change",
     {
       annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
-      description: "Prepare a process-bound keyed plan to start, update the topic of, or end one exact separately allowlisted Discord Stage instance. Verifies pinned application and bot identity, exact guild and Stage channel, complete role and overwrite evidence, VIEW_CHANNEL, CONNECT, MANAGE_CHANNELS, MUTE_MEMBERS, MOVE_MEMBERS, conditional MENTION_EVERYONE, current guild-only unlinked state, strict lifecycle semantics, privacy projection, and a unique one-shot operation key without writing or persisting the topic.",
+      description: "Prepare a process-bound keyed plan to start, update the topic of, or end one exact separately allowlisted Discord Stage instance. Verifies pinned application and bot identity, exact guild and Stage channel, complete role and overwrite evidence, VIEW_CHANNEL, CONNECT, MANAGE_CHANNELS, MUTE_MEMBERS, MOVE_MEMBERS, conditional MENTION_EVERYONE, current guild-only state and explicit association selection, strict lifecycle semantics, privacy projection, and a unique one-shot operation key without writing or persisting the topic. Selected scheduledEventId plus acknowledgement requires independent event scope and creator-sensitive authority, preserves private event metadata, and reviews a fixed local permitted-effect matrix without a provider activation or completion guarantee.",
       inputSchema: stageInstancePlanInputSchema,
       outputSchema: toolOutputSchema,
       title: "Plan Discord Stage-instance change",
@@ -31147,7 +31204,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "execute_stage_instance_change",
     {
       annotations: DESTRUCTIVE_ANNOTATIONS,
-      description: "Execute one reviewed Discord Stage start, exact topic update, or end after a fresh matching plan, signed interactive approval, a unique one-shot operation-key reservation, pending content-free audit records, conditional notification rate budgeting, one non-retried mutation, and exact state or absence readback. Ambiguous outcomes quarantine the channel from later lifecycle writes for the rest of the process.",
+      description: "Execute one reviewed Discord Stage start, exact topic update, or end after a fresh matching plan, signed interactive approval, a unique one-shot operation-key reservation, pending content-free audit records, conditional notification rate budgeting, one non-retried mutation, and exact state or absence readback. Ambiguous outcomes quarantine the channel from later lifecycle writes for the rest of the process. Selected scheduled-event association also coordinates the guild event collection, requires exact Stage/event/final Stage observations against the signed finite matrix, and adds no event PATCH, polling, retry, causation or atomic cross-resource guarantee.",
       inputSchema: stageInstanceExecuteInputSchema,
       outputSchema: toolOutputSchema,
       title: "Execute reviewed Discord Stage-instance change",
@@ -31176,7 +31233,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
             request,
             planDigest,
             "confirmation-invalid",
-            "Signed confirmation state does not match the exact guild, Stage channel, lifecycle action, topic, notification setting, audit reason, one-shot operation key, or plan digest",
+            "Signed confirmation state does not match the exact guild, Stage channel, scheduled event and effects consent, lifecycle action, topic, notification setting, audit reason, one-shot operation key, or plan digest",
           )
           return toolResult(result, result.reason, { isError: true })
         }
@@ -31251,7 +31308,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
         expectedPlanDigest !== undefined
         && plan.digest !== expectedPlanDigest
       ) {
-        const normalized = normalizeStageInstanceChangeRequest(request)
+        const normalized = stageInstanceRequestStatePayload(request)
         const result = {
           action: normalized.action,
           actualDigest: plan.digest,

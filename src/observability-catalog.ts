@@ -279,6 +279,11 @@ export type McpToolName = keyof typeof MCP_TOOL_RISK_CLASSES
 export type McpToolRiskClass = typeof MCP_TOOL_RISK_CLASSES[McpToolName]
 
 export const DISCORD_REST_OPERATIONS = Object.freeze({
+  get_stage_instance_for_association: "GET",
+  get_stage_association_scheduled_event: "GET",
+  create_associated_stage_instance: "POST",
+  modify_associated_stage_instance: "PATCH",
+  delete_associated_stage_instance: "DELETE",
   add_own_reaction: "PUT",
   add_guild_member_role: "PUT",
   add_thread_member: "PUT",
