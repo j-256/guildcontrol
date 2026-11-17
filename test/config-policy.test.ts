@@ -269,6 +269,9 @@ test("configuration strictly parses the MCP tool surface and risk-separated tool
     channelCloningEnabled: false,
     channelCreationEnabled: false,
     channelCreationGuildIds: [],
+    channelInitialOverwritesEnabled: false,
+    channelInitialOverwriteRoleIds: [],
+    channelInitialOverwriteUserIds: [],
     channelDeletionAuditEnabled: false,
     channelDeletionIds: [],
     channelDeletionsEnabled: false,
@@ -1817,6 +1820,9 @@ test("configuration and policy require an exact administration guild and protect
     channelCloningEnabled: false,
     channelCreationEnabled: false,
     channelCreationGuildIds: [],
+    channelInitialOverwritesEnabled: false,
+    channelInitialOverwriteRoleIds: [],
+    channelInitialOverwriteUserIds: [],
     channelDeletionAuditEnabled: false,
     channelDeletionIds: [],
     channelDeletionsEnabled: false,
@@ -5880,6 +5886,9 @@ test("scope policy enforces guild, read channel, and deletion channel allowlists
     channelCloningEnabled: false,
     channelCreationEnabled: false,
     channelCreationGuildIds: [],
+    channelInitialOverwritesEnabled: false,
+    channelInitialOverwriteRoleIds: [],
+    channelInitialOverwriteUserIds: [],
     channelDeletionAuditEnabled: false,
     channelDeletionIds: [],
     channelDeletionsEnabled: false,
@@ -7218,4 +7227,32 @@ test("webhook default avatar authority requires its own gate and exact action sc
   assert.deepEqual(clearOnly.webhookAvatarRoots, [])
   assert.doesNotThrow(() => new ScopePolicy(clearOnly).assertChannelWebhookAvatarChangeable(CHANNEL_ID))
   assert.throws(() => loadConnectorConfig({ token: TOKEN, capabilities: { webhookAvatars: true } }), /webhookAudit/u)
+})
+
+
+test("initial channel overwrite authority has separate exact principal gates", () => {
+  const base = { token: TOKEN, readScope: { guildIds: [GUILD_ID] }, capabilities: { channelCreation: true }, scopes: { channelCreationGuildIds: [GUILD_ID] } }
+  const disabled = new ScopePolicy(loadConnectorConfig(base))
+  assert.throws(() => disabled.assertChannelInitialOverwritesAllowed(GUILD_ID), PolicyError)
+  assert.equal(disabled.describe().channelInitialOverwritesEnabled, false)
+  const config = loadConnectorConfig({ ...base, capabilities: { ...base.capabilities, channelInitialOverwrites: true }, scopes: { ...base.scopes, channelInitialOverwriteRoleIds: [CHANNEL_ID], channelInitialOverwriteUserIds: [OTHER_CHANNEL_ID], protectedUserIds: [GUILD_ID] } })
+  const policy = new ScopePolicy(config)
+  assert.doesNotThrow(() => policy.assertChannelInitialOverwritesAllowed(GUILD_ID))
+  assert.doesNotThrow(() => policy.assertChannelInitialOverwriteRoleAllowed(GUILD_ID, CHANNEL_ID))
+  assert.doesNotThrow(() => policy.assertChannelInitialOverwriteUserAllowed(GUILD_ID, OTHER_CHANNEL_ID))
+  assert.throws(() => policy.assertChannelInitialOverwriteRoleAllowed(GUILD_ID, OTHER_CHANNEL_ID), PolicyError)
+  assert.throws(() => policy.assertChannelInitialOverwriteUserAllowed(GUILD_ID, CHANNEL_ID), PolicyError)
+  assert.throws(() => policy.assertChannelInitialOverwritesAllowed(OTHER_CHANNEL_ID), PolicyError)
+  assert.equal(policy.describe().channelInitialOverwritesEnabled, true)
+  assert.deepEqual(policy.describe().channelInitialOverwriteRoleIds, [CHANNEL_ID])
+  assert.deepEqual(policy.describe().channelInitialOverwriteUserIds, [OTHER_CHANNEL_ID])
+  const protectedPolicy = new ScopePolicy(loadConnectorConfig({ ...base, capabilities: { ...base.capabilities, channelInitialOverwrites: true }, scopes: { ...base.scopes, channelInitialOverwriteUserIds: [OTHER_CHANNEL_ID], protectedUserIds: [OTHER_CHANNEL_ID] } }))
+  assert.throws(() => protectedPolicy.assertChannelInitialOverwriteUserAllowed(GUILD_ID, OTHER_CHANNEL_ID), PolicyError)
+  const gateWithoutCreation = new ScopePolicy(loadConnectorConfig({ ...base, capabilities: { channelInitialOverwrites: true } }))
+  assert.throws(() => gateWithoutCreation.assertChannelInitialOverwritesAllowed(GUILD_ID), PolicyError)
+  assert.equal(gateWithoutCreation.describe().channelInitialOverwritesEnabled, false)
+  for (const id of ["0", `0${GUILD_ID}`]) {
+    assert.throws(() => loadConnectorConfig({ token: TOKEN, scopes: { channelInitialOverwriteRoleIds: [id] } }), /canonical positive/u)
+    assert.throws(() => loadConnectorConfig({ token: TOKEN, scopes: { channelInitialOverwriteUserIds: [id] } }), /canonical positive/u)
+  }
 })

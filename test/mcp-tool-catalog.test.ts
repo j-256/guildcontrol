@@ -915,3 +915,14 @@ test("webhook avatar setup is conditional on selected action without adding Gate
     assert.deepEqual(requirement.discord.intents, [])
   }
 })
+
+test("initial overwrite readiness reports conditional exact scopes and guild permission proof", () => {
+  for (const name of ["plan_channel_creation", "execute_channel_creation"] as const) {
+    const requirements = mcpToolStaticRequirements(name, "channel-creation")
+    for (const path of ["$.capabilities.channelInitialOverwrites", "$.scopes.channelInitialOverwriteRoleIds", "$.scopes.channelInitialOverwriteUserIds", "$.gateway.enabled"]) assert.ok(requirements.configuration.policyPaths.includes(path))
+    assert.equal(requirements.discord.hierarchy, "not-applicable")
+    assert.equal(requirements.discord.permissions.includes("MANAGE_ROLES"), false)
+    assert.ok(requirements.discord.conditions.some(value => value.case === "outgoing-MANAGE_ROLES-requires-guild-administrator" && value.permissions.includes("ADMINISTRATOR")))
+    assert.ok(requirements.discord.conditions.some(value => value.case === "initial-overwrites-require-guild-subset-for-all-allow-and-deny-bits"))
+  }
+})

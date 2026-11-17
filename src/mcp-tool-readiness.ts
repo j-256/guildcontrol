@@ -289,8 +289,17 @@ const MCP_TOOLSET_REQUIREMENTS = Object.freeze({
   "channel-creation": guild([
     "$.capabilities.channelCreation",
     "$.scopes.channelCreationGuildIds",
+    "$.capabilities.channelInitialOverwrites",
+    "$.scopes.channelInitialOverwriteRoleIds",
+    "$.scopes.channelInitialOverwriteUserIds",
+    GATEWAY_ENABLED,
   ], ["VIEW_CHANNEL", "MANAGE_CHANNELS"], {
-    conditions: [condition("explicit-initial-position-requires-complete-Gateway-topology", [])],
+    conditions: [
+      condition("explicit-initial-position-requires-complete-Gateway-topology", []),
+      condition("initial-overwrites-require-independent-capability-exact-principal-scopes-and-complete-Gateway-topology", []),
+      condition("initial-overwrites-require-guild-subset-for-all-allow-and-deny-bits", []),
+      condition("outgoing-MANAGE_ROLES-requires-guild-administrator", ["ADMINISTRATOR"]),
+    ],
     intents: [intent("GUILDS", "conditional")],
   }),
   "channel-deletion": channel([

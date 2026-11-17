@@ -535,7 +535,7 @@ export const MCP_TOOL_CATALOG = Object.freeze({
     workflow: "message-forward",
   },
   execute_channel_creation: {
-    keywords: ["category", "channel", "create", "execute", "forum", "make channel", "text"],
+    keywords: ["audience", "category", "channel", "create", "execute", "forum", "make channel", "overwrites", "permissions", "private", "restricted", "text"],
     toolset: "channel-creation",
     workflow: "channel-creation",
   },
@@ -1198,7 +1198,7 @@ export const MCP_TOOL_CATALOG = Object.freeze({
     workflow: "direct-message-change",
   },
   plan_channel_creation: {
-    keywords: ["category", "channel", "create", "forum", "make channel", "plan", "review", "text"],
+    keywords: ["audience", "category", "channel", "create", "forum", "make channel", "overwrites", "permissions", "plan", "private", "restricted", "review", "text"],
     toolset: "channel-creation",
     workflow: "channel-creation",
   },

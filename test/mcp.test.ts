@@ -1,3 +1,4 @@
+import { compileInitialChannelOverwrites } from "../src/channel-initial-overwrites.js"
 import { normalizeGuildMediaChangeRequest, type GuildMediaChangePlan, type GuildMediaChangeRequest } from "../src/guild-media-service.js"
 import { GUILD_MEDIA_IMAGE_LIMITS } from "../src/guild-media-file.js"
 import type { GuildBotProfileChangePlan, GuildBotProfileChangeRequest } from "../src/guild-bot-profile-service.js"
@@ -6641,7 +6642,9 @@ function channelPlan(
   action: "create" | "none" = "create",
 ) {
   const category = request.kind === "category"
+  const compiled = request.initialOverwrites ? compileInitialChannelOverwrites({ selection: request.initialOverwrites, guildId: request.guildId, botId: BOT_ID, parentId: request.parentId ?? null, parentOverwrites: [] }) : null
   const observed = {
+    ...(compiled ? { initialOverwrites: compiled.overwrites } : {}),
     ...(request.position === undefined ? {} : { position: request.position }),
     ...(request.forumSettings ? { forumSettings: {
       ...request.forumSettings,
@@ -6667,6 +6670,16 @@ function channelPlan(
     createdAt: "2026-08-14T00:00:00.000Z",
     digest,
     existingChannel: action === "none" ? observed : null,
+    ...(compiled ? { initialOverwriteEvidence: {
+      mode: compiled.mode, base: compiled.base, parentReplacementAcknowledged: compiled.parentReplacementAcknowledged,
+      overwrites: compiled.overwrites, parentOverwrites: compiled.parentOverwrites, diffs: compiled.diffs,
+      discardedParentOverwrites: compiled.discardedParentOverwrites, inheritedPositiveOverwrites: compiled.inheritedPositiveOverwrites, outgoingPermissionNames: compiled.outgoingPermissionNames,
+      parentSyncExpected: compiled.parentSyncExpected, memberViewDenialIds: compiled.memberViewDenialIds,
+      residualViewGrantRemovals: compiled.residualViewGrantRemovals, botAccessPreserved: true as const,
+      outgoingGuildPermissionSubset: true as const, topologyCoverage: "complete" as const,
+      permissionCoverage: "new-channel-parent-and-modeled-visible-survivors" as const, humanAudienceComplete: false as const,
+      ownerId: USER_ID, administratorRoleIds: [], principalImpacts: [], parentPrincipalImpacts: [], evidenceDigest: DIGEST,
+    } } : {}),
     ...(request.position === undefined ? {} : { initialPositionEvidence: {
       gatewayChannelCount: 8, httpChannelCount: 8, httpMode: "complete" as const,
       layoutRevision: 1, layoutUpdatedAt: "2026-11-17T10:00:00.000Z",
@@ -6693,6 +6706,7 @@ function channelPlan(
     schemaVersion: 1,
     status: action === "none" ? "already-current" as const : "planned" as const,
     target: {
+      ...(request.initialOverwrites ? { initialOverwrites: request.initialOverwrites } : {}),
       ...(request.position === undefined ? {} : { position: request.position }),
       defaultAutoArchiveDuration: observed.defaultAutoArchiveDuration,
       ...(request.forumSettings ? { forumSettings: request.forumSettings } : {}),
@@ -9615,6 +9629,9 @@ function fixturePolicy(): PolicyDescription {
     channelCloningEnabled: false,
     channelCreationEnabled: false,
     channelCreationGuildIds: [],
+    channelInitialOverwritesEnabled: false,
+    channelInitialOverwriteRoleIds: [],
+    channelInitialOverwriteUserIds: [],
     channelDeletionAuditEnabled: false,
     channelDeletionIds: [],
     channelDeletionsEnabled: false,
@@ -44478,5 +44495,62 @@ test("MCP webhook avatar review keeps file actions explicit and binds their sign
   assert.equal(structuredContent(reversed).status, "confirmation-invalid")
   for (const fields of [{ name: "Mixed rename" }, { destinationChannelId: CHANNEL_ID }, { avatar: { action: "url", url: "https://example.invalid/a.png" } }, { avatar: { action: "clear", filePath: "/test/avatar.png" } }, { channelId: "01" }, { webhookId: "01" }]) {
     assert.equal((await target.client.callTool({ name: "plan_webhook_change", arguments: { ...change, ...fields } })).isError, true)
+  }
+})
+
+test("MCP initial channel overwrites retain strict explicit and restricted VIEW selections", async context => {
+  const target = await connectedFixture(context)
+  const input = { guildId: GUILD_ID, kind: "text", name: "reviewed-permissions", auditReason: AUDIT_REASON, operationKey: OPERATION_KEY }
+  const explicit = { mode: "explicit", base: "empty", targets: [{ target: { kind: "everyone" }, changes: [{ permission: "SEND_MESSAGES", state: "deny" }] }] }
+  const restricted = { mode: "restricted-view", base: "empty", audience: [{ kind: "role", roleId: ROLE_ID }], connectorView: "allow" }
+  for (const initialOverwrites of [explicit, restricted]) {
+    const planned = structuredContent(await target.client.callTool({ name: "plan_channel_creation", arguments: { ...input, initialOverwrites, position: 0 } }))
+    assert.deepEqual((planned.target as { initialOverwrites: unknown }).initialOverwrites, initialOverwrites)
+  }
+  const before = target.calls.channelCreationPlan
+  for (const initialOverwrites of [null, { ...explicit, masks: [] }, { ...explicit, targets: [{ target: { kind: "role", roleId: `0${ROLE_ID}` }, changes: [{ permission: "VIEW_CHANNEL", state: "allow" }] }] }, { ...explicit, targets: [{ target: { kind: "everyone" }, changes: [{ permission: "ADMINISTRATOR", state: "allow" }] }] }, { ...restricted, connectorView: "deny" }, { mode: "explicit", base: "parent", targets: [] }, { ...explicit, acknowledgeParentReplacement: true }]) {
+    const result = await target.client.callTool({ name: "plan_channel_creation", arguments: { ...input, initialOverwrites } })
+    assert.equal(result.isError, true)
+  }
+  assert.equal(target.calls.channelCreationPlan, before)
+})
+
+test("MCP initial channel overwrite signed state binds every selector and omitted legacy mode", async context => {
+  const target = await connectedModernStdioFixture(context)
+  const initialOverwrites = { mode: "explicit", base: "empty", acknowledgeParentReplacement: true, targets: [{ target: { kind: "role", roleId: ROLE_ID }, changes: [{ permission: "SEND_MESSAGES", state: "deny" }] }] }
+  const input = { guildId: GUILD_ID, parentId: PARENT_ID, kind: "text", name: "reviewed-permissions", auditReason: AUDIT_REASON, operationKey: OPERATION_KEY, initialOverwrites }
+  const initial = await target.client.request({ method: "tools/call", params: { name: "execute_channel_creation", arguments: input } }, withInputRequired(specTypeSchemas.CallToolResult), { allowInputRequired: true })
+  assert.equal(initial.resultType, "input_required")
+  const message = JSON.stringify(initial)
+  assert.match(message, /Initial permission overwrites/u)
+  assert.match(message, /owner|administrator/iu)
+  assert.match(message, /atomic visibility/iu)
+  const { initialOverwrites: _selection, ...legacy } = input
+  const variants = [legacy, { ...input, initialOverwrites: { ...initialOverwrites, base: "parent", acknowledgeParentReplacement: undefined } }, { ...input, initialOverwrites: { ...initialOverwrites, targets: [] } }, { ...input, initialOverwrites: { ...initialOverwrites, targets: [{ target: { kind: "member", userId: USER_ID }, changes: [{ permission: "SEND_MESSAGES", state: "deny" }] }] } }, { ...input, initialOverwrites: { ...initialOverwrites, targets: [{ target: { kind: "role", roleId: ROLE_ID }, changes: [{ permission: "VIEW_CHANNEL", state: "allow" }] }] } }, { ...input, position: 0 }, { ...input, name: "changed" }, { ...input, auditReason: "Changed review reason" }, { ...input, operationKey: "changed-channel-permissions-key" }, { ...input, parentId: CHANNEL_ID }, { ...input, planDigest: DIFFERENT_DIGEST }]
+  for (const argumentsValue of variants) {
+    const result = await target.client.request({ method: "tools/call", params: { name: "execute_channel_creation", arguments: argumentsValue, requestState: initial.requestState, inputResponses: { confirm_channel_creation: { action: "accept", content: { approve: true } } } } }, specTypeSchemas.CallToolResult)
+    assert.equal(structuredContent(result).status, "confirmation-invalid")
+  }
+  const legacyInitial = await target.client.request({ method: "tools/call", params: { name: "execute_channel_creation", arguments: legacy } }, withInputRequired(specTypeSchemas.CallToolResult), { allowInputRequired: true })
+  const switched = await target.client.request({ method: "tools/call", params: { name: "execute_channel_creation", arguments: input, requestState: legacyInitial.requestState, inputResponses: { confirm_channel_creation: { action: "accept", content: { approve: true } } } } }, specTypeSchemas.CallToolResult)
+  assert.equal(structuredContent(switched).status, "confirmation-invalid")
+  assert.equal(target.calls.channelCreationExecute, 0)
+  const accepted = await target.client.request({ method: "tools/call", params: { name: "execute_channel_creation", arguments: input, requestState: initial.requestState, inputResponses: { confirm_channel_creation: { action: "accept", content: { approve: true } } } } }, specTypeSchemas.CallToolResult)
+  assert.equal(structuredContent(accepted).status, "completed")
+  assert.equal(target.calls.channelCreationExecute, 1)
+})
+
+test("MCP initial overwrite prompt is strict and remains plan-only", async context => {
+  const target = await connectedFixture(context)
+  const selection = { mode: "restricted-view", base: "empty", audience: [], connectorView: "allow" }
+  const input = { guildId: GUILD_ID, kind: "text", name: "reviewed-permissions", auditReason: AUDIT_REASON, operationKey: OPERATION_KEY, initialOverwritesJson: JSON.stringify(selection) }
+  const result = await target.client.getPrompt({ name: "review_channel_creation", arguments: input })
+  assert.match(JSON.stringify(result), /initialOverwrites/u)
+  assert.match(JSON.stringify(result), /atomic visibility/u)
+  assert.match(JSON.stringify(result), /owner\/admin/u)
+  assert.equal(target.calls.channelCreationPlan, 0)
+  assert.equal(target.calls.channelCreationExecute, 0)
+  for (const value of ["null", "{}", JSON.stringify({ ...selection, connectorView: "deny" }), JSON.stringify({ ...selection, base: "parent" }), JSON.stringify({ ...selection, acknowledgeParentReplacement: true })]) {
+    await assert.rejects(target.client.getPrompt({ name: "review_channel_creation", arguments: { ...input, initialOverwritesJson: value } }))
   }
 })

@@ -1,6 +1,8 @@
 import { setTimeout as wait } from "node:timers/promises"
 import { randomBytes } from "node:crypto"
 import { types as utilTypes } from "node:util"
+import { DISCORD_CHANNEL_PERMISSION_NAMES, DISCORD_PERMISSIONS } from "./permissions.js"
+import { INITIAL_CHANNEL_OVERWRITE_LIMITS } from "./channel-initial-overwrites.js"
 
 import { normalizeForumDefaultReaction, type ForumDefaultReaction } from "./forum-defaults.js"
 
@@ -1460,6 +1462,21 @@ export interface CreateGuildChannelPermissionOverwriteInput {
   type: 0 | 1
 }
 
+export interface CreateGuildChannelWithInitialOverwritesInput extends CreateGuildChannelInput {
+  permissionOverwrites: readonly CreateGuildChannelPermissionOverwriteInput[]
+}
+
+export class InitialChannelOverwriteResponseError extends Error {
+  override name = "InitialChannelOverwriteResponseError"
+  readonly channelId: string | null
+
+  constructor(channelId: string | null) {
+    if (channelId !== null) assertCanonicalPositiveSnowflake(channelId, "Discord initial overwrite channel ID")
+    super("Discord initial overwrite creation response evidence is unavailable")
+    this.channelId = channelId
+  }
+}
+
 export type ModifyGuildChannelPositionInput =
   | {
       id: string
@@ -1829,6 +1846,7 @@ const DIRECT_STATIC_EMBED_SNAPSHOT_LIMITS = Object.freeze({
 })
 
 const NUMERIC_PROVIDER_CODE_OPERATIONS: ReadonlySet<DiscordRestOperation> = new Set([
+  "create_guild_channel_with_initial_overwrites",
   "create_webhook_with_avatar",
   "modify_webhook_avatar",
   "get_webhook_avatar_state",
@@ -1843,6 +1861,7 @@ const NUMERIC_PROVIDER_CODE_OPERATIONS: ReadonlySet<DiscordRestOperation> = new 
 ])
 
 const CONTENT_SENSITIVE_REST_OPERATIONS: ReadonlySet<DiscordRestOperation> = new Set([
+  "create_guild_channel_with_initial_overwrites",
   "create_webhook_with_avatar",
   "modify_webhook_avatar",
   "get_webhook_avatar_state",
@@ -7780,6 +7799,99 @@ function assertPositionedChannelIds(input: CreateGuildChannelInput): void {
   }
 }
 
+const INITIAL_OVERWRITE_CHANNEL_PERMISSION_BITS = DISCORD_CHANNEL_PERMISSION_NAMES.reduce(
+  (mask, name) => mask | DISCORD_PERMISSIONS[name], 0n,
+)
+const INITIAL_OVERWRITE_MASK_DIGITS = INITIAL_OVERWRITE_CHANNEL_PERMISSION_BITS.toString().length
+const INITIAL_OVERWRITE_SCALAR_FIELDS = Object.freeze({
+  bitrate: "bitrate",
+  defaultAutoArchiveDuration: "default_auto_archive_duration",
+  defaultForumLayout: "default_forum_layout",
+  defaultSortOrder: "default_sort_order",
+  defaultTagSetting: "default_tag_setting",
+  defaultThreadRateLimitPerUser: "default_thread_rate_limit_per_user",
+  flags: "flags",
+  name: "name",
+  nsfw: "nsfw",
+  parentId: "parent_id",
+  position: "position",
+  rateLimitPerUser: "rate_limit_per_user",
+  rtcRegion: "rtc_region",
+  topic: "topic",
+  type: "type",
+  userLimit: "user_limit",
+  videoQualityMode: "video_quality_mode",
+})
+
+function capturedInitialOverwriteInput(value: CreateGuildChannelWithInitialOverwritesInput): CreateGuildChannelWithInitialOverwritesInput {
+  try {
+    const input = snapshotPositionedChannelInput(value)
+    if (!Object.hasOwn(input, "permissionOverwrites") || !Array.isArray(input.permissionOverwrites)
+      || input.permissionOverwrites.length > INITIAL_CHANNEL_OVERWRITE_LIMITS.rows) throw new RangeError()
+    const ids = new Set<string>()
+    for (const row of input.permissionOverwrites) {
+      if (!row || typeof row !== "object" || Array.isArray(row)
+        || Object.keys(row).length !== CREATE_GUILD_CHANNEL_OVERWRITE_KEYS.length
+        || CREATE_GUILD_CHANNEL_OVERWRITE_KEYS.some(key => !Object.hasOwn(row, key))) throw new RangeError()
+      assertCanonicalPositiveSnowflake(row.id, "Discord initial overwrite target ID")
+      if (ids.has(row.id) || row.type !== 0 && row.type !== 1) throw new RangeError()
+      ids.add(row.id)
+      for (const value of [row.allow, row.deny]) {
+        if (typeof value !== "string" || value.length > INITIAL_OVERWRITE_MASK_DIGITS
+          || !/^(0|[1-9][0-9]*)$/u.test(value)) throw new RangeError()
+      }
+      const allow = BigInt(row.allow)
+      const deny = BigInt(row.deny)
+      if ((allow & deny) !== 0n || ((allow | deny) & ~INITIAL_OVERWRITE_CHANNEL_PERMISSION_BITS) !== 0n) {
+        throw new RangeError()
+      }
+    }
+    assertCreateGuildChannelInput(input)
+    assertPositionedChannelIds(input)
+    return input as CreateGuildChannelWithInitialOverwritesInput
+  } catch {
+    throw new RangeError("Discord initial overwrites require exact closed channel creation data")
+  }
+}
+
+function initialOverwriteChannelBody(input: CreateGuildChannelWithInitialOverwritesInput): Record<string, unknown> {
+  const body: Record<string, unknown> = Object.create(null) as Record<string, unknown>
+  for (const [field, wire] of Object.entries(INITIAL_OVERWRITE_SCALAR_FIELDS)) {
+    const value = input[field as keyof CreateGuildChannelInput]
+    if (value !== undefined) body[wire] = value
+  }
+  if (input.availableTags !== undefined) {
+    body.available_tags = input.availableTags.map(tag => ({
+      emoji_id: tag.emojiId, emoji_name: tag.emojiName, moderated: tag.moderated, name: tag.name,
+    }))
+  }
+  if (input.defaultReactionEmoji !== undefined) {
+    body.default_reaction_emoji = input.defaultReactionEmoji === null ? null : {
+      emoji_id: input.defaultReactionEmoji.emojiId, emoji_name: input.defaultReactionEmoji.emojiName,
+    }
+  }
+  body.permission_overwrites = input.permissionOverwrites.map(row => ({
+    allow: row.allow, deny: row.deny, id: row.id, type: row.type,
+  }))
+  return body
+}
+
+function initialOverwriteKnownId(value: unknown): string | null {
+  if (!value || typeof value !== "object" || utilTypes.isProxy(value)) return null
+  const id = Object.getOwnPropertyDescriptor(value, "id")
+  if (!id || !("value" in id) || typeof id.value !== "string") return null
+  try {
+    assertCanonicalPositiveSnowflake(id.value, "Discord initial overwrite channel ID")
+    return id.value
+  } catch { return null }
+}
+
+function assertInitialOverwriteNotAborted(options: RequestOptions): void {
+  if (options.signal && NATIVE_CREATION_SIGNAL_ABORTED.call(options.signal)) {
+    throw new DiscordTransportError("Discord initial overwrite creation was cancelled", "cancelled")
+  }
+}
+
 function assertCreateGuildChannelInput(input: CreateGuildChannelInput): void {
   if (
     !input
@@ -11214,7 +11326,8 @@ export class DiscordClient {
     options: RequestOptions = {},
   ): Promise<DiscordChannel[]> {
     assertCanonicalPositiveSnowflake(guildId, "Discord channel creation guild ID")
-    const captured = capturedChannelCreationOptions(options)
+    const captured = Object.freeze(capturedChannelCreationOptions(options))
+    assertGuildResourceReadNotAborted(captured)
     const response = await this.#request<unknown>(
       "get_guild_channel_creation_inventory", `/guilds/${guildId}/channels`, {
         ...captured,
@@ -11223,6 +11336,7 @@ export class DiscordClient {
         suppressFailureCause: true,
       },
     )
+    assertGuildResourceReadNotAborted(captured)
     if (!Array.isArray(response) || response.length > DISCORD_LIMITS.guildChannels
       || Array.from(response).some(channel => !channel
         || typeof channel !== "object" || Array.isArray(channel))) {
@@ -11236,7 +11350,8 @@ export class DiscordClient {
     options: RequestOptions = {},
   ): Promise<DiscordChannel> {
     assertCanonicalPositiveSnowflake(channelId, "Discord created channel ID")
-    const captured = capturedChannelCreationOptions(options)
+    const captured = Object.freeze(capturedChannelCreationOptions(options))
+    assertGuildResourceReadNotAborted(captured)
     const response = await this.#request<unknown>(
       "get_created_guild_channel", `/channels/${channelId}`, {
         ...captured,
@@ -11245,6 +11360,7 @@ export class DiscordClient {
         suppressFailureCause: true,
       },
     )
+    assertGuildResourceReadNotAborted(captured)
     if (!response || typeof response !== "object" || Array.isArray(response)) {
       throw new ChannelMetadataEvidenceError("Discord returned an invalid created channel record")
     }
@@ -11262,6 +11378,43 @@ export class DiscordClient {
     })
     if (!response || typeof response !== "object" || Array.isArray(response)) throw new ChannelMetadataEvidenceError("Discord returned an invalid created forum channel record")
     return response as DiscordChannel
+  }
+
+  async createGuildChannelWithInitialOverwrites(
+    guildId: string,
+    input: CreateGuildChannelWithInitialOverwritesInput,
+    auditReason: string,
+    options: RequestOptions = {},
+  ): Promise<DiscordChannel> {
+    const capturedInput = capturedInitialOverwriteInput(input)
+    const capturedOptions = Object.freeze(capturedChannelCreationOptions(options))
+    assertCanonicalPositiveSnowflake(guildId, "Discord initial overwrite guild ID")
+    try {
+      if (typeof auditReason !== "string") throw new RangeError()
+      encodeDiscordAuditReason(auditReason)
+    } catch {
+      throw new RangeError("Discord initial overwrite audit reason must be valid bounded text")
+    }
+    assertInitialOverwriteNotAborted(capturedOptions)
+    const response = await this.#request<unknown>(
+      "create_guild_channel_with_initial_overwrites", `/guilds/${guildId}/channels`, {
+        ...capturedOptions,
+        auditReason,
+        automaticRateLimitRetry: false,
+        body: initialOverwriteChannelBody(capturedInput),
+        diagnosticRoute: "/guilds/{guild.id}/channels",
+        expectedSuccessStatus: 201,
+        maxResponseBytes: GUILD_CHANNEL_CREATION_RESPONSE_LIMITS.channelBytes,
+        suppressFailureCause: true,
+      },
+    )
+    const channelId = initialOverwriteKnownId(response)
+    try {
+      assertInitialOverwriteNotAborted(capturedOptions)
+      const captured = captureGuildResourceRead(response)
+      if (!captured || typeof captured !== "object" || Array.isArray(captured)) throw new RangeError()
+      return captured as DiscordChannel
+    } catch { throw new InitialChannelOverwriteResponseError(channelId) }
   }
 
   createGuildChannel(

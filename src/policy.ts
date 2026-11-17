@@ -82,6 +82,9 @@ export interface PolicyDescription {
   channelCloningEnabled: boolean
   channelCreationEnabled: boolean
   channelCreationGuildIds: string[]
+  channelInitialOverwritesEnabled: boolean
+  channelInitialOverwriteRoleIds: string[]
+  channelInitialOverwriteUserIds: string[]
   channelDeletionAuditEnabled: boolean
   channelDeletionIds: string[]
   channelDeletionsEnabled: boolean
@@ -341,6 +344,7 @@ export class ScopePolicy {
   readonly #allowChannelCloneAudit: boolean
   readonly #allowChannelCloning: boolean
   readonly #allowChannelCreation: boolean
+  readonly #allowChannelInitialOverwrites: boolean
   readonly #allowChannelDeletionAudit: boolean
   readonly #allowChannelDeletions: boolean
   readonly #allowChannelMetadataChanges: boolean
@@ -473,6 +477,8 @@ export class ScopePolicy {
   readonly #channelCloneGuildIds: ReadonlySet<string>
   readonly #channelCloneSourceIds: ReadonlySet<string>
   readonly #channelCreationGuildIds: ReadonlySet<string>
+  readonly #channelInitialOverwriteRoleIds: ReadonlySet<string>
+  readonly #channelInitialOverwriteUserIds: ReadonlySet<string>
   readonly #channelDeletionIds: ReadonlySet<string>
   readonly #channelMetadataIds: ReadonlySet<string>
   readonly #channelOrderingGuildIds: ReadonlySet<string>
@@ -652,6 +658,7 @@ export class ScopePolicy {
     | "allowReactionUserAudit"
     | "allowForumPosts"
     | "allowChannelCreation"
+    | "allowChannelInitialOverwrites"
     | "allowRoleCreation"
     | "allowRoleConfiguration"
     | "allowRoleDeletionAudit"
@@ -697,6 +704,8 @@ export class ScopePolicy {
     | "allowWidgetSettingsAudit"
     | "allowWidgetSettingsChanges"
     | "channelCreationGuildIds"
+    | "channelInitialOverwriteRoleIds"
+    | "channelInitialOverwriteUserIds"
     | "directMessageUserIds"
     | "embedMessageChannelIds"
     | "channelDeletionIds"
@@ -855,6 +864,7 @@ export class ScopePolicy {
     this.#allowChannelCloneAudit = config.allowChannelCloneAudit ?? false
     this.#allowChannelCloning = config.allowChannelCloning ?? false
     this.#allowChannelCreation = config.allowChannelCreation ?? false
+    this.#allowChannelInitialOverwrites = config.allowChannelInitialOverwrites ?? false
     this.#allowChannelDeletionAudit = config.allowChannelDeletionAudit ?? false
     this.#allowChannelDeletions = config.allowChannelDeletions ?? false
     this.#allowChannelOrderingAudit = config.allowChannelOrderingAudit ?? false
@@ -996,6 +1006,8 @@ export class ScopePolicy {
     this.#channelCloneGuildIds = config.channelCloneGuildIds ?? new Set()
     this.#channelCloneSourceIds = config.channelCloneSourceIds ?? new Set()
     this.#channelCreationGuildIds = config.channelCreationGuildIds ?? new Set()
+    this.#channelInitialOverwriteRoleIds = config.channelInitialOverwriteRoleIds ?? new Set()
+    this.#channelInitialOverwriteUserIds = config.channelInitialOverwriteUserIds ?? new Set()
     this.#channelDeletionIds = config.channelDeletionIds ?? new Set()
     this.#channelMetadataIds = config.channelMetadataIds ?? new Set()
     this.#channelOrderingGuildIds = config.channelOrderingGuildIds ?? new Set()
@@ -1203,6 +1215,9 @@ export class ScopePolicy {
       channelCreationEnabled: this.#allowChannelCreation
         && this.#channelCreationGuildIds.size > 0,
       channelCreationGuildIds: [...this.#channelCreationGuildIds].sort(),
+      channelInitialOverwritesEnabled: this.#allowChannelCreation && this.#allowChannelInitialOverwrites && this.#channelCreationGuildIds.size > 0,
+      channelInitialOverwriteRoleIds: [...this.#channelInitialOverwriteRoleIds].sort(),
+      channelInitialOverwriteUserIds: [...this.#channelInitialOverwriteUserIds].sort(),
       channelDeletionAuditEnabled: this.#allowChannelDeletionAudit
         && this.#channelDeletionIds.size > 0,
       channelDeletionIds: [...this.#channelDeletionIds].sort(),
@@ -2223,6 +2238,28 @@ export class ScopePolicy {
     }
     if (!this.#channelCreationGuildIds.has(guildId)) {
       throw new PolicyError(`Discord guild ${guildId} is outside the channel creation scope`)
+    }
+  }
+
+  assertChannelInitialOverwritesAllowed(guildId: string): void {
+    this.assertChannelCreationAllowed(guildId)
+    if (!this.#allowChannelInitialOverwrites) {
+      throw new PolicyError("Initial channel permission overwrites are disabled by connector configuration")
+    }
+  }
+
+  assertChannelInitialOverwriteRoleAllowed(guildId: string, roleId: string): void {
+    this.assertChannelInitialOverwritesAllowed(guildId)
+    if (!this.#channelInitialOverwriteRoleIds.has(roleId)) {
+      throw new PolicyError("Discord role is outside the initial channel overwrite scope")
+    }
+  }
+
+  assertChannelInitialOverwriteUserAllowed(guildId: string, userId: string): void {
+    this.assertChannelInitialOverwritesAllowed(guildId)
+    this.assertUserNotProtected(userId)
+    if (!this.#channelInitialOverwriteUserIds.has(userId)) {
+      throw new PolicyError("Discord user is outside the initial channel overwrite scope")
     }
   }
 

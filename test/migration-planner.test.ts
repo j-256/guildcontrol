@@ -550,3 +550,20 @@ test("audited default webhook avatars map only the bounded local static manageme
     assert.match(mapping.instruction, /preserved standard completion-record boundary/u)
   }
 })
+
+test("audited initial permission migration preserves scope and provider qualifications", async () => {
+  for (const [source, name] of [["cappyeo@0.34.1", "channels_create_guild_channel"], ["orygn@2.0.0", "create_channel"], ["pr5ias@1.1.1", "create_channel"], ["qungtai@0.2.0", "discord_create_guild_channel"]] as const) {
+    const plan = await createMigrationPlan(source, { checkCatalog: checkDiscordCatalog })
+    const mapping = plan.mappings.find(row => row.sourceTools.includes(name))
+    assert.ok(mapping, source)
+    assert.ok(mapping.targetTools.includes("plan_channel_creation"))
+    assert.ok(mapping.targetTools.includes("execute_channel_creation"))
+    assert.match(mapping.instruction, /optional initialOverwrites/u)
+    assert.match(mapping.instruction, /scope for discarded restrictions/u)
+    assert.match(mapping.instruction, /explicit connector VIEW/u)
+    assert.match(mapping.instruction, /Owner\/admin bypass/u)
+    assert.match(mapping.instruction, /Atomic visibility.*remain unverified/u)
+    assert.match(mapping.instruction, /Scaffolds, blueprints and clones remain separate/u)
+    assert.doesNotMatch(mapping.instruction, /Create-with-overwrites.*not reproduced/u)
+  }
+})

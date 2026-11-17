@@ -13295,3 +13295,225 @@ test("Discord webhook avatar mutations reject callback-bearing audit reasons wit
   assert.equal(callbacks, 0)
   assert.equal(calls, 0)
 }))
+
+async function withInitialOverwriteOfflineTraffic(run: () => Promise<void>): Promise<void> {
+  const original = globalThis.fetch
+  let globalCalls = 0
+  globalThis.fetch = async () => { globalCalls++; throw new Error("Unexpected global fetch in overwrite test") }
+  try { await run() } finally { globalThis.fetch = original; assert.equal(globalCalls, 0) }
+}
+function initialOverwriteTestClient(
+  fetchImplementation: NonNullable<ConstructorParameters<typeof DiscordClient>[0]["fetchImplementation"]>,
+  options: Partial<ConstructorParameters<typeof DiscordClient>[0]> = {},
+): DiscordClient {
+  return new DiscordClient({ maxRetries: 0, ...options, apiBaseUrl: "https://initial-overwrite.invalid/api/v10", token: TOKEN,
+    fetchImplementation: async (input, init) => {
+      assert.equal(new URL(String(input)).hostname, "initial-overwrite.invalid")
+      return fetchImplementation(input, init)
+    } })
+}
+function initialOverwriteResponse(): Record<string, unknown> {
+  return { id: "300", guild_id: "100", type: 0, parent_id: null, name: "Reviewed", position: 0, permission_overwrites: [] }
+}
+
+test("Discord initial overwrite creation sends complete sparse inline policy in one sensitive POST201", () => withInitialOverwriteOfflineTraffic(async () => {
+  const requests: Array<{ url: string; body: Record<string, unknown>; method: string | undefined; redirect: RequestInit["redirect"]; reason: string | null }> = []
+  const observations: RecordedObservation[] = []
+  const client = initialOverwriteTestClient(async (url, init) => {
+    requests.push({ url: String(url), body: JSON.parse(String(init?.body)), method: init?.method, redirect: init?.redirect, reason: new Headers(init?.headers).get("X-Audit-Log-Reason") })
+    return jsonResponse(initialOverwriteResponse(), 201)
+  }, { observer: recordingObserver(observations) })
+  for (const type of [0, 2, 4, 5, 13, 15, 16]) {
+    const input = { name: "Reviewed", type, permissionOverwrites: [{ id: "100", type: 0 as const, allow: "0", deny: "1024" }, { id: "200", type: 1 as const, allow: "4503599627370496", deny: "0" }], position: 0 }
+    const response = await client.createGuildChannelWithInitialOverwrites("100", input, "Reviewed / policy")
+    assert.equal(response.id, "300")
+    assert.deepEqual(requests.at(-1), { url: "https://initial-overwrite.invalid/api/v10/guilds/100/channels", method: "POST", redirect: "error", reason: "Reviewed%20%2F%20policy",
+      body: { name: "Reviewed", type, position: 0, permission_overwrites: [{ id: "100", type: 0, allow: "0", deny: "1024" }, { id: "200", type: 1, allow: "4503599627370496", deny: "0" }] } })
+  }
+  await client.createGuildChannelWithInitialOverwrites("100", { name: "Reviewed", type: 0, permissionOverwrites: [] }, "Reviewed")
+  assert.deepEqual(requests.at(-1)?.body, { name: "Reviewed", type: 0, permission_overwrites: [] })
+  assert.ok(observations.every(row => row.operation === "create_guild_channel_with_initial_overwrites"))
+  assert.doesNotMatch(JSON.stringify(observations), /Reviewed|\/100|test-discord-token/)
+  const wrongStatus = initialOverwriteTestClient(async () => jsonResponse(initialOverwriteResponse(), 200))
+  await assert.rejects(wrongStatus.createGuildChannelWithInitialOverwrites("100", { name: "Reviewed", type: 0, permissionOverwrites: [] }, "Reviewed"), /unexpected success status/)
+}))
+
+test("Discord initial overwrite creation preserves supported nested forum and voice settings", () => withInitialOverwriteOfflineTraffic(async () => {
+  const bodies: unknown[] = []
+  const client = initialOverwriteTestClient(async (_url, init) => { bodies.push(JSON.parse(String(init?.body))); return jsonResponse(initialOverwriteResponse(), 201) })
+  await client.createGuildChannelWithInitialOverwrites("100", { name: "Forum", type: 15, parentId: "400", permissionOverwrites: [], availableTags: [{ name: "Tag", moderated: false, emojiId: null, emojiName: null }], defaultReactionEmoji: { emojiId: "500", emojiName: null }, defaultTagSetting: "match_some", defaultSortOrder: null, defaultForumLayout: 1, defaultAutoArchiveDuration: 1440, defaultThreadRateLimitPerUser: 3, nsfw: false, topic: null, rateLimitPerUser: 2, flags: 16 }, "Reviewed")
+  await client.createGuildChannelWithInitialOverwrites("100", { name: "Voice", type: 2, permissionOverwrites: [], bitrate: 96000, userLimit: 10, rtcRegion: null, videoQualityMode: 1 }, "Reviewed")
+  assert.deepEqual(bodies, [
+    { name: "Forum", type: 15, parent_id: "400", permission_overwrites: [], available_tags: [{ name: "Tag", moderated: false, emoji_id: null, emoji_name: null }], default_reaction_emoji: { emoji_id: "500", emoji_name: null }, default_tag_setting: "match_some", default_sort_order: null, default_forum_layout: 1, default_auto_archive_duration: 1440, default_thread_rate_limit_per_user: 3, nsfw: false, topic: null, rate_limit_per_user: 2, flags: 16 },
+    { name: "Voice", type: 2, permission_overwrites: [], bitrate: 96000, user_limit: 10, rtc_region: null, video_quality_mode: 1 },
+  ])
+}))
+
+test("Discord initial overwrite creation requires exact bounded canonical unique channel-only rows", () => withInitialOverwriteOfflineTraffic(async () => {
+  let calls = 0
+  const client = initialOverwriteTestClient(async () => { calls++; return jsonResponse(initialOverwriteResponse(), 201) })
+  const row = { id: "200", type: 0, allow: "1024", deny: "0" }
+  for (const rows of [undefined, null, [{ ...row, allow: null }], [{ ...row, allow: "01024" }], [{ ...row, allow: "1024", deny: "1024" }], [{ ...row, allow: "8" }], [{ ...row, deny: "32", allow: "0" }], [{ ...row, allow: "9223372036854775808" }], [{ ...row, allow: "1".repeat(100_000) }], [{ ...row, id: "0200" }], [{ ...row, type: 2 }], [row, row], [row, { ...row, type: 1 }], [{ ...row, extra: null }], [{ id: "200", type: 0, allow: "0" }]]) {
+    await assert.rejects(client.createGuildChannelWithInitialOverwrites("100", { name: "Reviewed", type: 0, permissionOverwrites: rows } as never, "Reviewed"))
+  }
+  for (const position of [undefined, null, -1, 0.5, 2_147_483_648]) await assert.rejects(client.createGuildChannelWithInitialOverwrites("100", { name: "Reviewed", type: 0, permissionOverwrites: [], position } as never, "Reviewed"))
+  assert.equal(calls, 0)
+  await client.createGuildChannelWithInitialOverwrites("100", { name: "Reviewed", type: 0, permissionOverwrites: Array.from({ length: 100 }, (_, index) => ({ id: String(1000 + index), type: 0 as const, allow: "0", deny: "0" })) }, "Reviewed")
+  assert.equal(calls, 1)
+}))
+
+test("Discord initial overwrite creation captures the full graph before options and invokes no hostile callbacks", () => withInitialOverwriteOfflineTraffic(async () => {
+  let calls = 0
+  let callbacks = 0
+  const client = initialOverwriteTestClient(async () => { calls++; return jsonResponse(initialOverwriteResponse(), 201) })
+  const row = { id: "200", type: 0, allow: "1024", deny: "0" }
+  const getter = Object.defineProperty({ name: "Reviewed", type: 0 }, "permissionOverwrites", { enumerable: true, get() { callbacks++; return [] } })
+  const proxy = new Proxy({}, { getPrototypeOf() { callbacks++; return Object.prototype }, ownKeys() { callbacks++; return [] } })
+  const rowGetter = Object.defineProperty({ ...row }, "allow", { enumerable: true, get() { callbacks++; return "1024" } })
+  const sparse = new Array(1)
+  const serializing = { name: "Reviewed", type: 0, permissionOverwrites: [], toJSON() { callbacks++; return {} } }
+  for (const value of [getter, proxy, serializing, { name: "Reviewed", type: 0, permissionOverwrites: [rowGetter] }, { name: "Reviewed", type: 0, permissionOverwrites: sparse }, Object.create({ name: "Reviewed", type: 0, permissionOverwrites: [] })]) await assert.rejects(client.createGuildChannelWithInitialOverwrites("100", value as never, "Reviewed"))
+  const signal = new AbortController().signal
+  Object.setPrototypeOf(signal, new Proxy(AbortSignal.prototype, { getPrototypeOf() { callbacks++; return AbortSignal.prototype } }))
+  const input = { name: "Reviewed", type: 0, permissionOverwrites: [row] }
+  const optionsGetter = Object.defineProperty({}, "signal", { enumerable: true, get() { callbacks++; input.name = "Changed"; return signal } })
+  for (const options of [optionsGetter, { signal }, proxy, { authentication: "none" }, { maxResponseBytes: 1e9 }]) await assert.rejects(client.createGuildChannelWithInitialOverwrites("100", input as never, "Reviewed", options))
+  const reason = { trim() { callbacks++; throw new Error("private reason") } }
+  await assert.rejects(client.createGuildChannelWithInitialOverwrites("100", input as never, reason as never))
+  assert.equal(callbacks, 0)
+  assert.equal(calls, 0)
+  const snapshotClient = initialOverwriteTestClient(async (_url, init) => {
+    row.allow = "0"; input.permissionOverwrites.length = 0; input.name = "Changed"
+    assert.deepEqual(JSON.parse(String(init?.body)), { name: "Reviewed", type: 0, permission_overwrites: [{ id: "200", type: 0, allow: "1024", deny: "0" }] })
+    return jsonResponse(initialOverwriteResponse(), 201)
+  })
+  await snapshotClient.createGuildChannelWithInitialOverwrites("100", input as never, "Reviewed")
+}))
+
+test("Discord initial overwrite creation retains captured cancellation and known ID after a late body", () => withInitialOverwriteOfflineTraffic(async () => {
+  const controller = new AbortController()
+  const options: { signal?: AbortSignal } = { signal: controller.signal }
+  let callbacks = 0
+  let calls = 0
+  const client = initialOverwriteTestClient(async (_url, init) => {
+    calls++
+    const response = jsonResponse(initialOverwriteResponse(), 201)
+    Object.defineProperty(response, "text", { value: async () => {
+      delete options.signal
+      Object.defineProperty(controller.signal, "aborted", { get() { callbacks++; return false } })
+      Object.defineProperty(controller.signal, "throwIfAborted", { value() { callbacks++ } })
+      controller.abort(new Error("private abort reason"))
+      assert.equal(init?.signal?.aborted, true)
+      return JSON.stringify(initialOverwriteResponse())
+    } })
+    return response
+  })
+  await assert.rejects(client.createGuildChannelWithInitialOverwrites("100", { name: "Reviewed", type: 0, permissionOverwrites: [] }, "Reviewed", options), error => {
+    assert.equal((error as { channelId?: string }).channelId, "300")
+    assert.equal("cause" in (error as object), false)
+    assert.doesNotMatch(JSON.stringify(error), /private|Reviewed/)
+    return true
+  })
+  assert.equal(calls, 1)
+  assert.equal(callbacks, 0)
+  const cancelled = new AbortController();cancelled.abort(new Error("private already-aborted"))
+  await assert.rejects(client.createGuildChannelWithInitialOverwrites("100", { name: "Reviewed", type: 0, permissionOverwrites: [] }, "Reviewed", { signal: cancelled.signal }))
+  assert.equal(calls, 1)
+}))
+
+test("Discord initial overwrite creation bounds and privately captures raw responses with safe known IDs", () => withInitialOverwriteOfflineTraffic(async () => {
+  let text = ""
+  const client = initialOverwriteTestClient(async () => new Response(text, { status: 201 }))
+  const invoke = () => client.createGuildChannelWithInitialOverwrites("100", { name: "Reviewed", type: 0, permissionOverwrites: [] }, "Reviewed")
+  const prefix = JSON.stringify(initialOverwriteResponse()).slice(0, -1) + ',"unknown":"'
+  text = prefix + "a".repeat(262_144 - prefix.length - 2 - 2) + "é" + '"}'
+  assert.equal(Buffer.byteLength(text, "utf8"), 262_144)
+  assert.equal((await invoke()).id, "300")
+  text += " "
+  await assert.rejects(invoke, /exceeded its local response bound/)
+  for (const value of [null, [], { id: "300", unknown: { toJSON: "unsupported" } }]) {
+    text = JSON.stringify(value)
+    await assert.rejects(invoke, error => {
+      assert.equal((error as { channelId?: string | null }).channelId, value && !Array.isArray(value) ? "300" : null)
+      assert.equal("cause" in (error as object), false)
+      return true
+    })
+  }
+  text = "{"
+  await assert.rejects(invoke)
+}))
+
+test("Discord initial overwrite creation never retries ambiguous errors and retains only safe numeric provider codes", () => withInitialOverwriteOfflineTraffic(async () => {
+  for (const status of [403, 408, 429, 503, "network", "body", "redirect"] as const) for (const code of [50013, "private-code"]) {
+    let calls = 0
+    const observations: RecordedObservation[] = []
+    const client = initialOverwriteTestClient(async () => {
+      calls++
+      if (status === "network") throw new Error("private network")
+      const response = jsonResponse({ code, message: "private provider", retry_after: 0.001 }, status === "body" ? 201 : status === "redirect" ? 302 : status)
+      if (status === "body") Object.defineProperty(response, "text", { value: async () => { throw new Error("private body") } })
+      return response
+    }, { maxRetries: 3, sleep: async () => assert.fail("No retry"), observer: recordingObserver(observations) })
+    await assert.rejects(client.createGuildChannelWithInitialOverwrites("100", { name: "Reviewed", type: 0, permissionOverwrites: [] }, "private audit reason"), error => {
+      assert.ok(error instanceof Error)
+      assert.equal("cause" in error, false)
+      assert.doesNotMatch(JSON.stringify(error), /private|Reviewed|test-discord-token|\/100/)
+      if (error instanceof DiscordApiError) assert.equal(error.code, typeof code === "number" ? 50013 : undefined)
+      return true
+    })
+    assert.equal(calls, 1)
+    assert.doesNotMatch(JSON.stringify(observations), /private|Reviewed|test-discord-token/)
+  }
+}))
+
+test("Discord initial overwrite evidence reads stop before aborted callbacks and refuse late body evidence", () => withInitialOverwriteOfflineTraffic(async () => {
+  for (const inventory of [false, true]) {
+    let calls = 0
+    const controller = new AbortController()
+    controller.abort(new Error("private preflight cancellation"))
+    const client = initialOverwriteTestClient(async () => {
+      calls++
+      return jsonResponse(inventory ? [initialOverwriteResponse()] : initialOverwriteResponse())
+    })
+    await assert.rejects(inventory ? client.getGuildChannelCreationInventory("100", { signal: controller.signal }) : client.getCreatedGuildChannel("300", { signal: controller.signal }))
+    assert.equal(calls, 0)
+    const lateController = new AbortController()
+    const options: { signal?: AbortSignal } = { signal: lateController.signal }
+    let callbacks = 0
+    const lateClient = initialOverwriteTestClient(async () => {
+      calls++
+      const response = jsonResponse(inventory ? [initialOverwriteResponse()] : initialOverwriteResponse())
+      Object.defineProperty(response, "text", { value: async () => {
+        delete options.signal
+        Object.defineProperty(lateController.signal, "aborted", { get() { callbacks++; return false } })
+        lateController.abort(new Error("private late evidence cancellation"))
+        return JSON.stringify(inventory ? [initialOverwriteResponse()] : initialOverwriteResponse())
+      } })
+      return response
+    })
+    await assert.rejects(inventory ? lateClient.getGuildChannelCreationInventory("100", options) : lateClient.getCreatedGuildChannel("300", options), error => {
+      assert.ok(error instanceof Error)
+      assert.doesNotMatch(error.message, /private|\/100|\/300/)
+      assert.equal("cause" in error, false)
+      return true
+    })
+    assert.equal(calls, 1)
+    assert.equal(callbacks, 0)
+  }
+}))
+
+test("Discord initial overwrite creation caps unique policy rows at100 before dispatch", () => withInitialOverwriteOfflineTraffic(async () => {
+  let calls = 0
+  const sentRowCounts: number[] = []
+  const client = initialOverwriteTestClient(async (_url, init) => {
+    calls++
+    sentRowCounts.push(JSON.parse(String(init?.body)).permission_overwrites.length)
+    return jsonResponse(initialOverwriteResponse(), 201)
+  })
+  const rows = Array.from({ length: 101 }, (_, index) => ({ id: String(1000 + index), type: 0 as const, allow: "0", deny: "0" }))
+  await client.createGuildChannelWithInitialOverwrites("100", { name: "Reviewed", type: 0, permissionOverwrites: rows.slice(0, 100) }, "Reviewed")
+  assert.equal(calls, 1)
+  assert.deepEqual(sentRowCounts, [100])
+  await assert.rejects(client.createGuildChannelWithInitialOverwrites("100", { name: "Reviewed", type: 0, permissionOverwrites: rows }, "Reviewed"), RangeError)
+  assert.equal(calls, 1)
+}))
