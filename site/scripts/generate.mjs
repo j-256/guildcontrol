@@ -41,6 +41,7 @@ const REFERENCE_GROUPS = Object.freeze([
       "Complete bot-installation drift audit",
       "Application Activity-instance verification",
       "Application command exposure audit",
+      "Exact transient application-command definition reads",
       "Reviewed guild application-command lifecycle",
       "Reviewed global application-command lifecycle",
       "Application linked-role metadata audit and reviewed changes",

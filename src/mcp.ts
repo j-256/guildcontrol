@@ -944,6 +944,16 @@ const canonicalPositiveSnowflakeSchema = positiveSnowflakeSchema.refine(
   "Discord snowflake must use canonical decimal form without leading zeros",
 )
 const emptyInputSchema = z.strictObject({})
+const applicationCommandReadIdSchema = snowflakeSchema.refine(
+  (value) => DISCORD_SNOWFLAKE_PATTERN.test(value) && BigInt(value) >= 1n && BigInt(value) <= DISCORD_SNOWFLAKE_MAX && BigInt(value).toString() === value,
+  "Application-command reads require canonical positive unsigned 64-bit IDs",
+)
+const applicationCommandDefinitionReadInputSchema = z.strictObject({
+  guildId: applicationCommandReadIdSchema.describe("Exact allowed guild read anchor; also the command guild for guild scope"),
+  scope: z.enum(["global", "guild"]),
+  commandId: applicationCommandReadIdSchema.describe("Exact command ID owned by the verified current application"),
+})
+
 const applicationActivityInstanceInputSchema = z.strictObject({
   channelId: positiveSnowflakeSchema.describe(
     "Exact expected Discord guild-channel ID inside configured read scope",
@@ -10914,6 +10924,7 @@ export interface DiscordToolService {
   checkSoundboardPlayback: ConnectorService["checkSoundboardPlayback"]
   analyzeCommunityActivity: ConnectorService["analyzeCommunityActivity"]
   auditApplicationCommands: ConnectorService["auditApplicationCommands"]
+  getApplicationCommandDefinition: ConnectorService["getApplicationCommandDefinition"]
   auditBotInstallations: ConnectorService["auditBotInstallations"]
   auditApplicationEntitlements: ConnectorService["auditApplicationEntitlements"]
   auditApplicationRoleConnectionMetadata: ConnectorService["auditApplicationRoleConnectionMetadata"]
@@ -21697,6 +21708,23 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
         result,
         `Verified the editable profile for Discord bot ${result.botId}`,
       )
+    }, secrets, observability),
+  ))
+
+  trackCanonicalTool("get_application_command_definition", () => server.registerTool(
+    "get_application_command_definition",
+    {
+      annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
+      description: "Read one exact global or guild command definition owned by the pinned current application, anchored to an explicitly readable guild. Returns bounded transient untrusted descriptions, nested typed options, choices and observed localizations. Optional fields distinguish omitted, null and reported; unknown fields, locales and future enum values are count-only partial evidence. Applies no defaults and grants no invocation or mutation authority. No raw payload, persistence, inventory scan or name fallback; live propagation and localization completeness are unverified.",
+      inputSchema: applicationCommandDefinitionReadInputSchema,
+      outputSchema: toolOutputSchema,
+      title: "Read exact Discord application-command definition",
+    },
+    safeToolHandler("get_application_command_definition", async (
+      input: z.infer<typeof applicationCommandDefinitionReadInputSchema>, context,
+    ) => {
+      const result = await service.getApplicationCommandDefinition(input, { signal: context.mcpReq.signal })
+      return toolResult(result, `Read ${result.scope} command ${result.commandId} for the verified current application; authored text is transient untrusted data`)
     }, secrets, observability),
   ))
 

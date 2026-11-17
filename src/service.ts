@@ -39,6 +39,12 @@ import type {
 } from "./activity-log.js"
 import { JsonlActivityLog } from "./activity-log.js"
 import {
+  ApplicationCommandDefinitionReadService,
+  normalizeApplicationCommandDefinitionReadRequest,
+  type ApplicationCommandDefinitionReadRequest,
+  type ApplicationCommandDefinitionReadResult,
+} from "./application-command-definition-read-service.js"
+import {
   ApplicationCommandAuditService,
   type ApplicationCommandAuditResult,
 } from "./application-command-audit-service.js"
@@ -1126,6 +1132,8 @@ export interface DiscordServiceClient {
   listGuildApplicationCommands: DiscordClient["listGuildApplicationCommands"]
   listGuildApplicationCommandsWithLocalizations: DiscordClient["listGuildApplicationCommandsWithLocalizations"]
   listGuildApplicationCommandPermissions: DiscordClient["listGuildApplicationCommandPermissions"]
+  getGlobalApplicationCommand?: DiscordClient["getGlobalApplicationCommand"]
+  getGuildApplicationCommand?: DiscordClient["getGuildApplicationCommand"]
   listGlobalApplicationCommands: DiscordClient["listGlobalApplicationCommands"]
   listGlobalApplicationCommandsWithLocalizations: DiscordClient["listGlobalApplicationCommandsWithLocalizations"]
   listGuildBans: DiscordClient["listGuildBans"]
@@ -1654,6 +1662,7 @@ export class ConnectorService {
   readonly #applicationActivityInstanceService: ApplicationActivityInstanceService
   readonly #applicationEntitlementService: ApplicationEntitlementService
   readonly #applicationCommandAuditService: ApplicationCommandAuditService
+  readonly #applicationCommandDefinitionReadService: ApplicationCommandDefinitionReadService
   readonly #guildApplicationCommandService: GuildApplicationCommandService
   readonly #globalApplicationCommandService: GlobalApplicationCommandService
   readonly #applicationRoleConnectionMetadataAuditService: ApplicationRoleConnectionMetadataAuditService
@@ -1857,6 +1866,20 @@ export class ConnectorService {
     })
     this.#applicationCommandAuditService = new ApplicationCommandAuditService({
       client: this.#client,
+      policy: this.#policy,
+    })
+    this.#applicationCommandDefinitionReadService = new ApplicationCommandDefinitionReadService({
+      client: {
+        getGuild: (guildId, requestOptions) => this.#client.getGuild(guildId, requestOptions),
+        getGlobalApplicationCommand: (applicationId, commandId, requestOptions) => {
+          if (!this.#client.getGlobalApplicationCommand) throw new ConfigurationError("Exact application-command reads are unavailable in this client")
+          return this.#client.getGlobalApplicationCommand(applicationId, commandId, requestOptions)
+        },
+        getGuildApplicationCommand: (applicationId, guildId, commandId, requestOptions) => {
+          if (!this.#client.getGuildApplicationCommand) throw new ConfigurationError("Exact application-command reads are unavailable in this client")
+          return this.#client.getGuildApplicationCommand(applicationId, guildId, commandId, requestOptions)
+        },
+      },
       policy: this.#policy,
     })
     this.#communityActivityService = new CommunityActivityService({
@@ -2647,6 +2670,22 @@ export class ConnectorService {
       identity.application.id,
       identity.bot.id,
       options,
+    )
+  }
+
+  async getApplicationCommandDefinition(
+    request: ApplicationCommandDefinitionReadRequest,
+    options: RequestOptions = {},
+  ): Promise<ApplicationCommandDefinitionReadResult> {
+    const capturedRequest = normalizeApplicationCommandDefinitionReadRequest(request)
+    const capturedOptions = { ...options }
+    this.#policy.assertGuildAllowed(capturedRequest.guildId)
+    const identity = await this.#verifyIdentity(capturedOptions)
+    return this.#applicationCommandDefinitionReadService.get(
+      identity.application.id,
+      identity.bot.id,
+      capturedRequest,
+      capturedOptions,
     )
   }
 

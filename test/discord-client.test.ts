@@ -11681,3 +11681,35 @@ test("Discord server media never retries ambiguous writes and keeps failures pri
   }) })
   await assert.rejects(() => oversized.getGuildMedia("100"))
 })
+
+test("Discord client reads exact application-command definitions without localization query or private diagnostics", async () => {
+  const requests: Array<{ method: string; url: string }> = []
+  const observations: RecordedObservation[] = []
+  const client = new DiscordClient({ apiBaseUrl: API_BASE_URL, token: TOKEN,
+    observer: recordingObserver(observations), fetchImplementation: async (input, init) => {
+      requests.push({ method: init?.method ?? "GET", url: String(input) })
+      return jsonResponse({ id: "300" })
+    },
+  })
+  await client.getGlobalApplicationCommand("100", "300")
+  await client.getGuildApplicationCommand("100", "200", "300")
+  assert.deepEqual(requests, [
+    { method: "GET", url: `${API_BASE_URL}/applications/100/commands/300` },
+    { method: "GET", url: `${API_BASE_URL}/applications/100/guilds/200/commands/300` },
+  ])
+  assert.deepEqual(observations.map(({ operation }) => operation), ["get_global_application_command", "get_guild_application_command"])
+  assert.equal(JSON.stringify(observations).includes("300"), false)
+
+  let calls = 0
+  const invalid = new DiscordClient({ apiBaseUrl: API_BASE_URL, token: TOKEN, fetchImplementation: async () => { calls += 1; return jsonResponse({}) } })
+  for (const id of ["0", "01", "invalid", "18446744073709551616"]) {
+    assert.throws(() => invalid.getGlobalApplicationCommand("100", id), RangeError)
+    assert.throws(() => invalid.getGuildApplicationCommand("100", id, "300"), RangeError)
+  }
+  assert.equal(calls, 0)
+  const marker = "private-exact-command-content"
+  const failed = new DiscordClient({ apiBaseUrl: API_BASE_URL, token: TOKEN, fetchImplementation: async () => { throw new Error(marker) } })
+  await assert.rejects(failed.getGlobalApplicationCommand("100", "300"), (error: unknown) => error instanceof Error && error.cause === undefined && !error.message.includes(marker))
+  const oversized = new DiscordClient({ apiBaseUrl: API_BASE_URL, token: TOKEN, fetchImplementation: async () => new Response("x".repeat(DISCORD_LIMITS.applicationCommandInventoryResponseBytes + 1)) })
+  await assert.rejects(oversized.getGuildApplicationCommand("100", "200", "300"), /exceeded its local response bound/)
+})

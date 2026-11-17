@@ -456,3 +456,16 @@ test("source timeout outcomes preserve reviewed duration units and qualify absol
   assert.match(mapping.instruction, /actual expiry calculated at final dispatch/u)
   assert.match(mapping.instruction, /absolute communication_disabled_until values are not imported/u)
 })
+
+test("authored command inspection maps to exact transient definitions without write authority", async () => {
+  const targetCatalog = await checkDiscordCatalog()
+  for (const [source, name] of [["cappyeo@0.34.1", "commands_get_global"], ["orygn@2.0.0", "list_app_commands"], ["pr5ias@1.1.1", "list_commands"], ["thestreamcode@0.2.0", "discord_list_application_commands"]]) {
+    const plan = await createMigrationPlan(source!, { checkCatalog: async () => targetCatalog })
+    const mapping = plan.mappings.find(({ sourceTools }) => sourceTools.includes(name!))
+    assert.ok(mapping)
+    assert.ok(mapping.targetTools.includes("get_application_command_definition"))
+    assert.match(mapping.instruction, /omitted, null and reported/u)
+    assert.match(mapping.instruction, /no write capability/u)
+    assert.match(mapping.instruction, /not an automatic rich inventory export/u)
+  }
+})

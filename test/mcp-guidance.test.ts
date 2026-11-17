@@ -363,6 +363,7 @@ function guidanceService(options: {
     throw new Error("Unexpected service call")
   }
   const service: DiscordToolService = {
+    getApplicationCommandDefinition: unexpected,
     getGuildMedia: unexpected,
     planGuildMediaChange: unexpected,
     executeGuildMediaChange: unexpected,

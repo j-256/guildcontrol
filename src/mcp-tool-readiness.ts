@@ -931,6 +931,7 @@ function exactRequirement(
   if (name === "get_current_bot_profile") {
     return application(["$.capabilities.botProfileAudit"])
   }
+  if (name === "get_application_command_definition") return guild([])
   if (name === "audit_application_commands") return guild([])
   if (name === "audit_bot_installations" || name === "get_connector_status") {
     return application([GUILD_READ_SCOPE])
