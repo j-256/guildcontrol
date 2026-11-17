@@ -1,3 +1,4 @@
+import { AuditLogError } from "../src/errors.js"
 import assert from "node:assert/strict"
 import {
   appendFile,
@@ -5750,4 +5751,42 @@ test("associated Stage activity retains only the selected event ID with strict c
   await assert.rejects(store.append(new Proxy(base, { get() { callbacks++; throw new Error("private-stage-marker") }, ownKeys() { callbacks++; throw new Error("private-stage-marker") }, getOwnPropertyDescriptor() { callbacks++; throw new Error("private-stage-marker") } }) as never))
   assert.equal(callbacks, 0)
   assert.doesNotMatch(await readFile(file, "utf8"), /private-|rawRemainder|topic|eventEffects|image/u)
+})
+
+test("JSONL moderation activity preserves exact absolute deadline provenance without duration fabrication", async context => {
+  const root = await mkdtemp(join(tmpdir(), "guildcontrol-absolute-timeout-activity-"))
+  context.after(() => rm(root, { force: true, recursive: true }))
+  const file = join(root, "activity.jsonl")
+  const store = new JsonlActivityLog(file)
+  const deadline = "2026-08-14T01:00:00.123456789Z"
+  const base = { ...moderation("1", "pending"), durationMinutes: null, requestedTimeoutUntil: deadline }
+  await store.append(base)
+  await store.append({ ...base, id: "2", status: "completed", timeoutUntil: deadline, verification: "match" })
+  await store.append({ ...base, id: "3", status: "failed", error: "AdministrationStateError" })
+  const invalid = [{ requestedTimeoutUntil: null }, { requestedTimeoutUntil: undefined }, { requestedTimeoutUntil: "2026-02-31T00:00:00.000Z" },
+    { requestedTimeoutUntil: "2026-08-14T01:00:00.1234567891Z" }, { requestedTimeoutUntil: "2026-08-14T02:00:00.123456789+01:00" },
+    { durationMinutes: 1 }, { durationSeconds: 1 }, { action: "remove-timeout" }, { rawReason: "private absolute reason" },
+    { status: "completed", timeoutUntil: "2026-08-14T01:00:00.1234567891Z", verification: "match" }]
+  for (const extra of invalid) await appendFile(file, `${JSON.stringify({ ...base, ...extra })}\n`)
+  const observed = await store.list()
+  assert.deepEqual(observed.entries.map(entry => entry.id), ["3", "2", "1"])
+  assert.equal(observed.skippedLines, invalid.length)
+  assert.equal((observed.entries[1] as MemberModerationActivity).requestedTimeoutUntil, deadline)
+  assert.equal(observed.entries.some(entry => Object.hasOwn(entry, "durationSeconds")), false)
+  assert.doesNotMatch(JSON.stringify(observed), /private absolute reason|rawReason/u)
+})
+
+test("absolute deadline activity rejects callback-bearing selected records before any parser or fallback", async context => {
+  const root = await mkdtemp(join(tmpdir(), "guildcontrol-absolute-timeout-activity-callback-"))
+  context.after(() => rm(root, { force: true, recursive: true }))
+  const store = new JsonlActivityLog(join(root, "activity.jsonl"))
+  const base = { ...moderation("1", "pending"), durationMinutes: null, requestedTimeoutUntil: "2026-08-14T01:00:00.123456789Z" }
+  let callbacks = 0
+  const selectedGetter = Object.defineProperty({ ...base }, "requestedTimeoutUntil", { enumerable: true, get() { callbacks++; return callbacks <= 2 ? base.requestedTimeoutUntil : "private absolute marker" } })
+  const kindGetter = Object.defineProperty({ ...base }, "kind", { enumerable: true, get() { callbacks++; return "member-verification-change" } })
+  const toJSON = { ...base, toJSON() { callbacks++; return "private absolute marker" } }
+  const proxy = new Proxy(base, { getPrototypeOf() { callbacks++; return Object.prototype }, ownKeys() { callbacks++; return Reflect.ownKeys(base) } })
+  for (const value of [selectedGetter, kindGetter, toJSON, proxy]) await assert.rejects(store.append(value as never), AuditLogError)
+  assert.equal(callbacks, 0)
+  await assert.rejects(readFile(join(root, "activity.jsonl")), { code: "ENOENT" })
 })

@@ -6,6 +6,7 @@ import {
 } from "node:fs/promises"
 import { dirname } from "node:path"
 import { types as utilTypes } from "node:util"
+import { captureAbsoluteTimeoutValue, normalizeAbsoluteTimeoutTimestamp } from "./absolute-timeout.js"
 import { isExplicitOffsetIso8601Timestamp } from "./iso-timestamp.js"
 
 import {
@@ -352,6 +353,7 @@ export interface MemberModerationActivity {
   deleteMessageSeconds: number | null
   durationMinutes: number | null
   durationSeconds?: number
+  requestedTimeoutUntil?: string
   error: string | null
   guildId: string
   id: string
@@ -2197,6 +2199,11 @@ function parseMemberModerationActivity(
   const record = value as Record<string, unknown>
   const status = String(record.status)
   const secondsMode = Object.hasOwn(record, "durationSeconds")
+  const absoluteMode = Object.hasOwn(record, "requestedTimeoutUntil")
+  let canonicalRequestedDeadline = false
+  if (absoluteMode) {
+    try { canonicalRequestedDeadline = normalizeAbsoluteTimeoutTimestamp(record.requestedTimeoutUntil) === record.requestedTimeoutUntil } catch { return undefined }
+  }
   const validActionParameters = record.action === "ban"
     ? Number.isInteger(record.deleteMessageSeconds)
       && (record.deleteMessageSeconds as number) >= 0
@@ -2204,14 +2211,19 @@ function parseMemberModerationActivity(
       && record.durationMinutes === null
     : record.action === "timeout"
       ? record.deleteMessageSeconds === null
-        && (secondsMode
-          ? record.durationMinutes === null && Number.isSafeInteger(record.durationSeconds)
+        && (absoluteMode
+          ? !secondsMode && record.durationMinutes === null && canonicalRequestedDeadline
+          : secondsMode
+            ? record.durationMinutes === null && Number.isSafeInteger(record.durationSeconds)
             && (record.durationSeconds as number) >= 1 && (record.durationSeconds as number) <= ADMINISTRATION_LIMITS.timeoutSeconds
           : Number.isInteger(record.durationMinutes)
             && (record.durationMinutes as number) >= 1
             && (record.durationMinutes as number) <= ADMINISTRATION_LIMITS.timeoutMinutes)
       : record.deleteMessageSeconds === null && record.durationMinutes === null
-  const validTimeoutUntil = record.action === "timeout"
+  const validTimeoutUntil = absoluteMode
+    ? (status === "pending" || status === "failed") ? record.timeoutUntil === null
+      : (status === "uncertain" && record.timeoutUntil === null) || record.timeoutUntil === record.requestedTimeoutUntil
+    : record.action === "timeout"
     ? status === "pending"
       ? record.timeoutUntil === null
       : secondsMode && status === "failed" && record.timeoutUntil === null
@@ -2220,9 +2232,9 @@ function parseMemberModerationActivity(
           : !Number.isNaN(Date.parse(record.timeoutUntil)))
     : record.timeoutUntil === null
   if (
-    Object.keys(record).length !== MEMBER_MODERATION_ACTIVITY_KEYS.size + (secondsMode ? 1 : 0)
-    || Object.keys(record).some((key) => !MEMBER_MODERATION_ACTIVITY_KEYS.has(key) && !(secondsMode && key === "durationSeconds"))
-    || secondsMode && record.action !== "timeout"
+    Object.keys(record).length !== MEMBER_MODERATION_ACTIVITY_KEYS.size + (secondsMode ? 1 : 0) + (absoluteMode ? 1 : 0)
+    || Object.keys(record).some((key) => !MEMBER_MODERATION_ACTIVITY_KEYS.has(key) && !(secondsMode && key === "durationSeconds") && !(absoluteMode && key === "requestedTimeoutUntil"))
+    || (secondsMode || absoluteMode) && record.action !== "timeout"
     || record.schemaVersion !== SCHEMA_VERSION
     || record.kind !== "member-moderation"
     || typeof record.id !== "string"
@@ -2272,6 +2284,7 @@ function parseMemberModerationActivity(
     deleteMessageSeconds: record.deleteMessageSeconds as number | null,
     durationMinutes: record.durationMinutes as number | null,
     ...(secondsMode ? { durationSeconds: record.durationSeconds as number } : {}),
+    ...(absoluteMode ? { requestedTimeoutUntil: record.requestedTimeoutUntil as string } : {}),
     error: record.error,
     guildId: record.guildId,
     id: record.id,
@@ -7414,6 +7427,9 @@ function parseWebhookAvatarActivity(value: object): WebhookCreationActivity | We
 function parseActivityEntry(value: unknown): ActivityEntry | undefined {
   if (value && typeof value === "object") {
     if (utilTypes.isProxy(value)) return undefined
+    if (Object.hasOwn(value, "requestedTimeoutUntil")) {
+      try { return parseMemberModerationActivity(captureAbsoluteTimeoutValue(value)) } catch { return undefined }
+    }
     if (Object.hasOwn(value, "scheduledEventId")) return parseAssociatedStageActivity(value)
     if (Object.hasOwn(value, "initialOverwriteMode")) return parseInitialChannelOverwriteActivity(value)
     if (Object.hasOwn(value, "avatarAction")) return parseWebhookAvatarActivity(value)
@@ -7498,7 +7514,7 @@ export class JsonlActivityLog implements ActivityStore {
 
   async append(entry: ActivityEntry): Promise<void> {
     const normalized = parseActivityEntry(entry) || (
-      !utilTypes.isProxy(entry) && !Object.hasOwn(entry, "avatarAction") && !Object.hasOwn(entry, "initialOverwriteMode") && !Object.hasOwn(entry, "scheduledEventId") && entry.kind === "member-verification-change"
+      !utilTypes.isProxy(entry) && !Object.hasOwn(entry, "avatarAction") && !Object.hasOwn(entry, "initialOverwriteMode") && !Object.hasOwn(entry, "scheduledEventId") && !Object.hasOwn(entry, "requestedTimeoutUntil") && entry.kind === "member-verification-change"
         ? parseMemberVerificationActivity({
             desiredBypassesVerification: entry.desiredBypassesVerification,
             error: entry.error,

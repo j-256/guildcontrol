@@ -1,3 +1,4 @@
+import { hasAbsoluteTimeoutSelection, captureAbsoluteTimeoutValue, captureAbsoluteTimeoutRequestOptions } from "./absolute-timeout.js"
 import { StageEventAssociationService, normalizeStageEventAssociationRequest, type StageEventAssociationRequest, type StageEventAssociationPlan, type StageEventAssociationResult, type StageEventAssociationServiceOptions } from "./stage-event-association-service.js"
 import { captureStageAssociationData, captureStageAssociationRequestOptions } from "./stage-event-association.js"
 import { captureInitialChannelOverwriteValue, captureInitialChannelOverwriteRequestOptions } from "./channel-initial-overwrites.js"
@@ -2135,12 +2136,17 @@ export class ConnectorService {
       policy: this.#policy,
       ...options.nativeInteractionCommandOptions,
     })
+    const { clock: administrationClock, planKey: administrationPlanKey, randomId: administrationRandomId } = options.administrationOptions ?? {}
     this.#administrationService = new AdministrationService({
+      ...(administrationClock === undefined ? {} : { clock: administrationClock }),
+      ...(administrationPlanKey === undefined ? {} : { planKey: administrationPlanKey }),
+      ...(administrationRandomId === undefined ? {} : { randomId: administrationRandomId }),
       activityStore: this.#activityStore,
       client: this.#client,
       operationStore,
       policy: this.#policy,
-      ...options.administrationOptions,
+      ...(this.#config.expectedApplicationId === undefined ? {} : { expectedApplicationId: this.#config.expectedApplicationId }),
+      ...(this.#config.expectedBotId === undefined ? {} : { expectedBotId: this.#config.expectedBotId }),
     })
     this.#bulkGuildBanService = new BulkGuildBanService({
       activityStore: this.#activityStore,
@@ -5006,6 +5012,12 @@ export class ConnectorService {
     request: MemberModerationRequest,
     options: RequestOptions = {},
   ): Promise<MemberModerationPlan> {
+    if (hasAbsoluteTimeoutSelection(request)) {
+      const capturedRequest = captureAbsoluteTimeoutValue(request)
+      const capturedOptions = captureAbsoluteTimeoutRequestOptions(options)
+      normalizeMemberModerationRequest(capturedRequest)
+      return this.#administrationService.plan(this.#config.expectedApplicationId ?? "", this.#config.expectedBotId ?? "", capturedRequest, capturedOptions)
+    }
     const capturedRequest = { ...request }
     const capturedOptions = { ...options }
     normalizeMemberModerationRequest(capturedRequest)
@@ -6472,6 +6484,15 @@ export class ConnectorService {
     planDigest: string,
     options: RequestOptions = {},
   ): Promise<MemberModerationResult> {
+    if (hasAbsoluteTimeoutSelection(request)) {
+      const capturedRequest = captureAbsoluteTimeoutValue(request)
+      const capturedOptions = captureAbsoluteTimeoutRequestOptions(options)
+      const normalized = normalizeMemberModerationRequest(capturedRequest)
+      if (typeof planDigest !== "string" || !REVIEWED_PLAN_DIGEST_PATTERN.test(planDigest)) throw new RangeError("Discord administration plan digest is invalid")
+      return this.#coordinateWrite("member-moderation", normalized.operationKey, planDigest,
+        [writeResourceTarget("member", normalized.userId), writeGuildCollectionTarget("members", normalized.guildId)],
+        () => this.#administrationService.execute(this.#config.expectedApplicationId ?? "", this.#config.expectedBotId ?? "", capturedRequest, planDigest, capturedOptions))
+    }
     const capturedRequest = { ...request }
     const capturedOptions = { ...options }
     const normalized = normalizeMemberModerationRequest(capturedRequest)

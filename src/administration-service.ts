@@ -1,4 +1,7 @@
 import { randomUUID } from "node:crypto"
+import { types as utilTypes } from "node:util"
+
+import { normalizeAbsoluteTimeoutTimestamp, absoluteTimeoutInstant, assertAbsoluteTimeoutDeadline, assertAbsoluteTimeoutDispatchDeadline, captureAbsoluteTimeoutValue, captureAbsoluteTimeoutRequestOptions, hasAbsoluteTimeoutSelection } from "./absolute-timeout.js"
 
 import type {
   ActivityStore,
@@ -54,6 +57,11 @@ import type {
 } from "./types.js"
 
 const STATE_UNAVAILABLE = "administration-state-unavailable"
+const ABSOLUTE_REQUEST_DOMAIN = "guildcontrol-member-moderation-absolute-request.v1"
+const ABSOLUTE_PLAN_DOMAIN = "guildcontrol-member-moderation-absolute-plan.v1"
+const THROW_IF_ABORTED = AbortSignal.prototype.throwIfAborted
+const ABSOLUTE_READ_ROUTES = Object.freeze({ application: "/applications/@me", user: "/users/@me", guild: "/guilds/{guild.id}", roles: "/guilds/{guild.id}/roles", member: "/guilds/{guild.id}/members/{user.id}" })
+type AbsoluteReadRoute = typeof ABSOLUTE_READ_ROUTES[keyof typeof ABSOLUTE_READ_ROUTES]
 const SECONDS_REQUEST_DOMAIN = "guildcontrol-member-moderation-seconds-request.v1"
 const ACTIONS: ReadonlySet<string> = new Set(MEMBER_MODERATION_ACTIONS)
 const REQUEST_KEYS = [
@@ -62,6 +70,7 @@ const REQUEST_KEYS = [
   "deleteMessageSeconds",
   "durationMinutes",
   "durationSeconds",
+  "timeoutUntil",
   "guildId",
   "operationKey",
   "userId",
@@ -73,6 +82,7 @@ export interface MemberModerationRequest {
   deleteMessageSeconds?: number
   durationMinutes?: number
   durationSeconds?: number
+  timeoutUntil?: string
   guildId: string
   operationKey: string
   userId: string
@@ -84,6 +94,7 @@ export interface NormalizedMemberModerationRequest {
   deleteMessageSeconds: number | null
   durationMinutes: number | null
   durationSeconds?: number
+  timeoutUntil?: string
   guildId: string
   operationKey: string
   operationKeyHash: string
@@ -120,6 +131,7 @@ export interface MemberModerationPlan {
     deleteMessageSeconds: number | null
     durationMinutes: number | null
     durationSeconds?: number
+    timeoutUntil?: string
     estimatedTimeoutUntil: string | null
   }
   permission: {
@@ -191,7 +203,9 @@ export interface AdministrationServiceOptions {
     | "modifyGuildMemberTimeout"
     | "removeGuildBan"
     | "removeGuildMember"
-  >
+  > & Partial<Pick<DiscordClient, "getCurrentApplication" | "getCurrentUser">>
+  expectedApplicationId?: string
+  expectedBotId?: string
   clock?: () => Date
   operationStore: OperationStore
   planKey?: Uint8Array
@@ -216,7 +230,7 @@ interface ModerationReadback {
   verification: "drift" | "match"
 }
 
-interface SecondsPendingProof {
+interface ModerationPendingProof {
   readonly applicationId: string
   readonly botId: string
   readonly receipt: Readonly<OperationReceipt>
@@ -266,6 +280,8 @@ function assertIntegerRange(
 export function normalizeMemberModerationRequest(
   request: MemberModerationRequest,
 ): NormalizedMemberModerationRequest {
+  const absolute = hasAbsoluteTimeoutSelection(request)
+  if (absolute) request = captureAbsoluteTimeoutValue(request)
   if (!request || typeof request !== "object" || Array.isArray(request)) {
     throw new RangeError("Discord member moderation request must be an exact object")
   }
@@ -286,6 +302,7 @@ export function normalizeMemberModerationRequest(
   if (
     !positiveSnowflake(request.guildId)
     || !positiveSnowflake(request.userId)
+    || absolute && (!absoluteSnowflake(request.guildId) || !absoluteSnowflake(request.userId))
   ) {
     throw new RangeError("Discord member moderation requires exact snowflake IDs")
   }
@@ -294,7 +311,11 @@ export function normalizeMemberModerationRequest(
   let deleteMessageSeconds: number | null = null
   let durationMinutes: number | null = null
   let durationSeconds: number | undefined
-  if (Object.hasOwn(request, "durationSeconds")) {
+  let timeoutUntil: string | undefined
+  if (Object.hasOwn(request, "timeoutUntil")) {
+    if (request.action !== "timeout" || Object.hasOwn(request, "durationMinutes") || Object.hasOwn(request, "durationSeconds") || Object.hasOwn(request, "deleteMessageSeconds")) throw new RangeError("Discord absolute timeout requires exactly one timeout selector")
+    timeoutUntil = normalizeAbsoluteTimeoutTimestamp(request.timeoutUntil)
+  } else if (Object.hasOwn(request, "durationSeconds")) {
     if (request.action !== "timeout" || Object.hasOwn(request, "durationMinutes")) {
       throw new RangeError("Discord timeout seconds require the timeout action and exactly one duration unit")
     }
@@ -340,6 +361,7 @@ export function normalizeMemberModerationRequest(
     deleteMessageSeconds,
     durationMinutes,
     ...(durationSeconds !== undefined ? { durationSeconds } : {}),
+    ...(timeoutUntil !== undefined ? { timeoutUntil } : {}),
     guildId: request.guildId,
     operationKey: request.operationKey,
     operationKeyHash: operationKeyHash(request.operationKey),
@@ -512,6 +534,7 @@ function activityEntry(options: {
     deleteMessageSeconds: options.request.deleteMessageSeconds,
     durationMinutes: options.request.durationMinutes,
     ...(options.request.durationSeconds !== undefined ? { durationSeconds: options.request.durationSeconds } : {}),
+    ...(options.request.timeoutUntil !== undefined ? { requestedTimeoutUntil: options.request.timeoutUntil } : {}),
     error: options.error ?? null,
     guildId: options.request.guildId,
     id: options.activityId,
@@ -612,6 +635,43 @@ async function withTargetLock<T>(
   }
 }
 
+function absoluteSnowflake(value: unknown): value is string {
+  return typeof value === "string" && /^[1-9][0-9]{0,19}$/u.test(value) && BigInt(value) <= DISCORD_SNOWFLAKE_MAX
+}
+function absoluteAbort(options: RequestOptions): void {
+  if (options.signal) THROW_IF_ABORTED.call(options.signal)
+}
+function absoluteMember(value: DiscordGuildMember, expectedId: string, connector = false, guildId?: string): DiscordGuildMember {
+  if (!value || typeof value !== "object" || Array.isArray(value) || !Object.hasOwn(value, "user") || !value.user || !Object.hasOwn(value.user, "id") || value.user.id !== expectedId
+    || !Object.hasOwn(value.user, "username") || typeof value.user.username !== "string"
+    || Object.hasOwn(value.user, "global_name") && value.user.global_name !== null && typeof value.user.global_name !== "string"
+    || Object.hasOwn(value, "nick") && value.nick !== null && typeof value.nick !== "string"
+    || !Object.hasOwn(value, "roles") || !Array.isArray(value.roles) || value.roles.some(id => !absoluteSnowflake(id)) || new Set(value.roles).size !== value.roles.length
+    || guildId !== undefined && Object.hasOwn(value, "guild_id") && (value as DiscordGuildMember & { guild_id?: unknown }).guild_id !== guildId
+    || connector && value.user.bot !== true || Object.hasOwn(value.user, "bot") && typeof value.user.bot !== "boolean"
+    || Object.hasOwn(value.user, "system") && value.user.system !== false || Object.hasOwn(value, "pending") && typeof value.pending !== "boolean") {
+    throw new AdministrationStateError("Discord absolute timeout member evidence is invalid")
+  }
+  return value
+}
+function absoluteTimeoutState(member: DiscordGuildMember): string | null {
+  if (!member || !Object.hasOwn(member, "communication_disabled_until")) throw new AdministrationStateError("Discord absolute timeout expiry evidence is missing")
+  return member.communication_disabled_until === null ? null : normalizeAbsoluteTimeoutTimestamp(member.communication_disabled_until)
+}
+function absoluteFailure(error: unknown): { code: string; status: number | null; providerCode: number | undefined } {
+  if (!error || typeof error !== "object" || utilTypes.isProxy(error)) return { code: "Error", status: null, providerCode: undefined }
+  const prototype = Object.getPrototypeOf(error)
+  if (prototype === DiscordApiError.prototype) {
+    const status = Object.getOwnPropertyDescriptor(error, "status"), code = Object.getOwnPropertyDescriptor(error, "code")
+    const statusValue: unknown = status && "value" in status ? status.value : undefined
+    const codeValue: unknown = code && "value" in code ? code.value : undefined
+    const safeStatus = typeof statusValue === "number" && Number.isSafeInteger(statusValue) && statusValue >= 100 && statusValue <= 599 ? statusValue : null
+    const safeCode = typeof codeValue === "number" && Number.isSafeInteger(codeValue) && codeValue >= 0 ? codeValue : undefined
+    return { code: `DiscordApiError.${safeStatus ?? "unknown"}.${safeCode ?? "unknown"}`, status: safeStatus, providerCode: safeCode }
+  }
+  return { code: prototype === AdministrationPlanChangedError.prototype ? "AdministrationPlanChangedError" : prototype === AdministrationStateError.prototype ? "AdministrationStateError" : "Error", status: null, providerCode: undefined }
+}
+
 export class AdministrationService {
   readonly #activityStore: ActivityStore
   readonly #client: AdministrationServiceOptions["client"]
@@ -621,14 +681,18 @@ export class AdministrationService {
   readonly #planKey: Uint8Array
   readonly #policy: ScopePolicy
   readonly #randomId: () => string
+  readonly #expectedApplicationId: string | undefined
+  readonly #expectedBotId: string | undefined
 
   constructor(options: AdministrationServiceOptions) {
     this.#activityStore = options.activityStore
     this.#client = options.client
+    this.#expectedApplicationId = options.expectedApplicationId
+    this.#expectedBotId = options.expectedBotId
     this.#clock = options.clock || (() => new Date())
     this.#locks = moderationLocks(options.operationStore)
     this.#operationStore = options.operationStore
-    this.#planKey = options.planKey || createReviewedPlanKey()
+    this.#planKey = options.planKey ? new Uint8Array(options.planKey) : createReviewedPlanKey()
     this.#policy = options.policy
     this.#randomId = options.randomId || randomUUID
   }
@@ -639,16 +703,16 @@ export class AdministrationService {
     request: MemberModerationRequest,
     options: RequestOptions = {},
   ): Promise<MemberModerationPlan> {
-    return this.#planNormalized(
-      applicationId,
-      botId,
-      normalizeMemberModerationRequest(request),
-      options,
-    )
+    const normalized = normalizeMemberModerationRequest(request)
+    if (normalized.timeoutUntil !== undefined) {
+      try { return await this.#planNormalized(applicationId, botId, normalized, captureAbsoluteTimeoutRequestOptions(options)) }
+      catch { throw new AdministrationStateError("Discord absolute timeout review evidence is invalid or unavailable") }
+    }
+    return this.#planNormalized(applicationId, botId, normalized, options)
   }
 
-  #secondsRequestDigest(applicationId: string, botId: string, request: NormalizedMemberModerationRequest): string {
-    return reviewedPlanDigest(this.#planKey, { domain: SECONDS_REQUEST_DOMAIN, applicationId, botId, request })
+  #strictRequestDigest(applicationId: string, botId: string, request: NormalizedMemberModerationRequest): string {
+    return reviewedPlanDigest(this.#planKey, { domain: request.timeoutUntil !== undefined ? ABSOLUTE_REQUEST_DOMAIN : SECONDS_REQUEST_DOMAIN, applicationId, botId, request })
   }
 
   async #state(
@@ -656,35 +720,54 @@ export class AdministrationService {
     botId: string,
     request: NormalizedMemberModerationRequest,
     options: RequestOptions,
-    proof?: SecondsPendingProof,
+    proof?: ModerationPendingProof,
+    ownership?: (owned: boolean) => void,
   ): Promise<ModerationState> {
     if (!positiveSnowflake(applicationId) || !positiveSnowflake(botId)) {
       throw new RangeError(
         "Discord member moderation planning requires exact application and bot snowflakes",
       )
     }
+    const absolute = request.timeoutUntil !== undefined
+    if (absolute) {
+      ownership?.(false)
+      if (!absoluteSnowflake(applicationId) || !absoluteSnowflake(botId) || applicationId !== this.#expectedApplicationId || botId !== this.#expectedBotId || !absoluteSnowflake(this.#expectedApplicationId) || !absoluteSnowflake(this.#expectedBotId)) throw new AdministrationStateError("Discord absolute timeout configured identity is invalid")
+      absoluteAbort(options)
+      assertAbsoluteTimeoutDeadline(request.timeoutUntil, this.#clock().getTime())
+    }
     this.#policy.assertMemberAdministrationAllowed(request.guildId, request.userId)
     if (request.userId === botId) {
       throw new AdministrationStateError("The connector bot cannot moderate itself")
     }
-    const receipt = await this.#operationStore.get(
-      "member-moderation",
-      request.operationKeyHash,
-    )
+    const rawReceipt = await this.#operationStore.get("member-moderation", request.operationKeyHash)
+    const receipt = absolute && rawReceipt !== undefined ? captureAbsoluteTimeoutValue(rawReceipt) : rawReceipt
     if (proof) {
-      if (request.durationSeconds === undefined || proof.applicationId !== applicationId || proof.botId !== botId
+      if (request.durationSeconds === undefined && !absolute || proof.applicationId !== applicationId || proof.botId !== botId
         || proof.receipt.guildId !== request.guildId || proof.receipt.operationKeyHash !== request.operationKeyHash
-        || proof.requestDigest !== this.#secondsRequestDigest(applicationId, botId, request)
+        || proof.requestDigest !== this.#strictRequestDigest(applicationId, botId, request)
         || !ownPendingMatches(receipt, proof.receipt)) {
-        throw new AdministrationStateError("Discord timeout seconds pending receipt ownership changed")
+        throw new AdministrationStateError(absolute ? "Discord absolute timeout pending receipt ownership changed" : "Discord timeout seconds pending receipt ownership changed")
       }
+      if (absolute) ownership?.(true)
     } else if (receipt) throw new AdministrationOperationConflictError(receiptView(receipt))
-
+    if (absolute) await this.#absoluteIdentity(applicationId, botId, options)
+    const read = <T>(operation: () => Promise<T>, route: AbsoluteReadRoute = ABSOLUTE_READ_ROUTES.member): Promise<T> => absolute ? this.#absoluteRead(operation, options, "GET", route) : operation()
     const [guild, botMember, roles] = await Promise.all([
-      this.#client.getGuild(request.guildId, options),
-      this.#client.getGuildMember(request.guildId, botId, options),
-      this.#client.getGuildRoles(request.guildId, options),
+      read(() => this.#client.getGuild(request.guildId, options), ABSOLUTE_READ_ROUTES.guild),
+      read(() => this.#client.getGuildMember(request.guildId, botId, options)),
+      read(() => this.#client.getGuildRoles(request.guildId, options), ABSOLUTE_READ_ROUTES.roles),
     ])
+    if (absolute) {
+      if (!absoluteSnowflake(guild.owner_id) || !Array.isArray(roles) || roles.length > DISCORD_LIMITS.guildRoles || roles.some(role => !role || typeof role !== "object" || Array.isArray(role)
+        || !Object.hasOwn(role, "id") || !absoluteSnowflake(role.id)
+        || !Object.hasOwn(role, "permissions") || typeof role.permissions !== "string" || !/^(?:0|[1-9][0-9]*)$/u.test(role.permissions)
+        || !Object.hasOwn(role, "position") || !Number.isSafeInteger(role.position) || role.position < 0
+        || !Object.hasOwn(role, "managed") || typeof role.managed !== "boolean"
+        || !Object.hasOwn(role, "name") || typeof role.name !== "string") || new Set(roles.map(role => role.id)).size !== roles.length) throw new AdministrationStateError("Discord absolute timeout guild or role inventory is invalid")
+      absoluteMember(botMember, botId, true, request.guildId)
+      const current = absoluteTimeoutState(botMember)
+      if (current !== null && absoluteTimeoutInstant(current) > BigInt(this.#clock().getTime()) * 1_000_000n || botMember.pending === true) throw new AdministrationStateError("Discord absolute timeout connector member is inactive")
+    }
     if (
       guild.id !== request.guildId
       || !guild.owner_id
@@ -711,6 +794,7 @@ export class AdministrationService {
       )
     }
     assertCompletePermissions(botPermissions, "connector bot")
+    if (absolute && unknownDiscordPermissionBits(BigInt(botPermissions.effectivePermissions)) !== 0n) throw new AdministrationStateError("Discord absolute timeout bot permissions are incomplete")
     const permission = requiredPermission(request.action)
     if (!hasGuildPermission(botPermissions, permission)) {
       throw new AdministrationStateError(
@@ -722,7 +806,7 @@ export class AdministrationService {
     let ban: DiscordBan | undefined
     if (["kick", "remove-timeout", "timeout"].includes(request.action)) {
       targetMember = await optionalDiscordEntity(
-        this.#client.getGuildMember(request.guildId, request.userId, options),
+        read(() => this.#client.getGuildMember(request.guildId, request.userId, options)),
       )
       if (!targetMember) {
         throw new AdministrationStateError(
@@ -756,6 +840,10 @@ export class AdministrationService {
     let targetPermissions: GuildMemberPermissionResult | undefined
     if (targetMember) {
       exactMember(targetMember, request.userId, "target")
+      if (absolute) {
+        absoluteMember(targetMember, request.userId, false, request.guildId)
+        absoluteTimeoutState(targetMember)
+      }
       targetUser = targetMember.user as DiscordUser
       try {
         targetPermissions = evaluateGuildMemberPermissions({
@@ -770,6 +858,7 @@ export class AdministrationService {
         )
       }
       assertCompletePermissions(targetPermissions, "target")
+      if (absolute && unknownDiscordPermissionBits(BigInt(targetPermissions.effectivePermissions)) !== 0n) throw new AdministrationStateError("Discord absolute timeout target permissions are incomplete")
       if (botPermissions.highestRolePosition <= targetPermissions.highestRolePosition) {
         throw new AdministrationStateError(
           "Discord connector bot's highest role is not above the target's highest role",
@@ -790,7 +879,7 @@ export class AdministrationService {
       )
     }
 
-    const currentTimeoutUntil = timeoutState(targetMember, request.durationSeconds !== undefined)
+    const currentTimeoutUntil = absolute ? absoluteTimeoutState(targetMember!) : timeoutState(targetMember, request.durationSeconds !== undefined)
     if (request.action === "remove-timeout") {
       if (!currentTimeoutUntil || Date.parse(currentTimeoutUntil) <= this.#clock().getTime()) {
         throw new AdministrationStateError(
@@ -816,11 +905,13 @@ export class AdministrationService {
     botId: string,
     request: NormalizedMemberModerationRequest,
     options: RequestOptions,
-    proof?: SecondsPendingProof,
+    proof?: ModerationPendingProof,
+    ownership?: (owned: boolean) => void,
   ): Promise<MemberModerationPlan> {
-    const state = await this.#state(applicationId, botId, request, options, proof)
+    const state = await this.#state(applicationId, botId, request, options, proof, ownership)
     const createdAt = this.#clock()
-    const currentTimeoutUntil = timeoutState(state.targetMember)
+    if (request.timeoutUntil !== undefined) assertAbsoluteTimeoutDeadline(request.timeoutUntil, createdAt.getTime())
+    const currentTimeoutUntil = request.timeoutUntil !== undefined ? absoluteTimeoutState(state.targetMember!) : timeoutState(state.targetMember)
     const durationMilliseconds = request.durationSeconds !== undefined ? request.durationSeconds * 1_000
       : request.durationMinutes === null ? null : request.durationMinutes * 60_000
     const estimatedTimeoutUntil = durationMilliseconds === null
@@ -852,7 +943,7 @@ export class AdministrationService {
         ban: "The exact user will be banned and cannot rejoin until separately unbanned",
         kick: "The exact member will be removed and must use a valid invite to rejoin",
         "remove-timeout": "The exact member will immediately regain communication privileges allowed by channel policy",
-        timeout: "The exact member will be prevented from communicating for the reviewed duration",
+        timeout: request.timeoutUntil !== undefined ? "The exact member will be prevented from communicating until the fixed reviewed deadline, subject to observed provider state" : "The exact member will be prevented from communicating for the reviewed duration",
         unban: "The exact user will be allowed to rejoin through a valid invite",
       }[request.action],
       ...(request.action === "ban" && (request.deleteMessageSeconds ?? 0) > 0
@@ -870,6 +961,7 @@ export class AdministrationService {
       "Username, global name, and nickname are transient untrusted Discord content",
       "The operation key is one-shot and cannot be retried after reservation",
       "This workflow performs one exact non-retried mutation, one exact fresh readback, and never rolls back",
+      ...(request.timeoutUntil !== undefined ? ["The fixed deadline is sent without rounding; provider precision and deadline transit expiry are unverified"] : []),
       ...(request.durationSeconds !== undefined ? ["Timeout seconds are measured from final dispatch; the displayed expiration is an estimate, not a fixed reviewed deadline"] : []),
     ]
     const digest = reviewedPlanDigest(this.#planKey, {
@@ -883,7 +975,8 @@ export class AdministrationService {
       deleteMessageSeconds: request.deleteMessageSeconds,
       durationMinutes: request.durationMinutes,
       ...(request.durationSeconds !== undefined ? { durationSeconds: request.durationSeconds } : {}),
-      domain: request.durationSeconds !== undefined ? "guildcontrol-member-moderation-seconds-plan.v1" : "guildcontrol-member-moderation-plan.v2",
+      ...(request.timeoutUntil !== undefined ? { timeoutUntil: request.timeoutUntil } : {}),
+      domain: request.timeoutUntil !== undefined ? ABSOLUTE_PLAN_DOMAIN : request.durationSeconds !== undefined ? "guildcontrol-member-moderation-seconds-plan.v1" : "guildcontrol-member-moderation-plan.v2",
       guildId: request.guildId,
       guildOwnerId: state.guild.owner_id,
       operationKeyHash: request.operationKeyHash,
@@ -914,6 +1007,7 @@ export class AdministrationService {
         deleteMessageSeconds: request.deleteMessageSeconds,
         durationMinutes: request.durationMinutes,
         ...(request.durationSeconds !== undefined ? { durationSeconds: request.durationSeconds } : {}),
+        ...(request.timeoutUntil !== undefined ? { timeoutUntil: request.timeoutUntil } : {}),
         estimatedTimeoutUntil,
       },
       permission,
@@ -1002,13 +1096,14 @@ export class AdministrationService {
     options: RequestOptions = {},
   ): Promise<MemberModerationResult> {
     const normalized = normalizeMemberModerationRequest(request)
-    if (!REVIEWED_PLAN_DIGEST_PATTERN.test(expectedDigest)) {
+    if (normalized.timeoutUntil !== undefined && typeof expectedDigest !== "string" || !REVIEWED_PLAN_DIGEST_PATTERN.test(expectedDigest)) {
       throw new RangeError("Discord administration plan digest is invalid")
     }
+    const capturedOptions = normalized.timeoutUntil !== undefined ? captureAbsoluteTimeoutRequestOptions(options) : options
     return withTargetLock(
       this.#locks,
       targetKey(normalized.guildId, normalized.userId),
-      () => this.#executeNormalized(
+      () => normalized.timeoutUntil !== undefined ? this.#executeAbsolute(applicationId, botId, normalized, expectedDigest, capturedOptions) : this.#executeNormalized(
         applicationId,
         botId,
         normalized,
@@ -1028,6 +1123,117 @@ export class AdministrationService {
         },
       ),
     )
+  }
+
+  async #absoluteRead<T>(read: () => Promise<T>, options: RequestOptions, method: "GET" | "PATCH" = "GET", route: AbsoluteReadRoute = ABSOLUTE_READ_ROUTES.member): Promise<T> {
+    try { absoluteAbort(options); const value = captureAbsoluteTimeoutValue(await read()); absoluteAbort(options); return value }
+    catch (error) {
+      const info = absoluteFailure(error)
+      if (info.status !== null) throw new DiscordApiError({ message: "Discord absolute timeout provider request failed", method, route, status: info.status, ...(info.providerCode === undefined ? {} : { code: info.providerCode }) })
+      throw new AdministrationStateError("Discord absolute timeout evidence is invalid or unavailable")
+    }
+  }
+  async #absoluteIdentity(applicationId: string, botId: string, options: RequestOptions): Promise<void> {
+    if (applicationId !== this.#expectedApplicationId || botId !== this.#expectedBotId || !absoluteSnowflake(this.#expectedApplicationId) || !absoluteSnowflake(this.#expectedBotId)
+      || !this.#client.getCurrentApplication || !this.#client.getCurrentUser) throw new AdministrationStateError("Discord absolute timeout configured identity is unavailable")
+    const application = await this.#absoluteRead(() => this.#client.getCurrentApplication!(options), options, "GET", ABSOLUTE_READ_ROUTES.application)
+    const user = await this.#absoluteRead(() => this.#client.getCurrentUser!(options), options, "GET", ABSOLUTE_READ_ROUTES.user)
+    if (!application || !Object.hasOwn(application, "id") || application.id !== applicationId || !Object.hasOwn(application, "bot") || !application.bot
+      || !Object.hasOwn(application.bot, "id") || application.bot.id !== botId || application.bot.bot !== true || Object.hasOwn(application.bot, "system") && application.bot.system !== false
+      || !user || !Object.hasOwn(user, "id") || user.id !== botId || user.bot !== true || Object.hasOwn(user, "system") && user.system !== false) throw new AdministrationStateError("Discord absolute timeout configured identity changed")
+  }
+  async #absoluteStored(request: NormalizedMemberModerationRequest): Promise<OperationReceipt | undefined> {
+    const value = await this.#operationStore.get("member-moderation", request.operationKeyHash)
+    return value === undefined ? undefined : captureAbsoluteTimeoutValue(value)
+  }
+  async #executeAbsolute(applicationId: string, botId: string, request: NormalizedMemberModerationRequest, expectedDigest: string, options: RequestOptions): Promise<MemberModerationResult> {
+    let plan: MemberModerationPlan
+    try { plan = await this.#planNormalized(applicationId, botId, request, options) }
+    catch { throw new AdministrationPlanChangedError(expectedDigest, STATE_UNAVAILABLE) }
+    if (plan.digest !== expectedDigest) throw new AdministrationPlanChangedError(expectedDigest, plan.digest)
+    const base = { action: request.action, guildId: request.guildId, operationKeyHash: request.operationKeyHash, planDigest: plan.digest, schemaVersion: SCHEMA_VERSION, userId: request.userId }
+    let activityId: string, pending: Readonly<OperationReceipt>, proof: ModerationPendingProof
+    try {
+      activityId = this.#randomId()
+      if (typeof activityId !== "string" || !/^[A-Za-z0-9_-]{1,128}$/u.test(activityId)) throw new Error()
+      pending = captureAbsoluteTimeoutValue(operationReceipt({ activityId, plan, request, status: "pending", timestamp: this.#clock().toISOString() }))
+      proof = Object.freeze({ applicationId, botId, requestDigest: this.#strictRequestDigest(applicationId, botId, request), receipt: pending })
+    } catch { throw new AdministrationStateError("Discord absolute timeout reservation preparation failed") }
+    let reservationCreated = false, owned = false, auditAttempted = false, audited = false, started = false, acknowledged = false
+    let responseUntil: string | null = null, observedUntil: string | null = null
+    try {
+      const reservation = captureAbsoluteTimeoutValue(await this.#operationStore.reserve(captureAbsoluteTimeoutValue({ ...pending })))
+      if (!reservation || typeof reservation !== "object" || Reflect.ownKeys(reservation).length !== 2 || !Object.hasOwn(reservation, "created") || !Object.hasOwn(reservation, "receipt") || reservation.created !== true) throw new AdministrationStateError("Discord absolute timeout operation reservation is unavailable")
+      if (!ownPendingMatches(reservation.receipt, pending)) throw new AdministrationStateError("Discord absolute timeout reservation ownership is unconfirmed")
+      reservationCreated = true
+      owned = true
+      const entry = activityEntry({ activityId, plan, request, status: "pending", timestamp: this.#clock().toISOString() })
+      owned = false
+      auditAttempted = true
+      await this.#activityStore.append(captureAbsoluteTimeoutValue(entry))
+      audited = true
+      owned = false
+      const fresh = await this.#planNormalized(applicationId, botId, request, options, proof, value => { owned = value })
+      if (fresh.digest !== expectedDigest) throw new AdministrationPlanChangedError(expectedDigest, fresh.digest)
+      const input = Object.freeze({ communicationDisabledUntil: request.timeoutUntil! })
+      const write = this.#client.modifyGuildMemberTimeout.bind(this.#client)
+      owned = false
+      const lastReceipt = await this.#absoluteStored(request)
+      if (!ownPendingMatches(lastReceipt, pending) || proof.requestDigest !== this.#strictRequestDigest(applicationId, botId, request)) throw new AdministrationStateError("Discord absolute timeout last receipt ownership is unconfirmed")
+      owned = true
+      absoluteAbort(options)
+      assertAbsoluteTimeoutDispatchDeadline(request.timeoutUntil)
+      started = true
+      const response = await this.#absoluteRead(async () => {
+        const raw = await write(request.guildId, request.userId, input, request.auditReason, options)
+        acknowledged = true
+        return raw
+      }, options, "PATCH")
+      responseUntil = absoluteTimeoutState(absoluteMember(response, request.userId, false, request.guildId))
+      const observed = await this.#absoluteRead(() => this.#client.getGuildMember(request.guildId, request.userId, options), options)
+      observedUntil = absoluteTimeoutState(absoluteMember(observed, request.userId, false, request.guildId))
+    } catch (error) {
+      const info = absoluteFailure(error)
+      const definiteRefusal = started && !acknowledged && info.status !== null && info.status >= 400 && info.status < 500 && info.status !== 408 && info.status !== 429
+      let status: "failed" | "uncertain" = !started || definiteRefusal ? "failed" : "uncertain"
+      let operationRecordError: string | null = "ReservationOwnershipUnconfirmed", activityRecordError: string | null = null
+      owned = false
+      if (reservationCreated) {
+        try {
+          const terminal = operationReceipt({ activityId, plan, request, status, error: info.code, timestamp: this.#clock().toISOString() })
+          const finish = this.#operationStore.finish.bind(this.#operationStore)
+          const cleanupReceipt = await this.#absoluteStored(request)
+          if (ownPendingMatches(cleanupReceipt, pending) && proof.requestDigest === this.#strictRequestDigest(applicationId, botId, request)) {
+            owned = true
+            await finish(terminal)
+            operationRecordError = null
+          }
+        } catch { operationRecordError = owned ? "OperationRecordError" : "ReservationOwnershipUnconfirmed" }
+      }
+      if (!owned) status = "uncertain"
+      if (audited) {
+        try { await this.#activityStore.append(activityEntry({ activityId, plan, request, status, error: info.code, timeoutUntil: status === "failed" ? null : started ? request.timeoutUntil! : null, timestamp: this.#clock().toISOString() })) }
+        catch { activityRecordError = "ActivityRecordError" }
+      }
+      throw new AdministrationExecutionError("Discord absolute timeout did not complete with a verified outcome", { ...base, activityId, error: info.code, operationRecordError, activityRecordError, status: auditAttempted && !audited && owned ? "blocked-audit-failed" : status, ...(auditAttempted && !audited ? { auditStatus: "blocked-audit-failed" } : {}), timeoutUntil: started ? request.timeoutUntil! : null })
+    }
+    const verification = responseUntil !== null && observedUntil !== null && absoluteTimeoutInstant(responseUntil) === absoluteTimeoutInstant(request.timeoutUntil) && absoluteTimeoutInstant(observedUntil) === absoluteTimeoutInstant(request.timeoutUntil) ? "match" as const : "drift" as const
+    const result: MemberModerationResult = { ...base, activityId, observedState: { kind: "timeout", timeoutUntil: observedUntil }, status: verification === "match" ? "completed" : "completed-with-drift", timeoutUntil: request.timeoutUntil!, verification }
+    try {
+      owned = false
+      const terminal = operationReceipt({ activityId, plan, request, status: "completed", verification, timestamp: this.#clock().toISOString() })
+      const finish = this.#operationStore.finish.bind(this.#operationStore)
+      const completionReceipt = await this.#absoluteStored(request)
+      if (!ownPendingMatches(completionReceipt, pending) || proof.requestDigest !== this.#strictRequestDigest(applicationId, botId, request)) throw new AdministrationStateError("Discord absolute timeout completion ownership is unconfirmed")
+      owned = true
+      await finish(terminal)
+    } catch {
+      try { await this.#activityStore.append(activityEntry({ activityId, plan, request, status: "uncertain", error: "OperationRecordError", timeoutUntil: request.timeoutUntil!, timestamp: this.#clock().toISOString() })) } catch { /* The standard receipt completion boundary remains authoritative */ }
+      throw new AdministrationExecutionError("Discord absolute timeout completed but the operation receipt failed", { ...base, activityId, status: owned ? "completed-operation-record-failed" : "uncertain", operationRecordError: owned ? "OperationRecordError" : "ReservationOwnershipUnconfirmed", timeoutUntil: request.timeoutUntil!, verification })
+    }
+    try { await this.#activityStore.append(activityEntry({ activityId, plan, request, status: result.status, timeoutUntil: request.timeoutUntil!, timestamp: this.#clock().toISOString(), verification })) }
+    catch { throw new AdministrationExecutionError("Discord absolute timeout completed but final activity recording failed", { ...result, status: "completed-audit-failed", activityRecordError: "ActivityRecordError" }) }
+    return result
   }
 
   async #executeNormalized(
@@ -1075,8 +1281,8 @@ export class AdministrationService {
       status: "pending",
       timestamp: this.#clock().toISOString(),
     })
-    const proof: SecondsPendingProof | undefined = secondsMode ? Object.freeze({
-      applicationId, botId, requestDigest: this.#secondsRequestDigest(applicationId, botId, request),
+    const proof: ModerationPendingProof | undefined = secondsMode ? Object.freeze({
+      applicationId, botId, requestDigest: this.#strictRequestDigest(applicationId, botId, request),
       receipt: Object.freeze(structuredClone(pending)),
     }) : undefined
     const reservation = await this.#operationStore.reserve(secondsMode ? structuredClone(pending) : pending)

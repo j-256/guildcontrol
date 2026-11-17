@@ -202,6 +202,8 @@ function fixture(options: {
     },
   }
   const client: AdministrationServiceOptions["client"] = {
+    async getCurrentApplication() { return { id: APPLICATION_ID, name: "private-app", description: "private-app-description", bot: user(BOT_ID, "connector-bot", true) } },
+    async getCurrentUser() { return user(BOT_ID, "connector-bot", true) },
     async createGuildBan() {
       events.push("write:ban")
       if (state.writeError) throw state.writeError
@@ -260,6 +262,8 @@ function fixture(options: {
   const administration = new AdministrationService({
     activityStore,
     client,
+    expectedApplicationId: APPLICATION_ID,
+    expectedBotId: BOT_ID,
     clock: () => new Date(state.now),
     operationStore,
     planKey: options.planKey || new Uint8Array(32).fill(7),
@@ -1147,4 +1151,294 @@ test("timeout seconds reject impossible observed current calendar dates", async 
   const target = fixture()
   target.state.targetMember!.communication_disabled_until = "2026-02-31T00:00:00Z"
   await assert.rejects(target.service.plan(BOT_ID, secondsRequest()))
+})
+
+
+function absoluteRequest(timeoutUntil = new Date(Date.now() + 3_600_000).toISOString().replace(/\.[0-9]{3}Z$/u, ".123456789Z")): MemberModerationRequest {
+  const { durationMinutes: _minutes, ...base } = request("timeout")
+  return { ...base, timeoutUntil } as MemberModerationRequest
+}
+function absoluteFixture(options: Parameters<typeof fixture>[0] = {}) {
+  const f = fixture(options)
+  f.state.now = new Date()
+  f.state.botMember.communication_disabled_until = null
+  return f
+}
+
+test("absolute timeout normalizes exact instant XOR without changing legacy shapes", () => {
+  const value = absoluteRequest("2026-12-01T12:00:00.123456789+01:00")
+  const normalized = normalizeMemberModerationRequest(value)
+  assert.equal((normalized as any).timeoutUntil, "2026-12-01T11:00:00.123456789Z")
+  assert.equal(normalized.durationMinutes, null)
+  assert.equal(Object.hasOwn(normalized, "durationSeconds"), false)
+  assert.equal(Object.hasOwn(normalizeMemberModerationRequest(request("timeout")), "timeoutUntil"), false)
+  for (const change of [{ timeoutUntil: undefined }, { timeoutUntil: null }, { durationMinutes: 1 }, { durationSeconds: 1 }, { action: "kick" }, { timeoutUntil: "2026-02-31T00:00:00Z" }, { timeoutUntil: "2026-12-01T00:00:00.1234567891Z" }]) assert.throws(() => normalizeMemberModerationRequest({ ...value, ...change } as MemberModerationRequest))
+  let callbacks = 0
+  for (const bad of [Object.create(value), Object.defineProperty({ ...value }, "timeoutUntil", { enumerable: true, get() { callbacks++; return "x" } }), new Proxy(value, { getPrototypeOf() { callbacks++; return Object.prototype } })]) assert.throws(() => normalizeMemberModerationRequest(bad))
+  assert.equal(callbacks, 0)
+})
+
+test("absolute timeout binds a fixed lossless deadline across delay and emits only its selected activity", async () => {
+  const f = absoluteFixture()
+  const input = absoluteRequest()
+  const first = await f.service.plan(BOT_ID, input)
+  f.state.now = new Date(f.state.now.getTime() + 30_000)
+  const later = await f.service.plan(BOT_ID, input)
+  assert.equal(first.digest, later.digest)
+  assert.equal((first.parameters as any).timeoutUntil, (input as any).timeoutUntil)
+  assert.equal(first.parameters.estimatedTimeoutUntil, null)
+  assert.equal(first.parameters.durationMinutes, null)
+  const result = await f.service.execute(BOT_ID, input, first.digest)
+  assert.equal(result.status, "completed")
+  assert.equal(result.timeoutUntil, (input as any).timeoutUntil)
+  assert.equal(result.observedState.kind, "timeout")
+  assert.equal(f.events.filter(x => x === "write:timeout").length, 1)
+  for (const row of f.activities as any[]) { assert.equal(row.requestedTimeoutUntil, (input as any).timeoutUntil); assert.equal(row.durationMinutes, null); assert.equal(Object.hasOwn(row, "durationSeconds"), false) }
+})
+
+test("absolute timeout requires fresh configured identity and captures every provider result", async () => {
+  const f = absoluteFixture()
+  let appReads = 0
+  f.client.getCurrentApplication = async () => { appReads++; return { id: APPLICATION_ID, name: "private-app", description: "private-app-description", bot: user(BOT_ID, "connector-bot", true) } }
+  const input = absoluteRequest()
+  const plan = await f.service.plan(BOT_ID, input)
+  await f.service.execute(BOT_ID, input, plan.digest)
+  assert.equal(appReads, 3)
+  const g = absoluteFixture()
+  let callbacks = 0
+  g.client.getGuildRoles = async () => [Object.defineProperty({ ...g.state.roles[0]! }, "permissions", { enumerable: true, get() { callbacks++; return "0" } })]
+  await assert.rejects(g.service.plan(BOT_ID, absoluteRequest()))
+  assert.equal(callbacks, 0)
+  assert.equal(g.events.includes("write:timeout"), false)
+  const h = absoluteFixture()
+  h.client.getCurrentUser = async () => user(TARGET_ID, "private-foreign-bot", true)
+  await assert.rejects(h.service.plan(BOT_ID, absoluteRequest()))
+})
+
+test("absolute timeout rechecks expiry and authority after pending with zero mutation", async () => {
+  for (const change of ["expired", "role", "owner", "timeout"] as const) {
+    const f = absoluteFixture({ afterPending() {
+      if (change === "expired") f.state.now = new Date(Date.now() + 7_200_000)
+      if (change === "role") f.state.roles[1]!.permissions = "0"
+      if (change === "owner") f.state.guildOwnerId = TARGET_ID
+      if (change === "timeout") f.state.targetMember!.communication_disabled_until = new Date(Date.now() + 60_000).toISOString()
+    } })
+    const input = absoluteRequest(), plan = await f.service.plan(BOT_ID, input)
+    await assert.rejects(f.service.execute(BOT_ID, input, plan.digest))
+    assert.equal(f.events.includes("write:timeout"), false, change)
+  }
+})
+
+test("absolute timeout never settles foreign or unreadable pending receipts including failed audit", async () => {
+  for (const mode of ["foreign", "throw", "proxy", "audit-foreign-throw", "early-policy-foreign"] as const) {
+    let armed = false, callbacks = 0, finishes = 0
+    const selectedPolicy = policy()
+    const f = absoluteFixture({ policy: selectedPolicy, afterPending() {
+      armed = true
+      if (mode.includes("foreign")) {
+        const foreign = { ...f.operationStore.lastReceipt!, activityId: "foreign-activity" }
+        f.operationStore.receipts.set(`member-moderation:${foreign.operationKeyHash}`, foreign)
+        f.operationStore.lastReceipt = foreign
+      }
+      if (mode === "early-policy-foreign") selectedPolicy.assertMemberAdministrationAllowed = () => { throw new Error("private-policy") }
+      if (mode === "audit-foreign-throw") throw new Error("private-audit")
+    } })
+    const get = f.operationStore.get.bind(f.operationStore), finish = f.operationStore.finish.bind(f.operationStore)
+    f.operationStore.get = async (kind, hash) => {
+      if (armed && mode === "throw") throw new Error("private-store")
+      if (armed && mode === "proxy") return new Proxy({} as OperationReceipt, { ownKeys() { callbacks++; return [] } })
+      return get(kind, hash)
+    }
+    f.operationStore.finish = async receipt => { finishes++; await finish(receipt) }
+    const input = absoluteRequest(), plan = await f.service.plan(BOT_ID, input)
+    await assert.rejects(f.service.execute(BOT_ID, input, plan.digest), error => { assert.doesNotMatch(String(error) + JSON.stringify(error), /private-/); assert.equal((error as Error).cause, undefined); return true })
+    assert.equal(f.events.includes("write:timeout"), false, mode)
+    assert.equal(finishes, 0, mode)
+    assert.equal(callbacks, 0, mode)
+  }
+})
+
+test("absolute timeout validates full response before GET and compares nonzero finer precision exactly", async () => {
+  for (const mode of ["missing", "malformed", "204", "drift", "equivalent"] as const) {
+    const f = absoluteFixture()
+    const input = absoluteRequest(), plan = await f.service.plan(BOT_ID, input)
+    let readsAfterWrite = 0
+    const get = f.client.getGuildMember.bind(f.client)
+    f.client.getGuildMember = async (...args) => { if (f.events.includes("write:timeout")) readsAfterWrite++; return get(...args) }
+    const write = f.client.modifyGuildMemberTimeout.bind(f.client)
+    f.client.modifyGuildMemberTimeout = async (...args) => {
+      const value = await write(...args)
+      if (mode === "missing") delete value.communication_disabled_until
+      if (mode === "malformed") value.communication_disabled_until = "private-invalid-date"
+      if (mode === "204") return undefined as never
+      if (mode === "drift") value.communication_disabled_until = value.communication_disabled_until!.replace("123456789", "123456788")
+      if (mode === "equivalent") value.communication_disabled_until = value.communication_disabled_until!.replace("Z", "+00:00")
+      return value
+    }
+    if (["missing", "malformed", "204"].includes(mode)) {
+      await assert.rejects(f.service.execute(BOT_ID, input, plan.digest), error => { assert.equal((error as any).result.status, "uncertain"); return true })
+      assert.equal(readsAfterWrite, 0, mode)
+    } else {
+      const result = await f.service.execute(BOT_ID, input, plan.digest)
+      assert.equal(result.status, mode === "drift" ? "completed-with-drift" : "completed")
+      assert.equal(readsAfterWrite, 1)
+    }
+    assert.equal(f.events.filter(x => x === "write:timeout").length, 1)
+  }
+})
+
+test("absolute timeout options cancellation and provider errors remain private with no callback rescue", async () => {
+  for (const mode of ["options-getter", "abort", "proxy-error", "408", "429"] as const) {
+    const f = absoluteFixture()
+    const controller = new AbortController()
+    let callbacks = 0
+    const input = absoluteRequest()
+    if (mode === "options-getter") {
+      const options = Object.defineProperty({}, "signal", { enumerable: true, get() { callbacks++; return controller.signal } })
+      await assert.rejects(f.administration.plan(APPLICATION_ID, BOT_ID, input, options))
+      assert.equal(callbacks, 0)
+      continue
+    }
+    const plan = await f.service.plan(BOT_ID, input)
+    if (mode === "abort") controller.abort()
+    else f.state.writeError = mode === "proxy-error" ? new Proxy(new Error("private-error"), { getPrototypeOf() { callbacks++; return Error.prototype } }) : new DiscordApiError({ method: "PATCH", route: "/private", status: Number(mode), message: "private-error" })
+    await assert.rejects(async () => f.administration.execute(APPLICATION_ID, BOT_ID, input, plan.digest, { signal: controller.signal }), error => { assert.doesNotMatch(String(error) + JSON.stringify(error), /private-error|private-route/); assert.equal((error as Error).cause, undefined); if (mode !== "abort") assert.equal((error as any).result.status, "uncertain"); return true })
+    assert.equal(callbacks, 0)
+  }
+})
+
+
+test("absolute timeout enforces canonical selected IDs without changing legacy ID acceptance", async () => {
+  for (const key of ["guildId", "userId"] as const) for (const value of ["0", "0100000000000000001", "18446744073709551616"]) assert.throws(() => normalizeMemberModerationRequest({ ...absoluteRequest(), [key]: value }))
+  const f = absoluteFixture()
+  for (const id of ["0200000000000000001", "0"]) await assert.rejects(f.administration.plan(APPLICATION_ID, id, absoluteRequest()))
+  assert.deepEqual(f.events, [])
+})
+
+test("absolute timeout LAST ownership loss and postack loss never finish unproven receipts", async () => {
+  for (const mode of ["last-foreign", "last-throw", "last-accessor", "last-proxy", "postack-throw", "returned-foreign"] as const) {
+    let armed = false, reads = 0, finishes = 0, callbacks = 0
+    const f = absoluteFixture({ afterPending() { armed = true } })
+    const get = f.operationStore.get.bind(f.operationStore), finish = f.operationStore.finish.bind(f.operationStore), reserve = f.operationStore.reserve.bind(f.operationStore)
+    f.operationStore.get = async (kind, hash) => {
+      const stored = await get(kind, hash)
+      if (armed) {
+        reads++
+        const failing = mode === "postack-throw" ? f.events.includes("write:timeout") : reads >= 2
+        if (failing && mode === "last-foreign") return { ...stored!, activityId: "foreign" }
+        if (failing && (mode === "last-throw" || mode === "postack-throw")) throw new Error("private-store")
+        if (failing && mode === "last-accessor") return Object.defineProperty({ ...stored! }, "status", { enumerable: true, get() { callbacks++; return "pending" } })
+        if (failing && mode === "last-proxy") return new Proxy(stored!, { ownKeys() { callbacks++; return [] } })
+      }
+      return stored
+    }
+    if (mode === "returned-foreign") f.operationStore.reserve = async receipt => { const result = await reserve(receipt); return { ...result, receipt: { ...result.receipt, guildId: OWNER_ID } } }
+    f.operationStore.finish = async receipt => { finishes++; await finish(receipt) }
+    const input = absoluteRequest(), plan = await f.service.plan(BOT_ID, input)
+    await assert.rejects(f.service.execute(BOT_ID, input, plan.digest), error => { assert.equal((error as any).result.status, "uncertain"); if (mode === "postack-throw") assert.equal((error as any).result.timeoutUntil, (input as any).timeoutUntil); return true })
+    assert.equal(finishes, 0, mode)
+    assert.equal(callbacks, 0, mode)
+    assert.equal(f.events.filter(x => x === "write:timeout").length, mode === "postack-throw" ? 1 : 0)
+  }
+})
+
+test("absolute timeout valid-own failures settle null expiry while unconfirmed audit quarantines all modes", async () => {
+  for (const mode of ["audit-own", "permission", "403", "audit-foreign"] as const) {
+    const f = absoluteFixture({ afterPending() {
+      if (mode === "permission") f.state.roles[1]!.permissions = "0"
+      if (mode === "audit-foreign") {
+        const foreign = { ...f.operationStore.lastReceipt!, activityId: "foreign" }
+        f.operationStore.receipts.set(`member-moderation:${foreign.operationKeyHash}`, foreign)
+        throw new Error("private-audit")
+      }
+      if (mode === "audit-own") throw new Error("private-audit")
+    } })
+    if (mode === "403") f.state.writeError = new DiscordApiError({ method: "PATCH", route: "/private", status: 403, message: "private-refusal" })
+    const input = absoluteRequest(), plan = await f.service.plan(BOT_ID, input)
+    await assert.rejects(f.service.execute(BOT_ID, input, plan.digest))
+    if (mode === "audit-foreign") {
+      assert.equal(f.operationStore.lastReceipt?.status, "pending")
+      await assert.rejects(f.service.execute(BOT_ID, { ...request("kick"), operationKey: "different-key-cross-mode" }, plan.digest), error => { assert.equal((error as any).result.status, "blocked-prior-uncertain"); return true })
+    } else {
+      assert.equal(f.operationStore.lastReceipt?.status, "failed", mode)
+      for (const row of f.activities as any[]) if (row.status === "failed") assert.equal(row.timeoutUntil, null)
+    }
+  }
+})
+
+test("absolute timeout has no injected clock callback after LAST and honors abort at LAST", async () => {
+  for (const mode of ["clock", "abort"]) {
+    const f = absoluteFixture()
+    let armed = false, reads = 0, afterLast = false, clockAfterLast = 0
+    const controller = new AbortController(), get = f.operationStore.get.bind(f.operationStore)
+    const service = new AdministrationService({ activityStore: { async append(entry) { f.activities.push(entry); if (entry.status === "pending") armed = true }, async list() { return { entries: f.activities, file: "/memory", skippedLines: 0 } } }, client: f.client, operationStore: f.operationStore, expectedApplicationId: APPLICATION_ID, expectedBotId: BOT_ID, policy: policy(), clock: () => { if (afterLast && !f.events.includes("write:timeout")) clockAfterLast++; return new Date(f.state.now) } })
+    f.operationStore.get = async (kind, hash) => {
+      const result = await get(kind, hash)
+      if (armed && ++reads === 2) { afterLast = true; if (mode === "abort") controller.abort() }
+      return result
+    }
+    const input = absoluteRequest(), plan = await service.plan(APPLICATION_ID, BOT_ID, input)
+    if (mode === "abort") await assert.rejects(service.execute(APPLICATION_ID, BOT_ID, input, plan.digest, { signal: controller.signal }))
+    else await service.execute(APPLICATION_ID, BOT_ID, input, plan.digest)
+    if (mode === "clock") assert.equal(clockAfterLast, 0)
+    assert.equal(f.events.includes("write:timeout"), mode === "clock")
+  }
+})
+
+
+test("absolute timeout acknowledged PATCH followed by refused GET remains uncertain", async () => {
+  const f = absoluteFixture()
+  const get = f.client.getGuildMember.bind(f.client)
+  f.client.getGuildMember = async (...args) => {
+    if (f.events.includes("write:timeout")) throw new DiscordApiError({ method: "GET", route: "/private", status: 403, message: "private-after-ack" })
+    return get(...args)
+  }
+  const input = absoluteRequest(), plan = await f.service.plan(BOT_ID, input)
+  await assert.rejects(f.service.execute(BOT_ID, input, plan.digest), error => { assert.equal((error as any).result.status, "uncertain"); return true })
+  assert.equal(f.events.filter(x => x === "write:timeout").length, 1)
+  assert.equal(f.operationStore.lastReceipt?.status, "uncertain")
+})
+
+test("absolute timeout requires complete own typed role inventory and member display evidence", async () => {
+  for (const mode of ["unused-permissions", "position", "managed", "username", "nickname", "foreign-guild"] as const) {
+    const f = absoluteFixture()
+    if (mode === "unused-permissions") f.state.roles[3]!.permissions = null as never
+    if (mode === "position") f.state.roles[1]!.position = Number.MAX_SAFE_INTEGER + 1
+    if (mode === "managed") delete (f.state.roles[3] as Partial<DiscordRole>).managed
+    if (mode === "username") delete (f.state.targetMember!.user as Partial<DiscordUser>).username
+    if (mode === "nickname") f.state.targetMember!.nick = { private: "profile" } as never
+    if (mode === "foreign-guild") (f.state.targetMember as DiscordGuildMember & { guild_id: string }).guild_id = OWNER_ID
+    await assert.rejects(f.service.plan(BOT_ID, absoluteRequest()), mode)
+    assert.equal(f.events.includes("write:timeout"), false)
+  }
+})
+
+
+test("absolute timeout digest validation refuses coercion before callbacks", async () => {
+  const f = absoluteFixture()
+  let callbacks = 0
+  const digest = { toString() { callbacks++; return "a".repeat(64) } }
+  for (const value of [digest, new Proxy(digest, { get() { callbacks++; return () => "a".repeat(64) } })]) assert.throws(() => f.administration.execute(APPLICATION_ID, BOT_ID, absoluteRequest(), value as never))
+  assert.equal(callbacks, 0)
+  assert.deepEqual(f.events, [])
+})
+
+test("administration owns its plan key snapshot while absolute receipts wait", async () => {
+  const planKey = new Uint8Array(32).fill(7)
+  const f = absoluteFixture({ planKey })
+  const input = absoluteRequest()
+  const first = await f.service.plan(BOT_ID, input)
+  planKey.fill(8)
+  assert.equal((await f.service.plan(BOT_ID, input)).digest, first.digest)
+  let armed = false, reads = 0
+  const get = f.operationStore.get.bind(f.operationStore)
+  f.operationStore.get = async (kind, hash) => {
+    const stored = await get(kind, hash)
+    if (f.activities.some(row => row.status === "pending")) armed = true
+    if (armed && ++reads >= 2) planKey.fill(9)
+    return stored
+  }
+  const result = await f.service.execute(BOT_ID, input, first.digest)
+  assert.equal(result.status, "completed")
+  assert.equal(f.events.filter(x => x === "write:timeout").length, 1)
 })
