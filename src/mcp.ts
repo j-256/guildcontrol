@@ -683,6 +683,7 @@ import {
   type ChannelDeletionRequest,
 } from "./channel-deletion-service.js"
 import {
+  PollCustomEmojiEvidenceError,
   normalizePollCreationRequest,
   normalizePollEndRequest,
   type PollCreationRequest,
@@ -1593,13 +1594,17 @@ const pollTextSchema = (maximum: number, name: string) => z.string()
   .refine((value) => !/[\u0000-\u001F\u007F]/u.test(value), {
     message: `${name} must not contain controls`,
   })
+const pollCustomEmojiIdSchema = positiveSnowflakeSchema.refine((value) => BigInt(value).toString() === value, { message: "Custom emoji ID must be canonical" })
 const pollAnswerSchema = z.strictObject({
+  customEmojiId: pollCustomEmojiIdSchema.optional().describe("Exact same-guild custom emoji ID with fresh availability and bot role eligibility"),
   emoji: z.string()
     .min(1)
     .max(CONNECTOR_LIMITS.interactionEmojiCharacters)
     .optional()
-    .describe("One Unicode emoji; custom guild emoji are intentionally unsupported"),
+    .describe("One Unicode emoji, mutually exclusive with customEmojiId"),
   text: pollTextSchema(POLL_LIMITS.answerCharacters, "answer text"),
+}).superRefine((value, context) => {
+  if (Object.hasOwn(value, "emoji") && Object.hasOwn(value, "customEmojiId")) context.addIssue({ code: "custom", message: "emoji and customEmojiId are mutually exclusive" })
 })
 const pollInputSchema = z.strictObject({
   channelId: positiveSnowflakeSchema.describe("Exact separately allowlisted poll channel ID"),
@@ -8942,11 +8947,14 @@ const guildTemplateRequestStateSchema = z.strictObject({
 const pollCreationRequestStateSchema = z.strictObject({
   allowMultiselect: z.boolean(),
   answers: z.array(z.strictObject({
+    customEmojiId: pollCustomEmojiIdSchema.nullable(),
     emoji: z.string()
       .min(1)
       .max(CONNECTOR_LIMITS.interactionEmojiCharacters)
       .nullable(),
     text: pollTextSchema(POLL_LIMITS.answerCharacters, "answer text"),
+  }).superRefine((value, context) => {
+    if (value.emoji !== null && value.customEmojiId !== null) context.addIssue({ code: "custom", message: "Signed emoji selectors conflict" })
   }))
     .min(POLL_LIMITS.answersMinimum)
     .max(POLL_LIMITS.answers),
@@ -12252,6 +12260,10 @@ function errorEnvelope(error: unknown, secrets: readonly (string | undefined)[])
       if (resultStatus === "completed-record-failed") status = resultStatus
     }
   }
+  if (error instanceof PollCustomEmojiEvidenceError) {
+    details.reasonCode = error.reasonCode
+    status = "evidence-unavailable"
+  }
   if (error instanceof PollPlanChangedError) {
     details.actualDigest = error.actualDigest
     details.expectedDigest = error.expectedDigest
@@ -14361,6 +14373,7 @@ function pollCreationRequest(
   return {
     allowMultiselect: input.allowMultiselect,
     answers: input.answers.map((answer) => ({
+      ...(answer.customEmojiId !== undefined ? { customEmojiId: answer.customEmojiId } : {}),
       ...(answer.emoji !== undefined ? { emoji: answer.emoji } : {}),
       text: answer.text,
     })),
@@ -14386,7 +14399,7 @@ function pollCreationConfirmationMessage(
   plan: Awaited<ReturnType<ConnectorService["planPollCreation"]>>,
 ): string {
   const answers = plan.target.answers.map((answer, index) => (
-    `${index + 1}. ${answer.emoji ?? "no emoji"}: ${reviewLiteral(answer.text)}`
+    `${index + 1}. ${answer.customEmojiId !== null ? `custom emoji ID ${answer.customEmojiId}` : answer.emoji ?? "no emoji"}: ${reviewLiteral(answer.text)}`
   ))
   return [
     "Approve creation of this immutable Discord poll?",
@@ -14399,6 +14412,7 @@ function pollCreationConfirmationMessage(
     `Question: ${reviewLiteral(plan.target.question)}`,
     "Answers:",
     ...answers,
+    `Custom emoji eligibility: ${reviewLiteral(plan.customEmojiEvidence)}`,
     `Duration hours: ${plan.target.durationHours}`,
     `Allow multiple answers: ${plan.target.allowMultiselect}`,
     `Required bot permissions: ${plan.permission.requiredPermissionNames.join(", ")}`,
@@ -14422,7 +14436,7 @@ function pollEndConfirmationMessage(
   plan: Awaited<ReturnType<ConnectorService["planPollEnd"]>>,
 ): string {
   const answers = plan.poll.answers.map((answer) => (
-    `- Answer ID ${answer.answerId}: ${answer.emoji?.name ?? "no emoji"} ${reviewLiteral(answer.text)}; count ${answer.count ?? "unknown"}; bot voted ${answer.meVoted ?? "unknown"}`
+    `- Answer ID ${answer.answerId}: ${answer.emoji?.type === "custom" ? `custom emoji ID ${answer.emoji.id}${answer.emoji.name === null ? " (name unknown)" : ` (${reviewLiteral(answer.emoji.name)})`}` : answer.emoji?.name ?? "no emoji"} ${reviewLiteral(answer.text)}; count ${answer.count ?? "unknown"}; bot voted ${answer.meVoted ?? "unknown"}`
   ))
   return [
     "Approve irreversible ending of this Discord poll?",
@@ -24457,7 +24471,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "plan_poll_creation",
     {
       annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
-      description: "Prepare a process-bound keyed plan to create one immutable native Discord poll in a separately allowlisted exact channel or active thread. Verifies application and bot identity, exact guild and channel evidence, complete role and permission state including SEND_POLLS, bounded question and answers, Unicode-only emoji, duration, multiselect setting, and a unique one-shot operation key without writing or persisting poll content.",
+      description: "Prepare a process-bound keyed plan to create one immutable native Discord poll in a separately allowlisted exact channel or active thread. Verifies application and bot identity, exact guild and channel evidence, complete role and permission state including SEND_POLLS, bounded question and answers, Unicode or exact available same-guild custom emoji with bot role eligibility, duration, multiselect setting, and a unique one-shot operation key without writing or persisting poll content.",
       inputSchema: pollCreationPlanInputSchema,
       outputSchema: toolOutputSchema,
       title: "Plan native Discord poll creation",

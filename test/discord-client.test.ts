@@ -11025,3 +11025,25 @@ test("Discord metadata preserves absent posting evidence and rejects malformed e
     await assert.rejects(() => client.getGuildChannelMetadata("200"))
   }
 })
+
+test("Discord poll custom emoji transport emits ID-only selectors and rejects raw metadata", async () => {
+  const bodies: Record<string, unknown>[] = []
+  const client = new DiscordClient({ apiBaseUrl: API_BASE_URL, token: TOKEN,
+    fetchImplementation: async (_url, init) => { bodies.push(JSON.parse(String(init?.body))); return jsonResponse({ id: "300", channel_id: "200" }) } })
+  const valid = { allowMultiselect: false, answers: [{ text: "Custom", customEmojiId: "123" }, { text: "Unicode", emoji: "👍" }, { text: "Plain" }],
+    durationHours: 24, nonce: "custom-poll-nonce", question: "Which?" }
+  await client.createPoll("200", valid)
+  assert.deepEqual((bodies[0]?.poll as { answers: unknown[] }).answers, [
+    { poll_media: { text: "Custom", emoji: { id: "123" } } },
+    { poll_media: { text: "Unicode", emoji: { name: "👍" } } },
+    { poll_media: { text: "Plain" } },
+  ])
+  for (const invalid of [
+    { ...valid, questionEmoji: "👍" },
+    { ...valid, answers: [{ text: "Custom", customEmojiId: "123", emoji: "👍" }, { text: "Plain" }] },
+    ...[null, undefined, "0", "00123", "name", "<:name:123>"].map((customEmojiId) => ({ ...valid, answers: [{ text: "Custom", customEmojiId }, { text: "Plain" }] })),
+    { ...valid, answers: [{ text: "Custom", customEmojiId: "123", animated: true }, { text: "Plain" }] },
+    { ...valid, answers: new Array(2) },
+  ]) assert.throws(() => client.createPoll("200", invalid as never))
+  assert.equal(bodies.length, 1)
+})

@@ -1,3 +1,4 @@
+import { PollCustomEmojiEvidenceError } from "../src/poll-service.js"
 import { FiniteVoiceDirectoryError } from "../src/finite-voice-directory.js"
 import { BroadcastMessageExecutionError, broadcastMessageContent, normalizeBroadcastMessageRequest, type BroadcastMessagePlan } from "../src/broadcast-message-service.js"
 import { ThreadMemberDirectoryEvidenceError } from "../src/thread-member-directory-service.js"
@@ -1888,6 +1889,8 @@ function pollCreationPlan(
       parentId: null,
       type: 0,
     },
+    customEmojiEvidence: request.answers.some((answer) => answer.customEmojiId !== undefined)
+      ? { guildId: GUILD_ID, inventoryCount: 1, inventoryDigest: DIGEST, selectedIds: request.answers.flatMap((answer) => answer.customEmojiId ? [answer.customEmojiId] : []) } : null,
     createdAt: "2026-08-20T00:00:00.000Z",
     digest,
     operationKeyHash: OPERATION_KEY_HASH,
@@ -1927,6 +1930,7 @@ function pollCreationPlan(
     target: {
       allowMultiselect: request.allowMultiselect ?? false,
       answers: request.answers.map((answer) => ({
+        customEmojiId: answer.customEmojiId ?? null,
         emoji: answer.emoji ?? null,
         text: answer.text,
       })),
@@ -43220,4 +43224,80 @@ test("MCP forum posting review prompt keeps named policy intent plan-only", asyn
   assert.match(text, /match-some/u)
   assert.match(text, /Do not call execute_channel_metadata_change/u)
   assert.equal(fixture.calls.channelMetadataExecute, 0)
+})
+
+test("MCP poll custom emoji selectors are reviewed and raw emoji metadata is rejected", async (context) => {
+  let confirmation = ""
+  const fixture = await connectedFixture(context, { elicitationHandler: async (request) => {
+    confirmation = request.params.message
+    return { action: "accept", content: { approve: true } }
+  } })
+  const request = { channelId: CHANNEL_ID, question: "Which option?", answers: [{ text: "Custom", customEmojiId: ROLE_ID }, { text: "Plain" }], operationKey: OPERATION_KEY }
+  const result = await fixture.client.callTool({ name: "execute_poll_creation", arguments: { ...request, planDigest: DIGEST } })
+  assert.equal(structuredContent(result).status, "completed")
+  assert.ok(confirmation.includes(ROLE_ID))
+  assert.match(confirmation, /Custom emoji eligibility/u)
+  for (const extra of [{ emoji: "👍" }, { customEmojiId: "00123" }, { customEmojiId: null }, { animated: true }, { name: "spoofed" }]) {
+    const invalid = await fixture.client.callTool({ name: "plan_poll_creation", arguments: { ...request, answers: [{ ...request.answers[0], ...extra }, request.answers[1]] } })
+    assert.equal(invalid.isError, true)
+  }
+})
+
+test("MCP custom poll emoji signed state rejects changed ID or selector kind", async (context) => {
+  for (const changed of [{ text: "Custom", customEmojiId: GUILD_ID }, { text: "Custom", emoji: "👍" }]) {
+    const fixture = await connectedModernStdioFixture(context)
+    const request = { channelId: CHANNEL_ID, question: "Which option?", answers: [{ text: "Custom", customEmojiId: ROLE_ID }, { text: "Plain" }], operationKey: OPERATION_KEY }
+    const initial = await fixture.client.request({ method: "tools/call", params: { name: "execute_poll_creation", arguments: request } }, withInputRequired(specTypeSchemas.CallToolResult), { allowInputRequired: true })
+    assert.equal(initial.resultType, "input_required")
+    const result = await fixture.client.request({ method: "tools/call", params: {
+      name: "execute_poll_creation", arguments: { ...request, answers: [changed, request.answers[1]] }, requestState: initial.requestState,
+      inputResponses: { confirm_poll_creation: { action: "accept", content: { approve: true } } },
+    } }, specTypeSchemas.CallToolResult)
+    assert.equal(structuredContent(result).status, "confirmation-invalid")
+    assert.equal(fixture.calls.pollCreationExecute, 0)
+  }
+})
+
+test("MCP poll creation prompt preserves custom IDs without executing", async (context) => {
+  const fixture = await connectedFixture(context)
+  const result = await fixture.client.getPrompt({ name: "review_poll_creation", arguments: {
+    channelId: CHANNEL_ID, question: "Which option?", operationKey: OPERATION_KEY,
+    answersJson: JSON.stringify([{ text: "Custom", customEmojiId: ROLE_ID }, { text: "Plain" }]),
+  } })
+  const text = JSON.stringify(result.messages)
+  assert.ok(text.includes(ROLE_ID))
+  assert.match(text, /customEmojiId/u)
+  assert.match(text, /Do not call execute_poll_creation/u)
+  assert.match(text, /missing custom emoji eligibility/u)
+  assert.doesNotMatch(text, /duplicate answer, custom emoji, spent/u)
+  assert.equal(fixture.calls.pollCreationPlan, 0)
+  assert.equal(fixture.calls.pollCreationExecute, 0)
+})
+
+test("MCP poll custom eligibility errors expose only a bounded reason", async (context) => {
+  const fixture = await connectedFixture(context)
+  fixture.service.planPollCreation = async () => { throw new PollCustomEmojiEvidenceError("ineligible") }
+  const result = await fixture.client.callTool({ name: "plan_poll_creation", arguments: {
+    channelId: CHANNEL_ID, question: "Which option?", answers: [{ text: "Custom", customEmojiId: ROLE_ID }, { text: "Plain" }], operationKey: OPERATION_KEY,
+  } })
+  const content = structuredContent(result)
+  assert.equal(content.status, "evidence-unavailable")
+  assert.equal((content.error as Record<string, unknown>).reasonCode, "ineligible")
+  assert.equal(fixture.calls.pollCreationExecute, 0)
+})
+
+test("MCP poll ending review identifies a custom emoji when its observed name is unknown", async (context) => {
+  let confirmation = ""
+  const fixture = await connectedFixture(context, { elicitationHandler: async (request) => {
+    confirmation = request.params.message
+    return { action: "decline" }
+  } })
+  fixture.service.planPollEnd = async (request) => {
+    const plan = pollEndPlan(request)
+    plan.poll.answers[0]!.emoji = { animated: null, id: ROLE_ID, name: null, type: "custom" }
+    return plan
+  }
+  await fixture.client.callTool({ name: "execute_poll_end", arguments: { channelId: CHANNEL_ID, messageId: MESSAGE_ID, operationKey: OPERATION_KEY, planDigest: DIGEST } })
+  assert.ok(confirmation.includes(`custom emoji ID ${ROLE_ID} (name unknown)`))
+  assert.equal(fixture.calls.pollEndExecute, 0)
 })

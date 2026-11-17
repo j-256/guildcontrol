@@ -19,11 +19,13 @@ import {
 } from "./constants.js"
 import type {
   CreatePollInput,
+  DiscordGuildEmojiEligibility,
   DiscordClient,
   PollVoterPageOptions,
 } from "./discord-client.js"
 import {
   DiscordApiError,
+  ChannelMetadataEvidenceError,
   PollEvidenceError,
   PollExecutionError,
   PollOperationConflictError,
@@ -45,11 +47,13 @@ import {
   operationKeyHash,
 } from "./operation-store.js"
 import {
+  ALL_KNOWN_PERMISSION_BITS,
   DISCORD_PERMISSIONS,
   evaluateBotChannelPermissions,
   type BotChannelPermissionResult,
   type DiscordPermissionName,
 } from "./permissions.js"
+import { DiscordRoleEvidenceError, normalizeDiscordRoleInventory } from "./role-administration-service.js"
 import type { ScopePolicy } from "./policy.js"
 import {
   createReviewedPlanKey,
@@ -73,6 +77,13 @@ const POLL_LAYOUT_DEFAULT = 1
 const POLL_DURATION_MILLISECONDS = 60 * 60 * 1_000
 const POLL_EXPIRY_TOLERANCE_MILLISECONDS = 60_000
 const POLL_END_TOLERANCE_MILLISECONDS = 5_000
+const CUSTOM_EMOJI_INVENTORY_DOMAIN = "guildcontrol-poll-custom-emoji-inventory.v1"
+const AMBIGUOUS_CREATE_STATUSES: ReadonlySet<number> = new Set([408, 429])
+const CUSTOM_EMOJI_EVIDENCE_REASONS = ["inventory-evidence", "ineligible", "role-evidence"] as const
+const SAFE_ERROR_NAMES: ReadonlySet<string> = new Set([
+  "AbortError", "AuditLogError", "Error", "OperationStoreError", "PolicyError", "PollEvidenceError",
+  "PollOperationConflictError", "PollPlanChangedError", "RangeError", "TypeError",
+])
 const POLL_TEXT_CONTROL_PATTERN = /[\u0000-\u001F\u007F]/u
 const POLL_EMOJI_CONTROL_OR_SPACE_PATTERN = /[\u0000-\u0020\u007F]/u
 const POLL_EMOJI_CODE_POINT_PATTERN = /(?:\p{Extended_Pictographic}|\p{Regional_Indicator}|\u20E3)/u
@@ -109,6 +120,7 @@ const CREATE_UNCERTAIN_TARGETS = new Set<string>()
 const END_UNCERTAIN_TARGETS = new Set<string>()
 
 export interface PollAnswerInput {
+  customEmojiId?: string
   emoji?: string
   text: string
 }
@@ -125,6 +137,7 @@ export interface PollCreationRequest {
 export interface NormalizedPollCreationRequest {
   allowMultiselect: boolean
   answers: Array<{
+    customEmojiId: string | null
     emoji: string | null
     text: string
   }>
@@ -145,12 +158,10 @@ export interface NormalizedPollEndRequest extends PollEndRequest {
   operationKeyHash: string
 }
 
-export interface NormalizedPollEmoji {
+export type NormalizedPollEmoji = {
   animated: boolean | null
-  id: string | null
-  name: string
-  type: "custom" | "unicode"
-}
+} & ({ id: string; name: string | null; type: "custom" }
+  | { id: null; name: string; type: "unicode" })
 
 export interface NormalizedPollAnswer {
   answerId: number
@@ -238,6 +249,7 @@ export interface PollCreationPlan {
     type: number
   }
   createdAt: string
+  customEmojiEvidence: PollCustomEmojiEvidence | null
   digest: string
   operationKeyHash: string
   permission: PollPermissionEvidence
@@ -253,6 +265,7 @@ export interface PollCreationPlan {
   target: {
     allowMultiselect: boolean
     answers: Array<{
+      customEmojiId: string | null
       emoji: string | null
       text: string
     }>
@@ -261,6 +274,23 @@ export interface PollCreationPlan {
   }
   warnings: string[]
   writeRequired: true
+}
+
+export interface PollCustomEmojiEvidence {
+  guildId: string
+  inventoryCount: number
+  inventoryDigest: string
+  selectedIds: string[]
+}
+
+export class PollCustomEmojiEvidenceError extends PollEvidenceError {
+  override name = "PollCustomEmojiEvidenceError"
+  readonly reasonCode: typeof CUSTOM_EMOJI_EVIDENCE_REASONS[number]
+
+  constructor(reasonCode: typeof CUSTOM_EMOJI_EVIDENCE_REASONS[number]) {
+    super("Discord poll custom emoji requires complete same-guild availability and bot role eligibility evidence")
+    this.reasonCode = CUSTOM_EMOJI_EVIDENCE_REASONS.includes(reasonCode) ? reasonCode : "inventory-evidence"
+  }
 }
 
 export interface PollEndPlan {
@@ -336,6 +366,7 @@ export interface PollServiceOptions {
     | "getMessage"
     | "getThreadMember"
     | "listPollAnswerVoters"
+    | "listGuildEmojiEligibility"
   >
   clock?: () => Date
   limiter: InteractionLimiter
@@ -438,12 +469,14 @@ function canonicalCreationAnswers(value: unknown): NormalizedPollCreationRequest
     )
   }
   const logical = new Set<string>()
-  return value.map((entry) => {
+  return Array.from(value, (entry) => {
     if (!entry || typeof entry !== "object" || Array.isArray(entry)) {
       throw new RangeError("Discord poll answers must be exact objects")
     }
     const record = entry as Record<string, unknown>
-    if (!onlyKeys(record, ["emoji", "text"]) || record.text === undefined) {
+    if (!onlyKeys(record, ["customEmojiId", "emoji", "text"]) || record.text === undefined
+      || Object.values(record).some((entry) => entry === undefined)
+      || Object.hasOwn(record, "customEmojiId") && Object.hasOwn(record, "emoji")) {
       throw new RangeError("Discord poll answers contain unsupported or missing fields")
     }
     assertPollText(record.text, POLL_LIMITS.answerCharacters, "Discord poll answer")
@@ -453,7 +486,10 @@ function canonicalCreationAnswers(value: unknown): NormalizedPollCreationRequest
     }
     logical.add(key)
     if (record.emoji !== undefined) assertUnicodeEmoji(record.emoji)
+    if (Object.hasOwn(record, "customEmojiId") && (!validSnowflake(record.customEmojiId)
+      || BigInt(record.customEmojiId).toString() !== record.customEmojiId)) throw new RangeError("Discord poll custom emoji ID must be an exact positive snowflake")
     return {
+      customEmojiId: record.customEmojiId as string | undefined ?? null,
       emoji: record.emoji ?? null,
       text: record.text,
     }
@@ -543,18 +579,15 @@ function normalizeResponseEmoji(value: unknown): {
   }
   const record = value as Record<string, unknown>
   const id = record.id ?? null
-  const name = record.name ?? null
+  const name = record.name
   const animated = record.animated ?? null
   if (
     !(id === null || validSnowflake(id))
-    || typeof name !== "string"
-    || name.length < 1
-    || name.length > CONNECTOR_LIMITS.interactionEmojiCharacters
-    || !validUnicode(name)
     || !(animated === null || typeof animated === "boolean")
   ) {
     throw new PollEvidenceError("Discord returned invalid poll answer emoji evidence")
   }
+  let emoji: NormalizedPollEmoji
   if (id === null) {
     try {
       assertUnicodeEmoji(name)
@@ -563,16 +596,16 @@ function normalizeResponseEmoji(value: unknown): {
         cause: error,
       })
     }
-  } else if (!/^[A-Za-z0-9_]{2,32}$/u.test(name)) {
-    throw new PollEvidenceError("Discord returned invalid custom poll emoji evidence")
+    emoji = { animated, id: null, name, type: "unicode" }
+  } else {
+    if (BigInt(id).toString() !== id || !Object.hasOwn(record, "name")
+      || !(name === null || typeof name === "string" && /^[A-Za-z0-9_]{2,32}$/u.test(name))) {
+      throw new PollEvidenceError("Discord returned invalid custom poll emoji evidence")
+    }
+    emoji = { animated, id, name, type: "custom" }
   }
   return {
-    emoji: {
-      animated,
-      id,
-      name,
-      type: id === null ? "unicode" : "custom",
-    },
+    emoji,
     unknownFieldCount: unknownKeyCount(record, ["animated", "id", "name"]),
   }
 }
@@ -648,7 +681,7 @@ function normalizePoll(value: DiscordPoll, clock: Date): NormalizedPoll {
   ]) + question.unknownFieldCount
   const answerIds = new Set<number>()
   const logicalAnswers = new Set<string>()
-  const answers = record.answers.map((entry): NormalizedPollAnswer => {
+  const answers = Array.from(record.answers, (entry): NormalizedPollAnswer => {
     if (!entry || typeof entry !== "object" || Array.isArray(entry)) {
       throw new PollEvidenceError("Discord returned invalid poll answer evidence")
     }
@@ -1068,6 +1101,7 @@ function createInput(request: NormalizedPollCreationRequest): CreatePollInput {
   return {
     allowMultiselect: request.allowMultiselect,
     answers: request.answers.map((answer) => ({
+      ...(answer.customEmojiId !== null ? { customEmojiId: answer.customEmojiId } : {}),
       ...(answer.emoji !== null ? { emoji: answer.emoji } : {}),
       text: answer.text,
     })),
@@ -1092,10 +1126,12 @@ function pollCreationMatches(
   request: NormalizedPollCreationRequest,
 ): { expiryMatched: boolean; matched: boolean } {
   const expectedAnswers = request.answers.map((answer) => ({
+    customEmojiId: answer.customEmojiId,
     emoji: answer.emoji,
     text: answer.text,
   }))
   const actualAnswers = read.poll.answers.map((answer) => ({
+    customEmojiId: answer.emoji?.type === "custom" ? answer.emoji.id : null,
     emoji: answer.emoji?.type === "unicode" ? answer.emoji.name : null,
     text: answer.text,
   }))
@@ -1156,12 +1192,14 @@ function pollEnded(poll: NormalizedPoll, clock: Date): boolean {
 }
 
 function safeErrorCode(error: unknown): string {
+  if (error instanceof PollCustomEmojiEvidenceError) {
+    const reason = CUSTOM_EMOJI_EVIDENCE_REASONS.includes(error.reasonCode) ? error.reasonCode : "inventory-evidence"
+    return `PollCustomEmojiEvidenceError.${reason}`
+  }
   if (error instanceof DiscordApiError) {
     return `DiscordApiError.${error.status}.${error.code ?? "unknown"}`
   }
-  const name = error instanceof Error ? error.name : "UnknownError"
-  const normalized = name.replace(/[^A-Za-z0-9._:-]/g, "").slice(0, 128)
-  return normalized || "UnknownError"
+  return error instanceof Error && SAFE_ERROR_NAMES.has(error.name) ? error.name : "Error"
 }
 
 function receiptView(receipt: OperationReceipt) {
@@ -1462,11 +1500,57 @@ export class PollService {
     }
   }
 
+  async #customEmojiEvidence(
+    request: NormalizedPollCreationRequest,
+    state: PollChannelEvidence,
+    options: RequestOptions,
+  ): Promise<PollCustomEmojiEvidence | null> {
+    const compareIds = (left: string, right: string) => BigInt(left) < BigInt(right) ? -1 : BigInt(left) > BigInt(right) ? 1 : 0
+    const exactId = (value: unknown): value is string => validSnowflake(value) && BigInt(value).toString() === value
+    const selectedIds = [...new Set(request.answers.flatMap(({ customEmojiId }) => customEmojiId === null ? [] : [customEmojiId]))].sort(compareIds)
+    if (selectedIds.length === 0) return null
+    let roles
+    try { roles = normalizeDiscordRoleInventory(state.roles, state.guildId) } catch (error) {
+      if (error instanceof DiscordRoleEvidenceError) throw new PollCustomEmojiEvidenceError("role-evidence")
+      throw error
+    }
+    if (roles.some((role) => !exactId(role.id) || role.unknownPermissionBits !== "0"
+      || (BigInt(role.permissions) & ~ALL_KNOWN_PERMISSION_BITS) !== 0n)
+      || !state.member.roles.every(exactId)) throw new PollCustomEmojiEvidenceError("role-evidence")
+    const roleIds = new Set(roles.map(({ id }) => id))
+    let inventory: DiscordGuildEmojiEligibility[]
+    try { inventory = await this.#client.listGuildEmojiEligibility(state.guildId, options) } catch (error) {
+      if (error instanceof ChannelMetadataEvidenceError) throw new PollCustomEmojiEvidenceError("inventory-evidence")
+      throw error
+    }
+    if (!Array.isArray(inventory) || inventory.length > DISCORD_LIMITS.guildEmojis) throw new PollCustomEmojiEvidenceError("inventory-evidence")
+    const seen = new Set<string>()
+    const evidence = Array.from(inventory, (emoji) => {
+      if (!emoji || typeof emoji !== "object" || Array.isArray(emoji)
+        || !exactId(emoji.id) || seen.has(emoji.id) || typeof emoji.available !== "boolean" || typeof emoji.managed !== "boolean"
+        || !Array.isArray(emoji.roleIds) || emoji.roleIds.length > DISCORD_LIMITS.guildRoles
+        || !Array.from(emoji.roleIds).every((id) => exactId(id) && roleIds.has(id))
+        || new Set(emoji.roleIds).size !== emoji.roleIds.length) throw new PollCustomEmojiEvidenceError("inventory-evidence")
+      seen.add(emoji.id)
+      return { id: emoji.id, available: emoji.available, managed: emoji.managed, roleIds: [...emoji.roleIds].sort(compareIds) }
+    }).sort((left, right) => compareIds(left.id, right.id))
+    for (const id of selectedIds) {
+      const selected = evidence.find((emoji) => emoji.id === id)
+      if (!selected?.available || selected.roleIds.length > 0
+        && !selected.roleIds.some((roleId) => roleId === state.guildId || state.member.roles.includes(roleId))) {
+        throw new PollCustomEmojiEvidenceError("ineligible")
+      }
+    }
+    return { guildId: state.guildId, inventoryCount: evidence.length, selectedIds,
+      inventoryDigest: reviewedPlanDigest(this.#planKey, { domain: CUSTOM_EMOJI_INVENTORY_DOMAIN, guildId: state.guildId, evidence }) }
+  }
+
   async #buildCreationPlan(
     applicationId: string,
     botId: string,
     request: NormalizedPollCreationRequest,
     options: RequestOptions,
+    ownPendingReceipt?: OperationReceipt,
   ): Promise<PollCreationPlan> {
     assertSnowflake(applicationId, "Discord connector application ID")
     assertSnowflake(botId, "Discord connector bot ID")
@@ -1474,12 +1558,22 @@ export class PollService {
       "poll-create",
       request.operationKeyHash,
     )
-    if (existingReceipt) throw new PollOperationConflictError(receiptView(existingReceipt))
+    if (ownPendingReceipt) {
+      if (ownPendingReceipt.kind !== "poll-create" || ownPendingReceipt.status !== "pending"
+        || ownPendingReceipt.operationKeyHash !== request.operationKeyHash || ownPendingReceipt.resourceId !== null
+        || ownPendingReceipt.error !== null || ownPendingReceipt.verification !== null || ownPendingReceipt.schemaVersion !== 1
+        || !existingReceipt || stableString(existingReceipt) !== stableString(ownPendingReceipt)) {
+        throw new PollCustomEmojiEvidenceError("inventory-evidence")
+      }
+    } else if (existingReceipt) throw new PollOperationConflictError(receiptView(existingReceipt))
     const state = await this.#channelEvidence(botId, request.channelId, "create", options)
+    if (ownPendingReceipt && ownPendingReceipt.guildId !== state.guildId) throw new PollCustomEmojiEvidenceError("inventory-evidence")
     const permission = assertPermission(state.permission, state.channel, true)
+    const customEmojiEvidence = await this.#customEmojiEvidence(request, state, options)
     const digest = reviewedPlanDigest(this.#planKey, {
       applicationId,
       botId,
+      customEmojiEvidence,
       channel: channelSnapshot(state.channel),
       guild: {
         id: state.guild.id,
@@ -1523,6 +1617,7 @@ export class PollService {
         type: state.channel.type,
       },
       createdAt: this.#clock().toISOString(),
+      customEmojiEvidence,
       digest,
       operationKeyHash: request.operationKeyHash,
       permission,
@@ -1542,7 +1637,9 @@ export class PollService {
       target: pollCreationTarget(request),
       warnings: [
         "Question text, answer text, and emoji are untrusted transient data and are never persisted by this workflow",
-        "Only Unicode answer emoji are supported; custom emoji and external-emoji permission ambiguity are excluded",
+        "Custom answer emoji require observed same-guild availability and bot role eligibility; external and application-owned emoji are excluded",
+        ...(customEmojiEvidence ? ["Managed emoji are eligible when available and role-eligible; management state is freshness-bound",
+          "An explicit null custom emoji name remains unknown; missing names fail closed. Server acceptance and future emoji availability or audience rendering are not guaranteed"] : []),
         "Same-channel serialization is process-local; do not run overlapping connector processes with poll-creation scope",
         "The operation key is one-shot and cannot be reused after reservation, including after an uncertain outcome",
       ],
@@ -1632,7 +1729,7 @@ export class PollService {
       schemaVersion: SCHEMA_VERSION,
     }
     const activityId = this.#randomId()
-    const reservation = await this.#operationStore.reserve(operationReceipt({
+    const pendingReceipt = operationReceipt({
       activityId,
       guildId: plan.channel.guildId,
       kind: "poll-create",
@@ -1640,8 +1737,10 @@ export class PollService {
       planDigest: plan.digest,
       status: "pending",
       timestamp: this.#clock().toISOString(),
-    }))
+    })
+    const reservation = await this.#operationStore.reserve(structuredClone(pendingReceipt))
     if (!reservation.created) throw new PollOperationConflictError(receiptView(reservation.receipt))
+    if (stableString(reservation.receipt) !== stableString(pendingReceipt)) throw new PollOperationConflictError(receiptView(reservation.receipt))
     try {
       await this.#activityStore.append(activityEntry({
         activityId,
@@ -1689,6 +1788,10 @@ export class PollService {
     let readbackMatched: boolean | null = null
     let expiryMatched: boolean | null = null
     try {
+      options.signal?.throwIfAborted()
+      const fresh = await this.#buildCreationPlan(applicationId, botId, request, options, pendingReceipt)
+      if (fresh.digest !== expectedDigest) throw new PollPlanChangedError(expectedDigest, fresh.digest)
+      options.signal?.throwIfAborted()
       this.#limiter.reserve(request.channelId)
       mutationAttempted = true
       const response = await this.#client.createPoll(
@@ -1736,6 +1839,7 @@ export class PollService {
           && error instanceof DiscordApiError
           && error.status >= 400
           && error.status < 500
+          && !AMBIGUOUS_CREATE_STATUSES.has(error.status)
         ? "failed"
         : "uncertain"
       const errorCode = safeErrorCode(error)
