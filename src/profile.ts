@@ -101,6 +101,9 @@ export function parseConnectorProfile(
     if (profile.readScope.guildMode !== "allowlist") {
       throw new ProfileError("Profiles require an exact guild read allowlist")
     }
+    if (profile.capabilities.webhookAvatars || Object.hasOwn(profile.storage, "webhookAvatarRoots")) {
+      throw new ProfileError("Webhook avatar write authority and image roots must remain outside portable profiles; use a private local configuration")
+    }
     if (profile.capabilities.roleNotifications || profile.capabilities.broadcastNotifications
       || ["roleNotificationGuildIds", "roleNotificationChannelIds", "roleNotificationRoleIds", "broadcastNotificationGuildIds", "broadcastNotificationChannelIds"]
         .some((name) => (profile.scopes[name as keyof typeof profile.scopes]?.length ?? 0) > 0)) {

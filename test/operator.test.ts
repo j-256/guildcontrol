@@ -468,6 +468,8 @@ function status(
       threadMessageWriteMode: "exact",
       threadParentIds: [],
       threadReadMode: "inherit",
+      webhookAvatarsEnabled: false,
+      webhookAvatarRootCount: 0,
       webhookAuditEnabled: false,
       webhookChannelIds: [],
       webhookGuildIds: [],

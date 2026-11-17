@@ -70,6 +70,16 @@ import {
   type ModifyGuildMediaInput,
 } from "./guild-media.js"
 import {
+  captureWebhookAvatarData,
+  projectWebhookAvatarInventory,
+  projectWebhookAvatarState,
+  webhookAvatarBody,
+  WEBHOOK_AVATAR_LIMITS,
+  WebhookAvatarTransportEvidenceError,
+  type DiscordWebhookAvatarState,
+  type WebhookAvatarUpload,
+} from "./webhook-avatar.js"
+import {
   assertCompiledEmbedLayout,
   type DiscordStaticEmbed,
 } from "./embed-layout.js"
@@ -474,6 +484,22 @@ export interface ModifyWebhookInput {
   channelId?: string
   name?: string
 }
+
+export interface CreateWebhookWithAvatarInput {
+  name: string
+  avatar: WebhookAvatarUpload
+}
+
+export interface ModifyWebhookAvatarInput {
+  avatar: WebhookAvatarUpload
+}
+
+export type WebhookAvatarCredentialSink = (
+  identity: Readonly<{ webhookId: string; channelId: string; guildId: string; type: 1 }>,
+  token: string,
+) => Promise<void>
+
+export type { DiscordWebhookAvatarState, WebhookAvatarUpload } from "./webhook-avatar.js"
 
 export type DiscordGuildIntegrationType =
   | "discord"
@@ -1803,6 +1829,10 @@ const DIRECT_STATIC_EMBED_SNAPSHOT_LIMITS = Object.freeze({
 })
 
 const NUMERIC_PROVIDER_CODE_OPERATIONS: ReadonlySet<DiscordRestOperation> = new Set([
+  "create_webhook_with_avatar",
+  "modify_webhook_avatar",
+  "get_webhook_avatar_state",
+  "list_channel_webhook_avatar_states",
   "get_guild_preview",
   "list_sticker_packs",
   "create_channel_file_message",
@@ -1813,6 +1843,10 @@ const NUMERIC_PROVIDER_CODE_OPERATIONS: ReadonlySet<DiscordRestOperation> = new 
 ])
 
 const CONTENT_SENSITIVE_REST_OPERATIONS: ReadonlySet<DiscordRestOperation> = new Set([
+  "create_webhook_with_avatar",
+  "modify_webhook_avatar",
+  "get_webhook_avatar_state",
+  "list_channel_webhook_avatar_states",
   "get_guild_preview",
   "list_sticker_packs",
   "create_positioned_guild_channel",
@@ -3943,6 +3977,83 @@ function assertWebhookNameInput(value: unknown): asserts value is string {
     throw new RangeError("Discord webhook name is invalid")
   }
   assertValidUnicode(value, "Discord webhook name")
+}
+
+function webhookAvatarOwnRecord(value: unknown): Record<string, unknown> {
+  if (!value || typeof value !== "object" || utilTypes.isProxy(value)
+    || Array.isArray(value)) throw new RangeError()
+  const prototype = Object.getPrototypeOf(value)
+  if (prototype !== Object.prototype && prototype !== null) throw new RangeError()
+  return value as Record<string, unknown>
+}
+
+function webhookAvatarOwnValue(record: Record<string, unknown>, key: string): unknown {
+  const descriptor = Object.getOwnPropertyDescriptor(record, key)
+  if (!descriptor || !("value" in descriptor) || !descriptor.enumerable) throw new RangeError()
+  return descriptor.value
+}
+
+function webhookAvatarInputBody(value: unknown, create: boolean): Record<string, unknown> {
+  try {
+    const record = webhookAvatarOwnRecord(value)
+    const expected = create ? ["name", "avatar"] : ["avatar"]
+    const keys = Reflect.ownKeys(record)
+    if (keys.length !== expected.length || keys.some(key => typeof key !== "string"
+      || !expected.includes(key))) throw new RangeError()
+    const name = create ? webhookAvatarOwnValue(record, "name") : undefined
+    if (create) assertWebhookNameInput(name)
+    const avatar = webhookAvatarBody(webhookAvatarOwnValue(record, "avatar") as WebhookAvatarUpload)
+    return { ...(create ? { name } : {}), avatar }
+  } catch {
+    throw new RangeError("Discord webhook avatar input must contain exact static image or clear data")
+  }
+}
+
+function webhookAvatarOptions(options: RequestOptions): RequestOptions {
+  try { return capturedChannelCreationOptions(options) } catch {
+    throw new RangeError("Discord webhook avatar options require an exact AbortSignal")
+  }
+}
+
+function assertWebhookAvatarAuditReason(value: unknown): asserts value is string {
+  try {
+    if (typeof value !== "string") throw new RangeError()
+    encodeDiscordAuditReason(value)
+  } catch {
+    throw new RangeError("Discord webhook avatar audit reason must be valid bounded text")
+  }
+}
+
+function webhookAvatarKnownId(value: unknown): string | null {
+  if (!value || typeof value !== "object" || utilTypes.isProxy(value)) return null
+  const descriptor = Object.getOwnPropertyDescriptor(value, "id")
+  if (!descriptor || !("value" in descriptor) || typeof descriptor.value !== "string") return null
+  try {
+    assertCanonicalPositiveSnowflake(descriptor.value, "Discord webhook avatar ID")
+    return descriptor.value
+  } catch { return null }
+}
+
+function webhookAvatarMinimalCreation(value: unknown, expectedChannelId: string): {
+  identity: Readonly<{ webhookId: string; channelId: string; guildId: string; type: 1 }>
+  token: string
+} {
+  const record = webhookAvatarOwnRecord(value)
+  const webhookId = webhookAvatarOwnValue(record, "id")
+  const channelId = webhookAvatarOwnValue(record, "channel_id")
+  const guildId = webhookAvatarOwnValue(record, "guild_id")
+  const type = webhookAvatarOwnValue(record, "type")
+  const token = webhookAvatarOwnValue(record, "token")
+  if (typeof webhookId !== "string" || typeof channelId !== "string"
+    || typeof guildId !== "string" || type !== 1 || channelId !== expectedChannelId
+    || typeof token !== "string" || token.length < 1
+    || token.length > DISCORD_LIMITS.webhookTokenCharacters
+    || /\s|[\u0000-\u001F\u007F]/u.test(token)) throw new RangeError()
+  assertCanonicalPositiveSnowflake(webhookId, "Discord webhook avatar ID")
+  assertCanonicalPositiveSnowflake(channelId, "Discord webhook avatar channel ID")
+  assertCanonicalPositiveSnowflake(guildId, "Discord webhook avatar guild ID")
+  encodeURIComponent(token)
+  return { identity: Object.freeze({ webhookId, channelId, guildId, type: 1 }), token }
 }
 
 function projectCreatedWebhook(
@@ -13953,6 +14064,130 @@ export class DiscordClient {
       throw new WebhookEvidenceError("Discord returned an invalid guild webhook inventory")
     }
     return response.map(projectWebhook)
+  }
+
+  async createWebhookWithAvatar(
+    channelId: string,
+    input: CreateWebhookWithAvatarInput,
+    credentialSink: WebhookAvatarCredentialSink,
+    auditReason: string,
+    options: RequestOptions = {},
+  ): Promise<DiscordWebhookAvatarState> {
+    assertCanonicalPositiveSnowflake(channelId, "Discord webhook avatar channel ID")
+    const body = webhookAvatarInputBody(input, true)
+    const captured = webhookAvatarOptions(options)
+    if (typeof credentialSink !== "function" || utilTypes.isProxy(credentialSink)) {
+      throw new RangeError("Discord webhook avatar creation requires private credential custody")
+    }
+    assertWebhookAvatarAuditReason(auditReason)
+    const response = await this.#request<unknown>(
+      "create_webhook_with_avatar", `/channels/${channelId}/webhooks`, {
+        ...captured,
+        auditReason,
+        automaticRateLimitRetry: false,
+        body,
+        diagnosticRoute: "/channels/{channel.id}/webhooks",
+        expectedSuccessStatus: 200,
+        maxResponseBytes: WEBHOOK_AVATAR_LIMITS.recordBytes,
+        suppressFailureCause: true,
+      },
+    )
+    const webhookId = webhookAvatarKnownId(response)
+    let minimal: ReturnType<typeof webhookAvatarMinimalCreation>
+    try { minimal = webhookAvatarMinimalCreation(response, channelId) } catch {
+      throw new WebhookAvatarTransportEvidenceError({ reasonCode: "response-evidence", webhookId, credentialStored: false })
+    }
+    let privateResponse: unknown
+    let capturedResponse = false
+    try { privateResponse = captureWebhookAvatarData(response); capturedResponse = true } catch {}
+    try { await credentialSink(minimal.identity, minimal.token) } catch {
+      throw new WebhookAvatarTransportEvidenceError({ reasonCode: "custody", webhookId, credentialStored: false })
+    }
+    try {
+      if (!capturedResponse) throw new RangeError()
+      assertGuildResourceReadNotAborted(captured)
+      return projectWebhookAvatarState(privateResponse, channelId, minimal.identity.guildId)
+    } catch {
+      throw new WebhookAvatarTransportEvidenceError({ reasonCode: "response-evidence", webhookId, credentialStored: true })
+    }
+  }
+
+  async modifyWebhookAvatar(
+    webhookId: string,
+    input: ModifyWebhookAvatarInput,
+    auditReason: string,
+    options: RequestOptions = {},
+  ): Promise<DiscordWebhookAvatarState> {
+    assertCanonicalPositiveSnowflake(webhookId, "Discord webhook avatar ID")
+    const body = webhookAvatarInputBody(input, false)
+    const captured = webhookAvatarOptions(options)
+    assertWebhookAvatarAuditReason(auditReason)
+    const response = await this.#request<unknown>(
+      "modify_webhook_avatar", `/webhooks/${webhookId}`, {
+        ...captured,
+        auditReason,
+        automaticRateLimitRetry: false,
+        body,
+        diagnosticRoute: "/webhooks/{webhook.id}",
+        expectedSuccessStatus: 200,
+        maxResponseBytes: WEBHOOK_AVATAR_LIMITS.recordBytes,
+        suppressFailureCause: true,
+      },
+    )
+    const observedId = webhookAvatarKnownId(response)
+    try {
+      assertGuildResourceReadNotAborted(captured)
+      const state = projectWebhookAvatarState(captureWebhookAvatarData(response))
+      if (state.webhook.id !== webhookId || state.webhook.type !== 1) throw new RangeError()
+      return state
+    } catch {
+      throw new WebhookAvatarTransportEvidenceError({ reasonCode: "response-evidence", webhookId: observedId, credentialStored: false })
+    }
+  }
+
+  async getWebhookAvatarState(
+    webhookId: string,
+    options: RequestOptions = {},
+  ): Promise<DiscordWebhookAvatarState> {
+    assertCanonicalPositiveSnowflake(webhookId, "Discord webhook avatar ID")
+    const captured = webhookAvatarOptions(options)
+    const response = await this.#request<unknown>("get_webhook_avatar_state", `/webhooks/${webhookId}`, {
+      ...captured,
+      diagnosticRoute: "/webhooks/{webhook.id}",
+      expectedSuccessStatus: 200,
+      maxResponseBytes: WEBHOOK_AVATAR_LIMITS.recordBytes,
+      suppressFailureCause: true,
+    })
+    const observedId = webhookAvatarKnownId(response)
+    try {
+      assertGuildResourceReadNotAborted(captured)
+      const state = projectWebhookAvatarState(captureWebhookAvatarData(response))
+      if (state.webhook.id !== webhookId) throw new RangeError()
+      return state
+    } catch {
+      throw new WebhookAvatarTransportEvidenceError({ reasonCode: "response-evidence", webhookId: observedId, credentialStored: false })
+    }
+  }
+
+  async listChannelWebhookAvatarStates(
+    channelId: string,
+    options: RequestOptions = {},
+  ): Promise<DiscordWebhookAvatarState[]> {
+    assertCanonicalPositiveSnowflake(channelId, "Discord webhook avatar channel ID")
+    const captured = webhookAvatarOptions(options)
+    const response = await this.#request<unknown>("list_channel_webhook_avatar_states", `/channels/${channelId}/webhooks`, {
+      ...captured,
+      diagnosticRoute: "/channels/{channel.id}/webhooks",
+      expectedSuccessStatus: 200,
+      maxResponseBytes: WEBHOOK_AVATAR_LIMITS.inventoryBytes,
+      suppressFailureCause: true,
+    })
+    try {
+      assertGuildResourceReadNotAborted(captured)
+      return projectWebhookAvatarInventory(captureWebhookAvatarData(response), channelId)
+    } catch {
+      throw new WebhookAvatarTransportEvidenceError({ reasonCode: "response-evidence", webhookId: null, credentialStored: false })
+    }
   }
 
   async createWebhook(

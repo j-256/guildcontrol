@@ -2686,3 +2686,114 @@ test("channel creation missing-receipt cleanup remains compatible without invent
   assert.equal(await target.coordinator.run(intent(channelCreationTargets(false), { kind: "channel-creation", operationKey: OTHER_OPERATION_KEY }), async () => "record-free verified no-op"), "record-free verified no-op")
   assert.deepEqual(await claimFiles(target.directory), [])
 })
+
+function webhookAvatarTargets(kind: "webhook-creation" | "webhook-change", move = false): WriteCoordinationTarget[] {
+  return [writeGuildCollectionTarget("webhooks", GUILD_ID), writeResourceTarget("channel", CHANNEL_ID),
+    ...(kind === "webhook-change" ? [writeResourceTarget("webhook", MESSAGE_ID)] : []),
+    ...(move ? [writeResourceTarget("channel", OTHER_CHANNEL_ID)] : [])]
+}
+
+function webhookAvatarReceipt(kind: "webhook-creation" | "webhook-change", status: OperationReceipt["status"] = "completed"): StandardOperationReceipt {
+  return { ...receipt(status, { kind }), resourceId: status === "completed" || status === "uncertain" ? MESSAGE_ID : null }
+}
+
+test("webhook coordination refuses foreign or malformed standard receipts without retiring claims", async context => {
+  for (const kind of ["webhook-creation", "webhook-change"] as const) {
+    for (const mutate of [
+      (value: any) => { value.kind = "channel-creation" }, (value: any) => { value.guildId = OTHER_CHANNEL_ID },
+      (value: any) => { value.operationKeyHash = operationKeyHash(OTHER_OPERATION_KEY) }, (value: any) => { value.planDigest = OTHER_PLAN_DIGEST },
+      (value: any) => { value.resourceId = "0300" }, (value: any) => { value.schemaVersion = 2 },
+      (value: any) => { value.status = "completed-with-drift" }, (value: any) => { value.timestamp = "2026-02-30T00:00:00.000Z" },
+      (value: any) => { value.extra = "private-marker" }, (value: any) => { Object.defineProperty(value, "guildId", { enumerable: false }) }, (value: any) => { value.error = "private error" },
+      (value: any) => { value.verification = null }, (value: any) => { value.status = "pending" },
+      ...(kind === "webhook-change" ? [(value: any) => { value.resourceId = OTHER_CHANNEL_ID }] : []),
+    ]) {
+      const target = await fixture(context)
+      const value = webhookAvatarReceipt(kind)
+      mutate(value)
+      const coordinator = new FileWriteCoordinator(target.directory, Object.assign(target.operationStore, { async get() { return value } }))
+      await assert.rejects(coordinator.run(intent(webhookAvatarTargets(kind), { kind }), async () => "must not settle"), WriteCoordinationQuarantinedError)
+      assert.equal((await claimFiles(target.directory)).length, webhookAvatarTargets(kind).length)
+    }
+  }
+})
+
+test("webhook coordination validates exact collection and resource topology", async context => {
+  for (const kind of ["webhook-creation", "webhook-change"] as const) {
+    const correct = webhookAvatarTargets(kind)
+    for (const targets of [[], [correct[0]!], correct.slice(1), [...correct, correct[0]!],
+      correct.map(target => target.kind === "guild-collection" ? writeGuildCollectionTarget("roles", GUILD_ID) : target),
+      correct.map(target => target.kind === "channel" ? writeResourceTarget("channel", "0200") : target),
+      [...correct, writeResourceTarget("member", MESSAGE_ID)]]) {
+      const target = await fixture(context)
+      await assert.rejects(target.coordinator.run(intent(targets, { kind }), async () => assert.fail("Invalid webhook topology must not run")), WriteCoordinationStateError)
+      assert.deepEqual(await claimFiles(target.directory), [])
+    }
+  }
+})
+
+test("webhook terminal match drift and record-failure cleanup retains the standard boundary", async context => {
+  for (const kind of ["webhook-creation", "webhook-change"] as const) {
+    for (const verification of ["match", "drift"] as const) {
+      const target = await fixture(context)
+      const disk = new FileOperationStore(join(target.root, "operations"))
+      const coordinator = new FileWriteCoordinator(target.directory, disk)
+      const error = new Error("terminal activity failed after completed receipt")
+      await assert.rejects(coordinator.run(intent(webhookAvatarTargets(kind, kind === "webhook-change"), { kind }), async () => {
+        await disk.reserve(webhookAvatarReceipt(kind, "pending"))
+        await disk.finish({ ...webhookAvatarReceipt(kind), verification })
+        throw error
+      }), caught => caught === error)
+      assert.deepEqual(await claimFiles(target.directory), [])
+      assert.equal((await disk.get(kind, operationKeyHash(OPERATION_KEY)))?.verification, verification)
+    }
+  }
+})
+
+test("strict standard coordination receipts reject non-enumerable fields across supported kinds", async context => {
+  for (const kind of ["attachment-message", "channel-creation", "webhook-creation", "webhook-change"] as const) {
+    const target = await fixture(context)
+    const value = kind === "attachment-message" ? coordinatedAttachmentReceipt() : kind === "channel-creation" ? coordinatedChannelCreationReceipt() : webhookAvatarReceipt(kind)
+    Object.defineProperty(value, "guildId", { enumerable: false })
+    const targets = kind === "attachment-message" ? [writeResourceTarget("channel", CHANNEL_ID)] : kind === "channel-creation" ? channelCreationTargets() : webhookAvatarTargets(kind)
+    const coordinator = new FileWriteCoordinator(target.directory, Object.assign(target.operationStore, { async get() { return value } }))
+    await assert.rejects(coordinator.run(intent(targets, { kind }), async () => "must not retire"), WriteCoordinationQuarantinedError)
+    assert.equal((await claimFiles(target.directory)).length, targets.length)
+  }
+})
+
+test("webhook receipt adapters cannot execute property callbacks during settlement", async context => {
+  for (const kind of ["webhook-creation", "webhook-change"] as const) {
+    for (const mode of ["getter", "proxy"]) {
+      const target = await fixture(context)
+      let callbacks = 0
+      const receiptValue = webhookAvatarReceipt(kind)
+      let value = receiptValue
+      if (mode === "getter") Object.defineProperty(value, "resourceId", { enumerable: true, get() { callbacks++; throw new Error("private-receipt-callback") } })
+      else value = new Proxy(receiptValue, { get(value, key) { if (key === "then") return undefined; callbacks++; return Reflect.get(value, key) }, getPrototypeOf() { callbacks++; return Object.prototype }, ownKeys(value) { callbacks++; return Reflect.ownKeys(value) } })
+      const coordinator = new FileWriteCoordinator(target.directory, Object.assign(target.operationStore, { async get() { return value } }))
+      await assert.rejects(coordinator.run(intent(webhookAvatarTargets(kind), { kind }), async () => "must not settle"), WriteCoordinationQuarantinedError)
+      assert.equal(callbacks, 0)
+    }
+  }
+})
+
+test("pending or uncertain webhook disk receipts retain every intersecting claim across restart", async context => {
+  for (const kind of ["webhook-creation", "webhook-change"] as const) {
+    for (const status of ["pending", "uncertain"] as const) {
+      const target = await fixture(context)
+      const disk = new FileOperationStore(join(target.root, "operations"))
+      const targets = webhookAvatarTargets(kind)
+      const coordinator = new FileWriteCoordinator(target.directory, disk, { ownerPid: DEAD_PID, processAlive: () => false })
+      await assert.rejects(coordinator.run(intent(targets, { kind }), async () => {
+        await disk.reserve(webhookAvatarReceipt(kind, "pending"))
+        if (status === "uncertain") await disk.finish(webhookAvatarReceipt(kind, status))
+        return "interrupted"
+      }), WriteCoordinationQuarantinedError)
+      const restarted = new FileWriteCoordinator(target.directory, new FileOperationStore(join(target.root, "operations")), { processAlive: () => false })
+      assert.equal((await restarted.list()).claims[0]?.receiptState, status)
+      for (const blocked of targets) await assert.rejects(restarted.run(intent([blocked], { kind: "webhook-deletion", operationKey: OTHER_OPERATION_KEY }), async () => assert.fail("Unresolved webhook state must block overlapping administration")), WriteCoordinationQuarantinedError)
+      assert.equal((await claimFiles(target.directory)).length, targets.length)
+    }
+  }
+})

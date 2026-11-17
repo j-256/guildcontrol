@@ -467,6 +467,10 @@
           "type": "boolean",
           "description": "Enable welcome screen changes policy"
         },
+        "webhookAvatars": {
+          "type": "boolean",
+          "description": "Allow separately reviewed static local-image default avatar set or clear for exact Incoming webhook administration"
+        },
         "webhookAudit": {
           "type": "boolean",
           "description": "Enable webhook audit policy"
@@ -2834,6 +2838,16 @@
             "maxLength": 4096
           },
           "description": "Owned local roots for soundboard roots"
+        },
+        "webhookAvatarRoots": {
+          "maxItems": 32,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 4096
+          },
+          "description": "Owned local static-image roots for independently enabled reviewed default webhook avatars"
         },
         "webhookCredentialRoot": {
           "type": "string",

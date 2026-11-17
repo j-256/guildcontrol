@@ -450,6 +450,8 @@ test("configuration strictly parses the MCP tool surface and risk-separated tool
     threadMessageWriteMode: "exact",
     threadParentIds: [],
     threadReadMode: "inherit",
+    webhookAvatarsEnabled: false,
+    webhookAvatarRootCount: 0,
     webhookAuditEnabled: false,
     webhookChannelIds: [],
     webhookGuildIds: [],
@@ -1996,6 +1998,8 @@ test("configuration and policy require an exact administration guild and protect
     threadMessageWriteMode: "exact",
     threadParentIds: [],
     threadReadMode: "inherit",
+    webhookAvatarsEnabled: false,
+    webhookAvatarRootCount: 0,
     webhookAuditEnabled: false,
     webhookChannelIds: [],
     webhookGuildIds: [],
@@ -6057,6 +6061,8 @@ test("scope policy enforces guild, read channel, and deletion channel allowlists
     threadMessageWriteMode: "exact",
     threadParentIds: [],
     threadReadMode: "inherit",
+    webhookAvatarsEnabled: false,
+    webhookAvatarRootCount: 0,
     webhookAuditEnabled: false,
     webhookChannelIds: [],
     webhookGuildIds: [],
@@ -7192,4 +7198,24 @@ test("standard sticker catalog authority is independent of guild expression and 
   assert.equal(enabled.describe().stickerCatalogAuditEnabled, true)
   assert.throws(() => enabled.assertGuildExpressionAuditable(GUILD_ID), PolicyError)
   assert.throws(() => enabled.assertSoundboardAuditable(GUILD_ID), PolicyError)
+})
+
+test("webhook default avatar authority requires its own gate and exact action scope", async context => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), "guildcontrol-avatar-policy-")))
+  context.after(() => rm(root, { recursive: true, force: true }))
+  const disabled = new ScopePolicy(loadConnectorConfig({ token: TOKEN, capabilities: { webhookAudit: true, webhookChanges: true }, scopes: { webhookChannelIds: [CHANNEL_ID] } }))
+  assert.throws(() => disabled.assertChannelWebhookAvatarChangeable(CHANNEL_ID), PolicyError)
+  assert.equal(disabled.describe().webhookAvatarsEnabled, false)
+  const config = loadConnectorConfig({ token: TOKEN, capabilities: { webhookAudit: true, webhookChanges: true, webhookAvatars: true }, scopes: { webhookChannelIds: [CHANNEL_ID] }, storage: { webhookAvatarRoots: [root] } })
+  const policy = new ScopePolicy(config)
+  assert.deepEqual(config.webhookAvatarRoots, [root])
+  assert.doesNotThrow(() => policy.assertChannelWebhookAvatarChangeable(CHANNEL_ID))
+  assert.throws(() => policy.assertChannelWebhookAvatarChangeable(OTHER_CHANNEL_ID), PolicyError)
+  assert.throws(() => policy.assertChannelWebhookAvatarCreatable(CHANNEL_ID), PolicyError)
+  assert.equal(policy.describe().webhookAvatarRootCount, 1)
+  assert.equal(policy.describe().webhookAvatarsEnabled, true)
+  const clearOnly = loadConnectorConfig({ token: TOKEN, capabilities: { webhookAudit: true, webhookChanges: true, webhookAvatars: true }, scopes: { webhookChannelIds: [CHANNEL_ID] } })
+  assert.deepEqual(clearOnly.webhookAvatarRoots, [])
+  assert.doesNotThrow(() => new ScopePolicy(clearOnly).assertChannelWebhookAvatarChangeable(CHANNEL_ID))
+  assert.throws(() => loadConnectorConfig({ token: TOKEN, capabilities: { webhookAvatars: true } }), /webhookAudit/u)
 })

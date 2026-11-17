@@ -5658,3 +5658,44 @@ test("static embed DM activity accepts only the format label and exact supported
   assert.equal(observed.skippedLines, 0)
   assert.doesNotMatch(await readFile(file, "utf8"), /private preserved|private embed|description|reviewReason/u)
 })
+
+test("webhook avatar activities preserve only exact selected action and legacy shape", async context => {
+  const root = await mkdtemp(join(tmpdir(), "guildcontrol-avatar-activity-"))
+  context.after(() => rm(root, { recursive: true, force: true }))
+  const file = join(root, "activity.jsonl")
+  const store = new JsonlActivityLog(file)
+  for (const kind of ["creation", "change"] as const) {
+    for (const [index, status] of ["pending", "completed", "failed", "uncertain"].entries()) {
+      const entry = kind === "creation" ? webhookCreation("1", status as WebhookCreationActivity["status"]) : { ...webhookChange("1", status as WebhookChangeActivity["status"]), destinationChannelId: null }
+      await store.append({ ...entry, id: `${kind}-${status}`, avatarAction: index % 2 === 0 ? "set" : "clear" } as never)
+    }
+  }
+  await store.append(webhookCreation("2", "completed"))
+  const result = await store.list()
+  const selected = result.entries.filter(entry => Object.hasOwn(entry, "avatarAction"))
+  assert.equal(selected.length, 8)
+  assert.ok(selected.every(entry => ["set", "clear"].includes((entry as unknown as { avatarAction: string }).avatarAction)))
+  assert.equal(Object.hasOwn(result.entries.find(entry => entry.id === "2")!, "avatarAction"), false)
+  assert.doesNotMatch(await readFile(file, "utf8"), /filePath|avatarHash|data:|token|canonicalPath/u)
+})
+
+test("selected webhook avatar activities refuse private fields and callbacks before writing", async context => {
+  const root = await mkdtemp(join(tmpdir(), "guildcontrol-avatar-activity-"))
+  context.after(() => rm(root, { recursive: true, force: true }))
+  const file = join(root, "activity.jsonl")
+  const store = new JsonlActivityLog(file)
+  const base = { ...webhookChange("1", "completed"), destinationChannelId: null, avatarAction: "set" }
+  for (const change of [{ avatarAction: undefined }, { avatarAction: null }, { avatarAction: "remote" }, { filePath: "/private/marker" }, { avatarHash: "private-marker" }, { avatar: "private-marker" }, { token: "private-marker" }, { status: "completed-with-drift", verification: "drift" }, { guildId: "0100" }, { channelId: "0" }, { destinationChannelId: "999" }, { error: "private marker" }, { timestamp: "2026-02-30T00:00:00.000Z" }]) {
+    await assert.rejects(store.append({ ...base, ...change } as never))
+  }
+  let callbacks = 0
+  for (const key of ["kind", "avatarAction", "error"]) {
+    const record = { ...base }
+    Object.defineProperty(record, key, { enumerable: true, get() { callbacks++; throw new Error("private-callback") } })
+    await assert.rejects(store.append(record as never))
+  }
+  const proxied = new Proxy(base, { get() { callbacks++; throw new Error("private-callback") }, ownKeys() { callbacks++; throw new Error("private-callback") }, getOwnPropertyDescriptor() { callbacks++; throw new Error("private-callback") } })
+  await assert.rejects(store.append(proxied as never))
+  assert.equal(callbacks, 0)
+  await assert.rejects(readFile(file, "utf8"), { code: "ENOENT" })
+})

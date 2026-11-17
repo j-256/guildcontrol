@@ -2,6 +2,8 @@ import type { MigrationGroupDefinition, MigrationSourceDefinition } from "./migr
 
 export const FORUM_MEDIA_STARTER_MIGRATION_INSTRUCTION = " For starter creation, use plan_forum_post and execute_forum_post for one exact independently allowlisted observed forum or media parent. Review pinned application and bot, complete permissions, tags, settings, notifications, and final freshness after pending audit. Completion requires matching response and independent thread and starter reads. Owned local-file starters require the same exact parent in independent attachment scope, configured owned roots and byte limits, and ATTACH_FILES. Review ordered paths, upload names, descriptions, bytes and disclosure before one atomic multipart POST. Readback verifies attachment IDs and metadata, not remote byte hashes. Authored embeds, components, stickers, remote media, transported file data, and compound tag replacement remain unfinished variants; media entitlement and live server acceptance remain qualified."
 
+const WEBHOOK_AVATAR_MIGRATION_INSTRUCTION = " Default Incoming webhook avatars have a bounded separate route within reviewed creation/change: explicitly select local owned static JPEG/PNG/GIF set or clear under webhookAvatars and dedicated webhookAvatarRoots, plus the original exact action/channel authority. Reconstruct remote inputs locally; raw source URLs/data and per-message identity overrides are not imported. Review fresh pinned identity, nullable observed ownership, full authority before files and again after pending, final own receipt proof, private create-token custody, and exact metadata response/readback with unchanged modeled survivors. A clear needs no image roots; set need not change the provider hash. The local 1 MiB subset, animation exclusion, unverified CDN byte/render/erasure behavior and preserved standard completion-record boundary remain qualified."
+
 const COMMAND_DEFINITION_READ_MIGRATION_INSTRUCTION = " Inspect selected authored metadata with get_application_command_definition for one exact global or guild command of the pinned current application, anchored to configured guild read scope. This transient read needs no write capability, preserves omitted, null and reported fields, applies no defaults, and reports unknown evidence as partial. It is not an automatic rich inventory export, invocation-permission proof, editable-definition certificate, or live localization completeness guarantee."
 
 const TIMEOUT_SECONDS_MIGRATION_INSTRUCTION = " For timeout, explicitly choose durationMinutes or durationSeconds, never both; seconds retain the same conservative maximum duration. Review the original unit and value, with actual expiry calculated at final dispatch and independently verified. Source absolute communication_disabled_until values are not imported; removal uses remove-timeout."
@@ -329,7 +331,7 @@ const CAPPYEO_GROUPS = Object.freeze([
   {
     disposition: "review-required",
     id: "webhooks",
-    instruction: "Audit exact guild or channel webhooks, then choose a creation, change, deletion, or message workflow without exposing reusable credentials. Source rich webhook bodies, embeds, files, polls, and caller-selected username/avatar overrides are not imported; target delivery is its deliberate plain-text private-credential contract.",
+    instruction: "Audit exact guild or channel webhooks, then choose a creation, change, deletion, or message workflow without exposing reusable credentials. Source rich webhook bodies, embeds, files, polls, and caller-selected username/avatar overrides are not imported; target delivery is its deliberate plain-text private-credential contract." + WEBHOOK_AVATAR_MIGRATION_INSTRUCTION,
     outcome: "Webhook inspection, administration, and message delivery",
     recipes: [],
     sourceNames: ["webhooks_create", "webhooks_delete", "webhooks_delete_message", "webhooks_delete_with_token", "webhooks_edit_message", "webhooks_execute", "webhooks_get", "webhooks_get_message", "webhooks_get_with_token", "webhooks_list_channel", "webhooks_list_guild", "webhooks_modify", "webhooks_modify_with_token"],
@@ -612,12 +614,12 @@ const ORYGN_GROUPS = Object.freeze([
   {
     disposition: "review-required",
     id: "webhooks",
-    instruction: "Review the exact source outcome and independently configure only the named target route. Do not import webhook secrets or identity overrides. Keep credentials private and use exact scope, bot/application binding, review and readback. Source rich webhook bodies, embeds, files, polls, and caller-selected username/avatar overrides are not imported; target delivery is its deliberate plain-text private-credential contract.",
+    instruction: "Review the exact source outcome and independently configure only the named target route. Do not import webhook secrets or per-message identity overrides. Keep credentials private and use exact scope, bot/application binding, review and readback. Source rich webhook bodies, embeds, files, polls, and caller-selected username/avatar overrides are not imported; target delivery is its deliberate plain-text private-credential contract." + WEBHOOK_AVATAR_MIGRATION_INSTRUCTION,
     outcome: "Webhook inspection, administration and messaging",
     recipes: [],
     sourceNames: ["create_webhook", "delete_webhook", "list_webhooks", "send_webhook_message", "update_webhook"],
     targetTools: ["audit_guild_webhooks", "edit_webhook_message", "execute_webhook_change", "execute_webhook_creation", "execute_webhook_deletion", "execute_webhook_message_deletion", "get_channel_webhook", "get_webhook_message", "list_channel_webhooks", "plan_webhook_change", "plan_webhook_creation", "plan_webhook_deletion", "plan_webhook_message_deletion", "send_webhook_message"],
-    trustChange: "Do not import webhook secrets or identity overrides. Keep credentials private and use exact scope, bot/application binding, review and readback",
+    trustChange: "Do not import webhook secrets or per-message identity overrides. Keep credentials private and use exact scope, bot/application binding, review and readback",
   },
 ] as const satisfies readonly MigrationGroupDefinition[])
 
@@ -767,7 +769,7 @@ const PASYMPA_GROUPS = Object.freeze([
   {
     disposition: "review-required",
     id: "webhooks",
-    instruction: "Audit exact webhook inventory before selecting creation, change, deletion, or message operations. Source rich webhook bodies, embeds, files, polls, and caller-selected username/avatar overrides are not imported; target delivery is its deliberate plain-text private-credential contract.",
+    instruction: "Audit exact webhook inventory before selecting creation, change, deletion, or message operations. Source rich webhook bodies, embeds, files, polls, and caller-selected username/avatar overrides are not imported; target delivery is its deliberate plain-text private-credential contract." + WEBHOOK_AVATAR_MIGRATION_INSTRUCTION,
     outcome: "Webhook inspection, administration, and messages",
     recipes: [],
     sourceNames: ["discord_create_webhook", "discord_delete_webhook", "discord_delete_webhook_message", "discord_edit_webhook", "discord_edit_webhook_message", "discord_fetch_webhook_message", "discord_list_webhooks", "discord_send_webhook_message"],
@@ -1144,7 +1146,7 @@ const PR5IAS_GROUPS = Object.freeze([
   {
     disposition: "review-required",
     id: "webhooks",
-    instruction: "Inspect exact source intent, author new exact scope, and follow the named reviewed target lifecycle; do not copy arguments or authority. Source rich webhook bodies, embeds, files, polls, and caller-selected username/avatar overrides are not imported; target delivery is its deliberate plain-text private-credential contract. Not migrated: Typed success responses hide webhook tokens; raw API responses or failed endpoint paths may contain capabilities, so do not copy them into target arguments or reports; Use target private credential files and exact webhook ownership verification.",
+    instruction: "Inspect exact source intent, author new exact scope, and follow the named reviewed target lifecycle; do not copy arguments or authority. Source rich webhook bodies, embeds, files, polls, and caller-selected username/avatar overrides are not imported; target delivery is its deliberate plain-text private-credential contract. Not migrated: Typed success responses hide webhook tokens; raw API responses or failed endpoint paths may contain capabilities, so do not copy them into target arguments or reports; Use target private credential files and exact webhook ownership verification." + WEBHOOK_AVATAR_MIGRATION_INSTRUCTION,
     outcome: "Webhooks",
     recipes: [],
     sourceNames: ["create_webhook", "delete_webhook", "edit_webhook_message", "list_webhooks", "send_webhook_message"],
@@ -1327,12 +1329,12 @@ const QUNGTAI_GROUPS = Object.freeze([
   {
     disposition: "review-required",
     id: "webhooks",
-    instruction: "Review the exact source outcome and independently configure only the named target route. Do not import webhook secrets or identity overrides. Keep credentials private and use exact scope, bot/application binding, review and readback. Source rich webhook bodies, embeds, files, polls, and caller-selected username/avatar overrides are not imported; target delivery is its deliberate plain-text private-credential contract.",
+    instruction: "Review the exact source outcome and independently configure only the named target route. Do not import webhook secrets or per-message identity overrides. Keep credentials private and use exact scope, bot/application binding, review and readback. Source rich webhook bodies, embeds, files, polls, and caller-selected username/avatar overrides are not imported; target delivery is its deliberate plain-text private-credential contract." + WEBHOOK_AVATAR_MIGRATION_INSTRUCTION,
     outcome: "Webhook inspection, administration and messaging",
     recipes: [],
     sourceNames: ["discord_create_webhook", "discord_delete_webhook", "discord_delete_webhook_message", "discord_edit_webhook_message", "discord_execute_webhook", "discord_get_webhook", "discord_get_webhook_message", "discord_list_channel_webhooks", "discord_list_guild_webhooks", "discord_update_webhook"],
     targetTools: ["audit_guild_webhooks", "edit_webhook_message", "execute_webhook_change", "execute_webhook_creation", "execute_webhook_deletion", "execute_webhook_message_deletion", "get_channel_webhook", "get_webhook_message", "list_channel_webhooks", "plan_webhook_change", "plan_webhook_creation", "plan_webhook_deletion", "plan_webhook_message_deletion", "send_webhook_message"],
-    trustChange: "Do not import webhook secrets or identity overrides. Keep credentials private and use exact scope, bot/application binding, review and readback",
+    trustChange: "Do not import webhook secrets or per-message identity overrides. Keep credentials private and use exact scope, bot/application binding, review and readback",
   },
 ] as const satisfies readonly MigrationGroupDefinition[])
 
@@ -1480,7 +1482,7 @@ const STREAMCODE_GROUPS = Object.freeze([
   {
     disposition: "review-required",
     id: "webhooks",
-    instruction: "Inspect exact source intent, author new exact scope, and follow the named reviewed target lifecycle; do not copy arguments or authority. Not migrated: Do not copy returned or saved source capabilities; use target private webhook credential custody.",
+    instruction: "Inspect exact source intent, author new exact scope, and follow the named reviewed target lifecycle; do not copy arguments or authority. Not migrated: Do not copy returned or saved source capabilities; use target private webhook credential custody." + WEBHOOK_AVATAR_MIGRATION_INSTRUCTION,
     outcome: "Webhook inventory, creation, and deletion",
     recipes: [],
     sourceNames: ["discord_create_webhook", "discord_delete_webhook", "discord_list_webhooks"],

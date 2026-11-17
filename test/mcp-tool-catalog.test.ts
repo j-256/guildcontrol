@@ -901,3 +901,17 @@ test("guild previews and sticker catalogs expose separate read authority", () =>
   assert.deepEqual(catalog.discord.permissions, [])
   assert.deepEqual(catalog.discord.intents, [])
 })
+
+test("webhook avatar setup is conditional on selected action without adding Gateway or authority", () => {
+  for (const name of ["plan_webhook_creation", "execute_webhook_creation", "plan_webhook_change", "execute_webhook_change"] as const) {
+    const requirement = mcpToolStaticRequirements(name, "webhooks")
+    assert.equal(requirement.source, "exact-tool")
+    assert.equal(requirement.targetScope, "channel")
+    assert.ok(requirement.configuration.policyPaths.includes("$.capabilities.webhookAvatars"))
+    assert.ok(requirement.configuration.policyPaths.includes("$.storage.webhookAvatarRoots"))
+    assert.ok(requirement.discord.conditions.some(row => row.case === "default-avatar-selection-requires-independent-avatar-policy"))
+    assert.ok(requirement.discord.conditions.some(row => row.case === "set-default-avatar-requires-owned-image-roots"))
+    assert.deepEqual(requirement.discord.permissions, ["VIEW_CHANNEL", "MANAGE_WEBHOOKS"])
+    assert.deepEqual(requirement.discord.intents, [])
+  }
+})

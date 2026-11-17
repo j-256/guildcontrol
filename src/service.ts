@@ -1,4 +1,15 @@
 import {
+  WebhookAvatarService,
+  normalizeWebhookAvatarCreationRequest,
+  normalizeWebhookAvatarChangeRequest,
+  type WebhookAvatarCreationRequest,
+  type WebhookAvatarChangeRequest,
+  type WebhookAvatarPlan,
+  type WebhookAvatarResult,
+  type WebhookAvatarServiceOptions,
+} from "./webhook-avatar-service.js"
+import { captureWebhookAvatarValue, captureWebhookAvatarRequestOptions } from "./webhook-avatar.js"
+import {
   GuildResourceReadService,
   type GuildPreviewReadResult,
   type StickerPackCatalogReadResult,
@@ -1194,6 +1205,10 @@ export interface DiscordServiceClient {
   modifyGuildMemberVerificationBypass: DiscordClient["modifyGuildMemberVerificationBypass"]
   modifyGuildMemberVoice: DiscordClient["modifyGuildMemberVoice"]
   modifyThreadState: DiscordClient["modifyThreadState"]
+  createWebhookWithAvatar?: DiscordClient["createWebhookWithAvatar"]
+  modifyWebhookAvatar?: DiscordClient["modifyWebhookAvatar"]
+  getWebhookAvatarState?: DiscordClient["getWebhookAvatarState"]
+  listChannelWebhookAvatarStates?: DiscordClient["listChannelWebhookAvatarStates"]
   modifyWebhook: DiscordClient["modifyWebhook"]
   modifyWebhookMessage: DiscordClient["modifyWebhookMessage"]
   modifyGuildForumTags: DiscordClient["modifyGuildForumTags"]
@@ -1501,6 +1516,7 @@ export interface ConnectorServiceOptions {
     ThreadGovernanceServiceOptions,
     "clock" | "planKey" | "randomId"
   >
+  webhookAvatarOptions?: Pick<WebhookAvatarServiceOptions, "clock" | "planKey" | "randomId">
   webhookOptions?: Pick<WebhookServiceOptions, "clock" | "planKey" | "randomId">
   webhookMessageOptions?: Pick<
     WebhookMessageServiceOptions,
@@ -1830,6 +1846,7 @@ export class ConnectorService {
   readonly #threadGovernanceService: ThreadGovernanceService
   readonly #voiceRegionService: VoiceRegionService
   readonly #voiceChannelStatusService: VoiceChannelStatusService
+  readonly #webhookAvatarService: WebhookAvatarService
   readonly #webhookService: WebhookService
   readonly #webhookCredentialStore: WebhookCredentialStore | undefined
   readonly #webhookMessageService: WebhookMessageService | undefined
@@ -2341,6 +2358,20 @@ export class ConnectorService {
       operationStore,
       policy: this.#policy,
       ...options.messageForwardOptions,
+    })
+    const { clock: webhookAvatarClock, planKey: webhookAvatarKey, randomId: webhookAvatarRandomId } = options.webhookAvatarOptions ?? {}
+    this.#webhookAvatarService = new WebhookAvatarService({
+      activityStore: this.#activityStore,
+      client: this.#client,
+      operationStore,
+      policy: this.#policy,
+      fileRoots: options.config.webhookAvatarRoots ?? [],
+      ...(this.#webhookCredentialStore ? { credentialStore: this.#webhookCredentialStore } : {}),
+      ...(options.config.expectedApplicationId === undefined ? {} : { expectedApplicationId: options.config.expectedApplicationId }),
+      ...(options.config.expectedBotId === undefined ? {} : { expectedBotId: options.config.expectedBotId }),
+      ...(webhookAvatarClock === undefined ? {} : { clock: webhookAvatarClock }),
+      ...(webhookAvatarKey === undefined ? {} : { planKey: webhookAvatarKey }),
+      ...(webhookAvatarRandomId === undefined ? {} : { randomId: webhookAvatarRandomId }),
     })
     this.#webhookService = new WebhookService({
       activityStore: this.#activityStore,
@@ -4436,33 +4467,51 @@ export class ConnectorService {
   async planWebhookCreation(
     request: WebhookCreationRequest,
     options: RequestOptions = {},
-  ): Promise<WebhookCreationPlan> {
-    normalizeWebhookCreationRequest(request)
-    this.#policy.assertChannelWebhookIdCreatable(request.channelId)
-    const identity = await this.#verifyIdentity(options)
+  ): Promise<WebhookCreationPlan | WebhookAvatarPlan> {
+    const capturedRequest = captureWebhookAvatarValue(request)
+    const capturedOptions = captureWebhookAvatarRequestOptions(options)
+    if (Object.hasOwn(capturedRequest, "avatar")) {
+      normalizeWebhookAvatarCreationRequest(capturedRequest as WebhookAvatarCreationRequest)
+      return this.#webhookAvatarService.planCreation(
+        this.#config.expectedApplicationId ?? "", this.#config.expectedBotId ?? "",
+        capturedRequest as WebhookAvatarCreationRequest, capturedOptions,
+      )
+    }
+    normalizeWebhookCreationRequest(capturedRequest)
+    this.#policy.assertChannelWebhookIdCreatable(capturedRequest.channelId)
+    const identity = await this.#verifyIdentity(capturedOptions)
     return this.#webhookService.planCreation(
       identity.application.id,
       identity.bot.id,
-      request,
-      options,
+      capturedRequest,
+      capturedOptions,
     )
   }
 
   async planWebhookChange(
     request: WebhookChangeRequest,
     options: RequestOptions = {},
-  ): Promise<WebhookChangePlan> {
-    normalizeWebhookChangeRequest(request)
-    this.#policy.assertChannelWebhookIdChangeable(request.channelId)
-    if (request.destinationChannelId !== undefined) {
-      this.#policy.assertChannelWebhookIdChangeable(request.destinationChannelId)
+  ): Promise<WebhookChangePlan | WebhookAvatarPlan> {
+    const capturedRequest = captureWebhookAvatarValue(request)
+    const capturedOptions = captureWebhookAvatarRequestOptions(options)
+    if (Object.hasOwn(capturedRequest, "avatar")) {
+      normalizeWebhookAvatarChangeRequest(capturedRequest as WebhookAvatarChangeRequest)
+      return this.#webhookAvatarService.planChange(
+        this.#config.expectedApplicationId ?? "", this.#config.expectedBotId ?? "",
+        capturedRequest as WebhookAvatarChangeRequest, capturedOptions,
+      )
     }
-    const identity = await this.#verifyIdentity(options)
+    normalizeWebhookChangeRequest(capturedRequest)
+    this.#policy.assertChannelWebhookIdChangeable(capturedRequest.channelId)
+    if (capturedRequest.destinationChannelId !== undefined) {
+      this.#policy.assertChannelWebhookIdChangeable(capturedRequest.destinationChannelId)
+    }
+    const identity = await this.#verifyIdentity(capturedOptions)
     return this.#webhookService.planChange(
       identity.application.id,
       identity.bot.id,
-      request,
-      options,
+      capturedRequest,
+      capturedOptions,
     )
   }
 
@@ -6882,18 +6931,34 @@ export class ConnectorService {
     request: WebhookCreationRequest,
     planDigest: string,
     options: RequestOptions = {},
-  ): Promise<WebhookCreationResult> {
-    normalizeWebhookCreationRequest(request)
-    if (!REVIEWED_PLAN_DIGEST_PATTERN.test(planDigest)) {
+  ): Promise<WebhookCreationResult | WebhookAvatarResult> {
+    const capturedRequest = captureWebhookAvatarValue(request)
+    const capturedOptions = captureWebhookAvatarRequestOptions(options)
+    if (Object.hasOwn(capturedRequest, "avatar")) {
+      normalizeWebhookAvatarCreationRequest(capturedRequest as WebhookAvatarCreationRequest)
+      if (typeof planDigest !== "string" || !REVIEWED_PLAN_DIGEST_PATTERN.test(planDigest)) throw new RangeError("Discord webhook avatar digest is invalid")
+      const applicationId = this.#config.expectedApplicationId ?? ""
+      const botId = this.#config.expectedBotId ?? ""
+      const plan = await this.#webhookAvatarService.planCreation(applicationId, botId, capturedRequest as WebhookAvatarCreationRequest, capturedOptions)
+      if (plan.digest !== planDigest) throw new WebhookCreationPlanChangedError(planDigest, plan.digest)
+      return this.#coordinateWrite(
+        "webhook-creation", capturedRequest.operationKey, planDigest,
+        [writeResourceTarget("channel", capturedRequest.channelId),
+          writeGuildCollectionTarget("webhooks", plan.guild.id)],
+        () => this.#webhookAvatarService.executeCreation(applicationId, botId, capturedRequest as WebhookAvatarCreationRequest, planDigest, capturedOptions),
+      )
+    }
+    normalizeWebhookCreationRequest(capturedRequest)
+    if (typeof planDigest !== "string" || !REVIEWED_PLAN_DIGEST_PATTERN.test(planDigest)) {
       throw new RangeError("Discord webhook creation plan digest is invalid")
     }
-    this.#policy.assertChannelWebhookIdCreatable(request.channelId)
-    const identity = await this.#verifyIdentity(options)
+    this.#policy.assertChannelWebhookIdCreatable(capturedRequest.channelId)
+    const identity = await this.#verifyIdentity(capturedOptions)
     const coordinationPlan = await this.#webhookService.planCreation(
       identity.application.id,
       identity.bot.id,
-      request,
-      options,
+      capturedRequest,
+      capturedOptions,
     )
     if (coordinationPlan.digest !== planDigest) {
       throw new WebhookCreationPlanChangedError(
@@ -6903,18 +6968,18 @@ export class ConnectorService {
     }
     return this.#coordinateWrite(
       "webhook-creation",
-      request.operationKey,
+      capturedRequest.operationKey,
       planDigest,
       [
-        writeResourceTarget("channel", request.channelId),
+        writeResourceTarget("channel", capturedRequest.channelId),
         writeGuildCollectionTarget("webhooks", coordinationPlan.guild.id),
       ],
       () => this.#webhookService.executeCreation(
         identity.application.id,
         identity.bot.id,
-        request,
+        capturedRequest,
         planDigest,
-        options,
+        capturedOptions,
       ),
     )
   }
@@ -6923,21 +6988,39 @@ export class ConnectorService {
     request: WebhookChangeRequest,
     planDigest: string,
     options: RequestOptions = {},
-  ): Promise<WebhookChangeResult> {
-    normalizeWebhookChangeRequest(request)
-    if (!REVIEWED_PLAN_DIGEST_PATTERN.test(planDigest)) {
+  ): Promise<WebhookChangeResult | WebhookAvatarResult> {
+    const capturedRequest = captureWebhookAvatarValue(request)
+    const capturedOptions = captureWebhookAvatarRequestOptions(options)
+    if (Object.hasOwn(capturedRequest, "avatar")) {
+      normalizeWebhookAvatarChangeRequest(capturedRequest as WebhookAvatarChangeRequest)
+      if (typeof planDigest !== "string" || !REVIEWED_PLAN_DIGEST_PATTERN.test(planDigest)) throw new RangeError("Discord webhook avatar digest is invalid")
+      const applicationId = this.#config.expectedApplicationId ?? ""
+      const botId = this.#config.expectedBotId ?? ""
+      const plan = await this.#webhookAvatarService.planChange(applicationId, botId, capturedRequest as WebhookAvatarChangeRequest, capturedOptions)
+      if (plan.digest !== planDigest) throw new WebhookChangePlanChangedError(planDigest, plan.digest)
+      if (!plan.writeRequired) return this.#webhookAvatarService.executeChange(applicationId, botId, capturedRequest as WebhookAvatarChangeRequest, planDigest, capturedOptions)
+      return this.#coordinateWrite(
+        "webhook-change", capturedRequest.operationKey, planDigest,
+        [writeResourceTarget("channel", capturedRequest.channelId),
+          writeResourceTarget("webhook", (capturedRequest as WebhookChangeRequest).webhookId),
+          writeGuildCollectionTarget("webhooks", plan.guild.id)],
+        () => this.#webhookAvatarService.executeChange(applicationId, botId, capturedRequest as WebhookAvatarChangeRequest, planDigest, capturedOptions),
+      )
+    }
+    normalizeWebhookChangeRequest(capturedRequest)
+    if (typeof planDigest !== "string" || !REVIEWED_PLAN_DIGEST_PATTERN.test(planDigest)) {
       throw new RangeError("Discord webhook change plan digest is invalid")
     }
-    this.#policy.assertChannelWebhookIdChangeable(request.channelId)
-    if (request.destinationChannelId !== undefined) {
-      this.#policy.assertChannelWebhookIdChangeable(request.destinationChannelId)
+    this.#policy.assertChannelWebhookIdChangeable(capturedRequest.channelId)
+    if (capturedRequest.destinationChannelId !== undefined) {
+      this.#policy.assertChannelWebhookIdChangeable(capturedRequest.destinationChannelId)
     }
-    const identity = await this.#verifyIdentity(options)
+    const identity = await this.#verifyIdentity(capturedOptions)
     const coordinationPlan = await this.#webhookService.planChange(
       identity.application.id,
       identity.bot.id,
-      request,
-      options,
+      capturedRequest,
+      capturedOptions,
     )
     if (coordinationPlan.digest !== planDigest) {
       throw new WebhookChangePlanChangedError(
@@ -6949,17 +7032,17 @@ export class ConnectorService {
       return this.#webhookService.executeChange(
         identity.application.id,
         identity.bot.id,
-        request,
+        capturedRequest,
         planDigest,
-        options,
+        capturedOptions,
       )
     }
     const targets = [
-      writeResourceTarget("channel", request.channelId),
-      writeResourceTarget("webhook", request.webhookId),
+      writeResourceTarget("channel", capturedRequest.channelId),
+      writeResourceTarget("webhook", capturedRequest.webhookId),
       writeGuildCollectionTarget("webhooks", coordinationPlan.guild.id),
     ]
-    if (coordinationPlan.desired.channelId !== request.channelId) {
+    if (coordinationPlan.desired.channelId !== capturedRequest.channelId) {
       targets.push(writeResourceTarget(
         "channel",
         coordinationPlan.desired.channelId,
@@ -6967,15 +7050,15 @@ export class ConnectorService {
     }
     return this.#coordinateWrite(
       "webhook-change",
-      request.operationKey,
+      capturedRequest.operationKey,
       planDigest,
       targets,
       () => this.#webhookService.executeChange(
         identity.application.id,
         identity.bot.id,
-        request,
+        capturedRequest,
         planDigest,
-        options,
+        capturedOptions,
       ),
     )
   }

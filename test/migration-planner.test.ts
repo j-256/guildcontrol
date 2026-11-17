@@ -535,3 +535,18 @@ test("audited preview and standard sticker reads retain installed scope and cata
   const cappyeo = await createMigrationPlan("cappyeo@0.34.1", { checkCatalog: checkDiscordCatalog })
   assert.equal(cappyeo.mappings.find(row => row.sourceTools.includes("guild_get_widget"))?.disposition, "intentionally-excluded")
 })
+
+test("audited default webhook avatars map only the bounded local static management route", async () => {
+  for (const [source, name] of [["cappyeo@0.34.1", "webhooks_create"], ["orygn@2.0.0", "create_webhook"], ["pasympa@2.4.0", "discord_create_webhook"], ["pr5ias@1.1.1", "create_webhook"], ["qungtai@0.2.0", "discord_create_webhook"], ["thestreamcode@0.2.0", "discord_create_webhook"]] as const) {
+    const plan = await createMigrationPlan(source, { checkCatalog: checkDiscordCatalog })
+    const mapping = plan.mappings.find(row => row.sourceTools.includes(name))
+    assert.ok(mapping, source)
+    assert.ok(mapping.targetTools.includes("plan_webhook_creation"))
+    assert.ok(mapping.targetTools.includes("execute_webhook_creation"))
+    assert.match(mapping.instruction, /webhookAvatars and dedicated webhookAvatarRoots/u)
+    assert.match(mapping.instruction, /local owned static JPEG\/PNG\/GIF set or clear/u)
+    assert.match(mapping.instruction, /per-message identity overrides are not imported/u)
+    assert.match(mapping.instruction, /clear needs no image roots/u)
+    assert.match(mapping.instruction, /preserved standard completion-record boundary/u)
+  }
+})

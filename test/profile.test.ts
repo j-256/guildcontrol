@@ -611,3 +611,12 @@ test("portable profiles preserve selected sticker catalog read policy without am
   const disabled = await activateProfile("support-bot", { directory, environment: { [ALIAS]: TOKEN } })
   assert.equal(disabled.config.allowStickerCatalogAudit, false)
 })
+
+test("portable profiles reject webhook avatar write authority and image roots", () => {
+  assert.throws(() => profile({ capabilities: { webhookAvatars: true } }), ProfileError)
+  for (const roots of [[], ["/test/webhook-images"]]) {
+    const value = profile()
+    assert.throws(() => parseConnectorProfile({ ...value, storage: { ...value.storage, webhookAvatarRoots: roots } }), ProfileError)
+  }
+  assert.doesNotThrow(() => profile({ capabilities: { webhookAvatars: false } }))
+})

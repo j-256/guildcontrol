@@ -179,6 +179,7 @@ export interface ConnectorConfig {
   allowVoiceDirectory: boolean
   allowWelcomeScreenAudit: boolean
   allowWelcomeScreenChanges: boolean
+  allowWebhookAvatars: boolean
   allowWebhookAudit: boolean
   allowWebhookChanges: boolean
   allowWebhookCreation: boolean
@@ -301,6 +302,7 @@ export interface ConnectorConfig {
   threadMemberUserIds: ReadonlySet<string>
   welcomeScreenGuildIds: ReadonlySet<string>
   webhookChannelIds: ReadonlySet<string>
+  webhookAvatarRoots: readonly string[]
   webhookCredentialRoot: string | null
   webhookGuildIds: ReadonlySet<string>
   webhookMessageChannelIds: ReadonlySet<string>
@@ -1074,16 +1076,17 @@ export function loadConnectorConfigDocument(
       `${configPolicyPath("allowAutomodChanges")} requires ${configPolicyPath("allowAutomodAudit")}`,
     )
   }
+  const allowWebhookAvatars = configCapability(document, "webhookAvatars")
   const allowWebhookAudit = configCapability(document, "webhookAudit")
   const allowWebhookChanges = configCapability(document, "webhookChanges")
   const allowWebhookCreation = configCapability(document, "webhookCreation")
   const allowWebhookDeletions = configCapability(document, "webhookDeletions")
   if (
-    (allowWebhookChanges || allowWebhookCreation || allowWebhookDeletions)
+    (allowWebhookAvatars || allowWebhookChanges || allowWebhookCreation || allowWebhookDeletions)
     && !allowWebhookAudit
   ) {
     throw new ConfigurationError(
-      `Enabling webhook creation, changes, or deletion requires ${configPolicyPath("allowWebhookAudit")}`,
+      `Enabling webhook avatars, creation, changes, or deletion requires ${configPolicyPath("allowWebhookAudit")}`,
     )
   }
   const allowWebhookMessageAudit = configCapability(document, "webhookMessageAudit")
@@ -1614,6 +1617,7 @@ export function loadConnectorConfigDocument(
     allowBroadcastNotifications: configCapability(document, "broadcastNotifications"),
     allowWelcomeScreenAudit,
     allowWelcomeScreenChanges,
+    allowWebhookAvatars,
     allowWebhookAudit,
     allowWebhookChanges,
     allowWebhookCreation,
@@ -1811,6 +1815,7 @@ export function loadConnectorConfigDocument(
     threadMemberUserIds,
     welcomeScreenGuildIds,
     webhookChannelIds,
+    webhookAvatarRoots: parseOwnedRoots(document.storage.webhookAvatarRoots, "$.storage.webhookAvatarRoots"),
     webhookCredentialRoot,
     webhookGuildIds,
     webhookMessageChannelIds,

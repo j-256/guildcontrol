@@ -207,6 +207,9 @@ const GUILD_MEDIA_TARGETS = 5
 const GUILD_MEDIA_COLLECTIONS = ["guild-settings", "community", "roles", "members"] as const
 const ATTACHMENT_MESSAGE_TARGETS = 1
 const CHANNEL_CREATION_MAX_TARGETS = 2
+const WEBHOOK_CREATION_TARGETS = 2
+const WEBHOOK_CHANGE_MIN_TARGETS = 3
+const WEBHOOK_CHANGE_MAX_TARGETS = 4
 const STRICT_STANDARD_RECEIPT_SCHEMA_VERSION = 1
 const STRICT_STANDARD_RECEIPT_FIELDS = [
   "activityId", "error", "guildId", "kind", "operationKeyHash", "planDigest", "resourceId",
@@ -237,7 +240,7 @@ function ownStandardReceipt(value: unknown): Record<string, unknown> | undefined
   const receipt: Record<string, unknown> = {}
   for (const key of STRICT_STANDARD_RECEIPT_FIELDS) {
     const descriptor = Object.getOwnPropertyDescriptor(value, key)
-    if (!descriptor || !Object.hasOwn(descriptor, "value")) return undefined
+    if (!descriptor || !Object.hasOwn(descriptor, "value") || !descriptor.enumerable) return undefined
     receipt[key] = descriptor.value
   }
   return receipt
@@ -277,6 +280,29 @@ function channelCreationReceiptEvidence(value: unknown, claim: WriteClaimRecord)
     || receipt.status === "completed" && (receipt.resourceId === null || receipt.error !== null || receipt.verification === null)
     || receipt.status === "failed" && receipt.resourceId !== null
     || (receipt.status === "failed" || receipt.status === "uncertain") && (receipt.error === null || receipt.verification !== null)) return "unreadable"
+  return receipt.status as OperationReceiptStatus
+}
+
+function webhookAdministrationReceiptEvidence(value: unknown, claim: WriteClaimRecord): ReceiptEvidence {
+  const receipt = ownStandardReceipt(value)
+  if (!receipt) return "unreadable"
+  const guild = claim.targets.find(target => target.kind === "guild-collection")
+  const webhook = claim.targets.find(target => target.kind === "webhook")
+  if (receipt.kind !== claim.kind || receipt.schemaVersion !== STRICT_STANDARD_RECEIPT_SCHEMA_VERSION
+    || receipt.operationKeyHash !== claim.operationKeyHash || receipt.planDigest !== claim.planDigest
+    || guild?.kind !== "guild-collection" || guild.collection !== "webhooks" || receipt.guildId !== guild.guildId
+    || typeof receipt.activityId !== "string" || !CONTENT_FREE_IDENTIFIER_PATTERN.test(receipt.activityId)
+    || !canonicalPositiveId(receipt.guildId) || !(receipt.resourceId === null || canonicalPositiveId(receipt.resourceId))
+    || !validTimestamp(receipt.timestamp)
+    || !["pending", "completed", "failed", "uncertain"].includes(receipt.status as string)
+    || !(receipt.error === null || typeof receipt.error === "string" && CONTENT_FREE_ERROR_PATTERN.test(receipt.error))
+    || ![null, "match", "drift"].includes(receipt.verification as string | null)
+    || ["pending", "failed"].includes(receipt.status as string) && receipt.resourceId !== null
+    || receipt.status === "pending" && (receipt.error !== null || receipt.verification !== null)
+    || receipt.status === "completed" && (receipt.resourceId === null || receipt.error !== null || receipt.verification === null)
+    || ["failed", "uncertain"].includes(receipt.status as string) && (receipt.error === null || receipt.verification !== null)
+    || claim.kind === "webhook-change" && ["completed", "uncertain"].includes(receipt.status as string)
+      && (webhook?.kind !== "webhook" || receipt.resourceId !== webhook.id)) return "unreadable"
   return receipt.status as OperationReceiptStatus
 }
 
@@ -469,6 +495,12 @@ function normalizeTargets(
   let minimum = 1
   if (kind === "attachment-message") {
     maximum = ATTACHMENT_MESSAGE_TARGETS
+  } else if (kind === "webhook-creation") {
+    maximum = WEBHOOK_CREATION_TARGETS
+    minimum = WEBHOOK_CREATION_TARGETS
+  } else if (kind === "webhook-change") {
+    maximum = WEBHOOK_CHANGE_MAX_TARGETS
+    minimum = WEBHOOK_CHANGE_MIN_TARGETS
   } else if (kind === "channel-creation") {
     maximum = CHANNEL_CREATION_MAX_TARGETS
   } else if (kind === "message-deletion") {
@@ -525,6 +557,21 @@ function normalizeTargets(
       || parents.length > 1 || guilds.length + parents.length !== targets.length
       || parents.some(parent => parent.kind !== "channel" || !canonicalPositiveId(parent.id))) {
       throw new WriteCoordinationStateError("Discord channel creation coordination requires one exact channels collection and optional canonical parent channel")
+    }
+  }
+  if (kind === "webhook-creation" || kind === "webhook-change") {
+    const targets = [...byDescriptor.values()]
+    const guilds = targets.filter(target => target.kind === "guild-collection")
+    const channels = targets.filter(target => target.kind === "channel")
+    const webhooks = targets.filter(target => target.kind === "webhook")
+    const guild = guilds[0]
+    if (byDescriptor.size !== values.length || guilds.length !== 1 || guild?.kind !== "guild-collection"
+      || guild.collection !== "webhooks" || !canonicalPositiveId(guild.guildId)
+      || channels.length < 1 || channels.length > (kind === "webhook-creation" ? 1 : 2)
+      || webhooks.length !== (kind === "webhook-creation" ? 0 : 1)
+      || guilds.length + channels.length + webhooks.length !== targets.length
+      || [...channels, ...webhooks].some(target => !("id" in target) || !canonicalPositiveId(target.id))) {
+      throw new WriteCoordinationStateError("Discord webhook administration requires one exact webhooks collection and canonical channel and webhook targets")
     }
   }
   if (kind === "guild-media-change") {
@@ -1528,6 +1575,9 @@ export class FileWriteCoordinator implements WriteCoordinator {
       }
       if (record.kind === "channel-creation") {
         return receipt === undefined ? "missing" : channelCreationReceiptEvidence(receipt, record)
+      }
+      if (record.kind === "webhook-creation" || record.kind === "webhook-change") {
+        return receipt === undefined ? "missing" : webhookAdministrationReceiptEvidence(receipt, record)
       }
       if (!receipt) return "missing"
       if (isDirectMessageOperationKind(record.kind) && !directMessageReceiptMatchesClaim(receipt, record)) return "unreadable"
