@@ -148,6 +148,7 @@ import {
   COORDINATION_NOTE_SCHEMA_VERSION,
 } from "../src/coordination-note.js"
 import {
+  normalizeEmbedLayout,
   reviewEmbedPresentation,
   type EmbedLayoutInput,
 } from "../src/embed-layout.js"
@@ -10396,7 +10397,16 @@ function serviceFixture(overrides: {
       : null
     const desiredMessage = request.action === "delete"
       ? null
-      : request.message.kind === "attachment"
+      : request.message.kind === "embeds"
+        ? {
+            kind: "embeds" as const,
+            embeds: normalizeEmbedLayout(request.message.embeds),
+            content: request.action === "edit" && !request.message.content?.length
+              ? current?.content ?? null
+              : request.message.content || null,
+            contentMode: request.action === "edit" && !request.message.content?.length ? "preserve" as const : "replace" as const,
+          }
+        : request.message.kind === "attachment"
         ? {
             content: request.message.content ?? null,
             description: request.message.description ?? null,
@@ -22238,6 +22248,48 @@ test("MCP private-message execution displays and approves the exact reviewed pla
   assert.match(confirmationMessage, new RegExp(operationKeyHash(DIRECT_MESSAGE_OPERATION_KEY)))
   assert.match(confirmationMessage, new RegExp(DIGEST))
   assert.doesNotMatch(confirmationMessage, new RegExp(DIRECT_MESSAGE_OPERATION_KEY))
+})
+
+test("MCP static embed DMs approve exact layouts and preserve-edit content intent", async (context) => {
+  let confirmation = ""
+  const fixture = await connectedFixture(context, { elicitationHandler: async (request) => {
+    confirmation = request.params.message
+    return { action: "accept", content: { approve: true } }
+  } })
+  const message = { kind: "embeds", embeds: [{ title: "Private reviewed title", description: "Private reviewed description", color: 123, fields: [{ name: "Exact field", value: "Reviewed value", inline: false }] }] }
+  const send = await fixture.client.callTool({ name: "execute_direct_message_change", arguments: { ...directMessageSendToolInput(DIGEST), message } })
+  assert.equal(structuredContent(send).status, "completed")
+  assert.match(confirmation, /Private reviewed title/u)
+  assert.match(confirmation, /classic static embed/u)
+  assert.match(confirmation, /untrusted transient/u)
+  assert.match(confirmation, /"repliedUser":false/u)
+  const edit = await fixture.client.callTool({ name: "plan_direct_message_change", arguments: { ...directMessageEditToolInput(), message } })
+  assert.equal(edit.isError, undefined)
+  const desired = structuredContent(edit).desired as { message: { contentMode: string; content: string } }
+  assert.equal(desired.message.contentMode, "preserve")
+  assert.equal(desired.message.content, "Previous private message")
+  for (const changed of [{ message: { ...message, embeds: [{ title: "Title", imageUrl: "https://example.test/private" }] } },
+    { message: { ...message, contentMode: "replace" } }, { message: { ...message, embeds: [] } }, { notifyUserIds: [USER_ID] },
+    { action: "reply", channelId: CHANNEL_ID, replyToMessageId: MESSAGE_ID }]) {
+    const result = await fixture.client.callTool({ name: "plan_direct_message_change", arguments: { ...directMessageSendToolInput(), message, ...changed } })
+    assert.equal(result.isError, true)
+  }
+  assert.equal(fixture.calls.directMessageExecute, 1)
+})
+
+test("MCP static embed DM signed state binds layout and preserve-versus-replace intent", async (context) => {
+  const fixture = await connectedModernStdioFixture(context)
+  const request = { ...directMessageEditToolInput(DIGEST), message: { kind: "embeds", embeds: [{ title: "Private reviewed title" }] } }
+  const initial = await fixture.client.request({ method: "tools/call", params: { name: "execute_direct_message_change", arguments: request } }, withInputRequired(specTypeSchemas.CallToolResult), { allowInputRequired: true })
+  assert.equal(initial.resultType, "input_required")
+  for (const message of [{ ...request.message, content: "Previous private message" }, { ...request.message, embeds: [{ title: "Changed title" }] }]) {
+    const result = await fixture.client.request({ method: "tools/call", params: { name: "execute_direct_message_change", arguments: { ...request, message }, requestState: initial.requestState,
+      inputResponses: { confirm_direct_message_change: { action: "accept", content: { approve: true } } },
+    } }, specTypeSchemas.CallToolResult)
+    assert.equal(result.isError, true)
+    assert.equal(structuredContent(result).status, "confirmation-invalid")
+  }
+  assert.equal(fixture.calls.directMessageExecute, 0)
 })
 
 test("MCP private-message Components V2 binds static layout approval and signed state", async (context) => {

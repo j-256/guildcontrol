@@ -9,6 +9,7 @@ import {
   BAN_AUDIT_LIMITS,
   CHANNEL_DEFAULT_AUTO_ARCHIVE_DURATIONS,
   CONNECTOR_LIMITS,
+  DIRECT_MESSAGE_RESPONSE_LIMITS,
   DISCORD_API_BASE_URL,
   DISCORD_APPLICATION_FLAGS,
   DISCORD_CHANNEL_FLAGS,
@@ -1281,6 +1282,17 @@ export interface CreateDirectMessageInput {
   replyToMessageId?: string
 }
 
+export interface CreateDirectEmbedMessageInput {
+  content?: string
+  embeds: readonly DiscordStaticEmbed[]
+  nonce: string
+}
+
+export interface EditDirectEmbedMessageInput {
+  content: string
+  embeds: readonly DiscordStaticEmbed[]
+}
+
 export interface CreateDirectComponentMessageInput {
   components: readonly DiscordStaticComponent[]
   nonce: string
@@ -1761,7 +1773,20 @@ function transientReadRetryDelay(
 type QueryScalar = boolean | number | string
 type QueryValue = QueryScalar | readonly QueryScalar[] | undefined
 
+const DIRECT_STATIC_EMBED_FLAGS = 0
+const DIRECT_STATIC_EMBED_CONTENT_CONTROL_PATTERN = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/u
+const DIRECT_STATIC_EMBED_SNAPSHOT_LIMITS = Object.freeze({
+  arrayItems: 100,
+  depth: 16,
+  nodes: 4_096,
+  objectKeys: 32,
+})
+
 const CONTENT_SENSITIVE_REST_OPERATIONS: ReadonlySet<DiscordRestOperation> = new Set([
+  "create_direct_embed_message",
+  "edit_direct_embed_message",
+  "get_direct_message",
+  "list_direct_messages",
   "get_guild_media",
   "modify_guild_media",
   "get_guild_bot_profile",
@@ -6679,6 +6704,106 @@ function assertCanonicalPositiveSnowflake(value: string, name: string): void {
   assertPositiveSnowflake(value, name)
   if (BigInt(value).toString() !== value) {
     throw new RangeError(`${name} must be a canonical Discord snowflake`)
+  }
+}
+
+function snapshotDirectStaticEmbedInput(input: unknown): unknown {
+  const active = new Set<object>()
+  let nodes = 0
+  function copy(value: unknown, depth: number): unknown {
+    nodes += 1
+    if (nodes > DIRECT_STATIC_EMBED_SNAPSHOT_LIMITS.nodes || depth > DIRECT_STATIC_EMBED_SNAPSHOT_LIMITS.depth) throw new RangeError()
+    if (value === null || typeof value === "string" || typeof value === "boolean") return value
+    if (typeof value === "number" && Number.isFinite(value)) return value
+    if (!value || typeof value !== "object" || active.has(value)) throw new RangeError()
+    const array = Array.isArray(value)
+    const prototype = Object.getPrototypeOf(value)
+    if (array ? prototype !== Array.prototype : prototype !== Object.prototype && prototype !== null) throw new RangeError()
+    const keys = Reflect.ownKeys(value)
+    if (keys.some((key) => typeof key !== "string" || key === "toJSON" || key === "__proto__")) throw new RangeError()
+    for (const key in value) if (!Object.hasOwn(value, key)) throw new RangeError()
+    active.add(value)
+    try {
+      if (array) {
+        const length = Object.getOwnPropertyDescriptor(value, "length")?.value as unknown
+        if (typeof length !== "number" || !Number.isSafeInteger(length) || length < 0
+          || length > DIRECT_STATIC_EMBED_SNAPSHOT_LIMITS.arrayItems || keys.length !== length + 1) throw new RangeError()
+        const snapshot: unknown[] = []
+        for (let index = 0; index < length; index += 1) {
+          const descriptor = Object.getOwnPropertyDescriptor(value, String(index))
+          if (!descriptor || !("value" in descriptor) || !descriptor.enumerable) throw new RangeError()
+          snapshot.push(copy(descriptor.value, depth + 1))
+        }
+        return snapshot
+      }
+      if (keys.length > DIRECT_STATIC_EMBED_SNAPSHOT_LIMITS.objectKeys) throw new RangeError()
+      const snapshot: Record<string, unknown> = Object.create(null) as Record<string, unknown>
+      for (const key of keys as string[]) {
+        const descriptor = Object.getOwnPropertyDescriptor(value, key)
+        if (!descriptor || !("value" in descriptor) || !descriptor.enumerable) throw new RangeError()
+        snapshot[key] = copy(descriptor.value, depth + 1)
+      }
+      return snapshot
+    } finally {
+      active.delete(value)
+    }
+  }
+  return copy(input, 0)
+}
+
+function directStaticEmbedBody(
+  inputValue: CreateDirectEmbedMessageInput | EditDirectEmbedMessageInput,
+  create: boolean,
+): Record<string, unknown> {
+  try {
+    const input = snapshotDirectStaticEmbedInput(inputValue) as CreateDirectEmbedMessageInput | EditDirectEmbedMessageInput
+    if (
+      !input || typeof input !== "object" || Array.isArray(input)
+      || ![Object.prototype, null].includes(Object.getPrototypeOf(input))
+    ) throw new RangeError()
+    const allowedKeys = create ? ["content", "embeds", "nonce"] : ["content", "embeds"]
+    for (const key of Reflect.ownKeys(input)) {
+      if (typeof key !== "string" || !allowedKeys.includes(key)) throw new RangeError()
+      const descriptor = Object.getOwnPropertyDescriptor(input, key)
+      if (!descriptor || !("value" in descriptor)) throw new RangeError()
+    }
+    if (!Object.hasOwn(input, "embeds") || (!create && !Object.hasOwn(input, "content"))) {
+      throw new RangeError()
+    }
+    const contentPresent = Object.hasOwn(input, "content")
+    const content = contentPresent ? input.content : undefined
+    if (contentPresent || !create) {
+      if (
+        typeof content !== "string"
+        || content.length > DISCORD_LIMITS.messageContentCharacters
+        || (create && content.length === 0)
+        || DIRECT_STATIC_EMBED_CONTENT_CONTROL_PATTERN.test(content)
+        || /https?:\/\//iu.test(content)
+      ) throw new RangeError()
+      encodeURIComponent(content)
+    }
+    assertCompiledEmbedLayout(input.embeds)
+    const embeds = input.embeds
+    const body: Record<string, unknown> = {
+      allowed_mentions: { parse: [], roles: [], users: [], replied_user: false },
+      ...(content === undefined ? {} : { content }),
+      embeds,
+      flags: DIRECT_STATIC_EMBED_FLAGS,
+    }
+    if (create) {
+      const nonce = (input as CreateDirectEmbedMessageInput).nonce
+      if (
+        !Object.hasOwn(input, "nonce") || typeof nonce !== "string"
+        || !/^[A-Za-z0-9_-]+$/u.test(nonce)
+        || nonce.length > DISCORD_LIMITS.messageNonceCharacters
+      ) throw new RangeError()
+      body.enforce_nonce = true
+      body.nonce = nonce
+      body.tts = false
+    }
+    return body
+  } catch {
+    throw new RangeError("Discord direct static embed input is invalid")
   }
 }
 
@@ -13950,6 +14075,7 @@ export class DiscordClient {
       })}`,
       {
         ...options,
+        maxResponseBytes: DIRECT_MESSAGE_RESPONSE_LIMITS.pageBytes,
         diagnosticRoute: "/channels/{channel.id}/messages",
         suppressFailureCause: true,
       },
@@ -13976,6 +14102,7 @@ export class DiscordClient {
       `/channels/${channelId}/messages/${messageId}`,
       {
         ...options,
+        maxResponseBytes: DIRECT_MESSAGE_RESPONSE_LIMITS.messageBytes,
         diagnosticRoute: "/channels/{channel.id}/messages/{message.id}",
         suppressFailureCause: true,
       },
@@ -14187,6 +14314,23 @@ export class DiscordClient {
         suppressFailureCause: true,
       },
     )
+  }
+
+  createDirectEmbedMessage(
+    channelId: string,
+    input: CreateDirectEmbedMessageInput,
+    options: RequestOptions = {},
+  ): Promise<DiscordMessage> {
+    assertCanonicalPositiveSnowflake(channelId, "Discord direct-message channel ID")
+    const body = directStaticEmbedBody(input, true)
+    return this.#request("create_direct_embed_message", `/channels/${channelId}/messages`, {
+      ...options,
+      automaticRateLimitRetry: false,
+      body,
+      diagnosticRoute: "/channels/{channel.id}/messages",
+      maxResponseBytes: DIRECT_MESSAGE_RESPONSE_LIMITS.messageBytes,
+      suppressFailureCause: true,
+    })
   }
 
   createDirectComponentMessage(
@@ -14610,6 +14754,25 @@ export class DiscordClient {
         suppressFailureCause: true,
       },
     )
+  }
+
+  editDirectEmbedMessage(
+    channelId: string,
+    messageId: string,
+    input: EditDirectEmbedMessageInput,
+    options: RequestOptions = {},
+  ): Promise<DiscordMessage> {
+    assertCanonicalPositiveSnowflake(channelId, "Discord direct-message channel ID")
+    assertCanonicalPositiveSnowflake(messageId, "Discord direct-message message ID")
+    const body = directStaticEmbedBody(input, false)
+    return this.#request("edit_direct_embed_message", `/channels/${channelId}/messages/${messageId}`, {
+      ...options,
+      automaticRateLimitRetry: false,
+      body,
+      diagnosticRoute: "/channels/{channel.id}/messages/{message.id}",
+      maxResponseBytes: DIRECT_MESSAGE_RESPONSE_LIMITS.messageBytes,
+      suppressFailureCause: true,
+    })
   }
 
   editDirectComponentMessage(

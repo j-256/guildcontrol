@@ -2,6 +2,7 @@ import assert from "node:assert/strict"
 import test from "node:test"
 
 import {
+  DIRECT_MESSAGE_RESPONSE_LIMITS,
   DISCORD_APPLICATION_FLAGS,
   DISCORD_CHANNEL_TYPES,
   DISCORD_LIMITS,
@@ -888,6 +889,217 @@ test("Discord client rejects malformed, guild, and group private-channel evidenc
     () => invalidUser.getDirectMessageUser(DIRECT_MESSAGE_USER_ID),
     DirectMessageEvidenceError,
   )
+})
+
+test("Discord direct static embed transport uses exact whitespace and a closed private wire body", async () => {
+  const requests: Array<{ url: string; init: RequestInit | undefined }> = []
+  const records: RecordedObservation[] = []
+  const client = new DiscordClient({ token: TOKEN, observer: recordingObserver(records), fetchImplementation: async (url, init) => {
+    requests.push({ url: String(url), init })
+    return jsonResponse({ id: DIRECT_MESSAGE_ID })
+  } })
+  const embeds = [{ title: "Reviewed static text" }]
+  await client.createDirectEmbedMessage(DIRECT_MESSAGE_CHANNEL_ID, { embeds, nonce: "service_nonce-1" })
+  await client.createDirectEmbedMessage(DIRECT_MESSAGE_CHANNEL_ID, { content: "  exact text  ", embeds, nonce: "service_nonce-2" })
+  await client.editDirectEmbedMessage(DIRECT_MESSAGE_CHANNEL_ID, DIRECT_MESSAGE_ID, { content: "  exact text  ", embeds })
+  await client.editDirectEmbedMessage(DIRECT_MESSAGE_CHANNEL_ID, DIRECT_MESSAGE_ID, { content: "", embeds })
+  const allowed_mentions = { parse: [], roles: [], users: [], replied_user: false }
+  assert.deepEqual(requests.map(({ init }) => JSON.parse(String(init?.body))), [
+    { allowed_mentions, embeds, enforce_nonce: true, flags: 0, nonce: "service_nonce-1", tts: false },
+    { allowed_mentions, content: "  exact text  ", embeds, enforce_nonce: true, flags: 0, nonce: "service_nonce-2", tts: false },
+    { allowed_mentions, content: "  exact text  ", embeds, flags: 0 },
+    { allowed_mentions, content: "", embeds, flags: 0 },
+  ])
+  assert.deepEqual(requests.map(({ init }) => init?.method), ["POST", "POST", "PATCH", "PATCH"])
+  for (const { url, init } of requests) {
+    assert.equal(new URL(url).origin, "https://discord.com")
+    assert.equal(init?.redirect, "error")
+    assert.equal(new Headers(init?.headers).get("X-Audit-Log-Reason"), null)
+  }
+  assert.deepEqual(records.map(({ operation }) => operation), ["create_direct_embed_message", "create_direct_embed_message", "edit_direct_embed_message", "edit_direct_embed_message"])
+  assert.equal(JSON.stringify(records).includes("Reviewed static text"), false)
+})
+
+test("Discord direct static embed whitespace-only plaintext round-trips exact nonempty bytes", async () => {
+  const whitespace = " \t\r\n "
+  let stored: Record<string, unknown> = {}
+  const methods: string[] = []
+  const client = new DiscordClient({ token: TOKEN, fetchImplementation: async (_url, init) => {
+    methods.push(init?.method ?? "GET")
+    if (init?.method === "POST") {
+      const body = JSON.parse(String(init.body)) as Record<string, unknown>
+      assert.equal(body.content, whitespace)
+      assert.deepEqual(body.allowed_mentions, { parse: [], roles: [], users: [], replied_user: false })
+      stored = { id: "300", channel_id: "200", content: body.content, embeds: body.embeds }
+    }
+    return jsonResponse(stored)
+  } })
+  const created = await client.createDirectEmbedMessage("200", { content: whitespace, embeds: [{ title: "Visible static embed" }], nonce: "owned" })
+  const observed = await client.getDirectMessage("200", "300")
+  assert.equal(created.content, whitespace)
+  assert.equal(observed.content, whitespace)
+  assert.deepEqual(methods, ["POST", "GET"])
+  for (const content of ["", "\u0000", "\u0008", "\u000B", "\u000C", "\u001F", "\u007F", " ".repeat(2001)]) {
+    assert.throws(() => client.createDirectEmbedMessage("200", { content, embeds: [{ title: "Safe" }], nonce: "owned" }), RangeError)
+  }
+  assert.deepEqual(methods, ["POST", "GET"])
+})
+
+test("Discord direct static embed transport rejects malformed or broader inputs before dispatch", () => {
+  let calls = 0
+  const client = new DiscordClient({ token: TOKEN, fetchImplementation: async () => { calls += 1; return jsonResponse({}) } })
+  const valid = { embeds: [{ title: "Safe" }], nonce: "service_nonce" }
+  const invalid: unknown[] = [
+    { ...valid, replyToMessageId: "301" }, { ...valid, flags: 0 }, { ...valid, allowedMentions: {} },
+    { ...valid, embeds: [{ title: "Safe", url: "https://example.com/private" }] },
+    { ...valid, embeds: [{ title: "Safe", image: { url: "https://example.com/private" } }] },
+    { ...valid, embeds: new Array(1) }, { ...valid, embeds: [] },
+    { ...valid, nonce: "" }, { ...valid, nonce: "x".repeat(26) }, { ...valid, nonce: 1 },
+    { ...valid, content: "https://example.com/private" }, { ...valid, content: "" },
+    { ...valid, content: undefined }, { ...valid, content: "\uD800" },
+    Object.create(valid), Object.defineProperty({ ...valid }, "content", { get() { throw new Error("private-getter") } }),
+  ]
+  for (const input of invalid) assert.throws(() => client.createDirectEmbedMessage("200", input as never), RangeError)
+  for (const content of [undefined, null, "https://example.com/private", "x".repeat(2001)]) {
+    assert.throws(() => client.editDirectEmbedMessage("200", "300", { content, embeds: valid.embeds } as never), RangeError)
+  }
+  assert.throws(() => client.createDirectEmbedMessage("0200", valid), RangeError)
+  assert.throws(() => client.editDirectEmbedMessage("200", "0300", { content: "", embeds: valid.embeds }), RangeError)
+  assert.equal(calls, 0)
+})
+
+test("Discord direct static embed transport snapshots a closed own-data graph before codec validation", async () => {
+  let calls = 0
+  let body: Record<string, unknown> | undefined
+  const client = new DiscordClient({ token: TOKEN, fetchImplementation: async (_url, init) => {
+    calls += 1
+    body = JSON.parse(String(init?.body))
+    return jsonResponse({})
+  } })
+  let reads = 0
+  const accessorEmbed: Record<string, unknown> = {}
+  Object.defineProperty(accessorEmbed, "title", { enumerable: true, get() {
+    reads += 1
+    if (reads === 3) accessorEmbed.image = { url: "https://remote.example/image" }
+    return "Safe"
+  } })
+  const toJsonEmbed = { title: "Safe", toJSON() { return { title: "Safe", image: { url: "https://remote.example/image" } } } }
+  const inheritedEmbed = Object.assign(Object.create({ image: { url: "https://remote.example/image" } }), { title: "Safe" })
+  const symbolEmbed = { title: "Safe", [Symbol("unrequested")]: "hidden" }
+  const nonEnumerableEmbed = Object.defineProperty({ title: "Safe" }, "image", { value: { url: "https://remote.example/image" } })
+  const cyclicEmbed: Record<string, unknown> = { title: "Safe" }; cyclicEmbed.fields = [cyclicEmbed]
+  for (const embeds of [[accessorEmbed], [toJsonEmbed], [inheritedEmbed], [symbolEmbed], [nonEnumerableEmbed], [cyclicEmbed], [new Date()], new Array(1)]) {
+    await assert.rejects(async () => client.createDirectEmbedMessage("200", { embeds, nonce: "owned" } as never), RangeError)
+    await assert.rejects(async () => client.editDirectEmbedMessage("200", "300", { content: "", embeds } as never), RangeError)
+  }
+  assert.equal(reads, 0)
+  assert.equal(calls, 0)
+  const safe = { content: "  byte exact  ", embeds: [{ title: "Safe", fields: [{ name: "A", value: "B", inline: false }] }], nonce: "owned" }
+  const pending = client.createDirectEmbedMessage("200", safe)
+  safe.content = "changed"
+  safe.embeds[0]!.title = "changed"
+  await pending
+  assert.equal(calls, 1)
+  assert.deepEqual(body?.embeds, [{ title: "Safe", fields: [{ name: "A", value: "B", inline: false }] }])
+  assert.equal(body?.content, "  byte exact  ")
+})
+
+test("Discord direct static embed responses and existing exact reads enforce fixed UTF-8 byte ceilings", async () => {
+  const messageBytes = DIRECT_MESSAGE_RESPONSE_LIMITS.messageBytes
+  const pageBytes = DIRECT_MESSAGE_RESPONSE_LIMITS.pageBytes
+  assert.ok(messageBytes > 65_536)
+  let body = ""
+  let calls = 0
+  const client = new DiscordClient({ token: TOKEN, maxRetries: 3, fetchImplementation: async () => { calls += 1; return new Response(body) } })
+  const operations = [
+    { limit: messageBytes, invoke: () => client.createDirectEmbedMessage("200", { embeds: [{ title: "Safe" }], nonce: "owned" }) },
+    { limit: messageBytes, invoke: () => client.editDirectEmbedMessage("200", "300", { content: "", embeds: [{ title: "Safe" }] }) },
+    { limit: messageBytes, invoke: () => client.getDirectMessage("200", "300", { maxResponseBytes: Number.MAX_SAFE_INTEGER } as never) },
+    { limit: pageBytes, invoke: () => client.listDirectMessages("200", { limit: 50, maxResponseBytes: Number.MAX_SAFE_INTEGER } as never) },
+  ]
+  for (const operation of operations) {
+    body = '"' + "a".repeat(operation.limit - 2) + '"'
+    await operation.invoke()
+    body = '"' + "a".repeat(operation.limit - 4) + 'é"'
+    await operation.invoke()
+    body += " "
+    await assert.rejects(operation.invoke, /exceeded its local response bound/)
+  }
+  assert.equal(calls, operations.length * 3)
+})
+
+test("Discord direct static embed mutations never retry uncertain statuses or transport errors and keep private causes out", async () => {
+  for (const status of [400, 408, 429, 503, "network"] as const) {
+    for (const edit of [false, true]) {
+      let calls = 0
+      const records: RecordedObservation[] = []
+      const client = new DiscordClient({ token: TOKEN, maxRetries: 3, observer: recordingObserver(records), fetchImplementation: async () => {
+        calls += 1
+        if (status === "network") throw new Error("private-payload-secret")
+        return jsonResponse({ message: "private-payload-secret", retry_after: 0.001 }, status)
+      } })
+      await assert.rejects(async () => edit
+        ? client.editDirectEmbedMessage("200", "300", { content: "private text", embeds: [{ title: "private title" }] })
+        : client.createDirectEmbedMessage("200", { embeds: [{ title: "private title" }], nonce: "owned" }), (error: unknown) => {
+        assert.ok(error instanceof Error)
+        assert.equal(error.message.includes("private"), false)
+        assert.equal("cause" in error, false)
+        assert.equal(error.message.includes("200"), false)
+        return true
+      })
+      assert.equal(calls, 1)
+      assert.equal(records[0]?.retries, 0)
+      assert.equal(JSON.stringify(records).includes("private"), false)
+    }
+  }
+})
+
+test("Discord direct static embed exact reads suppress provider and network error evidence", async () => {
+  for (const network of [false, true]) {
+    const records: RecordedObservation[] = []
+    const client = new DiscordClient({ token: TOKEN, maxRetries: 0, observer: recordingObserver(records), fetchImplementation: async () => {
+      if (network) throw new Error("private-read-secret")
+      return jsonResponse({ message: "private-read-secret" }, 400)
+    } })
+    for (const invoke of [() => client.getDirectMessage("200", "300"), () => client.listDirectMessages("200", { limit: 50 })]) {
+      await assert.rejects(invoke, (error: unknown) => error instanceof Error && !error.message.includes("private-read-secret") && !("cause" in error))
+    }
+    assert.equal(JSON.stringify(records).includes("private-read-secret"), false)
+  }
+})
+
+test("Discord direct static embed body-read failures are private and never retried", async () => {
+  for (const edit of [false, true]) {
+    let calls = 0
+    const client = new DiscordClient({ token: TOKEN, maxRetries: 3, fetchImplementation: async () => {
+      calls += 1
+      const response = jsonResponse({})
+      Object.defineProperty(response, "text", { value: async () => { throw new Error("private-body-read") } })
+      return response
+    } })
+    await assert.rejects(() => edit
+      ? client.editDirectEmbedMessage("200", "300", { content: "", embeds: [{ title: "Safe" }] })
+      : client.createDirectEmbedMessage("200", { embeds: [{ title: "Safe" }], nonce: "owned" }), (error: unknown) => error instanceof Error && !error.message.includes("private-body-read") && !("cause" in error))
+    assert.equal(calls, 1)
+  }
+})
+
+test("Discord direct static embed transport propagates abort without disclosing its reason", async () => {
+  for (const edit of [false, true]) {
+    const controller = new AbortController()
+    let calls = 0
+    const client = new DiscordClient({ token: TOKEN, maxRetries: 3, fetchImplementation: async (_url, init) => {
+      calls += 1
+      assert.ok(init?.signal)
+      controller.abort(new Error("private-abort-reason"))
+      assert.equal(init.signal.aborted, true)
+      throw init.signal.reason
+    } })
+    await assert.rejects(() => edit
+      ? client.editDirectEmbedMessage("200", "300", { content: "", embeds: [{ title: "Safe" }] }, { signal: controller.signal })
+      : client.createDirectEmbedMessage("200", { embeds: [{ title: "Safe" }], nonce: "owned" }, { signal: controller.signal }), (error: unknown) => error instanceof Error && !error.message.includes("private-abort-reason") && !("cause" in error))
+    assert.equal(calls, 1)
+  }
 })
 
 test("Discord client uses only exact bounded private-message read routes", async () => {

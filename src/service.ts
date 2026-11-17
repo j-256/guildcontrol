@@ -382,6 +382,7 @@ import type {
 } from "./direct-message-service.js"
 import {
   directMessageVerificationKey,
+  normalizeDirectMessageChangeRequest,
   DirectMessageService,
 } from "./direct-message-service.js"
 import type {
@@ -1028,6 +1029,7 @@ export interface DiscordServiceClient {
   createDirectAttachmentMessage?: DiscordClient["createDirectAttachmentMessage"]
   createDirectComponentMessage?: DiscordClient["createDirectComponentMessage"]
   createDirectMessage?: DiscordClient["createDirectMessage"]
+  createDirectEmbedMessage?: DiscordClient["createDirectEmbedMessage"]
   createDirectMessageChannel?: DiscordClient["createDirectMessageChannel"]
   createPoll: DiscordClient["createPoll"]
   createThreadFromMessage: DiscordClient["createThreadFromMessage"]
@@ -1063,6 +1065,7 @@ export interface DiscordServiceClient {
   editMessage: DiscordClient["editMessage"]
   editDirectComponentMessage?: DiscordClient["editDirectComponentMessage"]
   editDirectMessage?: DiscordClient["editDirectMessage"]
+  editDirectEmbedMessage?: DiscordClient["editDirectEmbedMessage"]
   executeWebhookMessage: DiscordClient["executeWebhookMessage"]
   getChannel: DiscordClient["getChannel"]
   getApplicationEmoji: DiscordClient["getApplicationEmoji"]
@@ -1567,6 +1570,17 @@ function soundboardPlaybackSource(
     && typeof candidate.waitForSoundboardPlaybackEvent === "function"
   ) return candidate as GatewayChannelLayoutSource & GatewaySoundboardEffectSource
   return new DisabledGatewaySoundboardEffectSource()
+}
+
+function snapshotDirectMessageChangeRequest(request: DirectMessageChangeRequest): DirectMessageChangeRequest {
+  let captured: DirectMessageChangeRequest
+  try {
+    captured = structuredClone(request)
+  } catch {
+    throw new RangeError("Discord direct-message request must contain only structured data")
+  }
+  normalizeDirectMessageChangeRequest(captured)
+  return captured
 }
 
 const DIRECT_MESSAGE_CLIENT_METHODS = [
@@ -4005,18 +4019,19 @@ export class ConnectorService {
     channelId: string,
     options: DirectMessageListOptions = {},
   ): Promise<DirectMessagePage> {
-    const identity = await this.#verifyIdentity(options)
+    const capturedOptions = { ...options }
+    const identity = await this.#verifyIdentity(capturedOptions)
     return this.#directMessages().list(
       identity.application.id,
       identity.bot.id,
       recipientId,
       channelId,
       {
-        ...(options.beforeMessageId === undefined
+        ...(capturedOptions.beforeMessageId === undefined
           ? {}
-          : { beforeMessageId: options.beforeMessageId }),
-        ...(options.limit === undefined ? {} : { limit: options.limit }),
-        request: options.signal === undefined ? {} : { signal: options.signal },
+          : { beforeMessageId: capturedOptions.beforeMessageId }),
+        ...(capturedOptions.limit === undefined ? {} : { limit: capturedOptions.limit }),
+        request: capturedOptions.signal === undefined ? {} : { signal: capturedOptions.signal },
       },
     )
   }
@@ -4027,14 +4042,15 @@ export class ConnectorService {
     messageId: string,
     options: RequestOptions = {},
   ): Promise<DirectMessageView> {
-    const identity = await this.#verifyIdentity(options)
+    const capturedOptions = { ...options }
+    const identity = await this.#verifyIdentity(capturedOptions)
     return this.#directMessages().get(
       identity.application.id,
       identity.bot.id,
       recipientId,
       channelId,
       messageId,
-      options,
+      capturedOptions,
     )
   }
 
@@ -4042,12 +4058,14 @@ export class ConnectorService {
     request: DirectMessageChangeRequest,
     options: RequestOptions = {},
   ): Promise<DirectMessageVerificationResult> {
-    const identity = await this.#verifyIdentity(options)
+    const capturedRequest = snapshotDirectMessageChangeRequest(request)
+    const capturedOptions = { ...options }
+    const identity = await this.#verifyIdentity(capturedOptions)
     return this.#directMessages().verify(
       identity.application.id,
       identity.bot.id,
-      request,
-      options,
+      capturedRequest,
+      capturedOptions,
     )
   }
 
@@ -4692,12 +4710,14 @@ export class ConnectorService {
     request: DirectMessageChangeRequest,
     options: RequestOptions = {},
   ): Promise<DirectMessagePlan> {
-    const identity = await this.#verifyIdentity(options)
+    const capturedRequest = snapshotDirectMessageChangeRequest(request)
+    const capturedOptions = { ...options }
+    const identity = await this.#verifyIdentity(capturedOptions)
     return this.#directMessages().plan(
       identity.application.id,
       identity.bot.id,
-      request,
-      options,
+      capturedRequest,
+      capturedOptions,
     )
   }
 
@@ -7498,13 +7518,15 @@ export class ConnectorService {
     planDigest: string,
     options: RequestOptions = {},
   ): Promise<DirectMessageChangeResult> {
-    const identity = await this.#verifyIdentity(options)
+    const capturedRequest = snapshotDirectMessageChangeRequest(request)
+    const capturedOptions = { ...options }
+    const identity = await this.#verifyIdentity(capturedOptions)
     return this.#directMessages().execute(
       identity.application.id,
       identity.bot.id,
-      request,
+      capturedRequest,
       planDigest,
-      options,
+      capturedOptions,
     )
   }
 

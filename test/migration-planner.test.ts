@@ -103,8 +103,8 @@ test("migration preserves unsupported executor, authority, and Discord resource 
   const targetCatalog = await checkDiscordCatalog()
   const unsupported = new Map([
     ["cappyeo@0.34.1", ["events_dm_reply", "events_message_context", "workflow_start", "mcp_pipeline", "guild_change_restore", "application_modify_current", "commands_bulk_overwrite_global", "commands_bulk_overwrite_guild", "commands_edit_command_permissions"]],
-    ["pasympa@2.4.0", ["discord_get_membership_screening", "discord_update_membership_screening", "discord_send_dm_embed", "discord_edit_dm_embed"]],
-    ["pasympa@2.6.2", ["discord_get_membership_screening", "discord_update_membership_screening", "discord_send_dm_embed", "discord_edit_dm_embed"]],
+    ["pasympa@2.4.0", ["discord_get_membership_screening", "discord_update_membership_screening"]],
+    ["pasympa@2.6.2", ["discord_get_membership_screening", "discord_update_membership_screening"]],
     ["pasympa@2.2.0", ["discord_get_membership_screening", "discord_update_membership_screening"]],
     ["oratorian@1.2.0", ["discord_delete_forum_post", "discord_edit_invite_target_users", "discord_list_invite_target_users"]],
     ["orygn@2.0.0", ["execute_build_plan", "undo_change", "schedule_message"]],
@@ -467,5 +467,18 @@ test("authored command inspection maps to exact transient definitions without wr
     assert.match(mapping.instruction, /omitted, null and reported/u)
     assert.match(mapping.instruction, /no write capability/u)
     assert.match(mapping.instruction, /not an automatic rich inventory export/u)
+  }
+})
+
+test("PaSympa embed DM tools map to reviewed static fields with preserved edit text", async () => {
+  const plan = await createMigrationPlan("pasympa@2.4.0", { checkCatalog: checkDiscordCatalog })
+  for (const name of ["discord_send_dm_embed", "discord_edit_dm_embed"]) {
+    const mapping = plan.mappings.find(({ sourceTools }) => sourceTools.includes(name))
+    assert.ok(mapping)
+    assert.equal(mapping.disposition, "review-required")
+    for (const tool of ["plan_direct_message_change", "execute_direct_message_change", "verify_direct_message_change", "get_direct_message"] as const) assert.ok(mapping.targetTools.includes(tool))
+    assert.match(mapping.instruction, /omitted or empty.*preserves.*plaintext/u)
+    assert.match(mapping.instruction, /media.*remain unsupported/u)
+    assert.match(mapping.instruction, /new embed replies/u)
   }
 })

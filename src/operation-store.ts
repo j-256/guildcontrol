@@ -244,6 +244,7 @@ export const DIRECT_MESSAGE_ACTIONS = [
 export type DirectMessageAction = typeof DIRECT_MESSAGE_ACTIONS[number]
 export const DIRECT_MESSAGE_FORMATS = [
   "attachment",
+  "embeds",
   "components-v2",
   "text",
 ] as const
@@ -925,6 +926,7 @@ function parseDirectMessageReceipt(value: unknown): DirectMessageOperationReceip
   }
   if (
     (action === "delete" && messageFormat !== null)
+    || (action === "reply" && messageFormat === "embeds")
     || (action !== "delete" && messageFormat === null)
     || (messageFormat === "attachment") !== (attachmentSizeBytes !== null)
   ) {
