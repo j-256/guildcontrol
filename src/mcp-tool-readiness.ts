@@ -778,6 +778,7 @@ const MCP_TOOLSET_REQUIREMENTS = Object.freeze({
     "$.scopes.webhookMessageChannelIds",
     "$.storage.webhookCredentialRoot",
   ], ["VIEW_CHANNEL", "MANAGE_WEBHOOKS"]),
+  "widget-images": guild(["$.capabilities.widgetImageUrls", "$.scopes.widgetImageGuildIds"]),
   "widget-settings": guild([
     "$.capabilities.widgetPublicExposure",
     "$.capabilities.widgetSettingsAudit",

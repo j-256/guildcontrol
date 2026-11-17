@@ -119,6 +119,7 @@ export const MCP_TOOL_RISK_CLASSES = Object.freeze({
   get_guild_incident_actions: "discord-read",
   get_guild_vanity_url: "discord-read",
   get_guild_profile: "discord-read",
+  get_guild_widget_image_url: "discord-read",
   get_guild_preview: "discord-read",
   get_member_voice_state: "discord-read",
   get_guild_emoji: "discord-read",

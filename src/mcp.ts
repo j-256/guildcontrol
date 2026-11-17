@@ -5,6 +5,7 @@ import type { NormalizedStageInstanceChangeRequest } from "./stage-instance-serv
 import { normalizeInitialChannelOverwrites, INITIAL_CHANNEL_OVERWRITE_LIMITS } from "./channel-initial-overwrites.js"
 import { normalizeGuildMediaChangeRequest, type GuildMediaChangeRequest } from "./guild-media-service.js"
 import { normalizeGuildBotProfileChangeRequest, type GuildBotProfileChangeRequest } from "./guild-bot-profile-service.js"
+import { GUILD_WIDGET_IMAGE_STYLES, type GuildWidgetImageStyle } from "./guild-resource-read-service.js"
 import { FiniteVoiceDirectoryError } from "./finite-voice-directory.js"
 import { VoiceDirectoryEvidenceError } from "./voice-directory-service.js"
 
@@ -11214,6 +11215,7 @@ export interface DiscordToolService {
   getGuildSettings: ConnectorService["getGuildSettings"]
   getGuildCommunity: ConnectorService["getGuildCommunity"]
   getGuildIncidentActions: ConnectorService["getGuildIncidentActions"]
+  getGuildWidgetImageUrl: ConnectorService["getGuildWidgetImageUrl"]
   getGuildPreview: ConnectorService["getGuildPreview"]
   listStickerPacks: ConnectorService["listStickerPacks"]
   getGuildProfile: ConnectorService["getGuildProfile"]
@@ -21797,6 +21799,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
       "Discord Community audit and changes require a separate exact guild scope plus complete continuity-safe channel and permission evidence. Call audit_guild_community for privacy-minimized feature, routing, authority, and rules-access evidence. For a change, call plan_guild_community_change and review the complete current and desired routing state, preserved feature digest, dynamic ADMINISTRATOR enablement or MANAGE_GUILD routing authority, exact direct channels, @everyone rules visibility and sendability, explicit enablement acknowledgement, audit reason, one-shot operation key hash, risks, warnings, and keyed digest before execute_guild_community_change. The operation can only add COMMUNITY, never remove or edit arbitrary features, infer channels by name, grant permissions, retry, or roll back. An uncertain outcome blocks later same-guild Community changes until process restart and manual review.",
       "Guild incident-action audit and changes require a separate exact guild scope and complete known permission evidence. Call get_guild_incident_actions for exact invite and direct-message disable deadlines, presence-only raid and direct-message-spam detection, source availability, schema-drift count, and an explicit change-authority verdict, or call plan_guild_incident_action_change and review the exact requested and changed actions, complete current and desired deadlines, effects, owner or MANAGE_GUILD authority, local review reason, risks, warnings, one-shot operation key hash, and keyed digest before execute_guild_incident_action_change. Omitted actions are preserved, null clears one action early, non-null deadlines must remain in the future and no more than 24 hours ahead, the reason is not sent through an undocumented audit header, the sparse PUT is never retried, and ambiguous outcomes quarantine later same-guild incident changes.",
       "Default Incoming webhook avatars use explicit avatar actions within the existing reviewed creation/change tools, separate webhookAvatars capability and owned webhookAvatarRoots. Set accepts one owned static local image under the local 1 MiB ceiling; clear reads no file. Review exact acting identity, current webhook metadata and nullable ownership, image metadata, private creation custody, full refreshed authority and keyed proof. Verification is metadata-only, per-message presentation remains separate, no retry or rollback follows uncertainty, and the standard completed-receipt/terminal-activity settlement boundary is unchanged.",
+      "get_guild_widget_image_url uses separate widget-images exposure, capabilities.widgetImageUrls and exact scopes.widgetImageGuildIds inside readable installed guilds. It makes fresh bot identity and membership anchor reads but no widget or image request. A structured URL is returned without image markup; availability and later external fetch effects remain unverified.",
       "get_guild_preview reads one exact installed guild under guild-profile audit scope after fresh pinned identity and bot membership, with bounded transient text, approximate counts and media presence. It never discovers outsider guilds or infers privacy from errors. list_sticker_packs uses separate sticker-catalog tool exposure and capabilities.stickerCatalogAudit. Its single-response inventory does not grant purchases, entitlements, sending or downloads; projection coverage remains separate from collection completeness.",
       "Guild profile text audit and changes require a separate exact guild scope and complete permission evidence. Call get_guild_profile for transient untrusted name and description text, presence-only media state, and an explicit change-authority verdict, or call plan_guild_profile_change and review the exact requested and changed fields, complete current and desired profile, guild-owner or MANAGE_GUILD authority, audit reason, risks, warnings, one-shot operation key hash, and keyed digest before execute_guild_profile_change. Omitted text fields and all media are preserved, empty strings never mean clear, the sparse PATCH is never retried, and profile text is never persisted or exported.",
       "Soundboard inventory requires a separate feature gate, and guild inventory requires an exact guild scope. Results project audio bytes, CDN URLs, creator profiles, and unknown raw fields out before returning data. Guarded playback is independently opt-in: call check_soundboard_playback for fresh exact channel, permission, current voice-state, source-scope, and sound-availability evidence, then call play_soundboard_sound with the identical target and a unique one-shot operation key only when playback is intended. Playback uses host write approval, durable exact-channel coordination, shared anti-spam controls, pending content-free records, one non-retried request, and optional exact Gateway corroboration; never issue a new key after an uncertain result. For create, metadata update, or delete, call plan_guild_soundboard_change, review the exact identity, privacy-safe current and desired metadata, ownership-aware CREATE_GUILD_EXPRESSIONS and MANAGE_GUILD_EXPRESSIONS evidence, custom emoji evidence, local audio validation when present, privacy omissions, audit reason, one-shot operation key hash, warnings, and keyed digest, then call execute_guild_soundboard_change with identical inputs and the digest. Creation accepts only canonical owned local MP3 or Ogg files from dedicated roots, never URLs or base64. Never retry with the same operation key after reservation or an uncertain outcome.",
@@ -23150,6 +23153,21 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
         result,
         `Discord guild incident-action audit returned sourceAvailable=${result.actions.sourceAvailable} for guild ${input.guildId}`,
       )
+    }, secrets, observability),
+  ))
+
+  trackCanonicalTool("get_guild_widget_image_url", () => server.registerTool(
+    "get_guild_widget_image_url",
+    {
+      annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
+      description: "Generate one fixed Discord widget image URL for an exact separately scoped installed guild after fresh pinned identity and membership checks. Defaults to shield; banner1 through banner4 are available. Returns a structured URL without requesting or rendering it. Image availability, widget enablement and side effects of any later external fetch are unverified.",
+      inputSchema: z.strictObject({ guildId: canonicalPositiveSnowflakeSchema, style: z.enum(GUILD_WIDGET_IMAGE_STYLES).optional() }),
+      outputSchema: toolOutputSchema,
+      title: "Generate scoped Discord widget image URL",
+    },
+    safeToolHandler("get_guild_widget_image_url", async (input: { guildId: string; style?: GuildWidgetImageStyle | undefined }, context) => {
+      const result = await service.getGuildWidgetImageUrl(input.guildId, input.style, { signal: context.mcpReq.signal })
+      return toolResult(result, `Generated an unverified widget image URL for guild ${input.guildId}; no widget or image request was made`)
     }, secrets, observability),
   ))
 

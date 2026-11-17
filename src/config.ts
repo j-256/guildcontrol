@@ -166,6 +166,7 @@ export interface ConnectorConfig {
   allowScheduledEventAudit: boolean
   allowScheduledEventChanges: boolean
   allowScheduledEventUserAudit: boolean
+  allowWidgetImageUrls: boolean
   allowStickerCatalogAudit: boolean
   allowSoundboardAudit: boolean
   allowSoundboardChanges: boolean
@@ -239,6 +240,7 @@ export interface ConnectorConfig {
   guildExpressionGuildIds: ReadonlySet<string>
   guildExpressionRoots: readonly string[]
   guildIncidentGuildIds: ReadonlySet<string>
+  widgetImageGuildIds: ReadonlySet<string>
   guildProfileGuildIds: ReadonlySet<string>
   guildPruneGuildIds: ReadonlySet<string>
   guildPruneIncludeRoleIds: ReadonlySet<string>
@@ -773,6 +775,10 @@ export function loadConnectorConfigDocument(
     "welcomeScreenGuildIds",
     CONNECTOR_LIMITS.welcomeScreenGuildAllowlist,
   )
+  const widgetImageGuildIds = configScope(document, "widgetImageGuildIds", CONNECTOR_LIMITS.widgetImageGuildAllowlist)
+  for (const guildId of widgetImageGuildIds) {
+    if (!/^[1-9][0-9]{0,19}$/u.test(guildId) || BigInt(guildId) > DISCORD_SNOWFLAKE_MAX) throw new ConfigurationError("$.scopes.widgetImageGuildIds requires canonical positive uint64 guild IDs")
+  }
   const widgetSettingsGuildIds = configScope(
     document,
     "widgetSettingsGuildIds",
@@ -803,6 +809,7 @@ export function loadConnectorConfigDocument(
     [configPolicyPath("guildExpressionGuildIds"), guildExpressionGuildIds],
     [configPolicyPath("guildIncidentGuildIds"), guildIncidentGuildIds],
     [configPolicyPath("guildProfileGuildIds"), guildProfileGuildIds],
+    [configPolicyPath("widgetImageGuildIds"), widgetImageGuildIds],
     [configPolicyPath("guildBotProfileGuildIds"), guildBotProfileGuildIds],
     [configPolicyPath("guildMediaGuildIds"), guildMediaGuildIds],
     [configPolicyPath("guildSettingsGuildIds"), guildSettingsGuildIds],
@@ -1385,6 +1392,8 @@ export function loadConnectorConfigDocument(
       `${configPolicyPath("allowGuildIncidentAudit")} requires ${configPolicyPath("guildIncidentGuildIds")}`,
     )
   }
+  const allowWidgetImageUrls = configCapability(document, "widgetImageUrls")
+  if (allowWidgetImageUrls && widgetImageGuildIds.size === 0) throw new ConfigurationError("$.capabilities.widgetImageUrls requires exact $.scopes.widgetImageGuildIds")
   const allowGuildProfileAudit = configCapability(document, "guildProfileAudit")
   const allowGuildProfileChanges = configCapability(document, "guildProfileChanges")
   const allowGuildMediaChanges = configCapability(document, "guildMediaChanges")
@@ -1618,6 +1627,7 @@ export function loadConnectorConfigDocument(
     allowScheduledEventAudit,
     allowScheduledEventChanges,
     allowScheduledEventUserAudit,
+    allowWidgetImageUrls,
     allowStickerCatalogAudit: configCapability(document, "stickerCatalogAudit"),
     allowSoundboardAudit,
     allowSoundboardChanges,
@@ -1711,6 +1721,7 @@ export function loadConnectorConfigDocument(
       "$.storage.guildExpressionRoots",
     ),
     guildIncidentGuildIds,
+    widgetImageGuildIds,
     guildProfileGuildIds,
     guildPruneGuildIds,
     guildPruneIncludeRoleIds,

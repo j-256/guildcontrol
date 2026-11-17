@@ -9733,6 +9733,8 @@ function fixturePolicy(): PolicyDescription {
     scheduledEventGuildIds: [],
     scheduledEventRootCount: 0,
     scheduledEventUserAuditEnabled: false,
+    widgetImageUrlsEnabled: false,
+    widgetImageGuildIds: [],
     stickerCatalogAuditEnabled: false,
     soundboardAuditEnabled: false,
     soundboardChangesEnabled: false,
@@ -10434,6 +10436,7 @@ function serviceFixture(overrides: {
     scheduledEventUsers: 0,
     scheduledEventPlan: 0,
     soundboardDefaultList: 0,
+    widgetImageUrl: 0,
     guildPreviewRead: 0,
     stickerCatalogRead: 0,
     soundboardExecute: 0,
@@ -12061,6 +12064,10 @@ function serviceFixture(overrides: {
     async getGuildIncidentActions() {
       guildIncidentCalls.get += 1
       return guildIncidentAudit()
+    },
+    async getGuildWidgetImageUrl(guildId, style = "shield") {
+      calls.widgetImageUrl += 1
+      return { application: { id: APPLICATION_ID, botId: BOT_ID }, guildId, style, url: `https://discord.com/api/guilds/${guildId}/widget.png?style=${style}`, widgetRequestMade: false, imageFetched: false, availability: "unverified", schemaVersion: 1, status: "ok" }
     },
     async getGuildPreview(guildId) {
       calls.guildPreviewRead += 1
@@ -16096,6 +16103,7 @@ test("MCP server advertises bounded tools with accurate write annotations", asyn
       "get_guild_settings",
       "audit_guild_community",
       "get_guild_incident_actions",
+      "get_guild_widget_image_url",
       "get_guild_preview",
       "list_sticker_packs",
       "get_guild_profile",
@@ -44646,4 +44654,25 @@ test("MCP associated Stage prompt keeps paired effects consent and performs no o
   assert.equal(target.calls.stageInstancePlan, 0)
   assert.equal(target.calls.stageInstanceExecute, 0)
   for (const change of [{ scheduledEventId: "0" }, { scheduledEventId: `0${MESSAGE_ID}` }, { acknowledgeScheduledEventEffects: "false" }, { topic: "a".repeat(101) }]) await assert.rejects(target.client.getPrompt({ name: "review_stage_instance_change", arguments: { ...input, ...change } }))
+})
+
+test("MCP widget image URL helper keeps strict styles and structured unrendered output", async context => {
+  const { client, calls } = await connectedFixture(context, { configOverrides: { tools: { toolsets: ["widget-images"] } } })
+  for (const style of [undefined, "shield", "banner1", "banner2", "banner3", "banner4"]) {
+    const response = await client.callTool({ name: "get_guild_widget_image_url", arguments: { guildId: GUILD_ID, ...(style ? { style } : {}) } })
+    assert.equal(response.isError, undefined)
+    const output = structuredContent(response)
+    assert.equal(output.url, `https://discord.com/api/guilds/${GUILD_ID}/widget.png?style=${style ?? "shield"}`)
+    assert.equal(output.widgetRequestMade, false)
+    assert.equal(output.imageFetched, false)
+    assert.equal(output.availability, "unverified")
+    assert.doesNotMatch(JSON.stringify(response.content), /!\[|<img/u)
+  }
+  for (const fields of [{ style: "banner5" }, { style: null }, { style: "SHIELD" }, { imageFetched: true }, { guildId: "01" }, { guildId: "18446744073709551616" }]) {
+    assert.equal((await client.callTool({ name: "get_guild_widget_image_url", arguments: { guildId: GUILD_ID, ...fields } })).isError, true)
+  }
+  assert.equal(calls.widgetImageUrl, 6)
+  const tool = listedTool((await client.listTools()).tools, "get_guild_widget_image_url")
+  assert.equal(tool.annotations?.readOnlyHint, true)
+  assert.equal(tool.annotations?.destructiveHint, false)
 })

@@ -641,3 +641,16 @@ test("portable profiles reject Stage association authority and exact event targe
   }
   assert.doesNotThrow(() => profile({ capabilities: { stageEventAssociations: false } }))
 })
+
+test("portable widget image URL policy remains independently selected on activation", async context => {
+  const directory = await profileRoot(context)
+  await saveProfile(profile({ capabilities: { widgetImageUrls: true }, scopes: { widgetImageGuildIds: [GUILD_ID] } }), { directory })
+  const active = await activateProfile("support-bot", { directory, environment: { [ALIAS]: TOKEN } })
+  assert.equal(active.config.allowWidgetImageUrls, true)
+  assert.deepEqual([...active.config.widgetImageGuildIds], [GUILD_ID])
+  assert.equal(active.config.allowWidgetSettingsAudit, false)
+  await saveProfile(profile(), { directory, overwrite: true })
+  const disabled = await activateProfile("support-bot", { directory, environment: { [ALIAS]: TOKEN } })
+  assert.equal(disabled.config.allowWidgetImageUrls, false)
+  await assert.rejects(activateProfile("support-bot", { directory, environment: { [ALIAS]: TOKEN, GUILDCONTROL_WIDGET_IMAGE_URLS: "true" } }), /undeclared environment variables/)
+})

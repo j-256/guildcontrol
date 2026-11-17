@@ -337,6 +337,8 @@ test("configuration strictly parses the MCP tool surface and risk-separated tool
     scheduledEventGuildIds: [],
     scheduledEventRootCount: 0,
     scheduledEventUserAuditEnabled: false,
+    widgetImageUrlsEnabled: false,
+    widgetImageGuildIds: [],
     stickerCatalogAuditEnabled: false,
     soundboardAuditEnabled: false,
     soundboardChangesEnabled: false,
@@ -1890,6 +1892,8 @@ test("configuration and policy require an exact administration guild and protect
     scheduledEventGuildIds: [],
     scheduledEventRootCount: 0,
     scheduledEventUserAuditEnabled: false,
+    widgetImageUrlsEnabled: false,
+    widgetImageGuildIds: [],
     stickerCatalogAuditEnabled: false,
     soundboardAuditEnabled: false,
     soundboardChangesEnabled: false,
@@ -5958,6 +5962,8 @@ test("scope policy enforces guild, read channel, and deletion channel allowlists
     scheduledEventGuildIds: [],
     scheduledEventRootCount: 0,
     scheduledEventUserAuditEnabled: false,
+    widgetImageUrlsEnabled: false,
+    widgetImageGuildIds: [],
     stickerCatalogAuditEnabled: false,
     soundboardAuditEnabled: false,
     soundboardChangesEnabled: false,
@@ -7279,4 +7285,19 @@ test("associated Stage changes require independent event scope without borrowing
   assert.equal(policy.describe().stageEventAssociationsEnabled, true)
   assert.deepEqual(policy.describe().stageEventIds, [OTHER_CHANNEL_ID])
   for (const id of ["0", `0${OTHER_CHANNEL_ID}`, "18446744073709551616", "99999999999999999999"]) assert.throws(() => loadConnectorConfig({ token: TOKEN, scopes: { stageEventIds: [id] } }), /canonical positive/u)
+})
+
+test("widget image URLs require independent exact read policy and canonical guild IDs", () => {
+  const disabled = loadConnectorConfig({ token: TOKEN, readScope: { guildIds: [GUILD_ID] } })
+  assert.equal(disabled.allowWidgetImageUrls, false)
+  assert.throws(() => new ScopePolicy(disabled).assertGuildWidgetImageUrlAllowed(GUILD_ID), PolicyError)
+  assert.throws(() => loadConnectorConfig({ token: TOKEN, capabilities: { widgetImageUrls: true } }), /widgetImageGuildIds/)
+  const enabled = loadConnectorConfig({ token: TOKEN, readScope: { guildIds: [GUILD_ID] }, capabilities: { widgetImageUrls: true }, scopes: { widgetImageGuildIds: [GUILD_ID] } })
+  const policy = new ScopePolicy(enabled)
+  policy.assertGuildWidgetImageUrlAllowed(GUILD_ID)
+  assert.throws(() => policy.assertGuildWidgetImageUrlAllowed(OTHER_GUILD_ID), PolicyError)
+  assert.equal(policy.describe().widgetImageUrlsEnabled, true)
+  assert.deepEqual(policy.describe().widgetImageGuildIds, [GUILD_ID])
+  for (const guildId of ["0", "01", "18446744073709551616"]) assert.throws(() => loadConnectorConfig({ token: TOKEN, scopes: { widgetImageGuildIds: [guildId] } }))
+  assert.throws(() => loadConnectorConfig({ token: TOKEN, readScope: { guildIds: [OTHER_GUILD_ID] }, scopes: { widgetImageGuildIds: [GUILD_ID] } }), /guild/)
 })
