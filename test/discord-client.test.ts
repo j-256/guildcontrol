@@ -11427,3 +11427,83 @@ test("Discord poll custom emoji transport emits ID-only selectors and rejects ra
   ]) assert.throws(() => client.createPoll("200", invalid as never))
   assert.equal(bodies.length, 1)
 })
+
+function guildBotProfileMemberPayload(overrides: Record<string, unknown> = {}) {
+  return { avatar: null, banner: null, communication_disabled_until: null, flags: 0, joined_at: "2026-01-01T00:00:00Z",
+    nick: "private guild nickname", pending: false, premium_since: null, roles: ["300"], mute: false, deaf: false,
+    user: { id: "200", bot: true, username: "private profile" }, ...overrides }
+}
+
+test("Discord guild bot profile transport uses exact self PATCH and bounded bot GET with stable private witness", async () => {
+  const calls: { method: string | undefined; url: string; body: unknown; reason: string | null }[] = []
+  const client = new DiscordClient({ token: TOKEN, fetchImplementation: async (input, init) => {
+    calls.push({ method: init?.method, url: String(input), body: init?.body ? JSON.parse(init.body as string) : null,
+      reason: new Headers(init?.headers).get("X-Audit-Log-Reason") })
+    return jsonResponse(guildBotProfileMemberPayload())
+  } })
+  const before = await client.getGuildBotProfile("100", "200")
+  const response = await client.modifyCurrentGuildBotProfile("100", "200", { avatar: { kind: "clear" } }, "Reviewed / guild override")
+  const after = await client.getGuildBotProfile("100", "200")
+  assert.deepEqual(before, response)
+  assert.deepEqual(after, response)
+  assert.deepEqual(calls, [
+    { method: "GET", url: "https://discord.com/api/v10/guilds/100/members/200", body: null, reason: null },
+    { method: "PATCH", url: "https://discord.com/api/v10/guilds/100/members/@me", body: { avatar: null }, reason: "Reviewed%20%2F%20guild%20override" },
+    { method: "GET", url: "https://discord.com/api/v10/guilds/100/members/200", body: null, reason: null },
+  ])
+  assert.equal(JSON.stringify(before).includes("private"), false)
+  const other = new DiscordClient({ token: TOKEN, fetchImplementation: async () => jsonResponse(guildBotProfileMemberPayload()) })
+  assert.notEqual((await other.getGuildBotProfile("100", "200")).memberPreservationDigest, before.memberPreservationDigest)
+})
+
+test("Discord guild bot profile transport rejects invalid IDs and broader profile selectors before HTTP", async () => {
+  let calls = 0
+  const client = new DiscordClient({ token: TOKEN, fetchImplementation: async () => { calls += 1; return jsonResponse(guildBotProfileMemberPayload()) } })
+  for (const id of ["0", "01", "18446744073709551616", "invalid"]) {
+    await assert.rejects(client.getGuildBotProfile(id, "200"), RangeError)
+    await assert.rejects(client.getGuildBotProfile("100", id), RangeError)
+    await assert.rejects(client.modifyCurrentGuildBotProfile(id, "200", { avatar: { kind: "clear" } }, "Reviewed"), RangeError)
+    await assert.rejects(client.modifyCurrentGuildBotProfile("100", id, { avatar: { kind: "clear" } }, "Reviewed"), RangeError)
+  }
+  for (const input of [{}, { avatar: undefined }, { nick: null }, { bio: "private" }, { username: "private" }, { avatar: "data:private" }]) {
+    await assert.rejects(client.modifyCurrentGuildBotProfile("100", "200", input as never, "Reviewed"), RangeError)
+  }
+  assert.equal(calls, 0)
+})
+
+test("Discord guild bot profile transport bounds both responses and strictly projects malformed evidence", async () => {
+  assert.equal(DISCORD_LIMITS.guildBotProfileResponseBytes, 65_536)
+  for (const operation of ["get", "patch"]) for (const body of ["{", "null", "[]", JSON.stringify({ user: { id: "200", bot: true } }), "x".repeat(65_537)]) {
+    const client = new DiscordClient({ token: TOKEN, fetchImplementation: async () => new Response(body, { status: 200 }) })
+    await assert.rejects(operation === "get" ? client.getGuildBotProfile("100", "200") : client.modifyCurrentGuildBotProfile("100", "200", { banner: { kind: "clear" } }, "Reviewed"), (error: unknown) => {
+      assert.ok(error instanceof Error)
+      assert.equal(error.cause, undefined)
+      assert.equal(error.message.includes(body.slice(0, 100)), false)
+      return true
+    })
+  }
+})
+
+test("Discord guild bot profile transport redacts HTTP network and cancellation failures without mutation retry", async () => {
+  const privateText = "private guild image failure"
+  for (const operation of ["get", "patch"]) for (const status of [403, 408, 429, null, "cancel"] as const) {
+    let calls = 0
+    const controller = new AbortController()
+    if (status === "cancel") controller.abort(new Error(privateText))
+    const client = new DiscordClient({ token: TOKEN, maxRetries: operation === "patch" ? 3 : 0, sleep: async () => assert.fail("Unexpected mutation retry"), fetchImplementation: async (_input, init) => {
+      calls += 1
+      if (status === "cancel") { assert.equal(init?.signal?.aborted, true); init?.signal?.throwIfAborted() }
+      if (status === null) throw new Error(privateText)
+      return jsonResponse({ message: privateText, retry_after: 0.001 }, status as number)
+    } })
+    await assert.rejects(operation === "get" ? client.getGuildBotProfile("100", "200", { signal: controller.signal }) : client.modifyCurrentGuildBotProfile("100", "200", { avatar: { kind: "clear" } }, privateText, { signal: controller.signal }), (error: unknown) => {
+      assert.ok(error instanceof Error)
+      assert.equal(error.cause, undefined)
+      assert.equal(error.message.includes(privateText), false)
+      assert.equal(error.message.includes(TOKEN), false)
+      assert.match(error.message, operation === "get" ? /\/guilds\/\{guild.id\}\/members\/\{user.id\}/u : /\/guilds\/\{guild.id\}\/members\/@me/u)
+      return true
+    })
+    assert.equal(calls, 1)
+  }
+})

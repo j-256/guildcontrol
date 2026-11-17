@@ -68,6 +68,7 @@ export type McpToolWorkflow =
   | "attachment-message"
   | "automod-change"
   | "bot-profile-change"
+  | "guild-bot-profile-change"
   | "bulk-guild-ban"
   | "bulk-member-role-change"
   | "channel-cloning"
@@ -509,6 +510,11 @@ export const MCP_TOOL_CATALOG = Object.freeze({
     toolset: "application-entitlement-changes",
     workflow: "application-test-entitlement-change",
   },
+  execute_guild_bot_profile_change: {
+    keywords: ["guild", "avatar", "banner", "bot", "execute", "profile", "self"],
+    toolset: "guild-bot-profile",
+    workflow: "guild-bot-profile-change",
+  },
   execute_bot_profile_change: {
     keywords: ["application", "avatar", "banner", "bot", "execute", "profile", "username"],
     toolset: "bot-profile",
@@ -897,6 +903,10 @@ export const MCP_TOOL_CATALOG = Object.freeze({
     keywords: ["application", "emoji", "exact", "get", "lookup"],
     toolset: "application-emojis",
   },
+  get_guild_bot_profile: {
+    keywords: ["guild", "avatar", "banner", "bot", "get", "profile", "self"],
+    toolset: "guild-bot-profile",
+  },
   get_current_bot_profile: {
     keywords: ["application", "avatar", "banner", "bot", "current", "profile", "username"],
     toolset: "bot-profile",
@@ -1235,6 +1245,11 @@ export const MCP_TOOL_CATALOG = Object.freeze({
     keywords: ["application", "create", "delete", "entitlement", "monetization", "plan", "review", "sku", "subscription", "test"],
     toolset: "application-entitlement-changes",
     workflow: "application-test-entitlement-change",
+  },
+  plan_guild_bot_profile_change: {
+    keywords: ["guild", "avatar", "banner", "bot", "plan", "profile", "self"],
+    toolset: "guild-bot-profile",
+    workflow: "guild-bot-profile-change",
   },
   plan_bot_profile_change: {
     keywords: ["application", "avatar", "banner", "bot", "plan", "profile", "review", "username"],

@@ -12947,3 +12947,46 @@ for (const kind of ["forum", "media"] as const) {
     assert.equal(calls.user, 1)
   })
 }
+
+test("service reviews guild bot overrides with exact self-member coordination", async () => {
+  let avatarHash: string | null = "a".repeat(32)
+  let writes = 0
+  const intents: WriteCoordinationIntent[] = []
+  const operationStore = new MemoryOperationStore()
+  const profile = () => ({ guildId: GUILD_ID, botId: BOT_ID, bot: true as const, avatarHash, bannerHash: null,
+    memberPreservationDigest: `hmac-sha256:${"b".repeat(64)}`, unknownMemberFieldCount: 0, unknownUserFieldCount: 0 })
+  const { service, calls } = serviceFixture({
+    client: {
+      async getGuildBotProfile(guildId, botId) {
+        assert.equal(guildId, GUILD_ID)
+        assert.equal(botId, BOT_ID)
+        return profile()
+      },
+      async modifyCurrentGuildBotProfile(guildId, botId, input, reason) {
+        assert.equal(guildId, GUILD_ID)
+        assert.equal(botId, BOT_ID)
+        assert.deepEqual(input, { avatar: { kind: "clear" } })
+        assert.equal(reason, "Reviewed guild override")
+        writes += 1
+        avatarHash = null
+        return profile()
+      },
+    },
+    configOverrides: { capabilities: { guildBotProfileAudit: true, guildBotProfileChanges: true }, scopes: { guildBotProfileGuildIds: [GUILD_ID] } },
+    operationStore,
+    writeCoordinator: { async run(intent, operation) { intents.push(intent); return operation() } },
+  })
+  const audit = await service.getGuildBotProfile(GUILD_ID)
+  assert.equal(audit.profile.avatar.overridePresent, true)
+  const request = { guildId: GUILD_ID, avatar: { action: "clear" as const }, auditReason: "Reviewed guild override", operationKey: "guild-bot-profile-service-0001" }
+  const plan = await service.planGuildBotProfileChange(request)
+  const result = await service.executeGuildBotProfileChange(request, plan.digest)
+  assert.equal(result.status, "completed")
+  assert.equal(result.observed.avatar.overridePresent, false)
+  assert.equal(writes, 1)
+  assert.deepEqual(intents[0]?.targets, [{ kind: "member", id: BOT_ID }, { kind: "guild-collection", collection: "members", guildId: GUILD_ID }])
+  assert.equal(operationStore.receipt?.resourceId, BOT_ID)
+  assert.equal(calls.user, 1)
+  assert.ok(calls.application > 1)
+  assert.doesNotMatch(JSON.stringify([result, operationStore.receipt, calls.activityEntries]), /avatarHash|memberPreservationDigest|Reviewed guild override|aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/)
+})

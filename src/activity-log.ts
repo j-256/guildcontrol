@@ -1366,6 +1366,11 @@ export interface BotProfileActivity {
   verification: "match" | null
 }
 
+export interface GuildBotProfileActivityEntry extends Omit<BotProfileActivity, "kind" | "usernameChanged"> {
+  guildId: string
+  kind: "guild-bot-profile-change"
+}
+
 export type ApplicationRoleConnectionMetadataActivityStatus =
   | "completed"
   | "failed"
@@ -1857,6 +1862,7 @@ export type ActivityEntry =
   | ForumTagActivity
   | GlobalApplicationCommandActivity
   | GuildApplicationCommandActivity
+  | GuildBotProfileActivityEntry
   | GuildCommunityActivity
   | GuildDepartureActivity
   | GuildExpressionActivity
@@ -5852,6 +5858,26 @@ function parseBotProfileActivity(
   }
 }
 
+function parseGuildBotProfileActivity(value: unknown): GuildBotProfileActivityEntry | undefined {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return undefined
+  const record = value as Record<string, unknown>
+  const expectedKeys = [
+    "applicationId", "avatarChanged", "bannerChanged", "botId", "error", "guildId",
+    "id", "kind", "operationKeyHash", "planDigest", "schemaVersion", "status",
+    "timestamp", "verification",
+  ].sort()
+  if (record.kind !== "guild-bot-profile-change"
+    || Object.keys(record).sort().join("\0") !== expectedKeys.join("\0")
+    || [record.applicationId, record.botId, record.guildId].some((id) => (
+      typeof id !== "string" || !positiveActivitySnowflake(id) || BigInt(id).toString() !== id
+    ))) return undefined
+  const { guildId, ...profile } = record
+  const parsed = parseBotProfileActivity({ ...profile, kind: "bot-profile-change", usernameChanged: false })
+  if (!parsed) return undefined
+  const { usernameChanged: _usernameChanged, ...entry } = parsed
+  return { ...entry, guildId: guildId as string, kind: "guild-bot-profile-change" }
+}
+
 function parseApplicationRoleConnectionMetadataActivity(
   value: unknown,
 ): ApplicationRoleConnectionMetadataActivity | undefined {
@@ -7294,6 +7320,7 @@ function parseActivityEntry(value: unknown): ActivityEntry | undefined {
     || parseApplicationEmojiActivity(value)
     || parseApplicationIntentActivity(value)
     || parseBotProfileActivity(value)
+    || parseGuildBotProfileActivity(value)
     || parseApplicationRoleConnectionMetadataActivity(value)
     || parseGuildExpressionActivity(value)
     || parseScheduledEventActivity(value)

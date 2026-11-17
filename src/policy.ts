@@ -31,6 +31,10 @@ export interface PolicyDescription {
   applicationConsumableEntitlementSkuIds: string[]
   applicationConsumableEntitlementUserIds: string[]
   applicationIntentChangesEnabled: boolean
+  guildBotProfileAuditEnabled: boolean
+  guildBotProfileChangesEnabled: boolean
+  guildBotProfileGuildIds: string[]
+  guildBotProfileRootCount: number
   botProfileAuditEnabled: boolean
   botProfileChangesEnabled: boolean
   botProfileImageReplacementEnabled: boolean
@@ -307,6 +311,10 @@ export class ScopePolicy {
   readonly #allowApplicationEmojiChanges: boolean
   readonly #allowApplicationEntitlementConsumption: boolean
   readonly #allowApplicationIntentChanges: boolean
+  readonly #allowGuildBotProfileAudit: boolean
+  readonly #allowGuildBotProfileChanges: boolean
+  readonly #guildBotProfileGuildIds: ReadonlySet<string>
+  readonly #guildBotProfileRoots: readonly string[]
   readonly #allowBotProfileAudit: boolean
   readonly #allowBotProfileChanges: boolean
   readonly #allowApplicationMonetizationAudit: boolean
@@ -561,6 +569,10 @@ export class ScopePolicy {
     | "allowApplicationEmojiChanges"
     | "allowApplicationEntitlementConsumption"
     | "allowApplicationIntentChanges"
+    | "allowGuildBotProfileAudit"
+    | "allowGuildBotProfileChanges"
+    | "guildBotProfileGuildIds"
+    | "guildBotProfileRoots"
     | "allowBotProfileAudit"
     | "allowBotProfileChanges"
     | "allowApplicationMonetizationAudit"
@@ -796,6 +808,10 @@ export class ScopePolicy {
     this.#allowApplicationEntitlementConsumption =
       config.allowApplicationEntitlementConsumption ?? false
     this.#allowApplicationIntentChanges = config.allowApplicationIntentChanges ?? false
+    this.#allowGuildBotProfileAudit = config.allowGuildBotProfileAudit ?? false
+    this.#allowGuildBotProfileChanges = config.allowGuildBotProfileChanges ?? false
+    this.#guildBotProfileGuildIds = config.guildBotProfileGuildIds ?? new Set()
+    this.#guildBotProfileRoots = config.guildBotProfileRoots ?? []
     this.#allowBotProfileAudit = config.allowBotProfileAudit ?? false
     this.#allowBotProfileChanges = config.allowBotProfileChanges ?? false
     this.#allowApplicationMonetizationAudit = config.allowApplicationMonetizationAudit ?? false
@@ -1069,6 +1085,10 @@ export class ScopePolicy {
         && this.#applicationConsumableEntitlementSkuIds.size > 0
         && this.#applicationConsumableEntitlementUserIds.size > 0,
       applicationIntentChangesEnabled: this.#allowApplicationIntentChanges,
+      guildBotProfileAuditEnabled: this.#allowGuildBotProfileAudit,
+      guildBotProfileChangesEnabled: this.#allowGuildBotProfileAudit && this.#allowGuildBotProfileChanges,
+      guildBotProfileGuildIds: [...this.#guildBotProfileGuildIds].sort(),
+      guildBotProfileRootCount: this.#guildBotProfileRoots.length,
       botProfileAuditEnabled: this.#allowBotProfileAudit,
       botProfileChangesEnabled: this.#allowBotProfileAudit
         && this.#allowBotProfileChanges,
@@ -2483,6 +2503,17 @@ export class ScopePolicy {
         "Discord application privileged-intent changes are disabled by connector configuration",
       )
     }
+  }
+
+  assertGuildBotProfileAuditable(guildId: string): void {
+    this.assertGuildAllowed(guildId)
+    if (!this.#allowGuildBotProfileAudit) throw new PolicyError("Guild bot-profile audit is disabled by connector configuration")
+    if (!this.#guildBotProfileGuildIds.has(guildId)) throw new PolicyError("Guild is outside the exact guild bot-profile scope")
+  }
+
+  assertGuildBotProfileChangeAllowed(guildId: string): void {
+    this.assertGuildBotProfileAuditable(guildId)
+    if (!this.#allowGuildBotProfileChanges) throw new PolicyError("Guild bot-profile changes are disabled by connector configuration")
   }
 
   assertBotProfileAuditable(): void {

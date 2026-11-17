@@ -244,6 +244,10 @@ function status(
       applicationConsumableEntitlementUserIds: [],
       applicationEntitlementConsumptionEnabled: false,
       applicationIntentChangesEnabled: false,
+      guildBotProfileAuditEnabled: false,
+      guildBotProfileChangesEnabled: false,
+      guildBotProfileGuildIds: [],
+      guildBotProfileRootCount: 0,
       botProfileAuditEnabled: false,
       botProfileChangesEnabled: false,
       botProfileImageReplacementEnabled: false,
@@ -512,6 +516,9 @@ function toolService(
     throw new Error("Unexpected smoke service call")
   }
   return {
+    getGuildBotProfile: unexpected,
+    planGuildBotProfileChange: unexpected,
+    executeGuildBotProfileChange: unexpected,
     planBroadcastMessage: unexpected,
     executeBroadcastMessage: unexpected,
     listVoiceMembers: async () => { throw new Error("Unexpected finite voice read") },
@@ -6351,6 +6358,7 @@ test("MCP smoke negotiates the adapter, validates risk annotations, and calls st
     "review_global_application_command_change",
     "review_guild_application_command_change",
     "review_guild_blueprint",
+    "review_guild_bot_profile_change",
     "review_guild_community_change",
     "review_guild_departure",
     "review_guild_expression_change",
@@ -6495,6 +6503,7 @@ test("MCP smoke negotiates the adapter, validates risk annotations, and calls st
     "execute_global_application_command_change",
     "execute_guild_application_command_change",
     "execute_guild_blueprint",
+    "execute_guild_bot_profile_change",
     "execute_guild_community_change",
     "execute_guild_departure",
     "execute_guild_expression_change",

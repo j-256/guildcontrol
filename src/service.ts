@@ -1,3 +1,12 @@
+import {
+  GuildBotProfileService,
+  normalizeGuildBotProfileChangeRequest,
+  type GuildBotProfileAuditResult,
+  type GuildBotProfileChangePlan,
+  type GuildBotProfileChangeRequest,
+  type GuildBotProfileChangeResult,
+  type GuildBotProfileServiceOptions,
+} from "./guild-bot-profile-service.js"
 import { FiniteVoiceDirectoryCollector } from "./finite-voice-directory.js"
 import { getProcessGatewayIdentifyBudget } from "./gateway-identify-budget.js"
 import { GatewayIdentifyCoordinator } from "./gateway-identify-coordinator.js"
@@ -1048,6 +1057,8 @@ export interface DiscordServiceClient {
   getGuildChannelMetadata: DiscordClient["getGuildChannelMetadata"]
   getGatewayBot?: DiscordClient["getGatewayBot"]
   getCurrentApplication: DiscordClient["getCurrentApplication"]
+  getGuildBotProfile?: DiscordClient["getGuildBotProfile"]
+  modifyCurrentGuildBotProfile?: DiscordClient["modifyCurrentGuildBotProfile"]
   getCurrentBotProfile: DiscordClient["getCurrentBotProfile"]
   getCurrentUserVoiceState: DiscordClient["getCurrentUserVoiceState"]
   getCurrentUser: DiscordClient["getCurrentUser"]
@@ -1212,6 +1223,7 @@ export interface ConnectorServiceOptions {
     ApplicationIntentServiceOptions,
     "clock" | "planKey" | "randomId"
   >
+  guildBotProfileOptions?: Pick<GuildBotProfileServiceOptions, "clock" | "planKey" | "randomId">
   botProfileOptions?: Pick<
     BotProfileServiceOptions,
     "clock" | "planKey" | "randomId"
@@ -1637,6 +1649,7 @@ export class ConnectorService {
   readonly #applicationSkuAuditService: ApplicationSkuAuditService
   readonly #applicationMonetizationAuditService: ApplicationMonetizationAuditService
   readonly #applicationIntentService: ApplicationIntentService
+  readonly #guildBotProfileService: GuildBotProfileService
   readonly #botProfileService: BotProfileService
   readonly #botInstallationAuditService: BotInstallationAuditService
   readonly #componentMessageService: ComponentMessageService
@@ -1901,6 +1914,14 @@ export class ConnectorService {
       operationStore,
       policy: this.#policy,
       ...options.applicationIntentOptions,
+    })
+    this.#guildBotProfileService = new GuildBotProfileService({
+      activityStore: this.#activityStore,
+      client: this.#client,
+      fileRoots: options.config.guildBotProfileRoots,
+      operationStore,
+      policy: this.#policy,
+      ...options.guildBotProfileOptions,
     })
     this.#botProfileService = new BotProfileService({
       activityStore: this.#activityStore,
@@ -2542,6 +2563,31 @@ export class ConnectorService {
     options: RequestOptions = {},
   ): Promise<ApplicationPostureResult> {
     return this.#applicationPosture(await this.#verifyIdentity(options))
+  }
+
+  async getGuildBotProfile(guildId: string, options: RequestOptions = {}): Promise<GuildBotProfileAuditResult> {
+    this.#policy.assertGuildBotProfileAuditable(guildId)
+    const identity = await this.#verifyIdentity(options)
+    return this.#guildBotProfileService.get(identity.application.id, identity.bot.id, guildId, options)
+  }
+
+  async planGuildBotProfileChange(request: GuildBotProfileChangeRequest, options: RequestOptions = {}): Promise<GuildBotProfileChangePlan> {
+    normalizeGuildBotProfileChangeRequest(request)
+    this.#policy.assertGuildBotProfileChangeAllowed(request.guildId)
+    const identity = await this.#verifyIdentity(options)
+    return this.#guildBotProfileService.plan(identity.application.id, identity.bot.id, request, options)
+  }
+
+  async executeGuildBotProfileChange(request: GuildBotProfileChangeRequest, planDigest: string, options: RequestOptions = {}): Promise<GuildBotProfileChangeResult> {
+    normalizeGuildBotProfileChangeRequest(request)
+    if (!REVIEWED_PLAN_DIGEST_PATTERN.test(planDigest)) throw new RangeError("Guild bot-profile plan digest is invalid")
+    this.#policy.assertGuildBotProfileChangeAllowed(request.guildId)
+    const identity = await this.#verifyIdentity(options)
+    return this.#coordinateWrite(
+      "guild-bot-profile-change", request.operationKey, planDigest,
+      [writeResourceTarget("member", identity.bot.id), writeGuildCollectionTarget("members", request.guildId)],
+      () => this.#guildBotProfileService.execute(identity.application.id, identity.bot.id, request, planDigest, options),
+    )
   }
 
   async getCurrentBotProfile(

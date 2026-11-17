@@ -1,4 +1,5 @@
 import { setTimeout as wait } from "node:timers/promises"
+import { randomBytes } from "node:crypto"
 
 import { normalizeForumDefaultReaction, type ForumDefaultReaction } from "./forum-defaults.js"
 
@@ -50,6 +51,13 @@ import {
   type DiscordCurrentBotProfile,
   type ModifyCurrentBotProfileInput,
 } from "./bot-profile.js"
+import {
+  GUILD_BOT_PROFILE_PRESERVATION_KEY_BYTES,
+  guildBotProfileBody,
+  projectGuildBotProfile,
+  type DiscordGuildBotProfile,
+  type ModifyCurrentGuildBotProfileInput,
+} from "./guild-bot-profile.js"
 import {
   assertCompiledEmbedLayout,
   type DiscordStaticEmbed,
@@ -1743,6 +1751,8 @@ type QueryScalar = boolean | number | string
 type QueryValue = QueryScalar | readonly QueryScalar[] | undefined
 
 const CONTENT_SENSITIVE_REST_OPERATIONS: ReadonlySet<DiscordRestOperation> = new Set([
+  "get_guild_bot_profile",
+  "modify_current_guild_bot_profile",
   "add_own_reaction",
   "add_thread_member",
   "bulk_guild_ban",
@@ -9163,6 +9173,7 @@ function projectGuildApplicationCommandPermissions(
 }
 
 export class DiscordClient {
+  readonly #guildBotProfilePreservationKey = randomBytes(GUILD_BOT_PROFILE_PRESERVATION_KEY_BYTES)
   readonly #apiBaseUrl: string
   readonly #fetch: FetchImplementation
   readonly #maxAutomaticRetryWaitMs: number
@@ -9500,6 +9511,49 @@ export class DiscordClient {
       },
     )
     return projectCurrentBotProfile(response, expectedBotId)
+  }
+
+  async getGuildBotProfile(
+    guildId: string,
+    expectedBotId: string,
+    options: RequestOptions = {},
+  ): Promise<DiscordGuildBotProfile> {
+    assertPositiveSnowflake(guildId, "Discord guild bot profile guild ID")
+    assertPositiveSnowflake(expectedBotId, "Discord guild bot profile bot ID")
+    if (BigInt(guildId).toString() !== guildId || BigInt(expectedBotId).toString() !== expectedBotId) throw new RangeError("Discord guild bot profile requires exact positive IDs")
+    const response = await this.#request<unknown>("get_guild_bot_profile", `/guilds/${guildId}/members/${expectedBotId}`, {
+      ...(options.signal ? { signal: options.signal } : {}),
+      diagnosticRoute: "/guilds/{guild.id}/members/{user.id}",
+      maxResponseBytes: DISCORD_LIMITS.guildBotProfileResponseBytes,
+      expectedSuccessStatus: 200,
+      suppressFailureCause: true,
+    })
+    return projectGuildBotProfile(response, guildId, expectedBotId, this.#guildBotProfilePreservationKey)
+  }
+
+  async modifyCurrentGuildBotProfile(
+    guildId: string,
+    expectedBotId: string,
+    input: ModifyCurrentGuildBotProfileInput,
+    auditReason: string,
+    options: RequestOptions = {},
+  ): Promise<DiscordGuildBotProfile> {
+    assertPositiveSnowflake(guildId, "Discord guild bot profile guild ID")
+    assertPositiveSnowflake(expectedBotId, "Discord guild bot profile bot ID")
+    if (BigInt(guildId).toString() !== guildId || BigInt(expectedBotId).toString() !== expectedBotId) throw new RangeError("Discord guild bot profile requires exact positive IDs")
+    if (typeof auditReason !== "string") throw new RangeError("Discord guild bot profile audit reason must be a string")
+    encodeDiscordAuditReason(auditReason)
+    const response = await this.#request<unknown>("modify_current_guild_bot_profile", `/guilds/${guildId}/members/@me`, {
+      ...(options.signal ? { signal: options.signal } : {}),
+      body: guildBotProfileBody(input),
+      auditReason,
+      automaticRateLimitRetry: false,
+      diagnosticRoute: "/guilds/{guild.id}/members/@me",
+      maxResponseBytes: DISCORD_LIMITS.guildBotProfileResponseBytes,
+      expectedSuccessStatus: 200,
+      suppressFailureCause: true,
+    })
+    return projectGuildBotProfile(response, guildId, expectedBotId, this.#guildBotProfilePreservationKey)
   }
 
   async modifyCurrentBotProfile(

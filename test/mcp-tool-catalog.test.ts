@@ -851,3 +851,17 @@ test("forum starter readiness separates file and moderated-tag authority", () =>
     assert.ok(requirements.configuration.policyPaths.includes(path))
   }
 })
+
+test("guild bot presentation metadata keeps independent self-member authority", () => {
+  for (const name of ["get_guild_bot_profile", "plan_guild_bot_profile_change", "execute_guild_bot_profile_change"] as const) {
+    assert.equal(MCP_TOOL_CATALOG[name].toolset, "guild-bot-profile")
+    const requirements = mcpToolStaticRequirements(name, "guild-bot-profile")
+    assert.equal(requirements.targetScope, "guild")
+    assert.deepEqual(requirements.discord.permissions, [])
+    assert.deepEqual(requirements.discord.intents, [])
+    assert.ok(requirements.configuration.policyPaths.includes("$.capabilities.guildBotProfileAudit"))
+    assert.ok(requirements.configuration.policyPaths.includes("$.scopes.guildBotProfileGuildIds"))
+    assert.equal(requirements.configuration.policyPaths.includes("$.capabilities.botProfileChanges"), false)
+  }
+  assert.equal(MCP_TOOL_CATALOG.plan_guild_bot_profile_change.workflow, MCP_TOOL_CATALOG.execute_guild_bot_profile_change.workflow)
+})

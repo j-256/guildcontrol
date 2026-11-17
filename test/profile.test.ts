@@ -539,3 +539,35 @@ test("portable profiles cannot carry deliberate notification write authority", (
     assert.throws(() => parseConnectorProfile({ ...valid, scopes: { ...valid.scopes, [scope]: [GUILD_ID] } }), /notification.*profile|profile.*notification/iu)
   }
 })
+
+test("portable profiles cannot carry guild-specific bot presentation policy or local image roots", () => {
+  for (const capabilities of [{ guildBotProfileAudit: true }, { guildBotProfileChanges: true }]) {
+    assert.throws(() => profile({ capabilities }), /portable profiles|private local configuration/)
+  }
+  assert.throws(() => profile({ scopes: { guildBotProfileGuildIds: [GUILD_ID] } }), /portable profiles|private local configuration/)
+  const input = profile()
+  Object.assign(input.storage, { guildBotProfileRoots: ["/test/images"] })
+  assert.throws(() => parseConnectorProfile(input), /portable profiles|private local configuration/)
+})
+
+test("profile activation leaves guild bot presentation disabled and rejects persisted authority", async (context) => {
+  const directory = await profileRoot(context)
+  const candidate = profile()
+  await saveProfile(candidate, { directory })
+  const activated = await activateProfile(candidate.name, { directory, environment: { [ALIAS]: TOKEN } })
+  assert.equal(activated.config.allowGuildBotProfileAudit, false)
+  assert.equal(activated.config.allowGuildBotProfileChanges, false)
+  assert.equal(activated.config.guildBotProfileGuildIds.size, 0)
+  assert.deepEqual(activated.config.guildBotProfileRoots, [])
+  const path = profilePath(candidate.name, { directory })
+  const baseline = await readFile(path, "utf8")
+  for (const field of ["audit", "changes", "scope", "roots"]) {
+    const payload = JSON.parse(baseline)
+    if (field === "audit") payload.capabilities.guildBotProfileAudit = true
+    if (field === "changes") payload.capabilities.guildBotProfileChanges = true
+    if (field === "scope") payload.scopes.guildBotProfileGuildIds = [GUILD_ID]
+    if (field === "roots") payload.storage.guildBotProfileRoots = ["/test/images"]
+    await writeFile(path, `${JSON.stringify(payload)}\n`, { mode: 0o600 })
+    await assert.rejects(() => loadProfile(candidate.name, { directory }), /portable profiles|private local configuration/)
+  }
+})

@@ -106,6 +106,11 @@ export function parseConnectorProfile(
         .some((name) => (profile.scopes[name as keyof typeof profile.scopes]?.length ?? 0) > 0)) {
       throw new ProfileError("Deliberate notification write authority must remain outside portable profiles; use a private local configuration")
     }
+    if (profile.capabilities.guildBotProfileAudit || profile.capabilities.guildBotProfileChanges
+      || (profile.scopes.guildBotProfileGuildIds?.length ?? 0) > 0
+      || (profile.storage.guildBotProfileRoots?.length ?? 0) > 0) {
+      throw new ProfileError("Guild-specific bot presentation policy must remain outside portable profiles; use a private local configuration")
+    }
     return profile
   } catch (error) {
     if (error instanceof ConfigDocumentError) {
