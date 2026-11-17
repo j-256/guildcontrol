@@ -791,7 +791,7 @@ const PASYMPA_GROUPS = Object.freeze([
   {
     disposition: "review-required",
     id: "scheduled-events",
-    instruction: "Use exact event reads and the reviewed create, edit, or delete lifecycle; create invite links separately. A source event-linked invite URL carries an event association that ordinary finite private-file invite creation does not reproduce.",
+    instruction: "Use exact event reads and the reviewed create, edit, or delete lifecycle. Reauthor discord_create_event_invite through plan_invite_creation and execute_invite_creation with strict eventAssociation:{scheduledEventId,acknowledgeEventExposure:true}, separate exact event authority and an explicit destination channel. Scheduled/active voice or Stage events require everyone-only public hosting visibility; external events use the explicitly selected invite destination. Replace unlimited source uses and bearer URL output with finite age/use limits and exclusive private-file delivery. The query decorates that private URL and requires independent event-query resolution plus fresh native event evidence; it does not persist an association, select an occurrence or certify recipient eligibility. Exact-user acceptance and optional persistent-role grants retain their own scopes, review and proof; bot access or invite roles cannot expose a private hosted event.",
     outcome: "Scheduled events, subscribers, and event invites",
     recipes: [],
     sourceNames: ["discord_create_event_invite", "discord_create_scheduled_event", "discord_delete_scheduled_event", "discord_edit_scheduled_event", "discord_get_event_subscribers", "discord_get_scheduled_event", "discord_list_scheduled_events"],

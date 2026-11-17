@@ -58,6 +58,13 @@ import {
 } from "./guild-channel-coverage.js"
 import { stableString } from "./normalize.js"
 import {
+  captureEventInviteValue,
+  hasEventInviteAssociation,
+  type EventInviteAssociation,
+  type EventInviteEventView,
+  type EventInvitePublicViewProof,
+} from "./event-invite.js"
+import {
   type OperationReceipt,
   type OperationStore,
   operationKeyHash,
@@ -103,6 +110,8 @@ import type {
   DiscordRole,
   RequestOptions,
 } from "./types.js"
+
+export const INVITE_CREATION_RECEIPT_FIELD_COUNT = 11
 
 const INVITE_GUEST_FLAG = 1
 const GUILD_FEATURE_PATTERN = /^[A-Z0-9_]+$/u
@@ -163,6 +172,15 @@ export const INVITE_OMITTED_FIELDS = Object.freeze([
 ] as const)
 
 type InviteTargetOutcome = "settled" | "uncertain"
+const inviteCreationLocks = new WeakMap<OperationStore, Map<string, Promise<InviteTargetOutcome>>>()
+function creationLocks(store: OperationStore): Map<string, Promise<InviteTargetOutcome>> {
+  let locks = inviteCreationLocks.get(store)
+  if (!locks) {
+    locks = new Map()
+    inviteCreationLocks.set(store, locks)
+  }
+  return locks
+}
 
 export interface InviteListOptions extends RequestOptions {
   cursor?: string
@@ -340,6 +358,7 @@ export interface InviteDeletionResult {
 }
 
 export interface InviteCreationRequest {
+  eventAssociation?: EventInviteAssociation
   acceptance:
     | { kind: "bearer" }
     | { kind: "exact-users"; userIds: string[] }
@@ -389,6 +408,13 @@ export interface InviteCreationAccessEvidence {
 }
 
 export interface InviteCreationPlan {
+  eventAssociation?: EventInviteAssociation
+  eventProof?: {
+    event: EventInviteEventView
+    publicView: EventInvitePublicViewProof
+    association: "url-query"
+    recipientEligibilityVerified: false
+  }
   access: InviteCreationAccessEvidence
   action: "create"
   applicationId: string
@@ -396,7 +422,7 @@ export interface InviteCreationPlan {
   botId: string
   createdAt: string
   delivery: {
-    format: typeof INVITE_CAPABILITY_FILE_FORMAT
+    format: typeof INVITE_CAPABILITY_FILE_FORMAT | "discord-invite-capability.v4"
     outputFile: string
     review: PrivateCapabilityTargetReview
   }
@@ -436,6 +462,14 @@ export interface InviteCreationPlan {
 }
 
 export interface InviteCreationResult {
+  eventAssociation?: EventInviteAssociation
+  eventProof?: {
+    association: "url-query"
+    eventQueryMatched: true
+    nativeEventReadbackMatched: true
+    recipientEligibilityVerified: false
+    independentOptionalMetadata: "reported-or-unavailable"
+  }
   acceptance: {
     kind: "bearer" | "exact-users"
     targetUserCount: number
@@ -568,7 +602,7 @@ interface InviteState {
   roles: ValidatedRole[]
 }
 
-interface InviteCreationState {
+export interface InviteCreationAuthorityWitness {
   access: InviteCreationAccessEvidence
   botMember: DiscordGuildMember
   channel: DiscordChannel & {
@@ -583,7 +617,18 @@ interface InviteCreationState {
   roles: ValidatedRole[]
 }
 
+export interface EventInviteAuthorityReviewContext {
+  expectedPendingReceipt?: OperationReceipt
+  deliveryReservation?: PrivateCapabilityFileReservation
+}
+
+export interface EventInviteAuthorityReview {
+  basePlan: InviteCreationPlan
+  authorityWitness: InviteCreationAuthorityWitness
+}
+
 interface PrivateInviteCreationPlan {
+  authorityWitness: InviteCreationAuthorityWitness
   plan: InviteCreationPlan
   request: NormalizedInviteCreationRequest
 }
@@ -793,6 +838,9 @@ function normalizeInviteRoleAssignment(
 export function normalizeInviteCreationRequest(
   request: InviteCreationRequest,
 ): NormalizedInviteCreationRequest {
+  if (hasEventInviteAssociation(request)) {
+    throw new RangeError("Discord event invite selection requires the selected executor")
+  }
   if (
     !request
     || typeof request !== "object"
@@ -1082,7 +1130,7 @@ function exactInviteCreationChannel(
   guildId: string,
   channelId: string,
   roles: readonly ValidatedRole[],
-): InviteCreationState["channel"] {
+): InviteCreationAuthorityWitness["channel"] {
   const channel = value.find((entry) => entry.id === channelId)
   if (
     !channel
@@ -1625,7 +1673,7 @@ function inviteCreationAccessEvidence(
   guild: DiscordGuild & { owner_id: string },
   member: DiscordGuildMember,
   roles: readonly ValidatedRole[],
-  channel: InviteCreationState["channel"],
+  channel: InviteCreationAuthorityWitness["channel"],
   acceptanceKind: NormalizedInviteCreationRequest["acceptance"]["kind"],
   roleAssignmentKind: NormalizedInviteCreationRequest["roleAssignment"]["kind"],
 ): InviteCreationAccessEvidence {
@@ -1735,7 +1783,7 @@ function hmacHex(key: Uint8Array, domain: string, payload: string): string {
     .digest("hex")
 }
 
-function createInviteReference(
+export function createInviteReference(
   key: Uint8Array,
   guildId: string,
   code: string,
@@ -2257,7 +2305,7 @@ export class InviteService {
   readonly #privateFileSystem: PrivateCapabilityFileSystem
   readonly #randomId: () => string
   readonly #sleep: (milliseconds: number, signal?: AbortSignal) => Promise<void>
-  readonly #creationTargetLocks = new Map<string, Promise<InviteTargetOutcome>>()
+  readonly #creationTargetLocks: Map<string, Promise<InviteTargetOutcome>>
   readonly #targetLocks = new Map<string, Promise<InviteTargetOutcome>>()
 
   constructor(options: InviteServiceOptions) {
@@ -2267,6 +2315,7 @@ export class InviteService {
     this.#clock = options.clock || (() => new Date())
     this.#layoutSource = options.layoutSource
     this.#operationStore = options.operationStore
+    this.#creationTargetLocks = creationLocks(options.operationStore)
     this.#planKey = options.planKey || createReviewedPlanKey()
     this.#policy = options.policy
     this.#privateFileSystem = options.privateFileSystem
@@ -2279,7 +2328,8 @@ export class InviteService {
     botId: string,
     request: NormalizedInviteCreationRequest,
     options: RequestOptions,
-  ): Promise<InviteCreationState> {
+    context?: EventInviteAuthorityReviewContext,
+  ): Promise<InviteCreationAuthorityWitness> {
     assertPositiveSnowflake(botId, "Discord connector bot ID")
     this.#policy.assertGuildInviteCreatable(request.guildId, request.channelId)
     if (request.roleAssignment.kind === "grant") {
@@ -2289,7 +2339,23 @@ export class InviteService {
       "invite-creation",
       request.operationKeyHash,
     )
-    if (receipt) {
+    if (context?.expectedPendingReceipt) {
+      const expected = context.expectedPendingReceipt
+      const observed = captureEventInviteValue(receipt)
+      if (
+        expected.kind !== "invite-creation"
+        || expected.guildId !== request.guildId
+        || expected.operationKeyHash !== request.operationKeyHash
+        || expected.status !== "pending"
+        || expected.resourceId !== null
+        || expected.error !== null
+        || expected.verification !== null
+        || expected.schemaVersion !== 1
+        || !observed
+        || Object.keys(observed).length !== INVITE_CREATION_RECEIPT_FIELD_COUNT
+        || stableString(observed) !== stableString(expected)
+      ) throw evidenceError("Discord event invite reservation ownership is unavailable")
+    } else if (receipt) {
       throw new InviteCreationOperationConflictError(receiptView(receipt))
     }
     let rawGuild: DiscordGuild
@@ -2488,16 +2554,22 @@ export class InviteService {
     botId: string,
     request: NormalizedInviteCreationRequest,
     options: RequestOptions,
+    context?: EventInviteAuthorityReviewContext,
   ): Promise<PrivateInviteCreationPlan> {
     assertPositiveSnowflake(applicationId, "Discord connector application ID")
     assertPositiveSnowflake(botId, "Discord connector bot ID")
+    const reservedReview = context?.deliveryReservation
+      ? await context.deliveryReservation.verifyUnwritten().then(() => context.deliveryReservation!.review)
+      : undefined
     const [state, targetReview] = await Promise.all([
-      this.#creationState(botId, request, options),
-      reviewPrivateCapabilityTarget(
-        request.outputFile,
-        this.#capabilityRoots,
-        this.#privateFileSystem,
-      ),
+      this.#creationState(botId, request, options, context),
+      reservedReview
+        ? Promise.resolve(reservedReview)
+        : reviewPrivateCapabilityTarget(
+            request.outputFile,
+            this.#capabilityRoots,
+            this.#privateFileSystem,
+          ),
     ])
     const delivery: InviteCreationPlan["delivery"] = {
       format: INVITE_CAPABILITY_FILE_FORMAT,
@@ -2604,6 +2676,7 @@ export class InviteService {
       warnings,
     })
     return {
+      authorityWitness: state,
       plan: {
         access: state.access,
         action: "create",
@@ -2626,6 +2699,31 @@ export class InviteService {
       },
       request,
     }
+  }
+
+  async reviewEventCreationAuthority(
+    applicationId: string,
+    botId: string,
+    request: NormalizedInviteCreationRequest,
+    options: RequestOptions,
+    context?: EventInviteAuthorityReviewContext,
+  ): Promise<EventInviteAuthorityReview> {
+    const reviewed = await this.#buildCreationPlan(applicationId, botId, request, options, context)
+    return { basePlan: reviewed.plan, authorityWitness: reviewed.authorityWitness }
+  }
+
+  withEventCreationLock<T>(
+    guildId: string,
+    channelId: string,
+    operation: () => Promise<T>,
+    priorUncertainError: () => InviteCreationExecutionError,
+  ): Promise<T> {
+    return withInviteCreationTargetLock(
+      this.#creationTargetLocks,
+      `${guildId}:${channelId}`,
+      operation,
+      priorUncertainError,
+    )
   }
 
   async planCreation(

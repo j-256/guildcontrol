@@ -235,3 +235,17 @@ test("published machine-readable artifacts preserve credential-free evidence", a
     assert.doesNotMatch(await readFile(file, "utf8"), unpinnedPackage, relative(SITE_DIRECTORY, file))
   }
 })
+
+
+test("extracted invite reference preserves accessible heading hierarchy and section anchors", async () => {
+  const html = await readFile(join(DIST_DIRECTORY, "reference/capabilities/guild-lifecycle/capability-safe-guild-invite-creation-audit-and-revocation/index.html"), "utf8")
+  const main = html.match(/<main\b[^>]*>([\s\S]*?)<\/main>/u)?.[1]
+  assert.ok(main)
+  let previous = 0
+  for (const match of main.matchAll(/<h([1-6])\b/gu)) {
+    const depth = Number(match[1])
+    assert.ok(depth <= previous + 1, `Heading level ${depth} skips the level after ${previous}`)
+    previous = depth
+  }
+  for (const anchor of ["finite-private-file-creation", "event-associated-finite-invites", "capability-safe-audit-and-revocation"]) assert.match(main, new RegExp(`<h2 id="${anchor}"`, "u"))
+})

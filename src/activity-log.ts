@@ -1,3 +1,4 @@
+import { captureEventInviteValue } from "./event-invite.js"
 import { captureStageParticipantValue } from "./stage-participant.js"
 import { normalizeExactIsoTimestamp } from "./exact-iso-timestamp.js"
 import {
@@ -1300,6 +1301,7 @@ export type InviteCreationActivityStatus =
   | "uncertain"
 
 export interface InviteCreationActivity {
+  scheduledEventId?: string
   capabilityFileWritten: boolean
   channelId: string
   error: string | null
@@ -5509,6 +5511,7 @@ function parseInviteCreationActivity(
   const record = value as Record<string, unknown>
   if (
     Object.keys(record).sort().join("\0") !== [
+      ...(Object.hasOwn(record, "scheduledEventId") ? ["scheduledEventId"] : []),
       "capabilityFileWritten",
       "channelId",
       "error",
@@ -5523,6 +5526,11 @@ function parseInviteCreationActivity(
       "timestamp",
       "verification",
     ].sort().join("\0")
+    || (Object.hasOwn(record, "scheduledEventId") && (
+      typeof record.scheduledEventId !== "string"
+      || !/^[1-9][0-9]{0,19}$/u.test(record.scheduledEventId)
+      || BigInt(record.scheduledEventId) > DISCORD_SNOWFLAKE_MAX
+    ))
     || record.schemaVersion !== SCHEMA_VERSION
     || record.kind !== "invite-creation"
     || typeof record.id !== "string"
@@ -5573,6 +5581,7 @@ function parseInviteCreationActivity(
     return undefined
   }
   return {
+    ...(Object.hasOwn(record, "scheduledEventId") ? { scheduledEventId: record.scheduledEventId as string } : {}),
     capabilityFileWritten: record.capabilityFileWritten,
     channelId: record.channelId,
     error: record.error,
@@ -7596,7 +7605,7 @@ function parseWebhookAvatarActivity(value: object): WebhookCreationActivity | We
   return parsed ? { ...parsed, avatarAction: record.avatarAction as "set" | "clear" } : undefined
 }
 
-function activityOwnFieldSelection(value: unknown, selector: "requestedSuppressed" | typeof STAGE_SELF_ACTIVITY_SELECTORS[number] | typeof CHANNEL_MOVE_SYNC_ACTIVITY_SELECTORS[number] | typeof CHANNEL_TYPE_CONVERSION_ACTIVITY_SELECTORS[number]): "selected" | "none" | "invalid" {
+function activityOwnFieldSelection(value: unknown, selector: "scheduledEventId" | "requestedSuppressed" | typeof STAGE_SELF_ACTIVITY_SELECTORS[number] | typeof CHANNEL_MOVE_SYNC_ACTIVITY_SELECTORS[number] | typeof CHANNEL_TYPE_CONVERSION_ACTIVITY_SELECTORS[number]): "selected" | "none" | "invalid" {
   if (!value || typeof value !== "object") return "none"
   if (utilTypes.isProxy(value)) return "invalid"
   const own = Object.getOwnPropertyDescriptor(value, selector)
@@ -7627,6 +7636,8 @@ function channelMoveSyncActivitySelection(value: unknown): "selected" | "none" |
 function parseActivityEntry(value: unknown): ActivityEntry | undefined {
   if (value && typeof value === "object") {
     if (utilTypes.isProxy(value)) return undefined
+    const eventSelection = activityOwnFieldSelection(value, "scheduledEventId")
+    if (eventSelection === "invalid") return undefined
     const conversionSelection = channelTypeConversionActivitySelection(value)
     if (conversionSelection === "invalid") return undefined
     const moveSyncSelection = channelMoveSyncActivitySelection(value)
@@ -7641,6 +7652,9 @@ function parseActivityEntry(value: unknown): ActivityEntry | undefined {
     if (stageSelection === "selected" || kind && "value" in kind && kind.value === "stage-participant-change") return parseStageParticipantActivity(value)
     if (Object.hasOwn(value, "requestedTimeoutUntil")) {
       try { return parseMemberModerationActivity(captureAbsoluteTimeoutValue(value)) } catch { return undefined }
+    }
+    if (kind && "value" in kind && kind.value === "invite-creation") {
+      try { return parseInviteCreationActivity(captureEventInviteValue(value)) } catch { return undefined }
     }
     if (Object.hasOwn(value, "scheduledEventId")) return parseAssociatedStageActivity(value)
     if (Object.hasOwn(value, "initialOverwriteMode")) return parseInitialChannelOverwriteActivity(value)
@@ -7726,7 +7740,7 @@ export class JsonlActivityLog implements ActivityStore {
 
   async append(entry: ActivityEntry): Promise<void> {
     const normalized = parseActivityEntry(entry) || (
-      !utilTypes.isProxy(entry) && !Object.hasOwn(entry, "avatarAction") && !Object.hasOwn(entry, "initialOverwriteMode") && !Object.hasOwn(entry, "scheduledEventId") && !Object.hasOwn(entry, "requestedTimeoutUntil") && activityOwnFieldSelection(entry, "requestedSuppressed") === "none" && stageSelfActivitySelection(entry) === "none" && channelMoveSyncActivitySelection(entry) === "none" && channelTypeConversionActivitySelection(entry) === "none" && entry.kind === "member-verification-change"
+      !utilTypes.isProxy(entry) && !Object.hasOwn(entry, "avatarAction") && !Object.hasOwn(entry, "initialOverwriteMode") && activityOwnFieldSelection(entry, "scheduledEventId") === "none" && !Object.hasOwn(entry, "requestedTimeoutUntil") && activityOwnFieldSelection(entry, "requestedSuppressed") === "none" && stageSelfActivitySelection(entry) === "none" && channelMoveSyncActivitySelection(entry) === "none" && channelTypeConversionActivitySelection(entry) === "none" && entry.kind === "member-verification-change"
         ? parseMemberVerificationActivity({
             desiredBypassesVerification: entry.desiredBypassesVerification,
             error: entry.error,

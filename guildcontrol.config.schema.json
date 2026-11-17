@@ -295,6 +295,10 @@
           "type": "boolean",
           "description": "Enable reviewed finite invite creation with private-file capability delivery"
         },
+        "eventInviteCreation": {
+          "type": "boolean",
+          "description": "Allow separately reviewed finite private-file event invites with exact event scopes and public hosted-event visibility proof"
+        },
         "inviteRoleAssignment": {
           "type": "boolean",
           "description": "Enable reviewed persistent role assignment through finite privately delivered invites"
@@ -2058,6 +2062,34 @@
             ]
           },
           "description": "Exact direct guild-channel ID allowlist for reviewed finite invite creation; exact channels groups may be referenced as @name"
+        },
+        "eventInviteGuildIds": {
+          "minItems": 0,
+          "maxItems": 100,
+          "type": "array",
+          "items": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[0-9]{1,20}$"
+              },
+              {
+                "type": "string",
+                "pattern": "^@[a-z0-9](?:[a-z0-9._-]{0,62}[a-z0-9])?$"
+              }
+            ]
+          },
+          "description": "Exact canonical positive guild IDs for separately enabled reviewed event-associated invite creation; exact guilds groups may be referenced as @name"
+        },
+        "eventInviteIds": {
+          "minItems": 0,
+          "maxItems": 100,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[0-9]{1,20}$"
+          },
+          "description": "Exact canonical positive scheduled event IDs for separately enabled reviewed event-associated invite creation"
         },
         "inviteRoleIds": {
           "minItems": 0,

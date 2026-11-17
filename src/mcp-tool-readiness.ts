@@ -495,6 +495,9 @@ const MCP_TOOLSET_REQUIREMENTS = Object.freeze({
   invites: guild([
     "$.capabilities.inviteAudit",
     "$.capabilities.inviteCreation",
+    "$.capabilities.eventInviteCreation",
+    "$.scopes.eventInviteGuildIds",
+    "$.scopes.eventInviteIds",
     "$.capabilities.inviteDeletions",
     "$.capabilities.inviteRoleAssignment",
     "$.scopes.inviteCreationChannelIds",

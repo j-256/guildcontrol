@@ -1,4 +1,11 @@
 import {
+  captureEventInviteValue,
+  captureEventInviteRequestOptions,
+  canonicalEventInviteId,
+  EVENT_INVITE_LIMITS,
+} from "./event-invite.js"
+import { exactIsoTimestampInstant } from "./exact-iso-timestamp.js"
+import {
   captureThreadDiscoveryData,
   captureThreadDiscoveryRequestOptions,
   normalizeThreadArchiveNativeQuery,
@@ -1957,6 +1964,12 @@ const DIRECT_STATIC_EMBED_SNAPSHOT_LIMITS = Object.freeze({
 })
 
 const NUMERIC_PROVIDER_CODE_OPERATIONS: ReadonlySet<DiscordRestOperation> = new Set([
+  "get_scheduled_event_for_invite",
+  "create_channel_event_invite",
+  "get_event_invite",
+  "get_event_invite_target_users_job_status",
+  "get_event_invite_target_user_ids",
+  "list_guild_event_invites",
   "get_channel_for_thread_discovery",
   "get_active_threads_for_discovery",
   "get_archived_threads_for_discovery",
@@ -1995,6 +2008,12 @@ const NUMERIC_PROVIDER_CODE_OPERATIONS: ReadonlySet<DiscordRestOperation> = new 
 ])
 
 const CONTENT_SENSITIVE_REST_OPERATIONS: ReadonlySet<DiscordRestOperation> = new Set([
+  "get_scheduled_event_for_invite",
+  "create_channel_event_invite",
+  "get_event_invite",
+  "get_event_invite_target_users_job_status",
+  "get_event_invite_target_user_ids",
+  "list_guild_event_invites",
   "get_channel_for_thread_discovery",
   "get_active_threads_for_discovery",
   "get_archived_threads_for_discovery",
@@ -5035,6 +5054,50 @@ function capturedStageParticipantSuppressionInput(value: unknown): SetStageParti
   } catch {
     throw new RangeError("Discord Stage participant input requires exact channel and suppression data")
   }
+}
+
+function assertEventInviteNotAborted(options: Readonly<RequestOptions>): void {
+  if (options.signal && NATIVE_CREATION_SIGNAL_ABORTED.call(options.signal)) {
+    throw new DiscordTransportError("Discord event-invite request was cancelled", "cancelled")
+  }
+}
+
+function capturedEventInviteResponse(value: unknown, inventory = false): unknown {
+  try {
+    const captured = captureEventInviteValue(value)
+    if (inventory) {
+      if (!Array.isArray(captured) || captured.length > INVITE_LIMITS.inventory
+        || captured.some(row => !row || typeof row !== "object" || Array.isArray(row))) {
+        throw new RangeError()
+      }
+    } else if (!captured || typeof captured !== "object" || Array.isArray(captured)) {
+      throw new RangeError()
+    }
+    return captured
+  } catch {
+    throw new DiscordTransportError("Discord event-invite response evidence is unavailable", "discord-client-error")
+  }
+}
+
+function projectEventInviteTargetUsersJobStatus(value: unknown): DiscordInviteTargetUsersJobStatus {
+  try {
+    const raw = capturedEventInviteResponse(value) as Record<string, unknown>
+    exactIsoTimestampInstant(raw.created_at)
+    if (raw.completed_at !== null) exactIsoTimestampInstant(raw.completed_at)
+    return captureEventInviteValue(projectInviteTargetUsersJobStatus(raw))
+  } catch {
+    throw new DiscordTransportError("Discord event-invite job status evidence is unavailable", "discord-client-error")
+  }
+}
+
+function capturedEventInviteInput(value: CreateChannelInviteInput): CreateChannelInviteInput {
+  const captured = captureEventInviteValue(value)
+  assertCreateChannelInviteInput(captured)
+  for (const id of captured.roleIds) canonicalEventInviteId(id)
+  if (captured.targetUserIds !== null) {
+    for (const id of captured.targetUserIds) canonicalEventInviteId(id)
+  }
+  return captured
 }
 
 function assertThreadDiscoveryNotAborted(options: Readonly<RequestOptions>): void {
@@ -14397,6 +14460,180 @@ export class DiscordClient {
       { ...options, suppressFailureCause: true },
     )
     return projectGuildVanityUrl(response)
+  }
+
+  async getScheduledEventForInvite(
+    guildId: string,
+    scheduledEventId: string,
+    options: RequestOptions = {},
+  ): Promise<unknown> {
+    canonicalEventInviteId(guildId)
+    canonicalEventInviteId(scheduledEventId)
+    const captured = captureEventInviteRequestOptions(options)
+    assertEventInviteNotAborted(captured)
+    const response = await this.#request<unknown>(
+      "get_scheduled_event_for_invite",
+      `/guilds/${guildId}/scheduled-events/${scheduledEventId}`,
+      {
+        ...captured,
+        automaticRateLimitRetry: false,
+        diagnosticRoute: "/guilds/{guild.id}/scheduled-events/{scheduled_event.id}",
+        expectedSuccessStatus: 200,
+        maxResponseBytes: EVENT_INVITE_LIMITS.eventResponseBytes,
+        suppressFailureCause: true,
+      },
+    )
+    assertEventInviteNotAborted(captured)
+    return capturedEventInviteResponse(response)
+  }
+
+  async createChannelEventInvite(
+    channelId: string,
+    input: CreateChannelInviteInput,
+    auditReason: string,
+    options: RequestOptions = {},
+  ): Promise<unknown> {
+    canonicalEventInviteId(channelId)
+    const capturedInput = capturedEventInviteInput(input)
+    const captured = captureEventInviteRequestOptions(options)
+    if (typeof auditReason !== "string") throw new RangeError("Discord event-invite audit reason is invalid")
+    try {
+      encodeDiscordAuditReason(auditReason)
+    } catch {
+      throw new RangeError("Discord event-invite audit reason is invalid")
+    }
+    const payload: Record<string, unknown> = {
+      max_age: capturedInput.maxAgeSeconds,
+      max_uses: capturedInput.maxUses,
+      temporary: capturedInput.temporaryMembership,
+      unique: true,
+    }
+    if (capturedInput.roleIds.length > 0) payload.role_ids = [...capturedInput.roleIds]
+    let multipartBody: FormData | undefined
+    if (capturedInput.targetUserIds !== null) {
+      multipartBody = new FormData()
+      multipartBody.append("payload_json", JSON.stringify(payload))
+      multipartBody.append(
+        "target_users_file",
+        new Blob([inviteTargetUsersCsv(capturedInput.targetUserIds)], { type: "text/csv" }),
+        "target-users.csv",
+      )
+    }
+    assertEventInviteNotAborted(captured)
+    const response = await this.#request<unknown>(
+      "create_channel_event_invite",
+      `/channels/${channelId}/invites`,
+      {
+        ...captured,
+        auditReason,
+        automaticRateLimitRetry: false,
+        ...(multipartBody === undefined ? { body: payload } : { multipartBody }),
+        diagnosticRoute: "/channels/{channel.id}/invites",
+        expectedSuccessStatus: 200,
+        maxResponseBytes: EVENT_INVITE_LIMITS.inviteResponseBytes,
+        suppressFailureCause: true,
+      },
+    )
+    assertEventInviteNotAborted(captured)
+    return capturedEventInviteResponse(response)
+  }
+
+  async getEventInvite(
+    code: string,
+    scheduledEventId: string,
+    options: RequestOptions = {},
+  ): Promise<unknown> {
+    const encodedCode = encodedInviteCode(code, "Discord event-invite lookup")
+    canonicalEventInviteId(scheduledEventId)
+    const captured = captureEventInviteRequestOptions(options)
+    assertEventInviteNotAborted(captured)
+    const response = await this.#request<unknown>(
+      "get_event_invite",
+      `/invites/${encodedCode}${queryString({ guild_scheduled_event_id: scheduledEventId })}`,
+      {
+        ...captured,
+        automaticRateLimitRetry: false,
+        diagnosticRoute: "/invites/{invite.code}",
+        expectedSuccessStatus: 200,
+        maxResponseBytes: EVENT_INVITE_LIMITS.inviteResponseBytes,
+        suppressFailureCause: true,
+      },
+    )
+    assertEventInviteNotAborted(captured)
+    return capturedEventInviteResponse(response)
+  }
+
+  async getEventInviteTargetUsersJobStatus(
+    code: string,
+    options: RequestOptions = {},
+  ): Promise<DiscordInviteTargetUsersJobStatus> {
+    const encodedCode = encodedInviteCode(code, "Discord event-invite target-user job lookup")
+    const captured = captureEventInviteRequestOptions(options)
+    assertEventInviteNotAborted(captured)
+    const response = await this.#request<unknown>(
+      "get_event_invite_target_users_job_status",
+      `/invites/${encodedCode}/target-users/job-status`,
+      {
+        ...captured,
+        automaticRateLimitRetry: false,
+        diagnosticRoute: "/invites/{invite.code}/target-users/job-status",
+        expectedSuccessStatus: 200,
+        maxResponseBytes: EVENT_INVITE_LIMITS.inviteResponseBytes,
+        suppressFailureCause: true,
+      },
+    )
+    assertEventInviteNotAborted(captured)
+    return projectEventInviteTargetUsersJobStatus(response)
+  }
+
+  async getEventInviteTargetUserIds(
+    code: string,
+    options: RequestOptions = {},
+  ): Promise<string[]> {
+    const encodedCode = encodedInviteCode(code, "Discord event-invite target-user lookup")
+    const captured = captureEventInviteRequestOptions(options)
+    assertEventInviteNotAborted(captured)
+    const response = await this.#request<string>(
+      "get_event_invite_target_user_ids",
+      `/invites/${encodedCode}/target-users`,
+      {
+        ...captured,
+        accept: "text/csv",
+        automaticRateLimitRetry: false,
+        diagnosticRoute: "/invites/{invite.code}/target-users",
+        expectedSuccessStatus: 200,
+        maxResponseBytes: INVITE_LIMITS.targetUsersCsvBytes,
+        responseFormat: "text",
+        suppressFailureCause: true,
+      },
+    )
+    assertEventInviteNotAborted(captured)
+    const ids = projectInviteTargetUserIds(response)
+    for (const id of ids) canonicalEventInviteId(id)
+    return captureEventInviteValue(ids)
+  }
+
+  async listGuildEventInvites(
+    guildId: string,
+    options: RequestOptions = {},
+  ): Promise<unknown> {
+    canonicalEventInviteId(guildId)
+    const captured = captureEventInviteRequestOptions(options)
+    assertEventInviteNotAborted(captured)
+    const response = await this.#request<unknown>(
+      "list_guild_event_invites",
+      `/guilds/${guildId}/invites`,
+      {
+        ...captured,
+        automaticRateLimitRetry: false,
+        diagnosticRoute: "/guilds/{guild.id}/invites",
+        expectedSuccessStatus: 200,
+        maxResponseBytes: EVENT_INVITE_LIMITS.inventoryBytes,
+        suppressFailureCause: true,
+      },
+    )
+    assertEventInviteNotAborted(captured)
+    return capturedEventInviteResponse(response, true)
   }
 
   async createChannelInvite(

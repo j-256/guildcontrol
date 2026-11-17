@@ -710,3 +710,10 @@ test("thread discovery portable reads preserve exact profile authority without a
   await saveProfile(profile({ capabilities: { threadDiscovery: true }, scopes: { threadDiscoveryGuildIds: [GUILD_ID], threadDiscoveryChannelIds: [OTHER_CHANNEL_ID] } }), { directory, overwrite: true })
   await assert.rejects(activateProfile("support-bot", { directory, environment: { [ALIAS]: TOKEN } }), /subset/u)
 })
+
+
+test("event invite write authority and event scopes remain outside portable profiles", () => {
+  assert.throws(() => profile({ capabilities: { eventInviteCreation: true } }), /outside portable profiles/u)
+  assert.doesNotThrow(() => profile({ capabilities: { eventInviteCreation: false } }))
+  for (const key of ["eventInviteGuildIds", "eventInviteIds"]) for (const ids of [[], [GUILD_ID]]) assert.throws(() => profile({ capabilities: { eventInviteCreation: false }, scopes: { [key]: ids } }), /outside portable profiles/u)
+})

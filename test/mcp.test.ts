@@ -4250,6 +4250,19 @@ function inviteDeletionPlan(
   }
 }
 
+function fixtureEventInvitePlan(request: InviteCreationRequest) {
+  const association = request.eventAssociation
+  return association ? {
+    eventAssociation: association,
+    eventProof: {
+      association: "url-query" as const,
+      event: { scheduledEventId: association.scheduledEventId, guildId: request.guildId, entityType: 3 as const, status: 1 as const, eventChannelId: null, inviteChannelId: request.channelId, privacyLevel: 2 as const, recurringParent: false, occurrenceSelected: false as const, scheduledStartTime: "2026-12-01T12:00:00.123456789Z", scheduledEndTime: "2026-12-01T13:00:00.123456789Z", exceptionCount: 0, unknownFieldCount: 0 },
+      publicView: { basis: "external-guild-visible" as const, channelId: null, viewChannel: "not-applicable" as const, additionalRolesApplied: false as const, memberSpecificOverwritesApplied: false as const, ignoredMemberOverwriteCount: 0, recipientEligibilityVerified: false as const },
+      recipientEligibilityVerified: false as const,
+    },
+  } : {}
+}
+
 function inviteCreationPlan(
   request: InviteCreationRequest,
   digest = DIGEST,
@@ -4261,6 +4274,7 @@ function inviteCreationPlan(
     | (exactUsers ? DISCORD_PERMISSIONS.MANAGE_GUILD : 0n)
     | (roleGrant ? DISCORD_PERMISSIONS.MANAGE_ROLES : 0n)
   return {
+    ...fixtureEventInvitePlan(request),
     access: {
       appliedRoleIds: [GUILD_ID],
       botAdministrator: false,
@@ -4293,7 +4307,7 @@ function inviteCreationPlan(
     botId: BOT_ID,
     createdAt: "2026-08-24T00:00:00.000Z",
     delivery: {
-      format: "discord-invite-capability.v3",
+      format: request.eventAssociation ? "discord-invite-capability.v4" : "discord-invite-capability.v3",
       outputFile: request.outputFile,
       review: {
         canonicalPath: request.outputFile,
@@ -9766,6 +9780,9 @@ function fixturePolicy(): PolicyDescription {
     inviteCapabilityRootCount: 0,
     inviteCreationChannelIds: [],
     inviteCreationEnabled: false,
+    eventInviteCreationEnabled: false,
+    eventInviteGuildIds: [],
+    eventInviteIds: [],
     inviteDeletionsEnabled: false,
     inviteGuildIds: [],
     inviteRoleAssignmentEnabled: false,
@@ -12344,6 +12361,10 @@ function serviceFixture(overrides: {
       if (overrides.inviteCreationError) throw overrides.inviteCreationError
       calls.inviteCreationExecute += 1
       return overrides.inviteCreationResult ?? {
+        ...(request.eventAssociation ? {
+          eventAssociation: request.eventAssociation,
+          eventProof: { association: "url-query" as const, eventQueryMatched: true as const, nativeEventReadbackMatched: true as const, recipientEligibilityVerified: false as const, independentOptionalMetadata: "reported-or-unavailable" as const },
+        } : {}),
         acceptance: {
           kind: request.acceptance.kind,
           targetUserCount: request.acceptance.kind === "exact-users"
@@ -45407,4 +45428,50 @@ test("progressive thread discovery exposes only the exact read contract without 
   assert.deepEqual((await client.listTools()).tools.map(tool => tool.name), ["search_threads", "discover_discord_tools", "search_guildcontrol_docs"])
   assert.equal(calls.threadDiscoveryList, 0)
   assert.equal(calls.threadDiscoverySearch, 0)
+})
+
+
+test("MCP event invite association is reviewed and returned without a capability", async context => {
+  let confirmation = ""
+  const { client, calls } = await connectedFixture(context, { elicitationHandler: async request => { confirmation = request.params.message; return { action: "accept", content: { approve: true } } } })
+  const request = { acceptance: { kind: "bearer" as const }, acknowledgeBearerCapability: true as const, auditReason: AUDIT_REASON, channelId: CHANNEL_ID, guildId: GUILD_ID, maxAgeSeconds: 3600, maxUses: 1, operationKey: INVITE_CREATION_OPERATION_KEY, outputFile: INVITE_CAPABILITY_OUTPUT_FILE, roleAssignment: { kind: "none" as const }, temporaryMembership: false, eventAssociation: { scheduledEventId: "700000000000000001", acknowledgeEventExposure: true as const } }
+  const result = await client.callTool({ name: "execute_invite_creation", arguments: request })
+  assert.equal(result.isError, undefined)
+  assert.equal(structuredContent(result).status, "completed")
+  assert.deepEqual(structuredContent(result).eventAssociation, request.eventAssociation)
+  assert.match(confirmation, /Scheduled event ID: 700000000000000001/u)
+  assert.match(confirmation, /url-query/u)
+  assert.match(confirmation, /external-guild-visible/u)
+  assert.match(confirmation, /Recipient eligibility verified: false/u)
+  assert.match(confirmation, /2026-12-01T12:00:00\.123456789Z/u)
+  assert.match(confirmation, /Event exception count: 0/u)
+  assert.equal(calls.inviteCreationExecute, 1)
+  assert.doesNotMatch(JSON.stringify(result), new RegExp(PRIVATE_INVITE_CODE))
+  for (const eventAssociation of [{ ...request.eventAssociation, acknowledgeEventExposure: false }, { ...request.eventAssociation, extra: true }, { scheduledEventId: "01", acknowledgeEventExposure: true }, null]) {
+    const refused = await client.callTool({ name: "plan_invite_creation", arguments: { ...request, eventAssociation } })
+    assert.equal(refused.isError, true)
+  }
+})
+
+test("MCP event invite signed state binds both association changes and removal", async context => {
+  const fixture = await connectedModernStdioFixture(context)
+  const request = { acceptance: { kind: "bearer" as const }, acknowledgeBearerCapability: true as const, auditReason: AUDIT_REASON, channelId: CHANNEL_ID, guildId: GUILD_ID, maxAgeSeconds: 3600, maxUses: 1, operationKey: INVITE_CREATION_OPERATION_KEY, outputFile: INVITE_CAPABILITY_OUTPUT_FILE, roleAssignment: { kind: "none" as const }, temporaryMembership: false, eventAssociation: { scheduledEventId: "700000000000000001", acknowledgeEventExposure: true as const } }
+  const initial = await fixture.client.request({ method: "tools/call", params: { name: "execute_invite_creation", arguments: request } }, withInputRequired(specTypeSchemas.CallToolResult), { allowInputRequired: true })
+  assert.equal(initial.resultType, "input_required")
+  const { eventAssociation: _association, ...ordinary } = request
+  for (const changed of [{ ...request, eventAssociation: { ...request.eventAssociation, scheduledEventId: "700000000000000002" } }, ordinary]) {
+    const result = await fixture.client.request({ method: "tools/call", params: { name: "execute_invite_creation", arguments: changed, requestState: initial.requestState, inputResponses: { confirm_invite_creation: { action: "accept", content: { approve: true } } } } }, specTypeSchemas.CallToolResult)
+    assert.equal(structuredContent(result).status, "confirmation-invalid")
+    assert.equal(result.isError, true)
+  }
+  assert.equal(fixture.calls.inviteCreationExecute, 0)
+})
+
+
+test("MCP event invite result rejects an explicitly undefined proof", async context => {
+  const request: InviteCreationRequest = { acceptance: { kind: "bearer" }, acknowledgeBearerCapability: true, auditReason: AUDIT_REASON, channelId: CHANNEL_ID, guildId: GUILD_ID, maxAgeSeconds: 3600, maxUses: 1, operationKey: INVITE_CREATION_OPERATION_KEY, outputFile: INVITE_CAPABILITY_OUTPUT_FILE, roleAssignment: { kind: "none" }, temporaryMembership: false, eventAssociation: { scheduledEventId: "700000000000000001", acknowledgeEventExposure: true } }
+  const malformed = { acceptance: { kind: "bearer" as const, targetUserCount: 0 }, activityId: "activity-event-invite", capabilityFileWritten: true as const, channelId: CHANNEL_ID, guildId: GUILD_ID, inviteRef: INVITE_REF, operationKeyHash: OPERATION_KEY_HASH, outputFile: INVITE_CAPABILITY_OUTPUT_FILE, planDigest: DIGEST, roleAssignment: { kind: "none" as const, roleCount: 0 as const }, schemaVersion: 1, status: "completed" as const, verified: true as const, eventAssociation: request.eventAssociation, eventProof: undefined }
+  const { client } = await connectedFixture(context, { elicitationHandler: async () => ({ action: "accept", content: { approve: true } }), serviceOverrides: { inviteCreationResult: malformed as unknown as InviteCreationResult & Record<string, unknown> } })
+  const result = await client.callTool({ name: "execute_invite_creation", arguments: { ...request } })
+  assert.equal(result.isError, true)
 })

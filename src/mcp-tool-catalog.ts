@@ -639,7 +639,7 @@ export const MCP_TOOL_CATALOG = Object.freeze({
     workflow: "guild-departure",
   },
   execute_invite_creation: {
-    keywords: ["capability", "create", "execute", "finite", "invite", "private"],
+    keywords: ["capability", "create", "event", "execute", "finite", "invite", "private", "scheduled"],
     toolset: "invites",
     workflow: "invite-creation",
   },
@@ -1412,7 +1412,7 @@ export const MCP_TOOL_CATALOG = Object.freeze({
     workflow: "invite-deletion",
   },
   plan_invite_creation: {
-    keywords: ["capability", "create", "finite", "invite", "plan", "private", "review"],
+    keywords: ["capability", "create", "event", "finite", "invite", "plan", "private", "review", "scheduled"],
     toolset: "invites",
     workflow: "invite-creation",
   },

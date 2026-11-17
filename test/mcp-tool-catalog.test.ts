@@ -1082,3 +1082,14 @@ test("thread discovery readiness keeps metadata independent from optional starte
   assert.ok(!indexed.configuration.policyPaths.includes("$.capabilities.threadDiscovery"))
   assert.ok(indexed.discord.intents.some(row => row.name === "MESSAGE_CONTENT" && row.status === "conditional"))
 })
+
+
+test("event invite readiness preserves ordinary creation with conditional exact event authority", () => {
+  for (const name of ["plan_invite_creation", "execute_invite_creation"] as const) {
+    const requirements = mcpToolStaticRequirements(name, "invites")
+    for (const path of ["$.capabilities.inviteCreation", "$.scopes.inviteCreationChannelIds", "$.capabilities.eventInviteCreation", "$.scopes.eventInviteGuildIds", "$.scopes.eventInviteIds", "$.storage.inviteCapabilityRoots"]) assert.ok(requirements.configuration.policyPaths.includes(path))
+    assert.equal(requirements.discord.permissionMode, "conditional")
+    assert.equal(requirements.discord.intents.some(row => row.privileged && row.status === "required"), false)
+    assert.ok(MCP_TOOL_CATALOG[name].keywords.includes("event"))
+  }
+})

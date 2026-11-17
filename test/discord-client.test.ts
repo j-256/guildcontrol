@@ -14910,3 +14910,314 @@ test("Discord thread-discovery transport retains original native cancellation an
     assert.equal(callbacks, 0)
   }
 }))
+
+async function withEventInviteOfflineTraffic(run: () => Promise<void>): Promise<void> {
+  const original = globalThis.fetch
+  let globalCalls = 0
+  globalThis.fetch = async () => {
+    globalCalls++
+    throw new Error("Unexpected global event-invite fetch")
+  }
+  try {
+    await run()
+    assert.equal(globalCalls, 0)
+  } finally {
+    globalThis.fetch = original
+  }
+}
+
+function eventInviteClient(fetchImplementation: typeof fetch) {
+  return new DiscordClient({
+    token: "synthetic-event-invite-token",
+    apiBaseUrl: "https://event-invite-client.invalid/api/v10",
+    fetchImplementation: async (input, options) => {
+      assert.equal(new URL(String(input)).hostname, "event-invite-client.invalid")
+      assert.equal(options?.redirect, "error")
+      return fetchImplementation(input, options)
+    },
+    maxRetries: 3,
+    sleep: async () => assert.fail("A selected event-invite request must never retry"),
+  })
+}
+
+const EVENT_INVITE_RAW = {
+  type: 0,
+  code: "synthetic-event-invite-code",
+  guild: { id: "100", name: "private-event-invite-guild-profile" },
+  guild_id: "100",
+  channel: { id: "200", type: 0, name: "private-event-invite-channel-profile" },
+  expires_at: "2026-11-18T00:00:00.123456789Z",
+  max_age: 60,
+  max_uses: 1,
+  uses: 0,
+  temporary: false,
+  inviter: { id: "300", username: "private-event-invite-inviter-profile" },
+  created_at: "2026-11-17T00:00:00.123456789Z",
+  roles: [],
+  guild_scheduled_event: { id: "400", guild_id: "100", future: { untouched: null } },
+}
+const EVENT_INVITE_INPUT = { maxAgeSeconds: 60, maxUses: 1, roleIds: [], targetUserIds: null, temporaryMembership: false }
+
+test("Discord event-invite transport creates an ordinary finite invite and preserves raw event-query evidence", () => withEventInviteOfflineTraffic(async () => {
+  const trace: Array<{ method: string | undefined; path: string; query: string; body: unknown }> = []
+  const client = eventInviteClient(async (input, options) => {
+    const url = new URL(String(input))
+    trace.push({ method: options?.method, path: url.pathname, query: url.search, body: options?.body ? JSON.parse(String(options.body)) : undefined })
+    return jsonResponse(EVENT_INVITE_RAW)
+  })
+  const created = await client.createChannelEventInvite("200", EVENT_INVITE_INPUT, "local event review")
+  assert.deepEqual(created, EVENT_INVITE_RAW)
+  assert.equal(Object.isFrozen(created), true)
+  assert.deepEqual(trace[0], { method: "POST", path: "/api/v10/channels/200/invites", query: "", body: { max_age: 60, max_uses: 1, temporary: false, unique: true } })
+  const observed = await client.getEventInvite(EVENT_INVITE_RAW.code, "400")
+  assert.deepEqual(observed, EVENT_INVITE_RAW)
+  assert.deepEqual(trace[1], { method: "GET", path: "/api/v10/invites/synthetic-event-invite-code", query: "?guild_scheduled_event_id=400", body: undefined })
+}))
+
+type EventInviteTransportMethod = "event" | "create" | "resolve" | "status" | "users" | "inventory"
+const EVENT_INVITE_METHODS: readonly EventInviteTransportMethod[] = ["event", "create", "resolve", "status", "users", "inventory"]
+const EVENT_INVITE_JOB = { status: 2, total_users: 2, processed_users: 2, created_at: "2026-11-17T00:00:00Z", completed_at: "2026-11-17T00:00:01Z", error_message: null }
+function eventInviteRaw(method: EventInviteTransportMethod): unknown {
+  if (method === "users") return "user_id\n300\n301\n"
+  if (method === "status") return EVENT_INVITE_JOB
+  if (method === "inventory") return [EVENT_INVITE_RAW]
+  return EVENT_INVITE_RAW
+}
+function invokeEventInvite(client: DiscordClient, method: EventInviteTransportMethod, options: { signal?: AbortSignal } = {}) {
+  if (method === "event") return client.getScheduledEventForInvite("100", "400", options)
+  if (method === "create") return client.createChannelEventInvite("200", EVENT_INVITE_INPUT, "local event review", options)
+  if (method === "resolve") return client.getEventInvite(EVENT_INVITE_RAW.code, "400", options)
+  if (method === "status") return client.getEventInviteTargetUsersJobStatus(EVENT_INVITE_RAW.code, options)
+  if (method === "users") return client.getEventInviteTargetUserIds(EVENT_INVITE_RAW.code, options)
+  return client.listGuildEventInvites("100", options)
+}
+
+test("Discord event-invite transport retains complete native events inventory and separate finite acceptance observations", () => withEventInviteOfflineTraffic(async () => {
+  for (const method of EVENT_INVITE_METHODS.filter(value => value !== "create" && value !== "resolve")) {
+    const calls: Array<{ path: string; query: string; accept: string | null }> = []
+    const client = eventInviteClient(async (input, options) => {
+      const url = new URL(String(input))
+      calls.push({ path: url.pathname, query: url.search, accept: new Headers(options?.headers).get("Accept") })
+      const raw = eventInviteRaw(method)
+      return typeof raw === "string" ? new Response(raw, { status: 200 }) : jsonResponse(raw)
+    })
+    const actual = await invokeEventInvite(client, method)
+    assert.equal(calls.length, 1)
+    assert.equal(calls[0]?.query, "")
+    if (method === "users") {
+      assert.deepEqual(actual, ["300", "301"])
+      assert.equal(calls[0]?.path, "/api/v10/invites/synthetic-event-invite-code/target-users")
+      assert.equal(calls[0]?.accept, "text/csv")
+    } else if (method === "status") {
+      assert.deepEqual(actual, { status: 2, totalUsers: 2, processedUsers: 2, createdAt: "2026-11-17T00:00:00.000Z", completedAt: "2026-11-17T00:00:01.000Z", errorPresent: false, unknownFieldCount: 0 })
+      assert.equal(calls[0]?.path, "/api/v10/invites/synthetic-event-invite-code/target-users/job-status")
+    } else {
+      assert.deepEqual(actual, eventInviteRaw(method))
+      assert.equal(Object.isFrozen(actual), true)
+      assert.equal(calls[0]?.path, method === "event" ? "/api/v10/guilds/100/scheduled-events/400" : "/api/v10/guilds/100/invites")
+    }
+  }
+  const raw = { type: 0, code: EVENT_INVITE_RAW.code, guild_id: "100", guild: { id: "100" }, channel: { id: "200" }, expires_at: null }
+  const client = eventInviteClient(async () => jsonResponse(raw))
+  const response = await client.getEventInvite(EVENT_INVITE_RAW.code, "400")
+  assert.deepEqual(response, raw)
+  for (const key of ["roles", "flags", "target_type", "max_age", "temporary", "guild_scheduled_event"]) assert.equal(Object.hasOwn(response as object, key), false)
+}))
+
+test("Discord event-invite transport serializes finite exact-user multipart and persistent role selection from its private snapshot", () => withEventInviteOfflineTraffic(async () => {
+  const input = { maxAgeSeconds: 600, maxUses: 3, temporaryMembership: false, roleIds: ["500", "501"], targetUserIds: ["300", "301"] }
+  let calls = 0
+  const client = eventInviteClient(async (url, options) => {
+    calls++
+    input.roleIds[0] = "999"
+    input.targetUserIds[0] = "998"
+    assert.equal(options?.method, "POST")
+    assert.equal(new Headers(options?.headers).get("X-Audit-Log-Reason"), "local%20event%20review")
+    assert.equal(new Headers(options?.headers).has("Content-Type"), false)
+    assert.ok(options?.body instanceof FormData)
+    assert.deepEqual([...options.body.keys()], ["payload_json", "target_users_file"])
+    assert.deepEqual(JSON.parse(String(options.body.get("payload_json"))), { max_age: 600, max_uses: 3, temporary: false, unique: true, role_ids: ["500", "501"] })
+    const file = options.body.get("target_users_file")
+    assert.ok(file instanceof Blob)
+    assert.equal(await file.text(), "user_id\n300\n301\n")
+    const serialized = new Request(url, options)
+    const parsed = await serialized.formData()
+    assert.deepEqual([...parsed.keys()], ["payload_json", "target_users_file"])
+    const parsedFile = parsed.get("target_users_file")
+    assert.ok(parsedFile instanceof Blob)
+    assert.equal(await parsedFile.text(), "user_id\n300\n301\n")
+    assert.equal(Object.hasOwn(JSON.parse(String(options.body.get("payload_json"))), "guild_scheduled_event_id"), false)
+    return jsonResponse(EVENT_INVITE_RAW)
+  })
+  await client.createChannelEventInvite("200", input, "local event review")
+  assert.equal(calls, 1)
+}))
+
+test("Discord event-invite transport refuses hostile graphs canonical aliases finite bypasses and option callbacks before HTTP", () => withEventInviteOfflineTraffic(async () => {
+  let calls = 0
+  let callbacks = 0
+  const client = eventInviteClient(async () => { calls++; return jsonResponse(EVENT_INVITE_RAW) })
+  const badInputs: unknown[] = [null, undefined, [], { ...EVENT_INVITE_INPUT, scheduledEventId: "400" }, { ...EVENT_INVITE_INPUT, maxAgeSeconds: 0 }, { ...EVENT_INVITE_INPUT, maxAgeSeconds: 604_801 }, { ...EVENT_INVITE_INPUT, maxUses: 0 }, { ...EVENT_INVITE_INPUT, temporaryMembership: null }, { ...EVENT_INVITE_INPUT, roleIds: ["0500"] }, { ...EVENT_INVITE_INPUT, roleIds: ["18446744073709551616"] }, { ...EVENT_INVITE_INPUT, targetUserIds: ["300", "300"] }, { ...EVENT_INVITE_INPUT, targetUserIds: [] }, { ...EVENT_INVITE_INPUT, roleIds: ["501", "500"] }]
+  const accessor = { ...EVENT_INVITE_INPUT }
+  Object.defineProperty(accessor, "maxAgeSeconds", { enumerable: true, get() { callbacks++; return 60 } })
+  badInputs.push(accessor, new Proxy({ ...EVENT_INVITE_INPUT }, { ownKeys() { callbacks++; return [] } }), Object.assign(Object.create({ future: true }), EVENT_INVITE_INPUT), { ...EVENT_INVITE_INPUT, toJSON() { callbacks++; return EVENT_INVITE_INPUT } }, { ...EVENT_INVITE_INPUT, roleIds: new Array(1) })
+  for (const input of badInputs) await assert.rejects(client.createChannelEventInvite("200", input as never, "local event review"))
+  for (const id of ["0", "0100", "18446744073709551616", "", "1/../../invites", new Proxy({}, { get() { callbacks++; return () => "100" } })]) {
+    await assert.rejects(client.getScheduledEventForInvite(id as never, "400"))
+    await assert.rejects(client.getScheduledEventForInvite("100", id as never))
+    await assert.rejects(client.getEventInvite(EVENT_INVITE_RAW.code, id as never))
+    await assert.rejects(client.listGuildEventInvites(id as never))
+  }
+  for (const code of ["", ".", "..", "\ud800", "private\ncode", { toString() { callbacks++; return "code" } }]) await assert.rejects(client.getEventInvite(code as never, "400"))
+  for (const method of EVENT_INVITE_METHODS) {
+    const accessorOptions = Object.defineProperty({}, "signal", { enumerable: true, get() { callbacks++; return new AbortController().signal } })
+    for (const options of [accessorOptions, { expectedSuccessStatus: 204 }, { authentication: "none" }, { auditReason: "private-event-invite-reason" }, new Proxy({}, { ownKeys() { callbacks++; return [] } })]) await assert.rejects(invokeEventInvite(client, method, options as never))
+  }
+  assert.equal(callbacks, 0)
+  assert.equal(calls, 0)
+}))
+
+test("Discord event-invite transport requires exact200 and never retries or leaks bearer codes private provider values or causes", () => withEventInviteOfflineTraffic(async () => {
+  for (const method of EVENT_INVITE_METHODS) {
+    for (const status of [201, 202, 204, 400, 408, 429, 503]) {
+      let calls = 0
+      const client = eventInviteClient(async () => {
+        calls++
+        return status === 204 ? new Response(null, { status }) : jsonResponse({ code: "private-event-invite-provider-code", message: "private-event-invite-provider-message", retry_after: 0.001 }, status)
+      })
+      await assert.rejects(invokeEventInvite(client, method), error => {
+        assert.ok(error instanceof Error)
+        assert.equal("cause" in error, false)
+        assert.doesNotMatch(String(error) + JSON.stringify(error), /synthetic-event-invite-code|private-event-invite|synthetic-event-invite-token|\/100|\/200|\/400/u)
+        if (error instanceof DiscordApiError) assert.equal(error.code, undefined)
+        return true
+      })
+      assert.equal(calls, 1)
+    }
+    const network = eventInviteClient(async () => { throw new Error("private-event-invite-network-marker") })
+    await assert.rejects(invokeEventInvite(network, method), error => {
+      assert.ok(error instanceof Error)
+      assert.equal("cause" in error, false)
+      assert.doesNotMatch(String(error) + JSON.stringify(error), /private-event-invite|synthetic-event-invite-code/u)
+      return true
+    })
+  }
+}))
+
+test("Discord event-invite transport caps each raw response before JSON and preserves record versus inventory boundaries", () => withEventInviteOfflineTraffic(async () => {
+  for (const method of ["event", "create", "resolve", "inventory"] as const) {
+    const cap = method === "inventory" ? 8 * 1_024 * 1_024 : 262_144
+    const base = method === "inventory" ? [{ future: "" }] : { future: "" }
+    const text = JSON.stringify(base).replace('"future":""', `"future":"${"x".repeat(cap - Buffer.byteLength(JSON.stringify(base)) - 2)}é"`)
+    assert.equal(Buffer.byteLength(text), cap)
+    let value = text
+    const client = eventInviteClient(async () => new Response(value, { status: 200 }))
+    assert.deepEqual(await invokeEventInvite(client, method), JSON.parse(text))
+    value += " "
+    await assert.rejects(invokeEventInvite(client, method), /local response bound/u)
+    for (const raw of [null, method === "inventory" ? {} : [], "private-event-invite-body", { future: "\ud800" }]) {
+      value = JSON.stringify(raw)
+      await assert.rejects(invokeEventInvite(client, method))
+    }
+    value = "{"
+    await assert.rejects(invokeEventInvite(client, method))
+  }
+  for (const method of ["status", "users"] as const) {
+    let value = method === "users" ? "user_id\n300\n300\n" : JSON.stringify({ ...EVENT_INVITE_JOB, processed_users: 3 })
+    const client = eventInviteClient(async () => new Response(value, { status: 200 }))
+    await assert.rejects(invokeEventInvite(client, method))
+    value = "x".repeat(4_097)
+    if (method === "users") await assert.rejects(invokeEventInvite(client, method), /local response bound/u)
+  }
+}))
+
+test("Discord event-invite transport preserves private native cancellation before dispatch and after body acceptance", () => withEventInviteOfflineTraffic(async () => {
+  for (const method of EVENT_INVITE_METHODS) {
+    let calls = 0
+    let callbacks = 0
+    const early = new AbortController()
+    early.abort(new Error("private-event-invite-abort"))
+    const client = eventInviteClient(async () => { calls++; return jsonResponse(eventInviteRaw(method)) })
+    await assert.rejects(invokeEventInvite(client, method, { signal: early.signal }))
+    assert.equal(calls, 0)
+    const late = new AbortController()
+    const options: { signal?: AbortSignal } = { signal: late.signal }
+    const delayed = eventInviteClient(async () => {
+      calls++
+      const response = new Response(null, { status: 200 })
+      Object.defineProperty(response, "text", { value: async () => {
+        delete options.signal
+        Object.defineProperty(late.signal, "aborted", { get() { callbacks++; return false } })
+        Object.defineProperty(late.signal, "throwIfAborted", { value() { callbacks++ } })
+        late.abort(new Error("private-event-invite-abort"))
+        const raw = eventInviteRaw(method)
+        return typeof raw === "string" ? raw : JSON.stringify(raw)
+      } })
+      return response
+    })
+    await assert.rejects(invokeEventInvite(delayed, method, options), error => {
+      assert.ok(error instanceof Error)
+      assert.equal("cause" in error, false)
+      assert.doesNotMatch(String(error) + JSON.stringify(error), /private-event-invite/u)
+      return true
+    })
+    assert.equal(calls, 1)
+    const hostile = new AbortController().signal
+    Object.setPrototypeOf(hostile, new Proxy(AbortSignal.prototype, { getPrototypeOf() { callbacks++; return AbortSignal.prototype } }))
+    await assert.rejects(invokeEventInvite(client, method, { signal: hostile }))
+    assert.equal(callbacks, 0)
+  }
+}))
+
+test("Discord event-invite transport retains only safe numeric provider codes and fixed private route diagnostics", () => withEventInviteOfflineTraffic(async () => {
+  for (const method of EVENT_INVITE_METHODS) {
+    for (const code of [50013, "50013", -1, 1.5, Number.MAX_SAFE_INTEGER + 1, null]) {
+      const observations: RecordedObservation[] = []
+      const client = new DiscordClient({ token: "synthetic-event-invite-token", apiBaseUrl: "https://event-invite-client.invalid/api/v10", observer: recordingObserver(observations), fetchImplementation: async input => {
+        assert.equal(new URL(String(input)).hostname, "event-invite-client.invalid")
+        return jsonResponse({ code, message: "private-event-invite-provider-message" }, 403)
+      } })
+      await assert.rejects(invokeEventInvite(client, method), error => {
+        assert.ok(error instanceof DiscordApiError)
+        assert.equal(error.code, code === 50013 ? 50013 : undefined)
+        assert.equal("cause" in error, false)
+        assert.doesNotMatch(String(error) + JSON.stringify(error), /synthetic-event-invite-code|private-event-invite-provider/u)
+        return true
+      })
+      assert.ok(observations.length > 0)
+      assert.doesNotMatch(JSON.stringify(observations), /synthetic-event-invite-code|private-event-invite-provider|synthetic-event-invite-token/u)
+    }
+  }
+}))
+
+test("Discord event-invite selected job timestamps refuse impossible calendars or missing offsets without legacy date normalization", () => withEventInviteOfflineTraffic(async () => {
+  for (const field of ["created_at", "completed_at"] as const) {
+    for (const value of ["2026-02-31T00:00:00Z", "2026-02-29T00:00:00Z", "2026-11-17T00:00:00", "2026-11-17T00:00:00+24:00", undefined]) {
+      let calls = 0
+      const client = eventInviteClient(async () => { calls++; return jsonResponse({ ...EVENT_INVITE_JOB, [field]: value }) })
+      await assert.rejects(client.getEventInviteTargetUsersJobStatus(EVENT_INVITE_RAW.code), error => {
+        assert.ok(error instanceof Error)
+        assert.equal("cause" in error, false)
+        assert.doesNotMatch(String(error) + JSON.stringify(error), /synthetic-event-invite-code|2026-02-31/u)
+        return true
+      })
+      assert.equal(calls, 1)
+    }
+  }
+  const pending = eventInviteClient(async () => jsonResponse({ ...EVENT_INVITE_JOB, status: 1, completed_at: null }))
+  assert.equal((await pending.getEventInviteTargetUsersJobStatus(EVENT_INVITE_RAW.code)).completedAt, null)
+  const leap = eventInviteClient(async () => jsonResponse({ ...EVENT_INVITE_JOB, created_at: "2024-02-29T01:00:00+01:00" }))
+  assert.equal((await leap.getEventInviteTargetUsersJobStatus(EVENT_INVITE_RAW.code)).createdAt, "2024-02-29T00:00:00.000Z")
+}))
+
+test("Discord event-invite selected audit reasons discard invalid Unicode causes before any HTTP request", () => withEventInviteOfflineTraffic(async () => {
+  let calls = 0
+  const client = eventInviteClient(async () => { calls++; return jsonResponse(EVENT_INVITE_RAW) })
+  await assert.rejects(client.createChannelEventInvite("200", EVENT_INVITE_INPUT, "private-event-invite-audit-\ud800"), error => {
+    assert.ok(error instanceof RangeError)
+    assert.equal("cause" in error, false)
+    assert.doesNotMatch(String(error) + JSON.stringify(error), /private-event-invite-audit|URIError/u)
+    return true
+  })
+  assert.equal(calls, 0)
+}))

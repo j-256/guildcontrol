@@ -137,6 +137,7 @@ export interface ConnectorConfig {
   allowInteractions: boolean
   allowInviteAudit: boolean
   allowInviteCreation: boolean
+  allowEventInviteCreation: boolean
   allowInviteRoleAssignment: boolean
   allowInviteDeletions: boolean
   allowMemberDirectory: boolean
@@ -263,6 +264,8 @@ export interface ConnectorConfig {
   inviteCapabilityRoots: readonly string[]
   mcpReadResponseMaxBytes: number
   inviteCreationChannelIds: ReadonlySet<string>
+  eventInviteGuildIds: ReadonlySet<string>
+  eventInviteIds: ReadonlySet<string>
   inviteRoleIds: ReadonlySet<string>
   inviteGuildIds: ReadonlySet<string>
   mentionUserIds: ReadonlySet<string>
@@ -662,6 +665,13 @@ export function loadConnectorConfigDocument(
   const broadcastNotificationChannelIds = configScope(document, "broadcastNotificationChannelIds")
   const interactionChannelIds = configScope(document, "interactionChannelIds")
   const inviteCreationChannelIds = configScope(document, "inviteCreationChannelIds")
+  const eventInviteGuildIds = configScope(document, "eventInviteGuildIds", CONNECTOR_LIMITS.eventInviteAllowlist)
+  const eventInviteIds = configScope(document, "eventInviteIds", CONNECTOR_LIMITS.eventInviteAllowlist)
+  for (const ids of [eventInviteGuildIds, eventInviteIds]) {
+    for (const id of ids) {
+      if (!/^[1-9][0-9]{0,19}$/u.test(id) || BigInt(id) > DISCORD_SNOWFLAKE_MAX) throw new ConfigurationError("Event invite scope requires canonical positive uint64 IDs")
+    }
+  }
   const inviteRoleIds = configScope(document, "inviteRoleIds")
   const pinChannelIds = configScope(document, "pinChannelIds")
   const permissionOverwriteChannelIds = configScope(document, "permissionOverwriteChannelIds")
@@ -839,6 +849,7 @@ export function loadConnectorConfigDocument(
     [configPolicyPath("guildTemplateGuildIds"), guildTemplateGuildIds],
     [configPolicyPath("integrationGuildIds"), integrationGuildIds],
     [configPolicyPath("inviteGuildIds"), inviteGuildIds],
+    [configPolicyPath("eventInviteGuildIds"), eventInviteGuildIds],
     [configPolicyPath("onboardingGuildIds"), onboardingGuildIds],
     [configPolicyPath("memberDirectoryGuildIds"), memberDirectoryGuildIds],
     [configPolicyPath("nicknameGuildIds"), nicknameGuildIds],
@@ -1217,6 +1228,9 @@ export function loadConnectorConfigDocument(
   }
   const allowInviteAudit = configCapability(document, "inviteAudit")
   const allowInviteCreation = configCapability(document, "inviteCreation")
+  const allowEventInviteCreation = configCapability(document, "eventInviteCreation")
+  if (allowEventInviteCreation && !allowInviteCreation) throw new ConfigurationError("$.capabilities.eventInviteCreation requires $.capabilities.inviteCreation")
+  if (allowEventInviteCreation && (eventInviteGuildIds.size === 0 || eventInviteIds.size === 0)) throw new ConfigurationError("$.capabilities.eventInviteCreation requires $.scopes.eventInviteGuildIds and $.scopes.eventInviteIds")
   const allowInviteRoleAssignment = configCapability(document, "inviteRoleAssignment")
   const allowInviteDeletions = configCapability(document, "inviteDeletions")
   if (allowInviteDeletions && !allowInviteAudit) {
@@ -1652,6 +1666,7 @@ export function loadConnectorConfigDocument(
     allowInteractions: configCapability(document, "interactions"),
     allowInviteAudit,
     allowInviteCreation,
+    allowEventInviteCreation,
     allowInviteRoleAssignment,
     allowInviteDeletions,
     allowMemberDirectory: configCapability(document, "memberDirectory"),
@@ -1818,6 +1833,8 @@ export function loadConnectorConfigDocument(
       true,
     ),
     inviteCreationChannelIds,
+    eventInviteGuildIds,
+    eventInviteIds,
     inviteRoleIds,
     inviteGuildIds,
     mentionUserIds,

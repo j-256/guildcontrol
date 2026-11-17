@@ -246,6 +246,7 @@ export const CONFIG_CAPABILITY_NAMES = Object.freeze([
   "interactions",
   "inviteAudit",
   "inviteCreation",
+  "eventInviteCreation",
   "inviteRoleAssignment",
   "inviteDeletions",
   "memberDirectory",
@@ -373,6 +374,8 @@ export const CONFIG_SCOPE_NAMES = Object.freeze([
   "integrationIds",
   "interactionChannelIds",
   "inviteCreationChannelIds",
+  "eventInviteGuildIds",
+  "eventInviteIds",
   "inviteRoleIds",
   "inviteGuildIds",
   "mentionUserIds",
@@ -502,6 +505,7 @@ const GUILD_SCOPE_NAMES = Object.freeze([
   "guildTemplateGuildIds",
   "integrationGuildIds",
   "inviteGuildIds",
+  "eventInviteGuildIds",
   "memberDirectoryGuildIds",
   "memberRoleGuildIds",
   "memberVerificationGuildIds",
@@ -851,6 +855,7 @@ function capabilityDescription(documentKey: string): string {
   if (documentKey === "bulkMemberRoleChanges") {
     return BULK_MEMBER_ROLE_CHANGES_CAPABILITY_DESCRIPTION
   }
+  if (documentKey === "eventInviteCreation") return "Allow separately reviewed finite private-file event invites with exact event scopes and public hosted-event visibility proof"
   if (documentKey === "inviteCreation") {
     return INVITE_CREATION_CAPABILITY_DESCRIPTION
   }
@@ -957,6 +962,8 @@ function scopeDescription(documentKey: string): string {
   if (documentKey === "channelMetadataIds") {
     return CHANNEL_METADATA_SCOPE_DESCRIPTION
   }
+  if (documentKey === "eventInviteGuildIds") return "Exact canonical positive guild IDs for separately enabled reviewed event-associated invite creation"
+  if (documentKey === "eventInviteIds") return "Exact canonical positive scheduled event IDs for separately enabled reviewed event-associated invite creation"
   if (documentKey === "inviteCreationChannelIds") {
     return INVITE_CREATION_SCOPE_DESCRIPTION
   }
@@ -1050,6 +1057,7 @@ const componentLinkOriginSchema = z.string()
   }, "must be an exact canonical HTTPS origin without a path, query, fragment, credentials, or trailing slash")
 
 function scopeEntryMaximum(name: ConnectorConfigScopeName): number {
+  if (name === "eventInviteGuildIds" || name === "eventInviteIds") return CONNECTOR_LIMITS.eventInviteAllowlist
   if (name === "directMessageUserIds") {
     return CONNECTOR_LIMITS.directMessageUserAllowlist
   }
