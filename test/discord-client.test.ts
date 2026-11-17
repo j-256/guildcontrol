@@ -13,6 +13,7 @@ import {
 } from "../src/constants.js"
 import {
   CHANNEL_FILE_MESSAGE_RESPONSE_LIMITS,
+  GUILD_CHANNEL_CREATION_RESPONSE_LIMITS,
   type CreateForumPostInput,
   type CreateThreadFromMessageInput,
   type CreateThreadWithoutMessageInput,
@@ -12178,4 +12179,624 @@ test("Discord client reads exact application-command definitions without localiz
   await assert.rejects(failed.getGlobalApplicationCommand("100", "300"), (error: unknown) => error instanceof Error && error.cause === undefined && !error.message.includes(marker))
   const oversized = new DiscordClient({ apiBaseUrl: API_BASE_URL, token: TOKEN, fetchImplementation: async () => new Response("x".repeat(DISCORD_LIMITS.applicationCommandInventoryResponseBytes + 1)) })
   await assert.rejects(oversized.getGuildApplicationCommand("100", "200", "300"), /exceeded its local response bound/)
+})
+
+test("Discord positioned guild channel creation uses exact raw position and sensitive one-shot routes", async () => {
+  const requests: Array<{
+    url: string
+    body: Record<string, unknown>
+    init: RequestInit | undefined
+  }> = []
+  const observations: RecordedObservation[] = []
+  const client = new DiscordClient({
+    token: TOKEN,
+    observer: recordingObserver(observations),
+    fetchImplementation: async (url, init) => {
+      const body = JSON.parse(String(init?.body)) as Record<string, unknown>
+      requests.push({ url: String(url), body, init })
+      return jsonResponse({
+        id: "200",
+        guild_id: "100",
+        type: body.type,
+        position: body.position,
+      })
+    },
+  })
+  for (const type of [0, 2, 4, 5, 13, 15, 16]) {
+    const position = type === 0 ? 0 : 2_147_483_647
+    const response = await client.createGuildChannel(
+      "100",
+      { name: "Reviewed", type, position },
+      "Reviewed position",
+    )
+    assert.equal(response.position, position)
+    assert.deepEqual(requests.at(-1)?.body, {
+      name: "Reviewed",
+      type,
+      position,
+    })
+    assert.equal(
+      observations.at(-1)?.operation,
+      "create_positioned_guild_channel",
+    )
+    assert.equal(requests.at(-1)?.init?.redirect, "error")
+    assert.equal(
+      requests.at(-1)?.url,
+      "https://discord.com/api/v10/guilds/100/channels",
+    )
+  }
+  await client.createGuildChannel(
+    "100",
+    { name: "Legacy", type: 0 },
+    "Reviewed",
+  )
+  assert.equal(Object.hasOwn(requests.at(-1)!.body, "position"), false)
+  assert.equal(observations.at(-1)?.operation, "create_guild_channel")
+})
+
+test("Discord positioned creation rejects absent-value aliases and unsafe graphs without invoking caller traps", () => {
+  let calls = 0,
+    reads = 0,
+    traps = 0
+  const client = new DiscordClient({
+    token: TOKEN,
+    fetchImplementation: async () => {
+      calls++
+      return jsonResponse({})
+    },
+  })
+  const input = { name: "Reviewed", type: 0, position: 1 }
+  for (const position of [
+    undefined,
+    null,
+    -1,
+    1.5,
+    "1",
+    NaN,
+    Infinity,
+    2_147_483_648,
+  ])
+    assert.throws(
+      () =>
+        client.createGuildChannel(
+          "100",
+          { ...input, position } as never,
+          "Reviewed",
+        ),
+      RangeError,
+    )
+  const proxy = new Proxy(input, {
+    get() {
+      traps++
+      throw Error("private proxy trap")
+    },
+    getPrototypeOf() {
+      traps++
+      throw Error("private proxy trap")
+    },
+    ownKeys() {
+      traps++
+      throw Error("private proxy trap")
+    },
+    getOwnPropertyDescriptor() {
+      traps++
+      throw Error("private proxy trap")
+    },
+  })
+  const getter = Object.defineProperty({ ...input }, "name", {
+    enumerable: true,
+    get() {
+      reads++
+      return "changed"
+    },
+  })
+  const nested = {
+    ...input,
+    permissionOverwrites: [
+      Object.defineProperty(
+        { id: "300", type: 0 as const, allow: "0", deny: "0" },
+        "allow",
+        {
+          enumerable: true,
+          get() {
+            reads++
+            return "0"
+          },
+        },
+      ),
+    ],
+  }
+  for (const value of [
+    proxy,
+    getter,
+    nested,
+    { ...input, permissionOverwrites: new Array(1) },
+    {
+      ...input,
+      toJSON() {
+        return input
+      },
+    },
+    Object.assign(Object.create({ extra: true }), input),
+  ])
+    assert.throws(
+      () => client.createGuildChannel("100", value as never, "Reviewed"),
+      RangeError,
+    )
+  for (const guildId of ["0100", "0", "18446744073709551616"])
+    assert.throws(
+      () => client.createGuildChannel(guildId, input, "Reviewed"),
+      RangeError,
+    )
+  assert.equal(reads, 0)
+  assert.equal(traps, 0)
+  assert.equal(calls, 0)
+})
+
+test("Discord positioned channel requests capture complete nested input and the original signal", async () => {
+  let calls = 0,
+    reads = 0,
+    traps = 0
+  let wire: Record<string, unknown> | undefined
+  const abort = new AbortController()
+  const options: { signal?: AbortSignal } = { signal: abort.signal }
+  const input = {
+    name: "Reviewed forum",
+    type: 15,
+    position: 0,
+    parentId: "200",
+    availableTags: [
+      {
+        emojiId: null,
+        emojiName: "📌",
+        moderated: false,
+        name: "Reviewed tag",
+      },
+    ],
+    defaultReactionEmoji: { emojiId: null, emojiName: "📌" },
+    permissionOverwrites: [
+      { id: "300", type: 0 as const, allow: "1024", deny: "0" },
+    ],
+  }
+  const client = new DiscordClient({
+    token: TOKEN,
+    fetchImplementation: async (_url, init) => {
+      calls++
+      wire = JSON.parse(String(init?.body))
+      input.name = "Changed"
+      input.availableTags[0]!.name = "Changed tag"
+      input.permissionOverwrites[0]!.allow = "2048"
+      delete options.signal
+      abort.abort(new Error("private original abort"))
+      assert.equal(init?.signal?.aborted, true)
+      throw init!.signal!.reason
+    },
+  })
+  await assert.rejects(
+    client.createGuildChannel("100", input, "Reviewed", options),
+    (error: unknown) =>
+      error instanceof Error &&
+      !error.message.includes("private original abort") &&
+      !("cause" in error),
+  )
+  assert.equal(wire?.name, "Reviewed forum")
+  assert.equal(
+    (wire?.available_tags as { name: string }[])[0]?.name,
+    "Reviewed tag",
+  )
+  assert.equal(
+    (wire?.permission_overwrites as { allow: string }[])[0]?.allow,
+    "1024",
+  )
+  const invalidOptions = Object.defineProperty({}, "signal", {
+    enumerable: true,
+    get() {
+      reads++
+      return abort.signal
+    },
+  })
+  const proxyOptions = new Proxy(
+    {},
+    {
+      ownKeys() {
+        traps++
+        return []
+      },
+      getPrototypeOf() {
+        traps++
+        return Object.prototype
+      },
+    },
+  )
+  const proxySignal = new Proxy(abort.signal, {
+    get() {
+      traps++
+      return null
+    },
+    getPrototypeOf() {
+      traps++
+      return AbortSignal.prototype
+    },
+  })
+  for (const value of [
+    invalidOptions,
+    proxyOptions,
+    { signal: proxySignal },
+    { signal: undefined },
+    { signal: Object.create(AbortSignal.prototype) },
+  ]) {
+    assert.throws(
+      () =>
+        client.createGuildChannel(
+          "100",
+          { name: "Reviewed", type: 0, position: 1 },
+          "Reviewed",
+          value as never,
+        ),
+      RangeError,
+    )
+  }
+  assert.equal(reads, 0)
+  assert.equal(traps, 0)
+  assert.equal(calls, 1)
+})
+
+test("Discord positioned channel create supports existing internal fields without accepting alias IDs", async () => {
+  const client = new DiscordClient({
+    token: TOKEN,
+    fetchImplementation: async (_url, init) => {
+      const body = JSON.parse(String(init?.body))
+      assert.deepEqual(body, {
+        name: "Reviewed",
+        type: 15,
+        position: 2,
+        available_tags: [
+          { name: "Tag", moderated: false, emoji_id: "501", emoji_name: null },
+        ],
+        default_reaction_emoji: { emoji_id: "501", emoji_name: null },
+        default_sort_order: null,
+        default_tag_setting: "match_all",
+        default_thread_rate_limit_per_user: 3,
+        flags: 16,
+        parent_id: "200",
+        permission_overwrites: [
+          { id: "300", type: 0 as const, allow: "1024", deny: "0" },
+        ],
+      })
+      return jsonResponse({ id: "201" })
+    },
+  })
+  const base = {
+    name: "Reviewed",
+    type: 15,
+    position: 2,
+    availableTags: [
+      { name: "Tag", moderated: false, emojiId: "501", emojiName: null },
+    ],
+    defaultReactionEmoji: { emojiId: "501", emojiName: null },
+    defaultSortOrder: null,
+    defaultTagSetting: "match_all" as const,
+    defaultThreadRateLimitPerUser: 3,
+    flags: 16,
+    parentId: "200",
+    permissionOverwrites: [
+      { id: "300", type: 0 as const, allow: "1024", deny: "0" },
+    ],
+  }
+  await client.createGuildChannel("100", base, "Reviewed")
+  for (const changed of [
+    { parentId: "0200" },
+    { availableTags: [{ ...base.availableTags[0]!, emojiId: "0501" }] },
+    { defaultReactionEmoji: { emojiId: "0501", emojiName: null } },
+    {
+      permissionOverwrites: [{ ...base.permissionOverwrites[0]!, id: "0300" }],
+    },
+  ]) {
+    assert.throws(
+      () =>
+        client.createGuildChannel("100", { ...base, ...changed }, "Reviewed"),
+      RangeError,
+    )
+  }
+})
+
+test("Discord creation-specific readers preserve raw fields and use exact private finite routes", async () => {
+  const rows = [
+    {
+      id: "200",
+      type: 0,
+      guild_id: "100",
+      parent_id: null,
+      position: 0,
+      unknown_field: { value: "untrusted" },
+    },
+    { id: "201", type: 14, position: 0 },
+  ]
+  const observations: RecordedObservation[] = []
+  const calls: {
+    url: string
+    method: string
+    redirect: RequestInit["redirect"]
+  }[] = []
+  const client = new DiscordClient({
+    token: TOKEN,
+    observer: recordingObserver(observations),
+    fetchImplementation: async (url, init) => {
+      calls.push({
+        url: String(url),
+        method: String(init?.method),
+        redirect: init?.redirect,
+      })
+      return jsonResponse(String(url).includes("/guilds/") ? rows : rows[1])
+    },
+  })
+  assert.deepEqual(await client.getGuildChannelCreationInventory("100"), rows)
+  const exact = await client.getCreatedGuildChannel("201")
+  assert.deepEqual(exact, rows[1])
+  assert.equal(Object.hasOwn(exact, "parent_id"), false)
+  assert.deepEqual(calls, [
+    {
+      url: "https://discord.com/api/v10/guilds/100/channels",
+      method: "GET",
+      redirect: "error",
+    },
+    {
+      url: "https://discord.com/api/v10/channels/201",
+      method: "GET",
+      redirect: "error",
+    },
+  ])
+  assert.deepEqual(
+    observations.map((item) => item.operation),
+    ["get_guild_channel_creation_inventory", "get_created_guild_channel"],
+  )
+  for (const id of ["0", "0100", "18446744073709551616", "invalid"]) {
+    await assert.rejects(
+      client.getGuildChannelCreationInventory(id),
+      RangeError,
+    )
+    await assert.rejects(client.getCreatedGuildChannel(id), RangeError)
+  }
+  assert.equal(calls.length, 2)
+})
+
+test("Discord positioned creation and reads enforce UTF-8 accepted response caps and reject malformed read shapes", async () => {
+  let text = ""
+  let calls = 0
+  const client = new DiscordClient({
+    token: TOKEN,
+    maxRetries: 3,
+    fetchImplementation: async () => {
+      calls++
+      return new Response(text)
+    },
+  })
+  const operations = [
+    {
+      cap: GUILD_CHANNEL_CREATION_RESPONSE_LIMITS.channelBytes,
+      invoke: () =>
+        client.createGuildChannel(
+          "100",
+          { name: "Reviewed", type: 0, position: 1 },
+          "Reviewed",
+        ),
+    },
+    {
+      cap: GUILD_CHANNEL_CREATION_RESPONSE_LIMITS.channelBytes,
+      invoke: () => client.getCreatedGuildChannel("200"),
+    },
+    {
+      cap: GUILD_CHANNEL_CREATION_RESPONSE_LIMITS.inventoryBytes,
+      invoke: () => client.getGuildChannelCreationInventory("100"),
+    },
+  ]
+  for (const [index, operation] of operations.entries()) {
+    const prefix = index === 2 ? '[{"pad":"' : '{"pad":"'
+    const suffix = index === 2 ? '"}]' : '"}'
+    text =
+      prefix +
+      "a".repeat(operation.cap - prefix.length - suffix.length - 2) +
+      "é" +
+      suffix
+    await operation.invoke()
+    text += " "
+    await assert.rejects(operation.invoke, /exceeded its local response bound/)
+  }
+  for (const value of [
+    null,
+    {},
+    [null],
+    new Array(DISCORD_LIMITS.guildChannels + 1).fill({}),
+  ]) {
+    text = JSON.stringify(value)
+    await assert.rejects(
+      client.getGuildChannelCreationInventory("100"),
+      ChannelMetadataEvidenceError,
+    )
+  }
+  for (const value of [null, [], "untrusted"]) {
+    text = JSON.stringify(value)
+    await assert.rejects(
+      client.getCreatedGuildChannel("200"),
+      ChannelMetadataEvidenceError,
+    )
+  }
+  text = "{"
+  await assert.rejects(
+    client.getCreatedGuildChannel("200"),
+    ChannelMetadataEvidenceError,
+  )
+  assert.throws(
+    () =>
+      client.createGuildChannel(
+        "100",
+        { name: "Reviewed", type: 0, position: 1 },
+        "Reviewed",
+        { maxResponseBytes: Number.MAX_SAFE_INTEGER } as never,
+      ),
+    RangeError,
+  )
+  await assert.rejects(
+    client.getCreatedGuildChannel("200", {
+      maxResponseBytes: Number.MAX_SAFE_INTEGER,
+    } as never),
+    RangeError,
+  )
+  assert.ok(calls > 0)
+})
+
+test("Discord positioned channel finite operations keep only numeric provider codes and never retry POST", async () => {
+  for (const operation of ["create", "inventory", "exact"] as const)
+    for (const code of [
+      50013,
+      "private-code",
+      null,
+      -1,
+      1.5,
+      Number.MAX_SAFE_INTEGER + 1,
+    ]) {
+      let calls = 0
+      const observations: RecordedObservation[] = []
+      const client = new DiscordClient({
+        token: TOKEN,
+        maxRetries: 3,
+        observer: recordingObserver(observations),
+        sleep: async () => assert.fail("No mutation retry"),
+        fetchImplementation: async () => {
+          calls++
+          return jsonResponse({ code, message: "private provider detail" }, 403)
+        },
+      })
+      await assert.rejects(
+        operation === "create"
+          ? client.createGuildChannel(
+              "100",
+              { name: "private reviewed name", type: 0, position: 1 },
+              "private audit reason",
+            )
+          : operation === "inventory"
+            ? client.getGuildChannelCreationInventory("100")
+            : client.getCreatedGuildChannel("200"),
+        (error) => {
+          assert.ok(error instanceof DiscordApiError)
+          assert.equal(error.code, code === 50013 ? code : undefined)
+          assert.doesNotMatch(
+            error.message,
+            /private|test-discord-token|\/100|\/200/,
+          )
+          assert.equal("cause" in error, false)
+          return true
+        },
+      )
+      assert.equal(calls, 1)
+      assert.doesNotMatch(
+        JSON.stringify(observations),
+        /private|test-discord-token/,
+      )
+    }
+  for (const status of [408, 429, 503, "network", "body-read"] as const) {
+    let calls = 0
+    const client = new DiscordClient({
+      token: TOKEN,
+      maxRetries: 3,
+      sleep: async () => assert.fail("No retry"),
+      fetchImplementation: async () => {
+        calls++
+        if (status === "network") throw new Error("private network cause")
+        const response = jsonResponse(
+          { message: "private response body", retry_after: 0.001 },
+          status === "body-read" ? 200 : status,
+        )
+        if (status === "body-read")
+          Object.defineProperty(response, "text", {
+            value: async () => {
+              throw new Error("private read failure")
+            },
+          })
+        return response
+      },
+    })
+    await assert.rejects(
+      client.createGuildChannel(
+        "100",
+        { name: "private name", type: 15, position: 1 },
+        "private reason",
+      ),
+      (error) =>
+        error instanceof Error &&
+        !error.message.includes("private") &&
+        !("cause" in error),
+    )
+    assert.equal(calls, 1)
+  }
+})
+
+test("Discord creation readers capture cancellation and refuse option proxies without traps", async () => {
+  let traps = 0
+  const optionProxy = new Proxy({}, { ownKeys() { traps++; return [] }, getPrototypeOf() { traps++; return Object.prototype } })
+  for (const exact of [false, true]) {
+    let calls = 0
+    const abort = new AbortController()
+    const options: { signal?: AbortSignal } = { signal: abort.signal }
+    const client = new DiscordClient({ token: TOKEN, maxRetries: 3, fetchImplementation: async (_url, init) => {
+      calls++
+      delete options.signal
+      abort.abort(new Error("private creation read cancellation"))
+      assert.equal(init?.signal?.aborted, true)
+      throw init!.signal!.reason
+    } })
+    await assert.rejects(exact ? client.getCreatedGuildChannel("200", options) : client.getGuildChannelCreationInventory("100", options), error => {
+      assert.ok(error instanceof Error)
+      assert.doesNotMatch(error.message, /private creation|\/100|\/200/)
+      assert.equal("cause" in error, false)
+      return true
+    })
+    await assert.rejects(exact ? client.getCreatedGuildChannel("200", optionProxy) : client.getGuildChannelCreationInventory("100", optionProxy), RangeError)
+    assert.equal(calls, 1)
+  }
+  assert.equal(traps, 0)
+})
+
+test("Discord positioned creation rejects genuine signals with proxy prototypes or own cancellation overrides", () => {
+  let calls = 0
+  let traps = 0
+  let reads = 0
+  const client = new DiscordClient({ token: TOKEN, fetchImplementation: async () => { calls++; return jsonResponse({}) } })
+  for (const kind of ["proxy-prototype", "own-aborted", "own-throw"] as const) {
+    const controller = new AbortController()
+    const signal = controller.signal
+    const input = { name: "Reviewed", type: 0, position: 0 }
+    if (kind === "proxy-prototype") Object.setPrototypeOf(signal, new Proxy(AbortSignal.prototype, { getPrototypeOf() { traps++; input.name = "Changed by signal callback"; return AbortSignal.prototype } }))
+    if (kind === "own-aborted") Object.defineProperty(signal, "aborted", { get() { reads++; input.name = "Changed"; return false } })
+    if (kind === "own-throw") Object.defineProperty(signal, "throwIfAborted", { value() { reads++; input.name = "Changed" } })
+    assert.throws(() => client.createGuildChannel("100", input, "Reviewed", { signal }), RangeError)
+    assert.equal(input.name, "Reviewed")
+  }
+  assert.equal(traps, 0)
+  assert.equal(reads, 0)
+  assert.equal(calls, 0)
+})
+
+test("Discord positioned operation uses private cancellation state after caller signal mutation", async () => {
+  const controller = new AbortController()
+  const signal = controller.signal
+  let reads = 0
+  let calls = 0
+  const client = new DiscordClient({ token: TOKEN, maxRetries: 3, fetchImplementation: async () => {
+    calls++
+    Object.defineProperty(signal, "aborted", { get() { reads++; return false } })
+    Object.defineProperty(signal, "reason", { get() { reads++; return new Error("private substituted reason") } })
+    Object.defineProperty(signal, "throwIfAborted", { value() { reads++; throw new Error("private substituted throw") } })
+    controller.abort(new Error("private cancellation"))
+    throw new Error("private network failure")
+  } })
+  await assert.rejects(client.createGuildChannel("100", { name: "Reviewed", type: 0, position: 0 }, "Reviewed", { signal }), error => {
+    assert.ok(error instanceof Error)
+    assert.equal("operationalCategory" in error ? error.operationalCategory : null, "cancelled")
+    assert.doesNotMatch(error.message, /private/)
+    assert.equal("cause" in error, false)
+    return true
+  })
+  assert.equal(reads, 0)
+  assert.equal(calls, 1)
 })

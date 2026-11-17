@@ -877,3 +877,11 @@ test("attachment publication readiness distinguishes own-message reads from exte
   assert.ok(requirement.discord.intents.some(value => value.name === "MESSAGE_CONTENT" && value.status === "conditional"))
   assert.ok(requirement.discord.permissions.includes("ATTACH_FILES"))
 })
+
+
+test("initial position readiness keeps Gateway conditional on the selected creation variant", () => {
+  const requirements = mcpToolStaticRequirements("plan_channel_creation", "channel-creation")
+  assert.ok(requirements.discord.intents.some(value => value.name === "GUILDS" && value.status === "conditional"))
+  assert.ok(requirements.discord.conditions.some(value => value.case === "explicit-initial-position-requires-complete-Gateway-topology"))
+  assert.equal(requirements.configuration.policyPaths.includes("$.capabilities.channelOrderingChanges"), false)
+})

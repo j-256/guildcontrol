@@ -1405,6 +1405,7 @@ export interface CreateGuildChannelInput {
   name: string
   nsfw?: boolean
   parentId?: string
+  position?: number
   permissionOverwrites?: readonly CreateGuildChannelPermissionOverwriteInput[]
   rateLimitPerUser?: number
   rtcRegion?: string | null
@@ -1413,6 +1414,11 @@ export interface CreateGuildChannelInput {
   userLimit?: number
   videoQualityMode?: number
 }
+
+export const GUILD_CHANNEL_CREATION_RESPONSE_LIMITS = Object.freeze({
+  inventoryBytes: 2_500_000,
+  channelBytes: 256 * 1_024,
+})
 
 export interface CreateGuildChannelForumTagInput {
   emojiId: string | null
@@ -1796,7 +1802,18 @@ const DIRECT_STATIC_EMBED_SNAPSHOT_LIMITS = Object.freeze({
   objectKeys: 32,
 })
 
+const NUMERIC_PROVIDER_CODE_OPERATIONS: ReadonlySet<DiscordRestOperation> = new Set([
+  "create_channel_file_message",
+  "get_channel_file_message",
+  "create_positioned_guild_channel",
+  "get_guild_channel_creation_inventory",
+  "get_created_guild_channel",
+])
+
 const CONTENT_SENSITIVE_REST_OPERATIONS: ReadonlySet<DiscordRestOperation> = new Set([
+  "create_positioned_guild_channel",
+  "get_guild_channel_creation_inventory",
+  "get_created_guild_channel",
   "create_channel_file_message",
   "get_channel_file_message",
   "create_direct_embed_message",
@@ -7314,6 +7331,7 @@ const CREATE_GUILD_CHANNEL_INPUT_KEYS = [
   "name",
   "nsfw",
   "parentId",
+  "position",
   "permissionOverwrites",
   "rateLimitPerUser",
   "rtcRegion",
@@ -7381,6 +7399,186 @@ function assertCreateGuildChannelTags(
   }
 }
 
+const POSITIONED_CHANNEL_SNAPSHOT_LIMITS = Object.freeze({
+  nodes: 16_384,
+  depth: 16,
+  objectKeys: 64,
+})
+
+function snapshotPositionedChannelInput(
+  value: unknown,
+): CreateGuildChannelInput {
+  const active = new Set<object>()
+  let nodes = 0
+  function copy(item: unknown, depth: number): unknown {
+    if (
+      ++nodes > POSITIONED_CHANNEL_SNAPSHOT_LIMITS.nodes ||
+      depth > POSITIONED_CHANNEL_SNAPSHOT_LIMITS.depth
+    ) {
+      throw new RangeError()
+    }
+    if (
+      item === null ||
+      typeof item === "string" ||
+      typeof item === "boolean" ||
+      (typeof item === "number" && Number.isFinite(item))
+    )
+      return item
+    if (
+      !item ||
+      typeof item !== "object" ||
+      utilTypes.isProxy(item) ||
+      active.has(item)
+    )
+      throw new RangeError()
+    const array = Array.isArray(item)
+    const prototype = Object.getPrototypeOf(item)
+    if (
+      array
+        ? prototype !== Array.prototype
+        : prototype !== Object.prototype && prototype !== null
+    )
+      throw new RangeError()
+    const keys = Reflect.ownKeys(item)
+    if (
+      keys.some(
+        (key) =>
+          typeof key !== "string" || key === "toJSON" || key === "__proto__",
+      )
+    )
+      throw new RangeError()
+    for (const key in item)
+      if (!Object.hasOwn(item, key)) throw new RangeError()
+    active.add(item)
+    try {
+      if (array) {
+        const length = Object.getOwnPropertyDescriptor(item, "length")
+          ?.value as unknown
+        if (
+          typeof length !== "number" ||
+          !Number.isSafeInteger(length) ||
+          length < 0 ||
+          length > DISCORD_LIMITS.channelPermissionOverwrites ||
+          keys.length !== length + 1
+        )
+          throw new RangeError()
+        const result: unknown[] = []
+        for (let index = 0; index < length; index++) {
+          const descriptor = Object.getOwnPropertyDescriptor(
+            item,
+            String(index),
+          )
+          if (!descriptor || !("value" in descriptor) || !descriptor.enumerable)
+            throw new RangeError()
+          result.push(copy(descriptor.value, depth + 1))
+        }
+        return result
+      }
+      if (keys.length > POSITIONED_CHANNEL_SNAPSHOT_LIMITS.objectKeys)
+        throw new RangeError()
+      const result: Record<string, unknown> = Object.create(null) as Record<
+        string,
+        unknown
+      >
+      for (const key of keys as string[]) {
+        const descriptor = Object.getOwnPropertyDescriptor(item, key)
+        if (!descriptor || !("value" in descriptor) || !descriptor.enumerable)
+          throw new RangeError()
+        result[key] = copy(descriptor.value, depth + 1)
+      }
+      return result
+    } finally {
+      active.delete(item)
+    }
+  }
+  try {
+    return copy(value, 0) as CreateGuildChannelInput
+  } catch {
+    throw new RangeError(
+      "Discord positioned channel input must contain closed own data",
+    )
+  }
+}
+
+const NATIVE_CREATION_SIGNAL_PROTOTYPE = AbortSignal.prototype
+const NATIVE_CREATION_SIGNAL_ABORTED = Object.getOwnPropertyDescriptor(
+  NATIVE_CREATION_SIGNAL_PROTOTYPE, "aborted",
+)!.get!
+const NATIVE_CREATION_SIGNAL_ANY = AbortSignal.any.bind(AbortSignal)
+
+function capturedChannelCreationOptions(value: RequestOptions): RequestOptions {
+  try {
+    if (
+      !value ||
+      typeof value !== "object" ||
+      utilTypes.isProxy(value) ||
+      Array.isArray(value)
+    )
+      throw new RangeError()
+    const prototype = Object.getPrototypeOf(value)
+    if (prototype !== Object.prototype && prototype !== null)
+      throw new RangeError()
+    const keys = Reflect.ownKeys(value)
+    if (keys.some((key) => key !== "signal")) throw new RangeError()
+    if (!Object.hasOwn(value, "signal")) return {}
+    const descriptor = Object.getOwnPropertyDescriptor(value, "signal")
+    if (!descriptor || !("value" in descriptor) || !descriptor.enumerable) {
+      throw new RangeError()
+    }
+    const signal: unknown = descriptor.value
+    if (
+      !signal ||
+      typeof signal !== "object" ||
+      utilTypes.isProxy(signal) ||
+      Object.getPrototypeOf(signal) !== NATIVE_CREATION_SIGNAL_PROTOTYPE
+    )
+      throw new RangeError()
+    for (const key of Reflect.ownKeys(signal)) {
+      const own = Object.getOwnPropertyDescriptor(signal, key)
+      if (typeof key !== "symbol" || !own || !("value" in own)
+        || utilTypes.isProxy(own.value)) throw new RangeError()
+    }
+    NATIVE_CREATION_SIGNAL_ABORTED.call(signal)
+    return { signal: NATIVE_CREATION_SIGNAL_ANY([signal as AbortSignal]) }
+  } catch {
+    throw new RangeError(
+      "Discord channel creation options require an exact AbortSignal",
+    )
+  }
+}
+
+function assertPositionedChannelIds(input: CreateGuildChannelInput): void {
+  if (input.parentId !== undefined) {
+    assertCanonicalPositiveSnowflake(
+      input.parentId,
+      "Discord channel parent ID",
+    )
+  }
+  for (const tag of input.availableTags ?? []) {
+    if (tag.emojiId !== null) {
+      assertCanonicalPositiveSnowflake(
+        tag.emojiId,
+        "Discord channel tag emoji ID",
+      )
+    }
+  }
+  if (
+    input.defaultReactionEmoji?.emojiId !== undefined &&
+    input.defaultReactionEmoji.emojiId !== null
+  ) {
+    assertCanonicalPositiveSnowflake(
+      input.defaultReactionEmoji.emojiId,
+      "Discord channel default reaction emoji ID",
+    )
+  }
+  for (const overwrite of input.permissionOverwrites ?? []) {
+    assertCanonicalPositiveSnowflake(
+      overwrite.id,
+      "Discord overwrite target ID",
+    )
+  }
+}
+
 function assertCreateGuildChannelInput(input: CreateGuildChannelInput): void {
   if (
     !input
@@ -7392,6 +7590,11 @@ function assertCreateGuildChannelInput(input: CreateGuildChannelInput): void {
     )
   ) {
     throw new RangeError("Discord channel creation input must be an object")
+  }
+  if (Object.hasOwn(input, "position")
+    && (!Number.isInteger(input.position) || (input.position as number) < 0
+      || (input.position as number) > DISCORD_LIMITS.channelPosition)) {
+    throw new RangeError("Discord initial channel position is invalid")
   }
   if (!CREATE_CHANNEL_TYPES.has(input.type)) {
     throw new RangeError("Discord channel creation type is not supported")
@@ -9626,7 +9829,7 @@ export class DiscordClient {
             ? "request failed"
             : discordError?.message || response.statusText || "request failed"
           const rawCode: unknown = discordError?.code
-          const code = operation === "create_channel_file_message" || operation === "get_channel_file_message"
+          const code = NUMERIC_PROVIDER_CODE_OPERATIONS.has(operation)
             ? typeof rawCode === "number" && Number.isSafeInteger(rawCode) && rawCode >= 0 ? rawCode : undefined
             : discordError?.code
           throw new DiscordApiError({
@@ -10776,6 +10979,48 @@ export class DiscordClient {
     return this.#request("get_guild_channels", `/guilds/${guildId}/channels`, options)
   }
 
+  async getGuildChannelCreationInventory(
+    guildId: string,
+    options: RequestOptions = {},
+  ): Promise<DiscordChannel[]> {
+    assertCanonicalPositiveSnowflake(guildId, "Discord channel creation guild ID")
+    const captured = capturedChannelCreationOptions(options)
+    const response = await this.#request<unknown>(
+      "get_guild_channel_creation_inventory", `/guilds/${guildId}/channels`, {
+        ...captured,
+        diagnosticRoute: "/guilds/{guild.id}/channels",
+        maxResponseBytes: GUILD_CHANNEL_CREATION_RESPONSE_LIMITS.inventoryBytes,
+        suppressFailureCause: true,
+      },
+    )
+    if (!Array.isArray(response) || response.length > DISCORD_LIMITS.guildChannels
+      || Array.from(response).some(channel => !channel
+        || typeof channel !== "object" || Array.isArray(channel))) {
+      throw new ChannelMetadataEvidenceError("Discord returned invalid channel creation inventory")
+    }
+    return response as DiscordChannel[]
+  }
+
+  async getCreatedGuildChannel(
+    channelId: string,
+    options: RequestOptions = {},
+  ): Promise<DiscordChannel> {
+    assertCanonicalPositiveSnowflake(channelId, "Discord created channel ID")
+    const captured = capturedChannelCreationOptions(options)
+    const response = await this.#request<unknown>(
+      "get_created_guild_channel", `/channels/${channelId}`, {
+        ...captured,
+        diagnosticRoute: "/channels/{channel.id}",
+        maxResponseBytes: GUILD_CHANNEL_CREATION_RESPONSE_LIMITS.channelBytes,
+        suppressFailureCause: true,
+      },
+    )
+    if (!response || typeof response !== "object" || Array.isArray(response)) {
+      throw new ChannelMetadataEvidenceError("Discord returned an invalid created channel record")
+    }
+    return response as DiscordChannel
+  }
+
   async getCreatedForumChannel(channelId: string, options: RequestOptions = {}): Promise<DiscordChannel> {
     assertPositiveSnowflake(channelId, "Discord created forum channel ID")
     if (BigInt(channelId).toString() !== channelId) throw new RangeError("Discord created forum channel ID must be an exact positive snowflake")
@@ -10795,20 +11040,34 @@ export class DiscordClient {
     auditReason: string,
     options: RequestOptions = {},
   ): Promise<DiscordChannel> {
-    assertPositiveSnowflake(guildId, "Discord channel creation guild ID")
+    if (utilTypes.isProxy(input)) {
+      throw new RangeError("Discord positioned channel input must contain closed own data")
+    }
+    const positioned = input && typeof input === "object" && Object.hasOwn(input, "position")
+    if (!positioned && input && typeof input === "object" && "position" in input) {
+      throw new RangeError("Discord initial channel position must be an own field")
+    }
+    if (positioned) {
+      input = snapshotPositionedChannelInput(input)
+      options = capturedChannelCreationOptions(options)
+      assertCanonicalPositiveSnowflake(guildId, "Discord channel creation guild ID")
+    } else {
+      assertPositiveSnowflake(guildId, "Discord channel creation guild ID")
+    }
     assertCreateGuildChannelInput(input)
+    if (positioned) assertPositionedChannelIds(input)
     if (typeof auditReason !== "string") {
       throw new RangeError("Discord channel creation audit reason must be a string")
     }
     encodeDiscordAuditReason(auditReason)
     const forumOrMedia = CREATE_CHANNEL_TAG_TYPES.has(input.type)
-    return this.#request(forumOrMedia ? "create_forum_channel" : "create_guild_channel", `/guilds/${guildId}/channels`, {
+    return this.#request(positioned ? "create_positioned_guild_channel" : forumOrMedia ? "create_forum_channel" : "create_guild_channel", `/guilds/${guildId}/channels`, {
       ...options,
       auditReason,
       automaticRateLimitRetry: false,
-      ...(forumOrMedia ? {
+      ...(positioned || forumOrMedia ? {
         diagnosticRoute: "/guilds/{guild.id}/channels",
-        maxResponseBytes: DISCORD_LIMITS.forumChannelResponseBytes,
+        maxResponseBytes: positioned ? GUILD_CHANNEL_CREATION_RESPONSE_LIMITS.channelBytes : DISCORD_LIMITS.forumChannelResponseBytes,
         suppressFailureCause: true,
       } : {}),
       body: {
@@ -10851,6 +11110,7 @@ export class DiscordClient {
           : {}),
         ...(input.flags !== undefined ? { flags: input.flags } : {}),
         name: input.name,
+        ...(positioned ? { position: input.position } : {}),
         ...(input.nsfw !== undefined ? { nsfw: input.nsfw } : {}),
         ...(input.parentId !== undefined ? { parent_id: input.parentId } : {}),
         ...(input.permissionOverwrites !== undefined

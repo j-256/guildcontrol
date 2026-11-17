@@ -1303,3 +1303,493 @@ test("initial forum emoji known-role proof requires a complete canonical dense r
     assert.equal(target.events.includes("read:emojis"), false)
   }
 })
+
+test("selected initial raw position is preserved only when explicitly supplied and rejects malformed graphs", () => {
+  assert.equal(Object.hasOwn(normalizeChannelCreationRequest(request()), "position"), false)
+  assert.equal((normalizeChannelCreationRequest({ ...request(), position: 0 } as never) as unknown as { position: number }).position, 0)
+  for (const position of [undefined, null, -1, 0.5, Number.MAX_SAFE_INTEGER, "0"]) {
+    assert.throws(() => normalizeChannelCreationRequest({ ...request(), position } as never), RangeError)
+  }
+  let calls = 0
+  const getter = Object.defineProperty({ ...request(), position: 0 }, "name", { enumerable: true, get() { calls += 1; return "customer-help" } })
+  const proxy = new Proxy({ ...request(), position: 0 }, { getPrototypeOf(target) { calls += 1; return Reflect.getPrototypeOf(target) } })
+  assert.throws(() => normalizeChannelCreationRequest(getter as never), RangeError)
+  assert.throws(() => normalizeChannelCreationRequest(proxy as never), RangeError)
+  assert.throws(() => normalizeChannelCreationRequest({ ...request(), position: 0, raw: "unsupported" } as never), RangeError)
+  assert.throws(() => normalizeChannelCreationRequest({ ...request(), guildId: `0${GUILD_ID}`, position: 0 } as never), RangeError)
+  assert.equal(calls, 0)
+})
+
+const APPLICATION_ID = "700000000000000001"
+function positionedFixture() {
+  const f = fixture({ state: { created: createdChannel({ position: 0 }), readback: createdChannel({ position: 0 }) } })
+  f.state.botMember.communication_disabled_until = null
+  let layout: import("../src/gateway-channel-layout.js").GatewayChannelLayoutSnapshot = {
+    channels: [{ channelId: CATEGORY_ID, obfuscated: false, parentChannelId: null, position: 0, type: 4 }],
+    complete: true, guildId: GUILD_ID, reason: null, revision: 1, schemaVersion: 1, state: "ready", updatedAt: NOW,
+  }
+  const listeners = new Set<(guildId: string) => void>()
+  const source: import("../src/gateway-channel-layout.js").GatewayChannelLayoutSource = {
+    layoutEnabled: true, getChannelLayout: () => layout,
+    getChannelLayoutStatus: () => ({ channels: { obfuscated: 0, retained: layout.channels.length }, enabled: true, guilds: { invalidated: 0, pending: 0, ready: 1, resuming: 0, scoped: 1, unavailable: 0 }, invalidations: 0, schemaVersion: 1, updates: layout.revision }),
+    subscribeChannelLayouts: listener => { listeners.add(listener); return () => { listeners.delete(listener) } },
+  }
+  function publish(channels: typeof layout.channels, changes: Partial<typeof layout> = {}) {
+    layout = { ...layout, channels, revision: layout.revision + 1, ...changes }
+    for (const listener of listeners) listener(GUILD_ID)
+  }
+  f.client.getCurrentApplication = async () => ({ id: APPLICATION_ID, name: "Private application", description: "Private description", bot: { id: BOT_ID, bot: true, username: "Private bot" } })
+  f.client.getCurrentUser = async () => ({ id: BOT_ID, bot: true, username: "Private bot" })
+  f.client.getGuildChannelCreationInventory = async () => { f.events.push("read:inventory"); return f.state.channels }
+  f.client.getCreatedGuildChannel = async () => { f.events.push("read:exact"); if (f.state.readbackError) throw f.state.readbackError; return f.state.readback }
+  const create = f.client.createGuildChannel.bind(f.client)
+  f.client.createGuildChannel = async (...args) => {
+    const result = await create(...args)
+    f.state.channels.push(f.state.created)
+    publish([...layout.channels, { channelId: f.state.created.id, obfuscated: false, parentChannelId: f.state.created.parent_id ?? null, position: f.state.created.position!, type: f.state.created.type }])
+    return result
+  }
+  const service = new ChannelAdministrationService({ activityStore: f.activityStore, client: f.client, clock: () => new Date(NOW), operationStore: f.operationStore, planKey: new Uint8Array(32).fill(7), policy: policy(), randomId: () => "position-activity", expectedApplicationId: APPLICATION_ID, expectedBotId: BOT_ID, layoutSource: source, verificationTimeoutMs: 30 })
+  return { ...f, service, source, publish, layout: () => layout, listeners }
+}
+
+test("initial position requires exact response, exact GET and continuous complete topology with fast dispatch", async () => {
+  const f = positionedFixture()
+  const req = request({ position: 0 })
+  const plan = await f.service.plan(BOT_ID, req)
+  assert.equal(plan.target.position, 0)
+  assert.equal(plan.initialPositionEvidence?.gatewayChannelCount, 1)
+  assert.equal(plan.initialPositionEvidence?.tiedChannels[0]?.channelId, CATEGORY_ID)
+  const result = await f.service.execute(BOT_ID, req, plan.digest)
+  assert.equal(result.status, "completed")
+  assert.equal(result.observed?.position, 0)
+  assert.equal(f.createInputs[0]?.position, 0)
+  assert.equal(f.events.filter(value => value === "write:create").length, 1)
+  assert.equal(f.events.filter(value => value === "read:exact").length, 1)
+  assert.equal(f.listeners.size, 0)
+})
+
+test("initial position rejects missing submitted response fields without a rescuing GET", async () => {
+  for (const field of ["id", "guild_id", "type", "parent_id", "position", "name", "nsfw", "topic", "rate_limit_per_user", "default_auto_archive_duration"]) {
+    const f = positionedFixture()
+    const plan = await f.service.plan(BOT_ID, request({ position: 0 }))
+    delete (f.state.created as unknown as Record<string, unknown>)[field]
+    await assert.rejects(f.service.execute(BOT_ID, request({ position: 0 }), plan.digest), error => {
+      assert.equal(executionResult(error).status, "uncertain", field)
+      assert.equal(executionResult(error).channelId, field === "id" ? null : CREATED_CHANNEL_ID)
+      assert.equal((error as Error).cause, undefined)
+      return true
+    })
+    assert.equal(f.events.filter(value => value === "read:exact").length, 0, field)
+  }
+})
+
+test("initial position no-op requires own submitted fields and cannot move a logical candidate", async () => {
+  for (const change of ["missing-topic", "different-position", "valid"]) {
+    const f = positionedFixture()
+    const candidate = createdChannel({ position: change === "different-position" ? 1 : 0 })
+    const req = request({ position: 0 })
+    if (change === "missing-topic") { delete candidate.topic; delete req.topic }
+    f.state.channels.push(candidate)
+    f.publish([...f.layout().channels, { channelId: candidate.id, obfuscated: false, parentChannelId: CATEGORY_ID, position: candidate.position!, type: 0 }])
+    if (change === "valid") assert.equal((await f.service.plan(BOT_ID, req)).action, "none")
+    else await assert.rejects(f.service.plan(BOT_ID, req))
+    assert.equal(f.createInputs.length, 0)
+  }
+})
+
+test("initial position never settles a foreign or malformed reserve return", async () => {
+  for (const mode of ["foreign", "extra", "missing", "accessor"]) {
+    const f = positionedFixture()
+    const req = request({ position: 0 })
+    const plan = await f.service.plan(BOT_ID, req)
+    let reads = 0
+    f.operationStore.reserve = async receipt => {
+      f.operationStore.receipt = { ...receipt, activityId: "foreign-activity" }
+      if (mode === "foreign") return { created: false, receipt: f.operationStore.receipt }
+      if (mode === "extra") return { created: true, receipt, private: "private-marker" } as OperationReservation
+      if (mode === "missing") return { created: true, receipt: { ...receipt, timestamp: "changed" } }
+      return Object.defineProperty({}, "created", { enumerable: true, get() { reads++; return true } }) as OperationReservation
+    }
+    await assert.rejects(f.service.execute(BOT_ID, req, plan.digest))
+    assert.equal(f.operationStore.receipt?.activityId, "foreign-activity", mode)
+    assert.equal(f.events.some(value => value.startsWith("operation:failed")), false, mode)
+    assert.equal(f.createInputs.length, 0)
+    assert.equal(reads, 0)
+  }
+})
+
+test("initial position captures original signal without invoking request option callbacks", async () => {
+  const f = positionedFixture()
+  const req = request({ position: 0 })
+  let reads = 0
+  const options = Object.defineProperty({}, "signal", { enumerable: true, get() { reads++; return undefined } })
+  await assert.rejects(f.service.plan(BOT_ID, req, options))
+  assert.equal(reads, 0)
+  assert.equal(f.events.length, 0)
+})
+
+test("initial position rejects null response values that legacy projection defaults", async () => {
+  for (const field of ["nsfw", "rate_limit_per_user"]) {
+    const f = positionedFixture()
+    const req = request({ position: 0 })
+    const plan = await f.service.plan(BOT_ID, req)
+    ;(f.state.created as unknown as Record<string, unknown>)[field] = null
+    await assert.rejects(f.service.execute(BOT_ID, req, plan.digest), error => executionResult(error).status === "uncertain")
+    assert.equal(f.events.includes("read:exact"), false)
+  }
+})
+
+test("initial position latches survivor drift, invalidity and observation revision gaps even after restoration", async () => {
+  for (const mode of ["position", "parent", "type", "obfuscation", "delete", "extra", "unready", "revision-gap", "reversal"]) {
+    const f = positionedFixture()
+    const req = request({ position: 0, operationKey: `${OPERATION_KEY}-${mode}` })
+    const plan = await f.service.plan(BOT_ID, req)
+    const create = f.client.createGuildChannel.bind(f.client)
+    f.client.createGuildChannel = async (...args) => {
+      const result = await create(...args)
+      const good = f.layout()
+      const changed = good.channels.map((entry, index) => index !== 0 ? entry : { ...entry,
+        ...(mode === "position" ? { position: 9 } : {}), ...(mode === "parent" ? { parentChannelId: CREATED_CHANNEL_ID } : {}),
+        ...(mode === "type" ? { type: 0 } : {}), ...(mode === "obfuscation" ? { obfuscated: true } : {}),
+      })
+      if (mode === "delete") changed.shift()
+      if (mode === "extra") changed.push({ channelId: "800000000000000001", obfuscated: true, parentChannelId: null, position: 0, type: 14 })
+      f.publish(changed, mode === "unready" ? { state: "resuming", complete: false, reason: "connection-gap" } : mode === "revision-gap" ? { revision: good.revision + 2 } : mode === "reversal" ? { revision: good.revision - 1 } : {})
+      f.publish(good.channels, { state: "ready", complete: true, reason: null })
+      return result
+    }
+    await assert.rejects(f.service.execute(BOT_ID, req, plan.digest), error => {
+      assert.equal(executionResult(error).status, "uncertain", mode)
+      return true
+    })
+    assert.equal(f.createInputs.length, 1)
+    assert.equal(f.listeners.size, 0)
+  }
+})
+
+test("initial position refuses final asynchronous survivor drift after an earlier matching Gateway dispatch", async () => {
+  for (const at of ["exact-get", "final-inventory"]) {
+    const f = positionedFixture()
+    const req = request({ position: 0, operationKey: `${OPERATION_KEY}-${at}` })
+    const plan = await f.service.plan(BOT_ID, req)
+    const drift = () => f.publish(f.layout().channels.map((entry, index) => index ? entry : { ...entry, position: 4 }))
+    if (at === "exact-get") f.client.getCreatedGuildChannel = async () => { drift(); return f.state.readback }
+    else {
+      let calls = 0
+      f.client.getGuildChannelCreationInventory = async () => { if (++calls === 3) drift(); return f.state.channels }
+    }
+    await assert.rejects(f.service.execute(BOT_ID, req, plan.digest), error => executionResult(error).status === "uncertain")
+    assert.equal(f.createInputs.length, 1)
+  }
+})
+
+test("initial position rebuilds full authority after pending audit and checks stored reservation last", async () => {
+  for (const mode of ["identity", "permission", "parent", "topology", "receipt", "abort"]) {
+    const f = positionedFixture()
+    const controller = new AbortController()
+    const req = request({ position: 0, operationKey: `${OPERATION_KEY}-${mode}` })
+    const plan = await f.service.plan(BOT_ID, req)
+    f.state.pendingEffect = () => {
+      if (mode === "identity") f.client.getCurrentUser = async () => ({ id: OWNER_ID, bot: true, username: "private" })
+      if (mode === "permission") f.state.roles[0]!.permissions = "0"
+      if (mode === "parent") f.state.channels[0]!.permission_overwrites = [{ id: BOT_ROLE_ID, type: 0, allow: "0", deny: DISCORD_PERMISSIONS.MANAGE_CHANNELS.toString() }]
+      if (mode === "topology") f.publish(f.layout().channels.map(entry => ({ ...entry, position: 3 })))
+      if (mode === "receipt" || mode === "abort") {
+        const read = f.client.getGuildChannelCreationInventory!
+        f.client.getGuildChannelCreationInventory = async (...args) => { const value = await read(...args); if (mode === "receipt") f.operationStore.receipt = { ...f.operationStore.receipt!, timestamp: "changed" }; else controller.abort(); return value }
+      }
+    }
+    await assert.rejects(f.service.execute(BOT_ID, req, plan.digest, { signal: controller.signal }))
+    assert.equal(f.createInputs.length, 0, mode)
+    assert.equal(f.listeners.size, 0)
+  }
+})
+
+test("initial position refuses signal proxy prototypes and own method/accessor overrides without callbacks", async () => {
+  for (const key of ["prototype", "throwIfAborted", "aborted", "addEventListener", "removeEventListener"]) {
+    const f = positionedFixture()
+    let callbacks = 0
+    const signal = new AbortController().signal
+    if (key === "prototype") Object.setPrototypeOf(signal, new Proxy(AbortSignal.prototype, { getPrototypeOf() { callbacks++; return AbortSignal.prototype }, get() { callbacks++; return undefined } }))
+    else Object.defineProperty(signal, key, { configurable: true, get() { callbacks++; return () => { callbacks++ } } })
+    await assert.rejects(f.service.plan(BOT_ID, request({ position: 0 }), { signal }))
+    assert.equal(callbacks, 0, key)
+    assert.equal(f.events.length, 0)
+  }
+})
+
+test("initial position uses captured intrinsic cancellation methods after the final evidence read", async () => {
+  const f = positionedFixture()
+  const controller = new AbortController()
+  const req = request({ position: 0 })
+  const plan = await f.service.plan(BOT_ID, req)
+  let callbacks = 0
+  f.state.pendingEffect = () => {
+    Object.defineProperty(controller.signal, "throwIfAborted", { get() { callbacks++; throw new Error("private callback") } })
+    Object.defineProperty(controller.signal, "aborted", { get() { callbacks++; return false } })
+    Object.defineProperty(controller.signal, "addEventListener", { get() { callbacks++; return () => {} } })
+    Object.defineProperty(controller.signal, "removeEventListener", { get() { callbacks++; return () => {} } })
+    controller.abort()
+  }
+  await assert.rejects(f.service.execute(BOT_ID, req, plan.digest, { signal: controller.signal }))
+  assert.equal(callbacks, 0)
+  assert.equal(f.createInputs.length, 0)
+})
+
+test("initial position composes all standalone kinds and selected voice/forum settings", async () => {
+  for (const kind of ["text", "category", "announcement", "voice", "stage", "forum", "media"] as const) {
+    const f = positionedFixture()
+    const req = kind === "forum" || kind === "media" ? { ...initialForumRequest(kind), position: 0 } : request({ kind, position: 0 })
+    if (kind === "category") { delete req.parentId; delete req.topic }
+    if (kind === "voice" || kind === "stage") { delete req.topic; req.voiceSettings = { bitrate: 64_000, rtcRegion: null, userLimit: 3 } }
+    const normalized = normalizeChannelCreationRequest(req)
+    const channel = kind === "forum" || kind === "media" ? initialForumChannel(kind) : createdChannel()
+    Object.assign(channel, { position: 0, parent_id: normalized.parentId, type: { text: 0, category: 4, announcement: 5, voice: 2, stage: 13, forum: 15, media: 16 }[kind], topic: normalized.topic, nsfw: normalized.nsfw ?? false, rate_limit_per_user: normalized.rateLimitPerUser ?? 0, default_auto_archive_duration: normalized.defaultAutoArchiveDuration })
+    if (req.voiceSettings) Object.assign(channel, { bitrate: 64_000, rtc_region: null, user_limit: 3 })
+    f.state.created = structuredClone(channel); f.state.readback = structuredClone(channel)
+    const plan = await f.service.plan(BOT_ID, req)
+    const result = await f.service.execute(BOT_ID, req, plan.digest)
+    assert.equal(result.status, "completed", kind)
+    assert.equal(result.observed.position, 0)
+    assert.equal(f.createInputs[0]?.position, 0)
+    assert.equal(Object.hasOwn(result.observed, "position"), true)
+  }
+})
+
+test("initial position retains opaque hidden topology and uses full counts for capacity", async () => {
+  for (const count of [1, 50, 499]) {
+    const f = positionedFixture()
+    const hidden = Array.from({ length: count }, (_, index) => ({ channelId: String(800000000000000000n + BigInt(index)), obfuscated: true, parentChannelId: count === 499 ? null : CATEGORY_ID, position: index, type: 14 }))
+    f.publish([...f.layout().channels, ...hidden])
+    const req = request({ position: 0 })
+    if (count > 1) await assert.rejects(f.service.plan(BOT_ID, req))
+    else {
+      const plan = await f.service.plan(BOT_ID, req)
+      assert.equal(plan.initialPositionEvidence?.gatewayChannelCount, 2)
+      assert.equal(plan.initialPositionEvidence?.metadataCoverage, "visibility-bounded")
+      assert.equal((await f.service.execute(BOT_ID, req, plan.digest)).status, "completed")
+    }
+  }
+})
+
+test("initial position preserves legacy optional clients while selected planning requires fresh pinned support", async () => {
+  for (const field of ["getCurrentApplication", "getCurrentUser", "getGuildChannelCreationInventory", "getCreatedGuildChannel"] as const) {
+    const f = positionedFixture()
+    delete f.client[field]
+    await assert.rejects(f.service.plan(BOT_ID, request({ position: 0 })))
+    assert.equal(f.createInputs.length, 0)
+    assert.equal((await f.service.plan(BOT_ID, request())).action, "create")
+  }
+})
+
+test("initial position distinguishes refusals from uncertain timeouts without leaking generic read/provider errors", async () => {
+  for (const status of [400, 403, 408, 429, 503]) {
+    const f = positionedFixture()
+    const req = request({ position: 0, operationKey: `${OPERATION_KEY}-${status}` })
+    const plan = await f.service.plan(BOT_ID, req)
+    f.state.createError = new DiscordApiError({ message: "private-provider-message", status, code: "private-provider-code" as unknown as number, method: "POST", route: "/private-route" })
+    await assert.rejects(f.service.execute(BOT_ID, req, plan.digest), error => {
+      const result = executionResult(error)
+      assert.equal(result.status, status === 400 || status === 403 ? "failed" : "uncertain")
+      assert.equal((error as Error).cause, undefined)
+      assert.doesNotMatch(JSON.stringify({ error, activities: f.activities, receipt: f.operationStore.receipt }), /private-provider|private-cause|customer-help|Private Guild/)
+      return true
+    })
+    assert.equal(f.createInputs.length, 1)
+  }
+  const f = positionedFixture()
+  f.client.getGuild = async () => { throw new Error("private-guild-error", { cause: new Error("private-cause") }) }
+  await assert.rejects(f.service.plan(BOT_ID, request({ position: 0 })), error => {
+    assert.equal((error as Error).cause, undefined)
+    assert.doesNotMatch(String(error), /private-/)
+    return true
+  })
+})
+
+test("initial position reports completion record failures without claiming a durable guard", async () => {
+  for (const failure of ["receipt", "activity"]) {
+    const f = positionedFixture()
+    const req = request({ position: 0 })
+    const plan = await f.service.plan(BOT_ID, req)
+    if (failure === "receipt") f.operationStore.finishFailure = new Error("private-error")
+    else f.state.activityFailureAt = 2
+    await assert.rejects(f.service.execute(BOT_ID, req, plan.digest), error => {
+      const result = executionResult(error)
+      assert.equal(result.status, failure === "receipt" ? "completed-operation-record-failed" : "completed-audit-failed")
+      assert.equal(result.channelId, CREATED_CHANNEL_ID)
+      assert.equal((error as Error).cause, undefined)
+      assert.doesNotMatch(JSON.stringify(error), /private-error/)
+      return true
+    })
+    assert.equal(f.createInputs.length, 1)
+  }
+})
+
+test("initial position performs no layout provider callback after its last stored receipt proof", async () => {
+  const f = positionedFixture()
+  const req = request({ position: 0 })
+  const plan = await f.service.plan(BOT_ID, req)
+  const get = f.operationStore.get.bind(f.operationStore)
+  let receiptReads = 0
+  let lastReceiptRead = false
+  f.operationStore.get = async () => { const value = await get(); if (++receiptReads === 3) lastReceiptRead = true; return value }
+  const layout = f.source.getChannelLayout.bind(f.source)
+  let callbacksAfterProof = 0
+  f.source.getChannelLayout = guildId => {
+    if (lastReceiptRead && !f.createInputs.length) {
+      callbacksAfterProof++
+      f.operationStore.receipt = { ...f.operationStore.receipt!, timestamp: "foreign-after-proof" }
+    }
+    return layout(guildId)
+  }
+  assert.equal((await f.service.execute(BOT_ID, req, plan.digest)).status, "completed")
+  assert.equal(callbacksAfterProof, 0)
+})
+
+test("initial position pure dispatch proof rejects a matching external create during last receipt read", async () => {
+  const f = positionedFixture()
+  const req = request({ position: 0 })
+  const plan = await f.service.plan(BOT_ID, req)
+  const get = f.operationStore.get.bind(f.operationStore)
+  let reads = 0
+  f.operationStore.get = async () => {
+    const result = await get()
+    if (++reads === 3) f.publish([...f.layout().channels, { channelId: CREATED_CHANNEL_ID, obfuscated: false, parentChannelId: CATEGORY_ID, position: 0, type: 0 }])
+    return result
+  }
+  await assert.rejects(f.service.execute(BOT_ID, req, plan.digest))
+  assert.equal(f.createInputs.length, 0)
+})
+
+test("initial position requires complete eligible bot membership before and after pending audit", async () => {
+  const changes = [
+    { pending: true }, { pending: "false" }, { communication_disabled_until: "2026-08-21T00:00:00.000Z" },
+    { communication_disabled_until: "private-invalid-time" }, { communication_disabled_until: 0 }, { communication_disabled_until: "2026-02-31T00:00:00Z" },
+    { user: { id: BOT_ID, bot: true, username: "private-bot", system: "false" } },
+  ]
+  for (const afterAudit of [false, true]) for (const change of changes) {
+    const f = positionedFixture()
+    const req = request({ position: 0 })
+    if (afterAudit) {
+      const plan = await f.service.plan(BOT_ID, req)
+      f.state.pendingEffect = () => { Object.assign(f.state.botMember, change) }
+      await assert.rejects(f.service.execute(BOT_ID, req, plan.digest))
+    } else {
+      Object.assign(f.state.botMember, change)
+      await assert.rejects(f.service.plan(BOT_ID, req))
+    }
+    assert.equal(f.createInputs.length, 0)
+  }
+  const f = positionedFixture()
+  f.state.botMember.pending = false
+  f.state.botMember.communication_disabled_until = "2026-08-19T00:00:00.000Z"
+  f.state.botMember.user!.system = false
+  assert.equal((await f.service.plan(BOT_ID, request({ position: 0 }))).action, "create")
+})
+
+test("initial position error diagnostics never evaluate provider error accessors or proxies", async () => {
+  for (const mode of ["code-getter", "proxy"]) {
+    const f = positionedFixture()
+    const req = request({ position: 0 })
+    const plan = await f.service.plan(BOT_ID, req)
+    let callbacks = 0
+    const error = new DiscordApiError({ message: "private-error", status: 403, method: "POST", route: "private-route" })
+    if (mode === "code-getter") Object.defineProperty(error, "code", { get() { callbacks++; throw new Error("private-code-getter") } })
+    f.state.createError = mode === "proxy" ? new Proxy(error, { getPrototypeOf() { callbacks++; throw new Error("private-proxy") } }) : error
+    await assert.rejects(f.service.execute(BOT_ID, req, plan.digest), caught => {
+      assert.equal(executionResult(caught).status, mode === "proxy" ? "uncertain" : "failed")
+      assert.equal((caught as Error).cause, undefined)
+      assert.doesNotMatch(JSON.stringify(caught), /private-/)
+      return true
+    })
+    assert.equal(callbacks, 0)
+  }
+  const f = positionedFixture()
+  let callbacks = 0
+  f.source.getChannelLayout = () => { throw new Proxy({}, { getPrototypeOf() { callbacks++; throw new Error("private-layout-error") } }) }
+  await assert.rejects(f.service.plan(BOT_ID, request({ position: 0 })))
+  assert.equal(callbacks, 0)
+})
+
+
+test("initial position requires own explicit nullable timeout evidence", async () => {
+  for (const afterAudit of [false, true]) {
+    const f = positionedFixture()
+    const req = request({ position: 0 })
+    if (afterAudit) {
+      const plan = await f.service.plan(BOT_ID, req)
+      f.state.pendingEffect = () => { delete f.state.botMember.communication_disabled_until }
+      await assert.rejects(f.service.execute(BOT_ID, req, plan.digest))
+    } else {
+      delete f.state.botMember.communication_disabled_until
+      await assert.rejects(f.service.plan(BOT_ID, req))
+    }
+    assert.equal(f.createInputs.length, 0)
+  }
+})
+
+test("initial position sanitizes postdispatch watcher cleanup failure and settles uncertainty with the known ID", async () => {
+  const f = positionedFixture()
+  const req = request({ position: 0 })
+  const plan = await f.service.plan(BOT_ID, req)
+  const subscribe = f.source.subscribeChannelLayouts.bind(f.source)
+  let cleanups = 0
+  f.source.subscribeChannelLayouts = listener => {
+    const unsubscribe = subscribe(listener)
+    return () => { cleanups++; unsubscribe(); throw new Error("private-unsubscribe-marker") }
+  }
+  await assert.rejects(f.service.execute(BOT_ID, req, plan.digest), error => {
+    const result = executionResult(error)
+    assert.equal(result.status, "uncertain")
+    assert.equal(result.channelId, CREATED_CHANNEL_ID)
+    assert.equal((error as Error).cause, undefined)
+    assert.doesNotMatch(JSON.stringify(error), /private-unsubscribe-marker/)
+    return true
+  })
+  assert.equal(f.operationStore.receipt?.status, "uncertain")
+  assert.equal(f.activities.at(-1)?.status, "uncertain")
+  assert.equal(f.createInputs.length, 1)
+  assert.equal(cleanups, 1)
+  assert.equal(f.listeners.size, 0)
+})
+
+test("initial position watcher cleanup cannot replace a primary refusal or verification failure", async () => {
+  for (const primary of ["refusal", "readback"]) {
+    const f = positionedFixture()
+    const req = request({ position: 0, operationKey: `${OPERATION_KEY}-${primary}` })
+    const plan = await f.service.plan(BOT_ID, req)
+    const subscribe = f.source.subscribeChannelLayouts.bind(f.source)
+    f.source.subscribeChannelLayouts = listener => { const unsubscribe = subscribe(listener); return () => { unsubscribe(); throw new Error("private-cleanup") } }
+    if (primary === "refusal") f.state.createError = new DiscordApiError({ message: "private-refusal", method: "POST", route: "private-route", status: 403, code: 50013 })
+    else f.state.readbackError = new Error("private-readback")
+    await assert.rejects(f.service.execute(BOT_ID, req, plan.digest), error => {
+      const result = executionResult(error)
+      assert.equal(result.status, primary === "refusal" ? "failed" : "uncertain")
+      assert.equal(result.error, primary === "refusal" ? "DiscordApiError.403.50013" : "InitialChannelPositionVerificationError")
+      assert.equal((error as Error).cause, undefined)
+      assert.doesNotMatch(JSON.stringify(error), /private-/)
+      return true
+    })
+    assert.equal(f.operationStore.receipt?.status, primary === "refusal" ? "failed" : "uncertain")
+    assert.equal(f.createInputs.length, 1)
+    assert.equal(f.listeners.size, 0)
+  }
+})
+
+test("initial position parent review distinguishes visible children from complete opaque topology", async () => {
+  const f = positionedFixture()
+  const visibleId = "800000000000000001"
+  const hiddenId = "800000000000000002"
+  f.state.channels.push(createdChannel({ id: visibleId, name: "existing-visible", position: 1 }))
+  f.publish([...f.layout().channels,
+    { channelId: visibleId, obfuscated: false, parentChannelId: CATEGORY_ID, position: 1, type: 0 },
+    { channelId: hiddenId, obfuscated: true, parentChannelId: CATEGORY_ID, position: 2, type: 14 },
+  ])
+  const plan = await f.service.plan(BOT_ID, request({ position: 0 }))
+  assert.equal(plan.parent?.visibleChildren, 1)
+  assert.equal(plan.visibleInventory.parentChildren, 1)
+  assert.equal(plan.parent?.completeChildren, 2)
+  const legacy = await f.service.plan(BOT_ID, request())
+  assert.equal(Object.hasOwn(legacy.parent!, "completeChildren"), false)
+})

@@ -11,6 +11,7 @@ import {
   rm,
 } from "node:fs/promises"
 import { dirname, isAbsolute, join, resolve } from "node:path"
+import { types as utilTypes } from "node:util"
 
 import {
   CONNECTOR_LIMITS,
@@ -205,8 +206,9 @@ const GUILD_BOT_PROFILE_TARGETS = 2
 const GUILD_MEDIA_TARGETS = 5
 const GUILD_MEDIA_COLLECTIONS = ["guild-settings", "community", "roles", "members"] as const
 const ATTACHMENT_MESSAGE_TARGETS = 1
-const ATTACHMENT_MESSAGE_RECEIPT_SCHEMA_VERSION = 1
-const ATTACHMENT_MESSAGE_RECEIPT_FIELDS = [
+const CHANNEL_CREATION_MAX_TARGETS = 2
+const STRICT_STANDARD_RECEIPT_SCHEMA_VERSION = 1
+const STRICT_STANDARD_RECEIPT_FIELDS = [
   "activityId", "error", "guildId", "kind", "operationKeyHash", "planDigest", "resourceId",
   "schemaVersion", "status", "timestamp", "verification",
 ] as const
@@ -225,20 +227,26 @@ function canonicalPositiveId(value: unknown): value is string {
   return typeof value === "string" && /^[1-9][0-9]{0,19}$/u.test(value) && BigInt(value) <= DISCORD_SNOWFLAKE_MAX
 }
 
-function attachmentMessageReceiptEvidence(value: unknown, claim: WriteClaimRecord): ReceiptEvidence {
-  if (!value || typeof value !== "object" || Array.isArray(value)) return "unreadable"
+function ownStandardReceipt(value: unknown): Record<string, unknown> | undefined {
+  if (!value || typeof value !== "object" || utilTypes.isProxy(value) || Array.isArray(value)) return undefined
   const prototype = Object.getPrototypeOf(value)
-  if (prototype !== Object.prototype && prototype !== null) return "unreadable"
+  if (prototype !== Object.prototype && prototype !== null) return undefined
   const keys = Reflect.ownKeys(value)
-  if (keys.length !== ATTACHMENT_MESSAGE_RECEIPT_FIELDS.length
-    || keys.some(key => typeof key !== "string" || !ATTACHMENT_MESSAGE_RECEIPT_FIELDS.includes(key as typeof ATTACHMENT_MESSAGE_RECEIPT_FIELDS[number]))) return "unreadable"
+  if (keys.length !== STRICT_STANDARD_RECEIPT_FIELDS.length
+    || keys.some(key => typeof key !== "string" || !STRICT_STANDARD_RECEIPT_FIELDS.includes(key as typeof STRICT_STANDARD_RECEIPT_FIELDS[number]))) return undefined
   const receipt: Record<string, unknown> = {}
-  for (const key of ATTACHMENT_MESSAGE_RECEIPT_FIELDS) {
+  for (const key of STRICT_STANDARD_RECEIPT_FIELDS) {
     const descriptor = Object.getOwnPropertyDescriptor(value, key)
-    if (!descriptor || !Object.hasOwn(descriptor, "value")) return "unreadable"
+    if (!descriptor || !Object.hasOwn(descriptor, "value")) return undefined
     receipt[key] = descriptor.value
   }
-  if (receipt.kind !== "attachment-message" || receipt.schemaVersion !== ATTACHMENT_MESSAGE_RECEIPT_SCHEMA_VERSION
+  return receipt
+}
+
+function attachmentMessageReceiptEvidence(value: unknown, claim: WriteClaimRecord): ReceiptEvidence {
+  const receipt = ownStandardReceipt(value)
+  if (!receipt) return "unreadable"
+  if (receipt.kind !== "attachment-message" || receipt.schemaVersion !== STRICT_STANDARD_RECEIPT_SCHEMA_VERSION
     || receipt.operationKeyHash !== claim.operationKeyHash || receipt.planDigest !== claim.planDigest
     || typeof receipt.activityId !== "string" || !CONTENT_FREE_IDENTIFIER_PATTERN.test(receipt.activityId)
     || !canonicalPositiveId(receipt.guildId) || !(receipt.resourceId === null || canonicalPositiveId(receipt.resourceId))
@@ -248,6 +256,26 @@ function attachmentMessageReceiptEvidence(value: unknown, claim: WriteClaimRecor
     || ![null, "match"].includes(receipt.verification as string | null)
     || receipt.status === "pending" && (receipt.resourceId !== null || receipt.error !== null || receipt.verification !== null)
     || receipt.status === "completed" && (receipt.resourceId === null || receipt.error !== null || receipt.verification !== "match")
+    || (receipt.status === "failed" || receipt.status === "uncertain") && (receipt.error === null || receipt.verification !== null)) return "unreadable"
+  return receipt.status as OperationReceiptStatus
+}
+
+function channelCreationReceiptEvidence(value: unknown, claim: WriteClaimRecord): ReceiptEvidence {
+  const receipt = ownStandardReceipt(value)
+  if (!receipt) return "unreadable"
+  const guild = claim.targets.find(target => target.kind === "guild-collection")
+  if (receipt.kind !== "channel-creation" || receipt.schemaVersion !== STRICT_STANDARD_RECEIPT_SCHEMA_VERSION
+    || receipt.operationKeyHash !== claim.operationKeyHash || receipt.planDigest !== claim.planDigest
+    || guild?.kind !== "guild-collection" || guild.collection !== "channels" || receipt.guildId !== guild.guildId
+    || typeof receipt.activityId !== "string" || !CONTENT_FREE_IDENTIFIER_PATTERN.test(receipt.activityId)
+    || !canonicalPositiveId(receipt.guildId) || !(receipt.resourceId === null || canonicalPositiveId(receipt.resourceId))
+    || !validTimestamp(receipt.timestamp)
+    || !["pending", "completed", "failed", "uncertain"].includes(receipt.status as string)
+    || !(receipt.error === null || typeof receipt.error === "string" && CONTENT_FREE_ERROR_PATTERN.test(receipt.error))
+    || ![null, "match", "drift"].includes(receipt.verification as string | null)
+    || receipt.status === "pending" && (receipt.resourceId !== null || receipt.error !== null || receipt.verification !== null)
+    || receipt.status === "completed" && (receipt.resourceId === null || receipt.error !== null || receipt.verification === null)
+    || receipt.status === "failed" && receipt.resourceId !== null
     || (receipt.status === "failed" || receipt.status === "uncertain") && (receipt.error === null || receipt.verification !== null)) return "unreadable"
   return receipt.status as OperationReceiptStatus
 }
@@ -441,6 +469,8 @@ function normalizeTargets(
   let minimum = 1
   if (kind === "attachment-message") {
     maximum = ATTACHMENT_MESSAGE_TARGETS
+  } else if (kind === "channel-creation") {
+    maximum = CHANNEL_CREATION_MAX_TARGETS
   } else if (kind === "message-deletion") {
     maximum = MAX_DELETION_TARGETS
   } else if (kind === "guild-media-change") {
@@ -483,6 +513,18 @@ function normalizeTargets(
     const target = byDescriptor.values().next().value
     if (byDescriptor.size !== ATTACHMENT_MESSAGE_TARGETS || target?.kind !== "channel" || !canonicalPositiveId(target.id)) {
       throw new WriteCoordinationStateError("Discord attachment coordination requires one exact canonical channel target")
+    }
+  }
+  if (kind === "channel-creation") {
+    const targets = [...byDescriptor.values()]
+    const guilds = targets.filter(target => target.kind === "guild-collection")
+    const parents = targets.filter(target => target.kind === "channel")
+    const guild = guilds[0]
+    if (byDescriptor.size !== values.length || guilds.length !== 1 || guild?.kind !== "guild-collection"
+      || guild.collection !== "channels" || !canonicalPositiveId(guild.guildId)
+      || parents.length > 1 || guilds.length + parents.length !== targets.length
+      || parents.some(parent => parent.kind !== "channel" || !canonicalPositiveId(parent.id))) {
+      throw new WriteCoordinationStateError("Discord channel creation coordination requires one exact channels collection and optional canonical parent channel")
     }
   }
   if (kind === "guild-media-change") {
@@ -1483,6 +1525,9 @@ export class FileWriteCoordinator implements WriteCoordinator {
             )
       if (record.kind === "attachment-message") {
         return receipt === undefined ? "missing" : attachmentMessageReceiptEvidence(receipt, record)
+      }
+      if (record.kind === "channel-creation") {
+        return receipt === undefined ? "missing" : channelCreationReceiptEvidence(receipt, record)
       }
       if (!receipt) return "missing"
       if (isDirectMessageOperationKind(record.kind) && !directMessageReceiptMatchesClaim(receipt, record)) return "unreadable"

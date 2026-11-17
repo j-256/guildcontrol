@@ -288,7 +288,10 @@ const MCP_TOOLSET_REQUIREMENTS = Object.freeze({
   "channel-creation": guild([
     "$.capabilities.channelCreation",
     "$.scopes.channelCreationGuildIds",
-  ], ["VIEW_CHANNEL", "MANAGE_CHANNELS"]),
+  ], ["VIEW_CHANNEL", "MANAGE_CHANNELS"], {
+    conditions: [condition("explicit-initial-position-requires-complete-Gateway-topology", [])],
+    intents: [intent("GUILDS", "conditional")],
+  }),
   "channel-deletion": channel([
     "$.capabilities.channelDeletionAudit",
     "$.capabilities.channelDeletions",

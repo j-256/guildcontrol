@@ -498,3 +498,19 @@ test("audited local-file collection migration retains partial publication bounda
     assert.match(mapping.instruction, /rich composition, edits and retention/u)
   }
 })
+
+
+test("audited initial position migration promises exact raw evidence without visual normalization", async () => {
+  for (const [source, name] of [["cappyeo@0.34.1", "channels_create_guild_channel"], ["qungtai@0.2.0", "discord_create_guild_channel"]] as const) {
+    const plan = await createMigrationPlan(source, { checkCatalog: checkDiscordCatalog })
+    const mapping = plan.mappings.find(row => row.sourceTools.includes(name))
+    assert.ok(mapping)
+    assert.ok(mapping.targetTools.includes("plan_channel_creation"))
+    assert.match(mapping.instruction, /initial raw position/u)
+    assert.doesNotMatch(mapping.instruction, /Create-with-overwrites\/explicit-position is not reproduced/u)
+    assert.match(mapping.instruction, /Zero differs from omission/u)
+    assert.match(mapping.instruction, /every survivor unchanged/u)
+    assert.match(mapping.instruction, /Visual rank, sibling index and provider normalization are not promised/u)
+    assert.match(mapping.instruction, /Live normalization and acceptance remain unverified/u)
+  }
+})

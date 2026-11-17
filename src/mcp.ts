@@ -5145,6 +5145,8 @@ const channelCreationFields = {
     .regex(IDEMPOTENCY_KEY_PATTERN)
     .describe("Unique one-shot operation key; keep unchanged through review and never reuse after reservation"),
   parentId: snowflakeSchema.optional(),
+  position: z.number().int().min(0).max(DISCORD_LIMITS.channelPosition).optional()
+    .describe("Exact raw initial sorting value; requires complete Gateway topology, with no visual-rank guarantee"),
   rateLimitPerUser: z.number().int()
     .min(0)
     .max(DISCORD_LIMITS.channelRateLimitSeconds)
@@ -5156,7 +5158,9 @@ const channelCreationFields = {
 function channelCreationRules(
   input: {
     defaultAutoArchiveDuration?: number | undefined
+    guildId: string
     kind: ChannelCreationRequest["kind"]
+    position?: number | undefined
     nsfw?: boolean | undefined
     parentId?: string | undefined
     rateLimitPerUser?: number | undefined
@@ -5166,6 +5170,10 @@ function channelCreationRules(
   },
   context: z.RefinementCtx,
 ): void {
+  if (input.position !== undefined) {
+    if (!canonicalPositiveSnowflakeSchema.safeParse(input.guildId).success) context.addIssue({ code: "custom", message: "Initial position requires a canonical positive guild ID", path: ["guildId"] })
+    if (input.parentId !== undefined && !canonicalPositiveSnowflakeSchema.safeParse(input.parentId).success) context.addIssue({ code: "custom", message: "Initial position requires a canonical positive parent ID", path: ["parentId"] })
+  }
   if (input.forumSettings !== undefined) {
     if (input.kind !== "forum" && input.kind !== "media") {
       context.addIssue({ code: "custom", message: "Only forum and media creation accept forumSettings", path: ["forumSettings"] })
@@ -9036,6 +9044,7 @@ const channelCreationRequestStateSchema = z.strictObject({
   nsfw: z.boolean().nullable(),
   operationKeyHash: z.string().regex(OPERATION_KEY_HASH_PATTERN),
   parentId: snowflakeSchema.nullable(),
+  position: z.number().int().min(0).max(DISCORD_LIMITS.channelPosition).optional(),
   planDigest: z.string().regex(REVIEWED_PLAN_DIGEST_PATTERN),
   rateLimitPerUser: z.number().int()
     .min(0)
@@ -18344,6 +18353,7 @@ function channelCreationRequest(
     name: input.name,
     ...(input.nsfw !== undefined ? { nsfw: input.nsfw } : {}),
     operationKey: input.operationKey,
+    ...(input.position === undefined ? {} : { position: input.position }),
     ...(input.parentId !== undefined ? { parentId: input.parentId } : {}),
     ...(input.rateLimitPerUser !== undefined
       ? { rateLimitPerUser: input.rateLimitPerUser }
@@ -18368,9 +18378,16 @@ function channelCreationConfirmationMessage(
     `Voice eligibility evidence: ${reviewLiteral(plan.voiceSettingsEvidence ?? null)}`,
     `Channel kind: ${plan.target.kind}`,
     `Channel type: ${plan.target.type}`,
+    ...(plan.target.position === undefined ? [] : [
+      `Initial raw sorting position: ${plan.target.position}`,
+      `Complete Gateway topology: ${reviewLiteral(plan.initialPositionEvidence ?? null)}`,
+      "Every existing survivor must retain its raw position, type, parent and obfuscation state unchanged",
+      "Visual rank and sibling index are not guaranteed; provider renumbering is uncertain and will not trigger a repair reorder",
+    ]),
     `Channel name: ${JSON.stringify(plan.target.name)}`,
     `Parent category ID: ${plan.target.parentId ?? "none"}`,
     `Parent category name: ${JSON.stringify(plan.parent?.name ?? null)}`,
+    ...(plan.parent?.completeChildren === undefined ? [] : [`Complete parent children: ${plan.parent.completeChildren} of ${plan.visibleInventory.parentLimit}`]),
     `Topic: ${JSON.stringify(plan.target.topic)}`,
     `NSFW: ${plan.target.nsfw ?? "not applicable"}`,
     `Slowmode seconds: ${plan.target.rateLimitPerUser ?? "not applicable"}`,
@@ -21612,7 +21629,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
       "Stage-instance audit requires a separate exact Stage-channel scope and returns bounded active or inactive state without speaker or audience identities. For start, topic update, or end, call plan_stage_instance_change, review the exact application, bot, guild, channel, current and desired state, guild-only privacy, complete VIEW_CHANNEL, CONNECT, MANAGE_CHANNELS, MUTE_MEMBERS, MOVE_MEMBERS, and conditional MENTION_EVERYONE evidence, notification setting, audit reason, one-shot operation key hash, warnings, and keyed digest, then call execute_stage_instance_change with identical inputs and the digest. Deprecated public and scheduled-event-linked instances are read-only, writes are never retried or rolled back, and an uncertain outcome blocks later same-channel changes until process restart and manual review.",
       "Channel permission overwrites use bounded read-only inventory and separate exact direct-channel scopes. For one role or member overwrite, call plan_channel_permission_overwrite with named allow, deny, or inherit deltas or an explicit delete, review the exact target, effective-access impact, lockout checks, and keyed digest, then call execute_channel_permission_overwrite with identical inputs and the digest. To make one exact direct child inherit its parent category's complete overwrite set and future changes, call plan_channel_permission_sync with all three literal acknowledgments, review the complete structural delta, protected-member boundary, child, parent, and prospective bot authority, then call execute_channel_permission_sync with identical inputs and the digest. Raw bitfields, arbitrary copy sources, category or thread targets, best-effort bulk reset, retry after reservation or uncertainty, and rollback are not supported.",
       "Message deletion uses an exact reviewed workflow: call plan_message_deletion with exact IDs, a Discord audit-log reason, and a unique one-shot key; review identity, transient previews, permissions, strategy, warnings, key hash, and keyed digest; then call delete_messages with identical inputs and the digest. Execution requires signed interactive approval, durable exact-message coordination, pending content-free evidence, one non-retried mutation sequence, and exact absence readback. Never retry a reserved key or an uncertain outcome.",
-      "Channel creation is additive-only and exact-guild scoped: call plan_channel_creation, review visibility-bounded collision, capacity, parent, and permission evidence plus the one-shot operation key hash and keyed digest, then call execute_channel_creation with identical inputs and the digest. Never retry with the same operation key after reservation or an uncertain outcome.",
+      "Standalone channel creation uses exact guild scope and the reviewed plan_channel_creation/execute_channel_creation pair. Default placement retains visibility-bounded metadata. Optional position selects an exact raw sorting value, requiring ready complete Gateway topology, fresh pinned identity and permissions, full post-pending review, one non-retried POST, independent exact GET and newer layout with unchanged survivors. Review tied IDs, complete counts and coverage; visual rank is not guaranteed and provider renumbering remains uncertain. Never issue a repair reorder or retry a reserved key. Scaffolds and blueprints reject position.",
       "Channel metadata reads return one strict exact non-thread guild-channel projection and persist nothing. Changes use a separate exact channel scope: call plan_channel_metadata_change, review the exact application, bot, guild, channel, current and desired type-applicable settings including forum defaults, named requireTag and defaultTagFilter intent, and custom-emoji evidence, requested and changed fields, complete VIEW_CHANNEL and MANAGE_CHANNELS evidence, type-required CONNECT evidence for voice and stage targets, audit reason, risks, warnings, one-shot operation key hash, and keyed digest, then call execute_channel_metadata_change with identical inputs and the digest. Omitted fields are preserved; null or empty topic clears it. Deletion, moves, reordering, type conversion, overwrite replacement, forum-tag replacement, thread mutation, retries, and rollback are not supported.",
       "Voice channel statuses use the existing exact channel-metadata scope and a privacy-minimized Gateway source. Call get_voice_channel_status for one exact ordinary voice channel, or call plan_voice_channel_status_change and review the exact identity, channel, current and desired transient status, bot connection class, complete VIEW_CHANNEL and SET_VOICE_CHANNEL_STATUS evidence, conditional MANAGE_CHANNELS authority, Gateway freshness, privacy boundary, audit reason, risks, warnings, one-shot operation key hash, and keyed digest before execute_voice_channel_status_change. Execution requires signed interactive approval, one non-retried exact PUT, optional exact-channel event settling, and an authoritative fresh exact-channel query. Stage channels, status enumeration, history, retries, rollback, and status-text persistence are unsupported.",
       "Forum-tag audit and changes use a separate exact forum/media scope. Call audit_forum_tags for the complete ordered transient inventory, or call plan_forum_tag_change and review the exact current and desired tags, target ID, full-inventory replacement boundary, unknown deletion usage, VIEW_CHANNEL and MANAGE_CHANNELS evidence, audit reason, risks, warnings, one-shot operation key hash, and keyed digest before execute_forum_tag_change. Execution requires signed interactive approval, sends one non-retried full available_tags PATCH, and verifies the exact response plus fresh readback. Existing custom emoji IDs are preserved. New customEmojiId selections require complete same-guild emoji availability and bot role eligibility, including managed selections; managed state remains bound into fresh review. Reorder accepts only the complete exact existing tag-ID permutation and preserves every tag field. Every tag mutation repeats the full keyed plan after pending audit, and required-tag policy protects the last unmoderated tag when one exists. Fuzzy names, raw replacement, retries, and rollback are unsupported.",
@@ -31975,7 +31992,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "plan_channel_creation",
     {
       annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
-      description: "Prepare a process-bound keyed plan for one additive Discord category, text, forum, voice, Stage, announcement, or media channel in an exact allowlisted guild. Verifies pinned bot identity, guild and optional parent permissions, visible logical-name collisions, type-specific settings, and visible capacity without writing or persisting Discord content.",
+      description: "Prepare a process-bound keyed plan for one additive Discord category, text, forum, voice, Stage, announcement, or media channel in an exact allowlisted guild. Verifies pinned bot identity, guild and optional parent permissions, visible logical-name collisions, type-specific settings, and visible capacity without writing or persisting Discord content. Optional initial raw position requires complete Gateway topology and unchanged-survivor proof; no visual rank is guaranteed.",
       inputSchema: channelCreationPlanInputSchema,
       outputSchema: toolOutputSchema,
       title: "Plan additive Discord channel creation",
@@ -31999,7 +32016,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "execute_channel_creation",
     {
       annotations: WRITE_ANNOTATIONS,
-      description: "Create one reviewed additive Discord category, text, forum, voice, Stage, announcement, or media channel after a fresh matching plan, signed interactive approval, a unique one-shot operation-key reservation, pending content-free audit records, and exact post-write readback. Never edits permission overwrites, deletes, or rolls back channels.",
+      description: "Create one reviewed additive Discord category, text, forum, voice, Stage, announcement, or media channel after a fresh matching plan, signed interactive approval, a unique one-shot operation-key reservation, pending content-free audit records, and exact post-write readback. Selected initial raw position requires full post-pending review, exact response/GET agreement and a newer complete layout with unchanged survivor positions. Provider renumbering is uncertain; no repair reorder, retry or rollback is performed.",
       inputSchema: channelCreationExecuteInputSchema,
       outputSchema: toolOutputSchema,
       title: "Execute reviewed Discord channel creation",
