@@ -975,3 +975,8 @@ export const CHANNEL_TYPE_NAMES = Object.freeze({
   [DISCORD_CHANNEL_TYPES.forum]: "guild-forum",
   [DISCORD_CHANNEL_TYPES.media]: "guild-media",
 } as const)
+
+export const DIRECT_MESSAGE_RESPONSE_LIMITS = Object.freeze({
+  messageBytes: 256 * 1_024,
+  pageBytes: 2_500_000,
+})

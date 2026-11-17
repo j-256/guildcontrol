@@ -1440,3 +1440,24 @@ test("guild media receipts bind known exact guild resource in every outcome", as
   await assert.rejects(store.reserve({ ...media("pending","extra"),iconHash:"private-hash" } as unknown as OperationReceipt),OperationStoreError)
   await assert.rejects(store.reserve({ ...media("completed","drift"),verification:"drift" }),OperationStoreError)
 })
+
+test("static embed DM receipts preserve exact content-free stages across restart", async (context) => {
+  const root = await mkdtemp(join(tmpdir(), "guildcontrol-dm-embeds-store-"))
+  context.after(() => rm(root, { recursive: true, force: true }))
+  const store = new FileOperationStore(root)
+  const receipt = (stage: DirectMessageOperationReceipt["stage"]) => directMessageReceipt(stage, stage === "terminal" ? "completed" : "pending", "embeds")
+  await store.reserveDirectMessage(receipt("reserved"))
+  await store.checkpointDirectMessage(receipt("channel-ready"))
+  await store.checkpointDirectMessage(receipt("message-dispatched"))
+  await store.finishDirectMessage(receipt("terminal"))
+  const restarted = new FileOperationStore(root)
+  assert.deepEqual(await restarted.getDirectMessage("direct-message-change", receipt("reserved").operationKeyHash), receipt("terminal"))
+  assert.equal((await restarted.reserveDirectMessage(receipt("reserved"))).created, false)
+  for (const extra of [{ content: "private preserved content" }, { embeds: [{ description: "private embed" }] }, { messageFormat: "rich" },
+    { action: "reply", channelId: CHANNEL_ID, replyToMessageId: "500" }, { attachmentSizeBytes: 1 }]) {
+    await assert.rejects(new FileOperationStore(join(root, "invalid")).reserveDirectMessage({ ...receipt("reserved"), ...extra } as unknown as DirectMessageOperationReceipt))
+  }
+  const directory = join(root, (await readdir(root)).find((name) => name !== "invalid") as string)
+  const persisted = (await Promise.all(["pending.json", "channel-ready/receipt.json", "message-dispatched/receipt.json", "terminal/receipt.json"].map((name) => readFile(join(directory, name), "utf8")))).join("\n")
+  assert.doesNotMatch(persisted, /private preserved|private embed|description|username|reviewReason/u)
+})

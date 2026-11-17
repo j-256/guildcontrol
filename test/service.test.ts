@@ -74,7 +74,7 @@ import type {
   OperationReceipt,
   OperationStore,
 } from "../src/operation-store.js"
-import { operationKeyHash } from "../src/operation-store.js"
+import { FileOperationStore, operationKeyHash } from "../src/operation-store.js"
 import {
   normalizeSoundboardPlaybackRequest,
   soundboardPlaybackIntentKey,
@@ -2136,6 +2136,35 @@ test("service rejects application entitlement write policy before identity or SK
   )
   assert.equal(outsideScope.calls.application, 0)
   assert.equal(outsideScope.calls.user, 0)
+})
+
+test("service snapshots nested static embed DM intent before identity awaits", async (context) => {
+  const root = await mkdtemp(join(tmpdir(), "guildcontrol-dm-embed-facade-"))
+  context.after(() => rm(root, { recursive: true, force: true }))
+  let release!: () => void
+  const gate = new Promise<void>((resolve) => { release = resolve })
+  const unexpected = async (): Promise<never> => { throw new Error("Unexpected DM mutation or message read during planning") }
+  const request = { action: "send" as const, acknowledgeExpectedRecipientContact: true as const, operationKey: "static-embed-dm-facade-0001", recipientId: MEMBER_USER_ID, reviewReason: "Reviewed private contact",
+    message: { kind: "embeds" as const, content: "  Approved plaintext  ", embeds: [{ title: "Approved title" }] },
+  }
+  const { service, calls } = serviceFixture({ operationStore: new FileOperationStore(join(root, "operations")), client: {
+    async getCurrentApplication() { await gate; return application() },
+    createDirectComponentMessage: unexpected, createDirectMessage: unexpected, createDirectMessageChannel: unexpected,
+    deleteDirectMessage: unexpected, editDirectComponentMessage: unexpected, editDirectMessage: unexpected,
+    getDirectMessage: unexpected, getDirectMessageChannel: unexpected, listDirectMessages: unexpected,
+    createDirectEmbedMessage: unexpected, editDirectEmbedMessage: unexpected,
+    async getDirectMessageUser(userId) { return { id: userId, bot: false, system: false, unknownFieldCount: 0 } },
+  }, configOverrides: { capabilities: { directMessageDelivery: true }, scopes: { directMessageUserIds: [MEMBER_USER_ID] } } })
+  const pending = service.planDirectMessageChange(request)
+  request.message.embeds[0]!.title = "Changed nested title"
+  request.message.content = "Changed plaintext"
+  release()
+  const plan = await pending
+  assert.equal(plan.desired.message?.kind, "embeds")
+  if (plan.desired.message?.kind !== "embeds") throw new Error("Missing static embeds")
+  assert.equal(plan.desired.message.embeds[0]?.title, "Approved title")
+  assert.equal(plan.desired.message.content, "  Approved plaintext  ")
+  assert.equal(calls.activityAppends, 0)
 })
 
 test("service requires private attachment client support only when its gate is enabled", async (context) => {

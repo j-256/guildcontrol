@@ -5,6 +5,18 @@ import {
   timingSafeEqual,
 } from "node:crypto"
 import { basename, isAbsolute } from "node:path"
+import { isDeepStrictEqual } from "node:util"
+
+import {
+  compileNormalizedEmbedLayout,
+  embedLayoutsEqual,
+  embedLayoutText,
+  normalizeEmbedLayout,
+  parseDiscordEmbedResponse,
+  type EmbedLayoutInput,
+  type NormalizedEmbedLayout,
+} from "./embed-layout.js"
+import { isExplicitOffsetIso8601Timestamp } from "./iso-timestamp.js"
 
 import type {
   ActivityStore,
@@ -107,12 +119,25 @@ export interface DirectMessageAttachmentBody {
   kind: "attachment"
 }
 
+export interface DirectMessageEmbedBody {
+  kind: "embeds"
+  embeds: readonly EmbedLayoutInput[]
+  content?: string
+}
+
+export type DirectMessageReplyBody =
+  | DirectMessageAttachmentBody
+  | DirectMessageComponentBody
+  | DirectMessageTextBody
+
 export type DirectMessageBody =
+  | DirectMessageEmbedBody
   | DirectMessageAttachmentBody
   | DirectMessageComponentBody
   | DirectMessageTextBody
 
 export type DirectMessageEditableBody =
+  | DirectMessageEmbedBody
   | DirectMessageComponentBody
   | DirectMessageTextBody
 
@@ -126,7 +151,7 @@ export interface DirectMessageReplyRequest extends DirectMessageRequestBase {
   acknowledgeExpectedRecipientContact: true
   action: "reply"
   channelId: string
-  message: DirectMessageBody
+  message: DirectMessageReplyBody
   replyToMessageId: string
 }
 
@@ -175,12 +200,26 @@ export interface NormalizedDirectMessageAttachmentBody {
   kind: "attachment"
 }
 
+export interface NormalizedDirectMessageEmbedBody {
+  kind: "embeds"
+  embeds: NormalizedEmbedLayout
+  content: string | null
+  contentMode: "preserve" | "replace"
+}
+
+export type NormalizedDirectMessageReplyBody =
+  | NormalizedDirectMessageAttachmentBody
+  | NormalizedDirectMessageComponentBody
+  | NormalizedDirectMessageTextBody
+
 export type NormalizedDirectMessageBody =
+  | NormalizedDirectMessageEmbedBody
   | NormalizedDirectMessageAttachmentBody
   | NormalizedDirectMessageComponentBody
   | NormalizedDirectMessageTextBody
 
 export type NormalizedDirectMessageEditableBody =
+  | NormalizedDirectMessageEmbedBody
   | NormalizedDirectMessageComponentBody
   | NormalizedDirectMessageTextBody
 
@@ -196,7 +235,7 @@ export interface NormalizedDirectMessageReplyRequest
   acknowledgeExpectedRecipientContact: true
   action: "reply"
   channelId: string
-  message: NormalizedDirectMessageBody
+  message: NormalizedDirectMessageReplyBody
   replyToMessageId: string
 }
 
@@ -223,6 +262,7 @@ export type DirectMessageType =
   | "reply"
 
 export type DirectMessagePresentation =
+  | "static-embeds"
   | "single-attachment"
   | "static-components-v2"
   | "text"
@@ -245,6 +285,7 @@ export interface DirectMessageView {
   content: string
   editedTimestamp: string | null
   embedCount: number
+  embedLayout?: NormalizedEmbedLayout | null
   flags: number
   id: string
   mentionEveryone: boolean
@@ -373,6 +414,8 @@ export interface DirectMessageChangeResult {
 }
 
 export interface DirectMessageServiceClient {
+  createDirectEmbedMessage?: DiscordClient["createDirectEmbedMessage"]
+  editDirectEmbedMessage?: DiscordClient["editDirectEmbedMessage"]
   createDirectAttachmentMessage: DiscordClient["createDirectAttachmentMessage"]
   createDirectMessage: DiscordClient["createDirectMessage"]
   createDirectComponentMessage: DiscordClient["createDirectComponentMessage"]
@@ -414,6 +457,7 @@ const REVIEW_REASON_CONTROL_PATTERN = /[\u0000-\u001F\u007F]/u
 const MESSAGE_CONTROL_PATTERN = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/u
 const ATTACHMENT_DESCRIPTION_CONTROL_PATTERN = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/u
 const ATTACHMENT_FILENAME_CONTROL_OR_SEPARATOR_PATTERN = /[\\/\u0000-\u001F\u007F]/u
+const STATIC_DM_MESSAGE_ABSENCE = Object.freeze({ httpStatus: 404, discordCode: 10008 })
 const DISCORD_MESSAGE_FLAGS_MAX = 0xFFFF_FFFF
 const SUPPORTED_MESSAGE_TYPES: Readonly<Record<number, DirectMessageType>> = Object.freeze({
   [DISCORD_MESSAGE_TYPES.chatInputCommand]: "chat-input-command",
@@ -587,11 +631,24 @@ function normalizeDirectMessageAttachmentBody(
 
 function normalizeDirectMessageBody(
   value: unknown,
+  action: "send" | "edit" | "reply",
 ): NormalizedDirectMessageBody {
   if (!value || typeof value !== "object" || Array.isArray(value)) {
     throw new RangeError("Discord direct-message body must be an exact object")
   }
-  const record = value as Record<string, unknown>
+  const record = { ...value } as Record<string, unknown>
+  if (record.kind === "embeds") {
+    if (action === "reply") throw new RangeError("Static embed reply creation is unsupported")
+    if (!exactOptionalKeys(record, ["kind", "embeds"], ["content"])
+      || Object.hasOwn(record, "content") && typeof record.content !== "string") {
+      throw new RangeError("Static embed DM body requires exact embeds and optional text")
+    }
+    const content = record.content === "" ? undefined : record.content
+    const embeds = normalizeEmbedLayout(record.embeds)
+    if (content !== undefined) assertStaticPlaintext(content)
+    if (/<@&|@everyone|@here/i.test(embedLayoutText(embeds))) throw new RangeError("Static embed DM cannot contain role or broadcast mentions")
+    return { embeds, content: typeof content === "string" ? content : null, kind: "embeds", contentMode: action === "edit" && content === undefined ? "preserve" : "replace" }
+  }
   if (record.kind === "attachment") {
     return normalizeDirectMessageAttachmentBody(record)
   }
@@ -635,7 +692,7 @@ export function normalizeDirectMessageChangeRequest(
   if (!request || typeof request !== "object" || Array.isArray(request)) {
     throw new RangeError("Discord direct-message request must be an exact object")
   }
-  const record = request as unknown as Record<string, unknown>
+  const record = { ...request } as unknown as Record<string, unknown>
   if (record.action === "send") {
     if (
       !exactKeys(record, [
@@ -656,7 +713,7 @@ export function normalizeDirectMessageChangeRequest(
       ...normalizeBase(record),
       acknowledgeExpectedRecipientContact: true,
       action: "send",
-      message: normalizeDirectMessageBody(record.message),
+      message: normalizeDirectMessageBody(record.message, "send"),
     }
   }
   if (record.action === "reply") {
@@ -679,12 +736,14 @@ export function normalizeDirectMessageChangeRequest(
     }
     assertSnowflake(record.channelId, "Discord direct-message channel ID")
     assertSnowflake(record.replyToMessageId, "Discord direct-message reply target ID")
+    const message = normalizeDirectMessageBody(record.message, "reply")
+    if (message.kind === "embeds") throw new RangeError("Static embed reply creation is unsupported")
     return {
       ...normalizeBase(record),
       acknowledgeExpectedRecipientContact: true,
       action: "reply",
       channelId: record.channelId,
-      message: normalizeDirectMessageBody(record.message),
+      message,
       replyToMessageId: record.replyToMessageId,
     }
   }
@@ -706,7 +765,7 @@ export function normalizeDirectMessageChangeRequest(
     }
     assertSnowflake(record.channelId, "Discord direct-message channel ID")
     assertSnowflake(record.messageId, "Discord direct-message message ID")
-    const message = normalizeDirectMessageBody(record.message)
+    const message = normalizeDirectMessageBody(record.message, "edit")
     if (message.kind === "attachment") {
       throw new RangeError(
         "Discord direct-message attachment bodies are valid only for send and reply",
@@ -775,6 +834,26 @@ export function directMessageRequestDigest(
     applicationId,
     botId,
     domain: "guildcontrol-direct-message-request.v3",
+    request,
+  })
+}
+
+function embedRequestDigest(key: Uint8Array, applicationId: string, botId: string,
+  request: NormalizedDirectMessageChangeRequest, body: NormalizedDirectMessageEmbedBody, replyToMessageId: string | null): string {
+  return reviewedPlanDigest(key, { applicationId, botId, domain: "guildcontrol-direct-message-embed-effective-request.v1", request,
+    desired: { content: body.content, embeds: body.embeds, replyToMessageId } })
+}
+
+function staticEmbedDeletionRequestDigest(
+  key: Uint8Array,
+  applicationId: string,
+  botId: string,
+  request: NormalizedDirectMessageDeleteRequest,
+): string {
+  return reviewedPlanDigest(key, {
+    applicationId,
+    botId,
+    domain: "guildcontrol-direct-message-static-embed-delete-request.v1",
     request,
   })
 }
@@ -922,6 +1001,122 @@ function validateReadContent(content: unknown): asserts content is string {
   }
 }
 
+function assertStaticPlaintext(value: unknown): asserts value is string {
+  if (typeof value !== "string"
+    || value.length > DISCORD_LIMITS.messageContentCharacters
+    || MESSAGE_CONTROL_PATTERN.test(value)
+    || /https?:\/\//iu.test(value)
+    || /<@&|@everyone|@here/iu.test(value)) {
+    throw new RangeError("Static embed DM plaintext is invalid")
+  }
+  assertValidUnicode(value, "Static embed DM plaintext")
+}
+
+function assertCanonicalId(value: unknown): asserts value is string {
+  assertSnowflake(value, "Static embed DM identity")
+  if (!/^[1-9][0-9]*$/.test(value)) throw new DirectMessageEvidenceError("Static embed DM identity is invalid")
+}
+
+function assertStaticChannel(channel: DiscordDirectMessageChannelEvidence, channelId: string, recipientId: string): void {
+  assertCanonicalId(channelId)
+  if (channel.id !== channelId || channel.type !== 1 || !Number.isSafeInteger(channel.unknownFieldCount) || channel.unknownFieldCount < 0
+    || channel.recipient?.id !== recipientId || channel.recipient.bot !== false || channel.recipient.system !== false
+    || !Number.isSafeInteger(channel.recipient.unknownFieldCount) || channel.recipient.unknownFieldCount < 0) {
+    throw new DirectMessageEvidenceError("Static embed DM channel evidence is incomplete")
+  }
+}
+
+function assertStaticEnvelope(message: DiscordMessage): void {
+  const raw = message as unknown as Record<string, unknown>
+  for (const key of ["id", "channel_id", "author", "type", "content", "timestamp"]) {
+    if (!Object.hasOwn(raw, key)) throw new DirectMessageEvidenceError("Static embed DM message evidence is incomplete")
+  }
+  if (!message.author || !Object.hasOwn(message.author, "id")) throw new DirectMessageEvidenceError("Static embed DM author evidence is incomplete")
+  for (const key of ["attachments", "components", "embeds", "mentions", "mention_roles"]) {
+    const value = raw[key]
+    if (!Object.hasOwn(raw, key) || !Array.isArray(value)
+      || value.length > DISCORD_LIMITS.channelMessages
+      || Array.from({ length: value.length }, (_, index) => Object.hasOwn(value, index)).some((present) => !present)) {
+      throw new DirectMessageEvidenceError("Static embed DM array evidence is incomplete")
+    }
+    if (key !== "embeds" && value.length !== 0) throw new DirectMessageEvidenceError("Static embed DM contains unsupported decoration")
+  }
+  for (const key of ["pinned", "tts", "mention_everyone"]) {
+    if (!Object.hasOwn(raw, key) || raw[key] !== false) throw new DirectMessageEvidenceError("Static embed DM boolean evidence is incomplete")
+  }
+  if (!Object.hasOwn(raw, "flags") || raw.flags !== 0
+    || !Object.hasOwn(raw, "edited_timestamp")
+    || !(raw.edited_timestamp === null || isExplicitOffsetIso8601Timestamp(raw.edited_timestamp))
+    || !isExplicitOffsetIso8601Timestamp(raw.timestamp)
+    || message.type !== DISCORD_MESSAGE_TYPES.default && message.type !== DISCORD_MESSAGE_TYPES.reply) {
+    throw new DirectMessageEvidenceError("Static embed DM state evidence is incomplete")
+  }
+  assertCanonicalId(message.id)
+  assertCanonicalId(message.channel_id)
+  assertCanonicalId(message.author?.id)
+  if (message.author?.system !== undefined && message.author.system !== false) throw new DirectMessageEvidenceError("Static embed DM author evidence is invalid")
+  for (const key of ["poll", "call", "activity", "interaction", "interaction_metadata", "application", "application_id", "webhook_id", "guild_id", "thread"]) {
+    if (Object.hasOwn(raw, key)) throw new DirectMessageEvidenceError("Static embed DM contains unsupported decoration")
+  }
+  for (const key of ["message_snapshots", "sticker_items", "stickers", "reactions"]) {
+    if (Object.hasOwn(raw, key) && (!Array.isArray(raw[key]) || (raw[key] as unknown[]).length !== 0)) {
+      throw new DirectMessageEvidenceError("Static embed DM contains unsupported decoration")
+    }
+  }
+  if (message.type === DISCORD_MESSAGE_TYPES.reply) {
+    const reference = message.message_reference
+    if (!reference || !exactOptionalKeys(reference as unknown as Record<string, unknown>, ["message_id"], ["channel_id", "type"])
+      || reference.type !== undefined && reference.type !== DISCORD_MESSAGE_REFERENCE_TYPES.default
+      || reference.channel_id !== undefined && reference.channel_id !== message.channel_id) throw new DirectMessageEvidenceError("Static embed DM reference is invalid")
+    assertCanonicalId(reference.message_id)
+  } else if (Object.hasOwn(raw, "message_reference") || Object.hasOwn(raw, "referenced_message")) {
+    throw new DirectMessageEvidenceError("Static embed DM reference is unsupported")
+  }
+}
+
+function assertStaticEnvelopeEvidenceView(message: DirectMessageView): void {
+  if (message.presentation !== "static-embeds" || message.embedLayout === undefined) throw new DirectMessageEvidenceError("Static embed DM evidence is unavailable")
+}
+
+function isEmbedRequest(request: NormalizedDirectMessageChangeRequest): request is NormalizedDirectMessageSendRequest | NormalizedDirectMessageEditRequest {
+  return request.action !== "delete" && request.message.kind === "embeds"
+}
+
+function frozenSnapshot<T>(value: T): T {
+  const cloned = structuredClone(value)
+  function freeze(item: unknown): void {
+    if (item && typeof item === "object") {
+      for (const child of Object.values(item)) freeze(child)
+      Object.freeze(item)
+    }
+  }
+  freeze(cloned)
+  return cloned
+}
+
+function strictSafeError(error: unknown): string {
+  if (error instanceof DiscordApiError) {
+    const status = Number.isSafeInteger(error.status) && error.status >= 100 && error.status <= 599 ? error.status : "unknown"
+    const code = Number.isSafeInteger(error.code) && (error.code as number) >= 0 ? error.code : "unknown"
+    return `DiscordApiError.${status}.${code}`
+  }
+  if (error instanceof DirectMessageEvidenceError) return "DirectMessageEvidenceError"
+  if (error instanceof DirectMessagePlanChangedError) return "DirectMessagePlanChangedError"
+  if (error instanceof DirectMessageOperationConflictError) return "DirectMessageOperationConflictError"
+  return "Error"
+}
+
+function strictMessageAbsent(error: unknown): boolean {
+  return error instanceof DiscordApiError
+    && error.status === STATIC_DM_MESSAGE_ABSENCE.httpStatus
+    && error.code === STATIC_DM_MESSAGE_ABSENCE.discordCode
+}
+
+function strictKnownFailure(error: unknown): boolean {
+  return error instanceof DiscordApiError && Number.isSafeInteger(error.status)
+    && error.status >= 400 && error.status < 500 && error.status !== 408 && error.status !== 429
+}
+
 function projectDirectMessage(
   message: DiscordMessage,
   channelId: string,
@@ -1004,11 +1199,21 @@ function projectDirectMessage(
   const mentionedUserCount = collectionCount(message.mentions, "user mention")
   const pinned = message.pinned ?? false
   const reactionCount = collectionCount(message.reactions, "reaction")
+  let embedLayout: NormalizedEmbedLayout | null = null
   let componentLayout: NormalizedComponentLayout | null = null
   let componentPreview: string | null = null
   let attachment: DirectMessageView["attachment"] = null
   let presentation: DirectMessagePresentation = "unsupported-rich"
-  if (
+  if (embedCount > 0) {
+    try {
+      assertStaticEnvelope(message)
+      assertStaticPlaintext(message.content)
+      embedLayout = parseDiscordEmbedResponse(message.embeds)
+      presentation = "static-embeds"
+    } catch {
+      embedLayout = null
+    }
+  } else if (
     flags === DISCORD_MESSAGE_FLAGS.isComponentsV2
     && message.content === ""
     && attachmentCount === 0
@@ -1067,6 +1272,7 @@ function projectDirectMessage(
     content: message.content,
     editedTimestamp: message.edited_timestamp ?? null,
     embedCount,
+    ...(embedLayout === null ? {} : { embedLayout }),
     flags,
     id: message.id,
     mentionEveryone,
@@ -1088,7 +1294,11 @@ function messageMatchesBody(
   replyToMessageId: string | null,
   attachmentSizeBytes: number | null = null,
 ): boolean {
-  const bodyMatches = body.kind === "text"
+  const bodyMatches = body.kind === "embeds"
+    ? message.presentation === "static-embeds" && message.flags === 0
+      && message.content === (body.content ?? "") && message.embedLayout != null
+      && embedLayoutsEqual(message.embedLayout, body.embeds)
+    : body.kind === "text"
     ? message.presentation === "text"
       && message.flags === 0
       && message.content === body.content
@@ -1111,7 +1321,7 @@ function messageMatchesBody(
     && message.author === "connector"
     && message.replyToMessageId === replyToMessageId
     && message.attachmentCount === (body.kind === "attachment" ? 1 : 0)
-    && message.embedCount === 0
+    && message.embedCount === (body.kind === "embeds" ? body.embeds.length : 0)
     && !message.mentionEveryone
     && message.mentionedRoleCount === 0
     && message.mentionedUserCount === 0
@@ -1124,7 +1334,7 @@ function messageMatchesBody(
 function presentationForBody(
   body: NormalizedDirectMessageBody,
 ): DirectMessagePresentation {
-  return body.kind === "text"
+  return body.kind === "embeds" ? "static-embeds" : body.kind === "text"
     ? "text"
     : body.kind === "components-v2"
       ? "static-components-v2"
@@ -1135,6 +1345,14 @@ function assertEditableBotMessage(
   message: DirectMessageView,
   body: NormalizedDirectMessageEditableBody,
 ): void {
+  if (body.kind === "embeds") {
+    if (message.author !== "connector" || !["text", "static-embeds"].includes(message.presentation)
+      || message.flags !== 0 || message.attachmentCount !== 0 || message.componentCount !== 0
+      || message.mentionEveryone || message.mentionedRoleCount !== 0 || message.mentionedUserCount !== 0
+      || message.pinned || message.reactionCount !== 0 || message.stickerCount !== 0
+      || !["default", "reply"].includes(message.type)) throw new DirectMessageEvidenceError("Static embed edit requires an exact ordinary connector message")
+    return
+  }
   if (
     message.author !== "connector"
     || !["default", "reply"].includes(message.type)
@@ -1162,12 +1380,12 @@ function assertDeletableBotMessage(message: DirectMessageView): void {
   if (
     message.author !== "connector"
     || !["default", "reply"].includes(message.type)
-    || !["single-attachment", "static-components-v2", "text"].includes(
+    || !["single-attachment", "static-components-v2", "static-embeds", "text"].includes(
       message.presentation,
     )
     || message.attachmentCount !== (attachment ? 1 : 0)
     || attachment !== (message.attachment !== null)
-    || message.embedCount !== 0
+    || message.embedCount !== (message.presentation === "static-embeds" ? message.embedLayout?.length : 0)
     || message.flags !== (message.presentation === "text"
       ? 0
       : message.presentation === "static-components-v2"
@@ -1295,7 +1513,7 @@ function requestMessageFormat(
 function directMessageBodyPreview(
   body: NormalizedDirectMessageBody,
 ): string | null {
-  return body.kind !== "components-v2"
+  return body.kind === "embeds" ? embedLayoutText(body.embeds) : body.kind !== "components-v2"
     ? null
     : reviewComponentLayout(body.components, []).preview
 }
@@ -1444,6 +1662,7 @@ export class DirectMessageService {
   }
 
   #assertActionPolicy(request: NormalizedDirectMessageChangeRequest): void {
+    if (isEmbedRequest(request) && typeof this.#client[request.action === "send" ? "createDirectEmbedMessage" : "editDirectEmbedMessage"] !== "function") throw new DirectMessageEvidenceError("Static embed DM write transport is unavailable")
     if (
       request.action !== "delete"
       && request.message.kind === "components-v2"
@@ -1484,12 +1703,18 @@ export class DirectMessageService {
     applicationId: string,
     botId: string,
     options: RequestOptions,
+    strict = false,
   ): Promise<void> {
     assertSnowflake(applicationId, "Discord connector application ID")
     assertSnowflake(botId, "Discord connector bot ID")
+    if (strict) {
+      assertCanonicalId(applicationId)
+      assertCanonicalId(botId)
+    }
     const application = await this.#client.getCurrentApplication(options)
     const user = await this.#client.getCurrentUser(options)
     assertPinnedIdentity(application, user, applicationId, botId)
+    if (strict && (application.bot?.id !== botId || application.bot.bot !== true || user.system !== undefined && user.system !== false)) throw new DirectMessageEvidenceError("Static embed DM connector identity is incomplete")
   }
 
   async #channel(
@@ -1513,9 +1738,13 @@ export class DirectMessageService {
     options: RequestOptions,
   ): Promise<{ evidence: PlanEvidence; plan: DirectMessagePlan }> {
     this.#assertActionPolicy(request)
-    await this.#identity(applicationId, botId, options)
+    if (isEmbedRequest(request)) {
+      for (const id of [applicationId, botId, request.recipientId, ...(request.action === "edit" ? [request.channelId, request.messageId] : [])]) assertCanonicalId(id)
+    }
+    await this.#identity(applicationId, botId, options, isEmbedRequest(request))
     let channel: DiscordDirectMessageChannelEvidence | null = null
     let current: DirectMessageView | null = null
+    let strictCurrentEvidence: unknown = null
     let file: AttachmentFileSnapshot | null = null
     let recipient: DiscordDirectMessageUserEvidence
     if (request.action === "send") {
@@ -1529,6 +1758,7 @@ export class DirectMessageService {
       recipient = evidence[0]
       file = evidence[1]
       assertEligibleRecipient(recipient, request.recipientId)
+      if (isEmbedRequest(request) && (recipient.bot !== false || recipient.system !== false || !Number.isSafeInteger(recipient.unknownFieldCount) || recipient.unknownFieldCount < 0)) throw new DirectMessageEvidenceError("Static embed DM recipient evidence is incomplete")
     } else {
       channel = await this.#channel(
         request.recipientId,
@@ -1536,6 +1766,7 @@ export class DirectMessageService {
         options,
       )
       recipient = channel.recipient
+      if (isEmbedRequest(request)) assertStaticChannel(channel, request.channelId, request.recipientId)
       const targetId = request.action === "reply"
         ? request.replyToMessageId
         : request.messageId
@@ -1555,22 +1786,36 @@ export class DirectMessageService {
         request.recipientId,
         targetId,
       )
+      if (isEmbedRequest(request) || request.action === "delete" && current.presentation === "static-embeds") {
+        assertStaticEnvelope(message)
+        if (request.action === "delete") {
+          for (const id of [applicationId, botId, request.recipientId, request.channelId, request.messageId]) assertCanonicalId(id)
+          assertStaticChannel(channel, request.channelId, request.recipientId)
+          await this.#identity(applicationId, botId, options, true)
+        }
+        strictCurrentEvidence = { reference: message.message_reference ?? null, editedTimestamp: message.edited_timestamp, tts: message.tts }
+      }
       if (request.action === "edit") {
         assertEditableBotMessage(current, request.message)
       } else if (request.action === "delete") {
         assertDeletableBotMessage(current)
       }
     }
+    const desiredMessage = request.action === "delete" ? null : request.message.kind === "embeds"
+      ? { ...request.message, content: request.message.contentMode === "preserve" ? current?.content || null : request.message.content }
+      : request.message
     const effect = request.action === "edit"
       && current !== null
       && messageMatchesBody(
         current,
-        request.message,
+        desiredMessage as NormalizedDirectMessageBody,
         current.replyToMessageId,
       )
         ? "none"
         : "change"
-    const desiredMessage = request.action === "delete" ? null : request.message
+    if (desiredMessage?.kind === "embeds" && desiredMessage.content !== null) {
+      assertStaticPlaintext(desiredMessage.content)
+    }
     const desiredComponentReview = desiredMessage?.kind === "components-v2"
       ? reviewComponentLayout(desiredMessage.components, [])
       : null
@@ -1649,6 +1894,7 @@ export class DirectMessageService {
       botId,
       channel,
       current,
+      strictCurrentEvidence,
       desired: {
         linkOrigins: desiredComponentReview?.linkOrigins ?? [],
         linkUrls: desiredComponentReview?.linkUrls ?? [],
@@ -1766,7 +2012,7 @@ export class DirectMessageService {
         "Discord returned an invalid direct-message history page",
       )
     }
-    const projected = messages.map((message) => projectDirectMessage(
+    const projected = Array.from(messages, (message) => projectDirectMessage(
       message,
       channelId,
       botId,
@@ -1812,6 +2058,7 @@ export class DirectMessageService {
     request: DirectMessageChangeRequest,
     options: RequestOptions = {},
   ): Promise<DirectMessagePlan> {
+    options = { ...options }
     return this.#buildPlan(
       applicationId,
       botId,
@@ -1826,7 +2073,10 @@ export class DirectMessageService {
     request: NormalizedDirectMessageChangeRequest,
     receipt: DirectMessageOperationReceipt,
     options: RequestOptions,
+    strictStaticDelete = false,
   ): Promise<DirectMessageVerificationResult> {
+    const strict = isEmbedRequest(request) || strictStaticDelete
+    let requestMatched = !isEmbedRequest(request)
     const base = {
       action: request.action,
       activityId: receipt.activityId,
@@ -1837,7 +2087,7 @@ export class DirectMessageService {
       receiptStage: receipt.stage,
       receiptStatus: receipt.status,
       recipientId: request.recipientId,
-      requestMatched: true,
+      requestMatched,
       schemaVersion: SCHEMA_VERSION,
       timestamp: receipt.timestamp,
     }
@@ -1879,12 +2129,18 @@ export class DirectMessageService {
         status: "blocked",
       }
     }
-    await this.#identity(applicationId, botId, options)
-    await this.#channel(
+    if (strict) {
+      assertCanonicalId(request.recipientId)
+      assertCanonicalId(receipt.channelId)
+      assertCanonicalId(receipt.messageId)
+    }
+    await this.#identity(applicationId, botId, options, strict)
+    const channel = await this.#channel(
       request.recipientId,
       receipt.channelId as string,
       options,
     )
+    if (strict) assertStaticChannel(channel, receipt.channelId as string, request.recipientId)
     let matched = false
     if (request.action === "delete") {
       try {
@@ -1894,7 +2150,7 @@ export class DirectMessageService {
           options,
         )
       } catch (error) {
-        if (error instanceof DiscordApiError && error.status === 404) matched = true
+        if (strict ? strictMessageAbsent(error) : error instanceof DiscordApiError && error.status === 404) matched = true
         else throw error
       }
     } else {
@@ -1910,9 +2166,19 @@ export class DirectMessageService {
           request.recipientId,
           receipt.messageId as string,
         )
+        let expectedBody = request.message
+        if (isEmbedRequest(request) && request.message.kind === "embeds") {
+          assertStaticEnvelopeEvidenceView(observed)
+          const effective = { ...request.message, content: request.message.contentMode === "preserve" ? observed.content || null : request.message.content }
+          if (!matchingDigest(receipt.requestDigest, embedRequestDigest(this.#verificationKey, applicationId, botId, request, effective, request.action === "edit" ? receipt.replyToMessageId : null))) {
+            return { ...base, requestMatched: false, readbackMatched: false, reason: "request-mismatch", status: "blocked" }
+          }
+          expectedBody = effective
+          requestMatched = true
+        }
         matched = messageMatchesBody(
           observed,
-          request.message,
+          expectedBody,
           request.action === "reply"
             ? request.replyToMessageId
             : request.action === "edit"
@@ -1927,6 +2193,7 @@ export class DirectMessageService {
     return {
       ...base,
       readbackMatched: matched,
+      requestMatched,
       reason: matched ? "verified" : "message-drifted",
       status: matched ? "verified" : "drifted",
     }
@@ -1938,6 +2205,7 @@ export class DirectMessageService {
     requestValue: DirectMessageChangeRequest,
     options: RequestOptions = {},
   ): Promise<DirectMessageVerificationResult> {
+    options = { ...options }
     const request = normalizeDirectMessageChangeRequest(requestValue)
     this.#assertActionPolicy(request)
     const requestDigest = directMessageRequestDigest(
@@ -1972,7 +2240,9 @@ export class DirectMessageService {
         status: "not-found",
       }
     }
-    if (!matchingDigest(receipt.requestDigest, requestDigest)) {
+    const strictStaticDelete = request.action === "delete"
+      && matchingDigest(receipt.requestDigest, staticEmbedDeletionRequestDigest(this.#verificationKey, applicationId, botId, request))
+    if (!isEmbedRequest(request) && !strictStaticDelete && !matchingDigest(receipt.requestDigest, requestDigest)) {
       return {
         ...emptyBase,
         receiptStage: receipt.stage,
@@ -1987,6 +2257,7 @@ export class DirectMessageService {
       request,
       receipt,
       options,
+      strictStaticDelete,
     )
   }
 
@@ -1997,6 +2268,7 @@ export class DirectMessageService {
     expectedDigest: string,
     options: RequestOptions = {},
   ): Promise<DirectMessageChangeResult> {
+    options = { ...options }
     const request = normalizeDirectMessageChangeRequest(requestValue)
     if (!REVIEWED_PLAN_DIGEST_PATTERN.test(expectedDigest)) {
       throw new RangeError("Discord direct-message plan digest is invalid")
@@ -2013,7 +2285,9 @@ export class DirectMessageService {
       request.operationKeyHash,
     )
     if (existing) {
-      if (!matchingDigest(existing.requestDigest, requestDigest)) {
+      const strictStaticDelete = request.action === "delete"
+        && matchingDigest(existing.requestDigest, staticEmbedDeletionRequestDigest(this.#verificationKey, applicationId, botId, request))
+      if (!isEmbedRequest(request) && !strictStaticDelete && !matchingDigest(existing.requestDigest, requestDigest)) {
         throw new DirectMessageOperationConflictError(receiptView(existing))
       }
       if (
@@ -2026,6 +2300,7 @@ export class DirectMessageService {
           request,
           existing,
           options,
+          strictStaticDelete,
         )
         if (verification.status === "verified") {
           return {
@@ -2083,6 +2358,12 @@ export class DirectMessageService {
         status: "already-current",
       }
     }
+    const strict = isEmbedRequest(request) || plan.current?.presentation === "static-embeds"
+    const effectiveDigest = isEmbedRequest(request) && plan.desired.message?.kind === "embeds"
+      ? embedRequestDigest(this.#verificationKey, applicationId, botId, request, plan.desired.message, plan.desired.replyToMessageId)
+      : request.action === "delete" && strict
+        ? staticEmbedDeletionRequestDigest(this.#verificationKey, applicationId, botId, request)
+        : requestDigest
     const targets = [writeResourceTarget("user", request.recipientId)]
     if (request.action !== "send") {
       targets.push(writeResourceTarget("channel", request.channelId))
@@ -2098,7 +2379,7 @@ export class DirectMessageService {
         planDigest: plan.digest,
         targets,
       },
-      () => this.#executeReserved(
+      () => strict ? this.#executeStaticReserved(applicationId, botId, frozenSnapshot(request), effectiveDigest, frozenSnapshot(plan), options) : this.#executeReserved(
         botId,
         request,
         requestDigest,
@@ -2107,6 +2388,131 @@ export class DirectMessageService {
         options,
       ),
     )
+  }
+
+  async #assertStaticStage(
+    applicationId: string, botId: string, request: NormalizedDirectMessageChangeRequest,
+    plan: DirectMessagePlan, receipt: DirectMessageOperationReceipt, options: RequestOptions,
+    channel?: DiscordDirectMessageChannelEvidence,
+  ): Promise<void> {
+    const proof = reviewedPlanDigest(this.#planKey, { applicationId, botId, request, plan, receipt, channel: channel ?? null, domain: "guildcontrol-direct-message-static-stage.v1" })
+    const fresh = await this.#buildPlan(applicationId, botId, request, options)
+    if (!matchingDigest(fresh.plan.digest, plan.digest)) throw new DirectMessagePlanChangedError(plan.digest, fresh.plan.digest)
+    if (channel !== undefined) {
+      const currentChannel = await this.#channel(request.recipientId, channel.id, options)
+      assertStaticChannel(currentChannel, channel.id, request.recipientId)
+      if (!isDeepStrictEqual(currentChannel, channel)) throw new DirectMessageEvidenceError("Static embed DM channel evidence changed")
+    }
+    const stored = await this.#operationStore.getDirectMessage("direct-message-change", request.operationKeyHash)
+    if (!stored || !isDeepStrictEqual(stored, receipt)
+      || !matchingDigest(proof, reviewedPlanDigest(this.#planKey, { applicationId, botId, request, plan, receipt: stored, channel: channel ?? null, domain: "guildcontrol-direct-message-static-stage.v1" }))) {
+      throw new DirectMessageOperationConflictError({ status: "own-stage-mismatch" })
+    }
+    options.signal?.throwIfAborted()
+  }
+
+  async #executeStaticReserved(
+    applicationId: string, botId: string, request: NormalizedDirectMessageChangeRequest,
+    requestDigest: string, plan: DirectMessagePlan, options: RequestOptions,
+  ): Promise<DirectMessageChangeResult> {
+    const raced = await this.#operationStore.getDirectMessage("direct-message-change", request.operationKeyHash)
+    if (raced) throw new DirectMessageOperationConflictError({ status: "existing-operation" })
+    this.#limiter.reserve(request.recipientId)
+    const activityId = this.#randomId()
+    let owned = frozenSnapshot(operationReceipt({ activityId, plan, request, requestDigest, stage: "reserved", status: "pending", timestamp: this.#clock().toISOString() }))
+    const reservation = await this.#operationStore.reserveDirectMessage(structuredClone(owned))
+    if (!reservation.created || !isDeepStrictEqual(reservation.receipt, owned)) {
+      throw new DirectMessageOperationConflictError({ status: "reservation-mismatch" })
+    }
+    let channelId = requestChannelId(request)
+    let messageId = requestMessageId(request)
+    let dispatchStarted = false
+    let channelOpened = false
+    let messageDispatchStarted = false
+    let messageAcknowledged = false
+    try {
+      await this.#activityStore.append(activityEntry(owned))
+      await this.#assertStaticStage(applicationId, botId, request, plan, owned, options)
+      if (request.action === "send") {
+        dispatchStarted = true
+        const channel = frozenSnapshot(await this.#client.createDirectMessageChannel(request.recipientId, options))
+        assertStaticChannel(channel, channel.id, request.recipientId)
+        channelId = channel.id
+        channelOpened = true
+        owned = frozenSnapshot(operationReceipt({ activityId, channelId, plan, request, requestDigest, stage: "channel-ready", status: "pending", timestamp: this.#clock().toISOString() }))
+        await this.#operationStore.checkpointDirectMessage(structuredClone(owned))
+        await this.#activityStore.append(activityEntry(owned))
+        await this.#assertStaticStage(applicationId, botId, request, plan, owned, options, frozenSnapshot(channel))
+      }
+      if (channelId === null) throw new DirectMessageEvidenceError("Static embed DM lacks an exact channel")
+      const body = plan.desired.message
+      if (request.action === "delete") {
+        dispatchStarted = true
+        messageDispatchStarted = true
+        await this.#client.deleteDirectMessage(channelId, request.messageId, options)
+        messageAcknowledged = true
+      } else {
+        if (body?.kind !== "embeds" || request.action === "reply") throw new DirectMessageEvidenceError("Static embed DM body is unavailable")
+        dispatchStarted = true
+        const nonce = directMessageNonce(request, channelId)
+        messageDispatchStarted = true
+        const response = request.action === "send"
+          ? await this.#client.createDirectEmbedMessage!(channelId, {
+              ...(body.content === null ? {} : { content: body.content }), embeds: compileNormalizedEmbedLayout(body.embeds), nonce,
+            }, options)
+          : await this.#client.editDirectEmbedMessage!(channelId, request.messageId, {
+              content: body.content ?? "", embeds: compileNormalizedEmbedLayout(body.embeds),
+            }, options)
+        messageAcknowledged = true
+        assertStaticEnvelope(response)
+        const projected = projectDirectMessage(response, channelId, botId, request.recipientId, request.action === "edit" ? request.messageId : undefined)
+        if (!messageMatchesBody(projected, body, plan.desired.replyToMessageId)
+          || request.action === "send" && Object.hasOwn(response, "nonce") && response.nonce !== nonce) {
+          throw new DirectMessageEvidenceError("Static embed DM response does not match the reviewed state")
+        }
+        messageId = projected.id
+      }
+      if (messageId === null) throw new DirectMessageEvidenceError("Static embed DM message identity is unavailable")
+      const dispatched = operationReceipt({ activityId, channelId, messageId, plan, request, requestDigest, stage: "message-dispatched", status: "pending", timestamp: this.#clock().toISOString() })
+      await this.#operationStore.checkpointDirectMessage(dispatched)
+      await this.#activityStore.append(activityEntry(dispatched))
+      if (request.action === "delete") {
+        try {
+          await this.#client.getDirectMessage(channelId, messageId, options)
+          throw new DirectMessageEvidenceError("Static embed DM deletion readback still contains the message")
+        } catch (error) {
+          if (!strictMessageAbsent(error)) throw error
+        }
+      } else {
+        const response = await this.#client.getDirectMessage(channelId, messageId, options)
+        assertStaticEnvelope(response)
+        const projected = projectDirectMessage(response, channelId, botId, request.recipientId, messageId)
+        if (body === null || !messageMatchesBody(projected, body, plan.desired.replyToMessageId)
+          || request.action === "send" && Object.hasOwn(response, "nonce") && response.nonce !== directMessageNonce(request, channelId)) {
+          throw new DirectMessageEvidenceError("Static embed DM readback does not match the reviewed state")
+        }
+      }
+    } catch (error) {
+      const status = !dispatchStarted || (!channelOpened || messageDispatchStarted) && !messageAcknowledged && strictKnownFailure(error) ? "failed" : "uncertain"
+      const terminal = operationReceipt({ activityId, channelId, messageId, error: strictSafeError(error), plan, request, requestDigest, stage: "terminal", status, timestamp: this.#clock().toISOString() })
+      let operationRecordError: string | null = null
+      let activityRecordError: string | null = null
+      try { await this.#operationStore.finishDirectMessage(terminal) } catch (failure) { operationRecordError = strictSafeError(failure) }
+      try { await this.#activityStore.append(activityEntry(terminal)) } catch (failure) { activityRecordError = strictSafeError(failure) }
+      throw new DirectMessageExecutionError("Static embed DM did not complete with a verified outcome", {
+        action: request.action, activityId, activityRecordError, channelId, dispatchStarted, error: strictSafeError(error), messageId,
+        operationKeyHash: request.operationKeyHash, operationRecordError, planDigest: plan.digest, recipientId: request.recipientId, schemaVersion: SCHEMA_VERSION, status,
+      })
+    }
+    const completed = operationReceipt({ activityId, channelId, messageId, plan, request, requestDigest, stage: "terminal", status: "completed", timestamp: this.#clock().toISOString(), verification: "match" })
+    try { await this.#operationStore.finishDirectMessage(completed) } catch (error) {
+      await this.#activityStore.append(activityEntry({ ...completed, error: strictSafeError(error), status: "uncertain", verification: null })).catch(() => undefined)
+      throw new DirectMessageExecutionError("Static embed DM completed but its operation receipt failed", { action: request.action, activityId, channelId, messageId, operationKeyHash: request.operationKeyHash, operationRecordError: strictSafeError(error), planDigest: plan.digest, recipientId: request.recipientId, schemaVersion: SCHEMA_VERSION, status: "completed-operation-record-failed" })
+    }
+    try { await this.#activityStore.append(activityEntry(completed)) } catch (error) {
+      throw new DirectMessageExecutionError("Static embed DM completed but terminal activity failed", { action: request.action, activityId, activityRecordError: strictSafeError(error), channelId, messageId, operationKeyHash: request.operationKeyHash, planDigest: plan.digest, recipientId: request.recipientId, schemaVersion: SCHEMA_VERSION, status: "completed-activity-record-failed" })
+    }
+    return { action: request.action, activityId, channelId, messageId, operationKeyHash: request.operationKeyHash, planDigest: plan.digest, recipientId: request.recipientId, recovered: false, schemaVersion: SCHEMA_VERSION, status: "completed" }
   }
 
   async #executeReserved(
@@ -2227,6 +2633,7 @@ export class DirectMessageService {
             options,
           )
         } else {
+          if (request.message.kind === "embeds") throw new DirectMessageEvidenceError("Static embed DM requires its reviewed execution path")
           if (file === null) {
             throw new DirectMessageEvidenceError(
               "Discord direct-message execution lacks reviewed attachment bytes",
@@ -2281,6 +2688,8 @@ export class DirectMessageService {
               request.message.content,
               options,
             )
+          : request.message.kind === "embeds"
+            ? (() => { throw new DirectMessageEvidenceError("Static embed DM requires its reviewed execution path") })()
           : await this.#client.editDirectComponentMessage(
               channelId,
               request.messageId,

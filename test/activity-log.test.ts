@@ -5639,3 +5639,22 @@ test("JSONL moderation activity preserves legacy records and exact seconds-only 
   assert.equal(Object.hasOwn(result.entries[1]!, "durationSeconds"), false)
   assert.doesNotMatch(JSON.stringify(result), /private detail|privateReason/u)
 })
+
+test("static embed DM activity accepts only the format label and exact supported actions", async (context) => {
+  const root = await mkdtemp(join(tmpdir(), "guildcontrol-dm-embeds-activity-"))
+  context.after(() => rm(root, { recursive: true, force: true }))
+  const file = join(root, "activity.jsonl")
+  const store = new JsonlActivityLog(file)
+  const pending = { ...directMessageActivity("embed-dm-1", "reserved", "pending"), messageFormat: "embeds" as const }
+  const completed = { ...directMessageActivity("embed-dm-2", "terminal", "completed"), messageFormat: "embeds" as const }
+  await store.append(pending)
+  await store.append(completed)
+  for (const extra of [{ content: "private preserved content" }, { embeds: [{ description: "private embed" }] }, { messageFormat: "rich" },
+    { action: "reply", channelId: "200", replyToMessageId: "500" }]) {
+    await assert.rejects(store.append({ ...pending, ...extra } as unknown as DirectMessageActivity))
+  }
+  const observed = await new JsonlActivityLog(file).list()
+  assert.deepEqual(observed.entries.map((entry) => entry.id), ["embed-dm-2", "embed-dm-1"])
+  assert.equal(observed.skippedLines, 0)
+  assert.doesNotMatch(await readFile(file, "utf8"), /private preserved|private embed|description|reviewReason/u)
+})

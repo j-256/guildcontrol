@@ -31,6 +31,7 @@ import {
 import {
   FileOperationStore,
   operationKeyHash,
+  type DirectMessageOperationReceipt,
   type OperationKind,
   type OperationReceipt,
   type OperationReservation,
@@ -2292,5 +2293,97 @@ test("guarded partial acquisition without a guard or receipt releases only its u
     assert.deepEqual(await claimFiles(target.directory), [join(target.directory, "claims", writeCoordinationTargetHash(blocked), "claim.json")])
     assert.equal(target.operationStore.receipts.size, 0)
     await assert.rejects(readdir(join(target.directory, "outcome-guards")), { code: "ENOENT" })
+  }
+})
+
+
+function coordinatedDirectReceipt(action: DirectMessageOperationReceipt["action"] = "send"): DirectMessageOperationReceipt {
+  return {
+    action, activityId: "activity-direct-0001", attachmentSizeBytes: null, channelId: CHANNEL_ID,
+    error: null, kind: "direct-message-change", messageFormat: action === "delete" ? null : "text",
+    messageId: MESSAGE_ID, operationKeyHash: operationKeyHash(OPERATION_KEY), planDigest: PLAN_DIGEST,
+    recipientId: APPLICATION_ID, replyToMessageId: action === "reply" ? OTHER_CHANNEL_ID : null,
+    requestDigest: `hmac-sha256:${"e".repeat(64)}`, schemaVersion: 2, stage: "terminal", status: "completed",
+    timestamp: "2026-11-17T01:00:00.000Z", verification: "match",
+  }
+}
+function directClaimTargets(action: DirectMessageOperationReceipt["action"]) {
+  return [writeResourceTarget("user", APPLICATION_ID), ...(action === "send" ? [] : [
+    writeResourceTarget("channel", CHANNEL_ID), writeResourceTarget("message", action === "reply" ? OTHER_CHANNEL_ID : MESSAGE_ID),
+  ])]
+}
+
+test("direct-message coordination rejects foreign receipt identities before settling or restart recovery", async (context) => {
+  const changes: Array<Partial<DirectMessageOperationReceipt>> = [
+    { recipientId: GUILD_ID }, { channelId: OTHER_CHANNEL_ID }, { messageId: OTHER_CHANNEL_ID },
+    { action: "send" }, { action: "reply", replyToMessageId: OTHER_CHANNEL_ID },
+    { kind: "channel-metadata-change" } as unknown as Partial<DirectMessageOperationReceipt>,
+    { schemaVersion: 1 } as unknown as Partial<DirectMessageOperationReceipt>,
+    { operationKeyHash: operationKeyHash(OTHER_OPERATION_KEY) }, { verification: "drift" }, { error: "Error" },
+    { stage: "reserved" }, { requestDigest: "invalid" }, { messageFormat: null },
+  ]
+  for (const change of changes) {
+    const target = await fixture(context)
+    const receipt = { ...coordinatedDirectReceipt("edit"), ...change }
+    const store: OperationStore = Object.assign(target.operationStore, { async getDirectMessage() { return receipt } })
+    const coordinator = new FileWriteCoordinator(target.directory, store, { ownerPid: DEAD_PID, processAlive: () => false })
+    const targets = directClaimTargets("edit")
+    await assert.rejects(coordinator.run(intent(targets, { kind: "direct-message-change" }), async () => { throw new Error("provider outcome requires review") }), WriteCoordinationQuarantinedError)
+    assert.equal((await claimFiles(target.directory)).length, 3)
+    const restarted = new FileWriteCoordinator(target.directory, store, { processAlive: () => false })
+    assert.equal((await restarted.list()).claims[0]?.receiptState, "unreadable")
+    await assert.rejects(restarted.run(intent([targets[0]!], { operationKey: OTHER_OPERATION_KEY }), async () => assert.fail("Foreign receipt cannot release exact recipient")), WriteCoordinationQuarantinedError)
+    assert.equal((await claimFiles(target.directory)).length, 3)
+  }
+  const target = await fixture(context)
+  const store: OperationStore = Object.assign(target.operationStore, { async getDirectMessage() { return { ...coordinatedDirectReceipt("reply"), replyToMessageId: MESSAGE_ID } } })
+  await assert.rejects(new FileWriteCoordinator(target.directory, store).run(intent(directClaimTargets("reply"), { kind: "direct-message-change" }), async () => "must not settle"), WriteCoordinationQuarantinedError)
+  assert.equal((await claimFiles(target.directory)).length, 3)
+})
+
+test("direct-message exact completed and failed receipts preserve existing settlement semantics", async (context) => {
+  for (const action of ["send", "reply", "edit", "delete"] as const) {
+    for (const status of ["completed", "failed"] as const) {
+      const target = await fixture(context)
+      const receipt: DirectMessageOperationReceipt = { ...coordinatedDirectReceipt(action), status,
+        error: status === "failed" ? "Error" : null, verification: status === "completed" ? "match" : null }
+      const store: OperationStore = Object.assign(target.operationStore, { async getDirectMessage() { return receipt } })
+      const coordinator = new FileWriteCoordinator(target.directory, store)
+      await assert.rejects(coordinator.run(intent(directClaimTargets(action), { kind: "direct-message-change" }), async () => { throw new Error("completed receipt persisted before terminal activity failed") }), /completed receipt persisted/u)
+      assert.deepEqual(await claimFiles(target.directory), [])
+    }
+  }
+})
+
+test("direct-message reply coordination binds the source reference rather than the newly sent message", async (context) => {
+  const target = await fixture(context)
+  const receipt = coordinatedDirectReceipt("reply")
+  const store: OperationStore = Object.assign(target.operationStore, { async getDirectMessage() { return receipt } })
+  assert.equal(await new FileWriteCoordinator(target.directory, store).run(intent(directClaimTargets("reply"), { kind: "direct-message-change" }), async () => "settled"), "settled")
+  assert.deepEqual(await claimFiles(target.directory), [])
+})
+
+test("direct-message coordination cannot independently compare an otherwise valid request witness", async (context) => {
+  const target = await fixture(context)
+  const receipt = { ...coordinatedDirectReceipt(), requestDigest: `hmac-sha256:${"f".repeat(64)}` }
+  const store: OperationStore = Object.assign(target.operationStore, { async getDirectMessage() { return receipt } })
+  assert.equal(await new FileWriteCoordinator(target.directory, store).run(intent(directClaimTargets("send"), { kind: "direct-message-change" }), async () => "service must verify request witness"), "service must verify request witness")
+  assert.deepEqual(await claimFiles(target.directory), [])
+})
+
+
+test("direct-message valid pending stages remain quarantined rather than becoming malformed evidence", async (context) => {
+  for (const action of ["send", "reply", "edit", "delete"] as const) {
+    for (const stage of ["reserved", ...(action === "send" ? ["channel-ready" as const] : []), "message-dispatched"] as const) {
+      const target = await fixture(context)
+      const receipt: DirectMessageOperationReceipt = { ...coordinatedDirectReceipt(action), status: "pending", stage, verification: null,
+        channelId: action === "send" && stage === "reserved" ? null : CHANNEL_ID,
+        messageId: stage === "reserved" && (action === "send" || action === "reply") || stage === "channel-ready" ? null : MESSAGE_ID }
+      const store: OperationStore = Object.assign(target.operationStore, { async getDirectMessage() { return receipt } })
+      const coordinator = new FileWriteCoordinator(target.directory, store)
+      await assert.rejects(coordinator.run(intent(directClaimTargets(action), { kind: "direct-message-change" }), async () => "interrupted pending stage"), WriteCoordinationQuarantinedError)
+      assert.equal((await coordinator.list()).claims[0]?.receiptState, "pending")
+      assert.equal((await claimFiles(target.directory)).length, action === "send" ? 1 : 3)
+    }
   }
 })

@@ -6707,7 +6707,7 @@ function parseDirectMessageActivity(
       && CONTENT_FREE_ERROR_PATTERN.test(record.error)
     ))
     || ![null, "match"].includes(record.verification as string | null)
-    || (action === "reply" && record.replyToMessageId === null)
+    || (action === "reply" && (record.replyToMessageId === null || record.messageFormat === "embeds"))
     || (["delete", "send"].includes(action) && record.replyToMessageId !== null)
     || (action !== "send" && record.channelId === null)
     || (["delete", "edit"].includes(action) && record.messageId === null)

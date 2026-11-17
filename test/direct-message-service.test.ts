@@ -233,6 +233,8 @@ function clientFixture(options: {
   const calls = options.calls ?? []
   const message = options.message ?? rawMessage()
   return {
+    async createDirectEmbedMessage() { calls.push("create-embed-message"); return message },
+    async editDirectEmbedMessage() { calls.push("edit-embed-message"); return message },
     async createDirectAttachmentMessage() {
       calls.push("create-attachment-message")
       return message
@@ -2470,4 +2472,508 @@ test("direct-message policy never infers recipient scope from another user", () 
     () => scoped.assertDirectMessageAttachmentAllowed(RECIPIENT_ID),
     /delivery is disabled/,
   )
+})
+
+test("static embed DM intent preserves omitted edit text and forbids embed replies and raw selectors", () => {
+  const body = { kind: "embeds", embeds: [{ title: "Private reviewed title" }] }
+  const send = normalizeDirectMessageChangeRequest({ ...sendRequest(), message: body } as DirectMessageChangeRequest)
+  const edit = normalizeDirectMessageChangeRequest({ ...editRequest(), message: { ...body, content: "" } } as DirectMessageChangeRequest)
+  assert.equal(send.action !== "delete" && (send.message as unknown as { contentMode: string }).contentMode, "replace")
+  assert.equal(edit.action !== "delete" && (edit.message as unknown as { contentMode: string }).contentMode, "preserve")
+  assert.throws(() => normalizeDirectMessageChangeRequest({ ...replyRequest(), message: body } as unknown as DirectMessageChangeRequest), /embed.*reply|reply.*embed/i)
+  for (const invalid of [
+    { ...body, url: "https://example.test" },
+    { ...body, content: undefined },
+    { ...body, embeds: [{ title: "Title", image: { url: "https://example.test" } }] },
+    { ...body, content: "<@&123>" },
+  ]) assert.throws(() => normalizeDirectMessageChangeRequest({ ...sendRequest(), message: invalid } as unknown as DirectMessageChangeRequest))
+})
+
+function rawEmbedMessage(content = "", overrides: Partial<DiscordMessage> = {}): DiscordMessage {
+  return rawMessage({ attachments: [], components: [], embeds: [{ title: "Private reviewed title" }], content,
+    edited_timestamp: null, flags: 0, mention_everyone: false, mention_roles: [], mentions: [], pinned: false, tts: false, ...overrides })
+}
+
+function embedRequest(action: "send" | "edit" = "send", content?: string): DirectMessageChangeRequest {
+  return { ...(action === "send" ? sendRequest() : editRequest()),
+    message: { kind: "embeds", embeds: [{ title: "Private reviewed title" }], ...(content === undefined ? {} : { content }) },
+  } as DirectMessageChangeRequest
+}
+
+async function embedHarness(options: {
+  initial?: DiscordMessage
+  activityStore?: MemoryActivityStore
+  store?: (base: FileOperationStore) => DirectMessageOperationStore
+} = {}) {
+  const directory = await mkdtemp(join(tmpdir(), "guildcontrol-dm-embed-"))
+  const base = new FileOperationStore(join(directory, "operations.json"))
+  const activity = options.activityStore ?? new MemoryActivityStore()
+  const calls: string[] = []
+  const state = { message: options.initial ?? rawEmbedMessage(), createCalls: 0, editCalls: 0, deleted: false,
+    response: undefined as ((message: DiscordMessage) => DiscordMessage) | undefined,
+    readback: undefined as ((message: DiscordMessage) => DiscordMessage) | undefined,
+    beforeRead: undefined as (() => void) | undefined,
+    failure: undefined as unknown,
+  }
+  const client = clientFixture({ calls })
+  client.createDirectEmbedMessage = async (_channel, input) => {
+    state.createCalls += 1; calls.push("create-embed-message")
+    if (state.failure) throw state.failure
+    state.message = rawEmbedMessage(input.content ?? "", { embeds: [...input.embeds], nonce: input.nonce, id: RESULT_MESSAGE_ID })
+    return state.response?.(state.message) ?? state.message
+  }
+  client.editDirectEmbedMessage = async (_channel, _message, input) => {
+    state.editCalls += 1; calls.push("edit-embed-message")
+    if (state.failure) throw state.failure
+    state.message = { ...state.message, content: input.content, embeds: [...input.embeds] }
+    return state.response?.(state.message) ?? state.message
+  }
+  client.getDirectMessage = async () => {
+    calls.push("get-message"); state.beforeRead?.()
+    if (state.deleted) throw new DiscordApiError({ code: 10008, message: "Unknown message", method: "GET", route: "/channels/{channel.id}/messages/{message.id}", status: 404 })
+    return state.readback?.(state.message) ?? state.message
+  }
+  client.listDirectMessages = async () => [state.message]
+  client.deleteDirectMessage = async () => { calls.push("delete-message"); state.deleted = true }
+  const store = options.store?.(base) ?? base
+  const serviceOptions = { activityStore: activity, client, operationStore: store,
+    policy: policy({ audit: true, deletion: true, delivery: true, editing: true }),
+    clock: () => new Date(TIMESTAMP), planKey: new Uint8Array(32).fill(3), verificationKey: directMessageVerificationKey(TOKEN), writeCoordinator: PASSTHROUGH_COORDINATOR,
+  }
+  const service = new DirectMessageService(serviceOptions)
+  return { activity, base, calls, client, directory, service, serviceOptions, state,
+    async cleanup() { await rm(directory, { recursive: true, force: true }) } }
+}
+
+test("static embed DM send preserves exact text, checkpoints both stages and recovers without replay", async () => {
+  const h = await embedHarness()
+  try {
+    const request = embedRequest("send", "  private exact text  ")
+    const plan = await h.service.plan(APPLICATION_ID, BOT_ID, request)
+    const result = await h.service.execute(APPLICATION_ID, BOT_ID, request, plan.digest)
+    assert.equal(result.status, "completed")
+    assert.equal(h.state.message.content, "  private exact text  ")
+    assert.equal(h.state.createCalls, 1)
+    assert.deepEqual(h.activity.entries.map((entry) => "stage" in entry ? entry.stage : null), ["reserved", "channel-ready", "message-dispatched", "terminal"])
+    assert.ok(h.calls.indexOf("get-channel") > h.calls.indexOf("create-channel"))
+    assert.equal(h.calls.filter((call) => call === "create-channel").length, 1)
+    const restarted = new DirectMessageService({ ...h.serviceOptions, planKey: new Uint8Array(32).fill(8) })
+    assert.equal((await restarted.execute(APPLICATION_ID, BOT_ID, request, plan.digest)).recovered, true)
+    assert.equal(h.state.createCalls, 1)
+    const records = JSON.stringify({ activity: h.activity.entries, receipt: await h.base.getDirectMessage("direct-message-change", operationKeyHash(OPERATION_KEY)) })
+    assert.doesNotMatch(records, /private exact text|Private reviewed title|operator private reason|Connector Profile/)
+  } finally { await h.cleanup() }
+})
+
+test("static embed DM edit preserves omitted and empty plaintext and exact ordinary reply; witness rejects restart drift", async () => {
+  for (const content of [undefined, "", "  replacement  "]) {
+    const h = await embedHarness({ initial: rawEmbedMessage("  original exact  ", { embeds: [], type: DISCORD_MESSAGE_TYPES.reply,
+      message_reference: { message_id: RESULT_MESSAGE_ID, channel_id: CHANNEL_ID, type: DISCORD_MESSAGE_REFERENCE_TYPES.default } }) })
+    try {
+      const request = embedRequest("edit", content)
+      const plan = await h.service.plan(APPLICATION_ID, BOT_ID, request)
+      assert.equal(plan.desired.message?.kind === "embeds" && plan.desired.message.content, content ? content : "  original exact  ")
+      await h.service.execute(APPLICATION_ID, BOT_ID, request, plan.digest)
+      assert.equal(h.state.message.content, content ? content : "  original exact  ")
+      assert.equal(h.state.editCalls, 1)
+      assert.equal((await h.service.verify(APPLICATION_ID, BOT_ID, request)).status, "verified")
+      const restarted = new DirectMessageService({ ...h.serviceOptions, planKey: new Uint8Array(32).fill(9) })
+      assert.equal((await restarted.execute(APPLICATION_ID, BOT_ID, request, plan.digest)).recovered, true)
+      h.state.message = { ...h.state.message, content: "later private drift" }
+      const verification = await restarted.verify(APPLICATION_ID, BOT_ID, request)
+      assert.notEqual(verification.status, "verified")
+      if (!content) assert.equal(verification.requestMatched, false)
+      await assert.rejects(restarted.execute(APPLICATION_ID, BOT_ID, request, plan.digest), DirectMessageOperationConflictError)
+      assert.equal(h.state.editCalls, 1)
+    } finally { await h.cleanup() }
+  }
+})
+
+test("static embed DM strict audit and deletion retain separate scope and refuse unknown rich formats", async () => {
+  const h = await embedHarness()
+  try {
+    const view = await h.service.get(APPLICATION_ID, BOT_ID, RECIPIENT_ID, CHANNEL_ID, MESSAGE_ID)
+    assert.equal(view.presentation, "static-embeds")
+    assert.equal(view.embedLayout?.[0]?.title, "Private reviewed title")
+    assert.equal((await h.service.list(APPLICATION_ID, BOT_ID, RECIPIENT_ID, CHANNEL_ID)).messages[0]?.presentation, "static-embeds")
+    const denied = new DirectMessageService({ ...h.serviceOptions, policy: policy({ audit: true }) })
+    await assert.rejects(denied.plan(APPLICATION_ID, BOT_ID, deleteRequest()), PolicyError)
+    h.state.message = rawEmbedMessage("", { embeds: [{ title: "Title", image: { url: "https://example.test/image" } }] })
+    assert.equal((await h.service.get(APPLICATION_ID, BOT_ID, RECIPIENT_ID, CHANNEL_ID, MESSAGE_ID)).presentation, "unsupported-rich")
+    await assert.rejects(h.service.plan(APPLICATION_ID, BOT_ID, deleteRequest()), DirectMessageEvidenceError)
+    h.state.message = rawEmbedMessage()
+    const plan = await h.service.plan(APPLICATION_ID, BOT_ID, deleteRequest())
+    assert.equal((await h.service.execute(APPLICATION_ID, BOT_ID, deleteRequest(), plan.digest)).status, "completed")
+    assert.equal(h.state.deleted, true)
+  } finally { await h.cleanup() }
+})
+
+test("static embed DM response and independent GET each require complete unnormalized evidence", async () => {
+  const mutations: ((message: DiscordMessage) => DiscordMessage)[] = [
+    (message) => { const copy = { ...message }; delete copy.flags; return copy },
+    (message) => { const copy = { ...message }; delete copy.attachments; return copy },
+    (message) => { const copy = { ...message }; delete copy.mention_everyone; return copy },
+    (message) => { const copy = { ...message }; delete copy.edited_timestamp; return copy },
+    (message) => ({ ...message, components: new Array(1) }),
+    (message) => ({ ...message, flags: DISCORD_MESSAGE_FLAGS.suppressEmbeds }),
+    (message) => ({ ...message, content: message.content.trim() }),
+    (message) => ({ ...message, mention_roles: [RECIPIENT_ID] }),
+    (message) => ({ ...message, nonce: "unexpected" }),
+    (message) => ({ ...message, interaction_metadata: {} as never }),
+    (message) => ({ ...message, timestamp: "2026-02-31T12:00:00.000Z" }),
+    (message) => ({ ...message, embeds: [{ title: "unreviewed" }] }),
+  ]
+  for (const phase of ["response", "readback"] as const) {
+    for (const mutate of mutations) {
+      const h = await embedHarness()
+      try {
+        const request = embedRequest("send", "  exact body  ")
+        const plan = await h.service.plan(APPLICATION_ID, BOT_ID, request)
+        h.state[phase] = mutate
+        await assert.rejects(h.service.execute(APPLICATION_ID, BOT_ID, request, plan.digest), (error: unknown) => error instanceof DirectMessageExecutionError && (error.result as { status: string }).status === "uncertain")
+        assert.equal(h.state.createCalls, 1)
+        assert.equal((await h.base.getDirectMessage("direct-message-change", operationKeyHash(OPERATION_KEY)))?.status, "uncertain")
+      } finally { await h.cleanup() }
+    }
+  }
+})
+
+test("static embed DM rebuilds full evidence after both pending stages and aborts without a message write", async () => {
+  for (const stage of ["reserved", "channel-ready"] as const) {
+    for (const change of ["recipient", "application", "channel", "policy"] as const) {
+      let h: Awaited<ReturnType<typeof embedHarness>>
+      const activity = new SelectiveActivityStore((entry) => {
+        if ("stage" in entry && entry.stage === stage) {
+          if (change === "recipient") h.client.getDirectMessageUser = async () => ({ id: RECIPIENT_ID, bot: true, system: false, unknownFieldCount: 3 })
+          if (change === "application") h.client.getCurrentApplication = async () => ({ id: OTHER_RECIPIENT_ID } as never)
+          if (change === "channel") h.client.getDirectMessageChannel = async () => ({ id: OTHER_RECIPIENT_ID, type: 1, unknownFieldCount: 0, recipient: { id: RECIPIENT_ID, bot: false, system: false, unknownFieldCount: 0 } })
+          if (change === "policy") delete h.client.createDirectEmbedMessage
+        }
+        return false
+      })
+      h = await embedHarness({ activityStore: activity })
+      try {
+        const request = embedRequest()
+        const plan = await h.service.plan(APPLICATION_ID, BOT_ID, request)
+        // The reserved stage has no channel yet, so only channel-ready can prove this change
+        if (stage === "reserved" && change === "channel") continue
+        await assert.rejects(h.service.execute(APPLICATION_ID, BOT_ID, request, plan.digest), DirectMessageExecutionError)
+        assert.equal(h.state.createCalls, 0)
+        assert.equal(h.calls.filter((call) => call === "create-channel").length, stage === "reserved" ? 0 : 1)
+      } finally { await h.cleanup() }
+    }
+  }
+})
+
+test("static embed DM exact stage ownership rejects swapped reservations and full stored receipt drift", async () => {
+  for (const stage of ["reservation", "reserved", "channel-ready"] as const) {
+    for (const mutation of ["timestamp", "extra", "activityId"] as const) {
+      let currentStage = ""
+      const h = await embedHarness({ activityStore: new SelectiveActivityStore((entry) => { if ("stage" in entry) currentStage = entry.stage; return false }),
+        store: (base) => wrappedOperationStore(base, {
+          async reserveDirectMessage(receipt) {
+            const result = await base.reserveDirectMessage(receipt)
+            if (stage !== "reservation") return result
+            return { created: true, receipt: { ...result.receipt, activityId: "foreign-reservation" } }
+          },
+          async getDirectMessage(kind, hash) {
+            const receipt = await base.getDirectMessage(kind, hash)
+            if (!receipt || currentStage !== stage) return receipt
+            return { ...receipt, ...(mutation === "extra" ? { arbitrary: true } : mutation === "timestamp" ? { timestamp: "2026-08-25T12:01:00.000Z" } : { activityId: "foreign-stage" }) }
+          },
+        }) })
+      try {
+        const request = embedRequest()
+        const plan = await h.service.plan(APPLICATION_ID, BOT_ID, request)
+        await assert.rejects(h.service.execute(APPLICATION_ID, BOT_ID, request, plan.digest))
+        assert.equal(h.state.createCalls, 0)
+        assert.equal(h.calls.filter((call) => call === "create-channel").length, stage === "channel-ready" ? 1 : 0)
+        if (stage === "reservation") assert.equal(h.activity.entries.length, 0)
+      } finally { await h.cleanup() }
+    }
+  }
+})
+
+test("static embed DM last stage receipt read precedes live abort check", async () => {
+  for (const stage of ["reserved", "channel-ready"] as const) {
+    const abort = new AbortController()
+    let currentStage = ""
+    const h = await embedHarness({ activityStore: new SelectiveActivityStore((entry) => { if ("stage" in entry) currentStage = entry.stage; return false }),
+      store: (base) => wrappedOperationStore(base, { async getDirectMessage(kind, hash) {
+        const receipt = await base.getDirectMessage(kind, hash)
+        if (receipt && currentStage === stage) abort.abort(new Error("private abort message"))
+        return receipt
+      } }) })
+    try {
+      const request = embedRequest()
+      const plan = await h.service.plan(APPLICATION_ID, BOT_ID, request)
+      await assert.rejects(h.service.execute(APPLICATION_ID, BOT_ID, request, plan.digest, { signal: abort.signal }), DirectMessageExecutionError)
+      assert.equal(h.state.createCalls, 0)
+      assert.equal(h.calls.filter((call) => call === "create-channel").length, stage === "reserved" ? 0 : 1)
+      assert.doesNotMatch(JSON.stringify(h.activity.entries), /private abort message/)
+    } finally { await h.cleanup() }
+  }
+})
+
+test("static embed DM pending edit rechecks complete body, reply and preserved text with no PATCH", async () => {
+  for (const mutate of [
+    (message: DiscordMessage) => ({ ...message, content: "changed preserved body" }),
+    (message: DiscordMessage) => ({ ...message, pinned: true }),
+    (message: DiscordMessage) => ({ ...message, embeds: [{ title: "changed current embed" }] }),
+    (message: DiscordMessage) => ({ ...message, type: DISCORD_MESSAGE_TYPES.reply, message_reference: { message_id: RESULT_MESSAGE_ID } }),
+  ]) {
+    let h: Awaited<ReturnType<typeof embedHarness>>
+    const activity = new SelectiveActivityStore((entry) => { if ("stage" in entry && entry.stage === "reserved") h.state.message = mutate(h.state.message); return false })
+    h = await embedHarness({ initial: rawEmbedMessage("original", { embeds: [{ title: "Old reviewed title" }] }), activityStore: activity })
+    try {
+      const request = embedRequest("edit")
+      const plan = await h.service.plan(APPLICATION_ID, BOT_ID, request)
+      await assert.rejects(h.service.execute(APPLICATION_ID, BOT_ID, request, plan.digest), DirectMessageExecutionError)
+      assert.equal(h.state.editCalls, 0)
+    } finally { await h.cleanup() }
+  }
+})
+
+test("static embed DM no-op is record-free, unsupported conversion and missing transports fail before reservation", async () => {
+  const h = await embedHarness()
+  try {
+    const request = embedRequest("edit")
+    const plan = await h.service.plan(APPLICATION_ID, BOT_ID, request)
+    assert.equal(plan.effect, "none")
+    assert.equal((await h.service.execute(APPLICATION_ID, BOT_ID, request, plan.digest)).activityId, null)
+    assert.equal(h.activity.entries.length, 0)
+    for (const current of [rawComponentMessage(), rawAttachmentMessage(), rawEmbedMessage("", { flags: 4 }), rawEmbedMessage("https://example.test", { embeds: [] })]) {
+      h.state.message = current
+      await assert.rejects(h.service.plan(APPLICATION_ID, BOT_ID, request))
+    }
+    delete h.client.createDirectEmbedMessage
+    await assert.rejects(h.service.plan(APPLICATION_ID, BOT_ID, embedRequest()), DirectMessageEvidenceError)
+    assert.equal(h.activity.entries.length, 0)
+  } finally { await h.cleanup() }
+})
+
+test("static embed DM failures retain fixed categories and distinguish ambiguous numeric API outcomes", async () => {
+  for (const failure of [apiError(408), apiError(429), apiError(503), Object.assign(new Error("private body marker"), { name: "PrivateArbitraryErrorName" })]) {
+    const h = await embedHarness()
+    try {
+      const request = embedRequest()
+      const plan = await h.service.plan(APPLICATION_ID, BOT_ID, request)
+      h.state.failure = failure
+      await assert.rejects(h.service.execute(APPLICATION_ID, BOT_ID, request, plan.digest), (error: unknown) => error instanceof DirectMessageExecutionError && (error.result as { status: string }).status === "uncertain")
+      assert.equal(h.state.createCalls, 1)
+      assert.doesNotMatch(JSON.stringify(h.activity.entries), /PrivateArbitraryErrorName|private body marker|Private reviewed title/)
+      await assert.rejects(h.service.execute(APPLICATION_ID, BOT_ID, request, plan.digest), DirectMessageOperationConflictError)
+      assert.equal(h.state.createCalls, 1)
+    } finally { await h.cleanup() }
+  }
+  const h = await embedHarness()
+  try {
+    h.client.createDirectMessageChannel = async () => { throw apiError(403) }
+    const request = embedRequest()
+    const plan = await h.service.plan(APPLICATION_ID, BOT_ID, request)
+    await assert.rejects(h.service.execute(APPLICATION_ID, BOT_ID, request, plan.digest), (error: unknown) => error instanceof DirectMessageExecutionError && (error.result as { status: string }).status === "failed")
+    assert.equal(h.state.createCalls, 0)
+  } finally { await h.cleanup() }
+})
+
+test("static embed DM completion record failures preserve truthful stage outcomes without mutation replay", async () => {
+  for (const failure of ["pending-audit", "completed-receipt", "completed-activity"] as const) {
+    const privateFailure = Object.assign(new Error("private terminal marker"), { name: "PrivateTerminalName" })
+    const activity = new SelectiveActivityStore((entry) => {
+      if (entry.kind === "direct-message-change" && (failure === "pending-audit" && entry.stage === "reserved" || failure === "completed-activity" && entry.status === "completed")) throw privateFailure
+      return false
+    })
+    const h = await embedHarness({ activityStore: activity, store: (base) => wrappedOperationStore(base, {
+      async finishDirectMessage(receipt) {
+        if (failure === "completed-receipt" && receipt.status === "completed") throw privateFailure
+        await base.finishDirectMessage(receipt)
+      },
+    }) })
+    try {
+      const request = embedRequest()
+      const plan = await h.service.plan(APPLICATION_ID, BOT_ID, request)
+      const expectedStatus = failure === "pending-audit" ? "failed" : failure === "completed-receipt" ? "completed-operation-record-failed" : "completed-activity-record-failed"
+      await assert.rejects(h.service.execute(APPLICATION_ID, BOT_ID, request, plan.digest), (error: unknown) => {
+        assert.ok(error instanceof DirectMessageExecutionError)
+        assert.equal((error.result as { status: string }).status, expectedStatus)
+        assert.doesNotMatch(JSON.stringify(error.result), /PrivateTerminalName|private terminal marker/)
+        return true
+      })
+      assert.equal(h.state.createCalls, failure === "pending-audit" ? 0 : 1)
+      assert.equal((await h.base.getDirectMessage("direct-message-change", operationKeyHash(OPERATION_KEY)))?.status,
+        failure === "pending-audit" ? "failed" : failure === "completed-receipt" ? "pending" : "completed")
+      if (failure !== "completed-activity") await assert.rejects(h.service.execute(APPLICATION_ID, BOT_ID, request, plan.digest), DirectMessageOperationConflictError)
+      assert.equal(h.state.createCalls, failure === "pending-audit" ? 0 : 1)
+      assert.doesNotMatch(JSON.stringify(h.activity.entries), /PrivateTerminalName|private terminal marker/)
+    } finally { await h.cleanup() }
+  }
+})
+
+test("static embed DM strict identity denies aliases and incomplete bot proof before reservation", async () => {
+  for (const change of ["application-alias", "recipient-alias", "bot-marker", "channel-identity"] as const) {
+    const h = await embedHarness()
+    try {
+      if (change === "bot-marker") h.client.getCurrentApplication = async () => ({ id: APPLICATION_ID, bot: { id: BOT_ID } } as never)
+      if (change === "channel-identity") h.client.getDirectMessageChannel = async () => ({ id: OTHER_RECIPIENT_ID, type: 1, unknownFieldCount: 0, recipient: { bot: false, system: false, id: RECIPIENT_ID, unknownFieldCount: 0 } })
+      const request = change === "recipient-alias" ? { ...embedRequest(), recipientId: `0${RECIPIENT_ID}` } : embedRequest(change === "channel-identity" ? "edit" : "send")
+      await assert.rejects(h.service.plan(change === "application-alias" ? `0${APPLICATION_ID}` : APPLICATION_ID, BOT_ID, request))
+      assert.equal(h.activity.entries.length, 0)
+      assert.equal(h.state.createCalls + h.state.editCalls, 0)
+    } finally { await h.cleanup() }
+  }
+})
+
+test("static embed DM captures the original caller signal before awaiting pending audit", async () => {
+  const controller = new AbortController()
+  const options: { signal?: AbortSignal } = { signal: controller.signal }
+  const h = await embedHarness({ activityStore: new SelectiveActivityStore((entry) => {
+    if ("stage" in entry && entry.stage === "reserved") { controller.abort(); delete options.signal }
+    return false
+  }) })
+  try {
+    const request = embedRequest()
+    const plan = await h.service.plan(APPLICATION_ID, BOT_ID, request)
+    await assert.rejects(h.service.execute(APPLICATION_ID, BOT_ID, request, plan.digest, options), DirectMessageExecutionError)
+    assert.equal(h.state.createCalls, 0)
+    assert.equal(h.calls.includes("create-channel"), false)
+  } finally { await h.cleanup() }
+})
+
+test("static embed DM completed recovery requires strict pinned identity and exact one-to-one evidence", async () => {
+  for (const change of ["bot-proof", "channel-type", "channel-id", "recipient-marker"] as const) {
+    const h = await embedHarness()
+    try {
+      const request = embedRequest()
+      const plan = await h.service.plan(APPLICATION_ID, BOT_ID, request)
+      await h.service.execute(APPLICATION_ID, BOT_ID, request, plan.digest)
+      if (change === "bot-proof") h.client.getCurrentApplication = async () => ({ id: APPLICATION_ID } as never)
+      else h.client.getDirectMessageChannel = async () => ({ id: change === "channel-id" ? OTHER_RECIPIENT_ID : CHANNEL_ID,
+        type: change === "channel-type" ? 3 : 1, unknownFieldCount: 0,
+        recipient: { id: RECIPIENT_ID, bot: change === "recipient-marker" ? undefined : false, system: false, unknownFieldCount: 0 } } as never)
+      await assert.rejects(h.service.execute(APPLICATION_ID, BOT_ID, request, plan.digest), DirectMessageEvidenceError)
+      await assert.rejects(h.service.verify(APPLICATION_ID, BOT_ID, request), DirectMessageEvidenceError)
+      assert.equal(h.state.createCalls, 1)
+    } finally { await h.cleanup() }
+  }
+})
+
+test("static embed pending verification never certifies an unresolved effective request witness", async () => {
+  const h = await embedHarness()
+  try {
+    const request = embedRequest()
+    const plan = await h.service.plan(APPLICATION_ID, BOT_ID, request)
+    await h.service.execute(APPLICATION_ID, BOT_ID, request, plan.digest)
+    const receipt = await h.base.getDirectMessage("direct-message-change", operationKeyHash(OPERATION_KEY))
+    assert.ok(receipt)
+    const service = new DirectMessageService({ ...h.serviceOptions, operationStore: wrappedOperationStore(h.base, {
+      async getDirectMessage() { return { ...receipt, status: "pending", stage: "reserved", channelId: null, messageId: null, verification: null } },
+    }) })
+    for (const candidate of [request, embedRequest("send", "different body")]) {
+      const verification = await service.verify(APPLICATION_ID, BOT_ID, candidate)
+      assert.equal(verification.status, "blocked")
+      assert.equal(verification.requestMatched, false)
+    }
+  } finally { await h.cleanup() }
+})
+
+test("recognized static embed deletion binds a distinct stable witness and enforces strict restart evidence", async () => {
+  const h = await embedHarness()
+  try {
+    const request = deleteRequest()
+    const plan = await h.service.plan(APPLICATION_ID, BOT_ID, request)
+    await h.service.execute(APPLICATION_ID, BOT_ID, request, plan.digest)
+    const receipt = await h.base.getDirectMessage("direct-message-change", operationKeyHash(`${OPERATION_KEY}-delete`))
+    assert.ok(receipt)
+    assert.notEqual(receipt.requestDigest, directMessageRequestDigest(directMessageVerificationKey(TOKEN), APPLICATION_ID, BOT_ID, normalizeDirectMessageChangeRequest(request)))
+    const restarted = new DirectMessageService({ ...h.serviceOptions, planKey: new Uint8Array(32).fill(9) })
+    assert.equal((await restarted.verify(APPLICATION_ID, BOT_ID, request)).status, "verified")
+    h.client.getCurrentApplication = async () => ({ id: APPLICATION_ID } as never)
+    await assert.rejects(restarted.verify(APPLICATION_ID, BOT_ID, request), DirectMessageEvidenceError)
+    await assert.rejects(restarted.execute(APPLICATION_ID, BOT_ID, request, plan.digest), DirectMessageEvidenceError)
+    assert.equal(h.calls.filter((call) => call === "delete-message").length, 1)
+  } finally { await h.cleanup() }
+})
+
+test("static embed deletion accepts only numeric UnknownMessage absence and never UnknownChannel or generic 404", async () => {
+  const unknownMessage = () => new DiscordApiError({ code: 10008, message: "Unknown message", method: "GET", route: "/channels/{channel.id}/messages/{message.id}", status: 404 })
+  for (const failure of [
+    new DiscordApiError({ code: 10003, message: "Unknown channel", method: "GET", route: "/private", status: 404 }),
+    apiError(404),
+    new DiscordApiError({ code: "10008" as never, message: "Unknown message", method: "GET", route: "/private", status: 404 }),
+    new DiscordApiError({ code: 10008, message: "Forbidden", method: "GET", route: "/private", status: 403 }),
+  ]) {
+    const h = await embedHarness()
+    try {
+      const baseline = h.client.getDirectMessage
+      h.client.getDirectMessage = async (...args) => { if (h.state.deleted) throw failure; return baseline(...args) }
+      const request = deleteRequest()
+      const plan = await h.service.plan(APPLICATION_ID, BOT_ID, request)
+      await assert.rejects(h.service.execute(APPLICATION_ID, BOT_ID, request, plan.digest), (error: unknown) => error instanceof DirectMessageExecutionError && (error.result as { status: string }).status === "uncertain")
+      const restarted = new DirectMessageService({ ...h.serviceOptions, planKey: new Uint8Array(32).fill(9) })
+      await assert.rejects(restarted.verify(APPLICATION_ID, BOT_ID, request))
+      assert.equal(h.calls.filter((call) => call === "delete-message").length, 1)
+    } finally { await h.cleanup() }
+  }
+  const h = await embedHarness()
+  try {
+    const baseline = h.client.getDirectMessage
+    h.client.getDirectMessage = async (...args) => { if (h.state.deleted) throw unknownMessage(); return baseline(...args) }
+    const request = deleteRequest()
+    const plan = await h.service.plan(APPLICATION_ID, BOT_ID, request)
+    assert.equal((await h.service.execute(APPLICATION_ID, BOT_ID, request, plan.digest)).status, "completed")
+    assert.equal((await new DirectMessageService({ ...h.serviceOptions, planKey: new Uint8Array(32).fill(9) }).verify(APPLICATION_ID, BOT_ID, request)).status, "verified")
+  } finally { await h.cleanup() }
+})
+
+test("completed static embed restart recovery rejects every missing own normal-message field", async () => {
+  for (const key of ["id", "channel_id", "author", "type", "content", "timestamp", "edited_timestamp", "flags", "attachments", "components", "embeds", "mentions", "mention_roles", "mention_everyone", "pinned", "tts"] as const) {
+    const h = await embedHarness()
+    try {
+      const request = embedRequest()
+      const plan = await h.service.plan(APPLICATION_ID, BOT_ID, request)
+      await h.service.execute(APPLICATION_ID, BOT_ID, request, plan.digest)
+      const changed = { ...h.state.message }
+      delete changed[key]
+      h.state.message = changed
+      const restarted = new DirectMessageService({ ...h.serviceOptions, planKey: new Uint8Array(32).fill(9) })
+      await assert.rejects(restarted.verify(APPLICATION_ID, BOT_ID, request))
+      await assert.rejects(restarted.execute(APPLICATION_ID, BOT_ID, request, plan.digest))
+      assert.equal(h.state.createCalls, 1)
+    } finally { await h.cleanup() }
+  }
+})
+
+test("static embed DM accepts byte-exact whitespace-only send replace preserve read and recovery", async () => {
+  const whitespace = " \t\n\r "
+  for (const action of ["send", "replace", "preserve"] as const) {
+    const h = await embedHarness({ initial: rawEmbedMessage(action === "preserve" ? whitespace : "old content", { embeds: [{ title: "Old title" }] }) })
+    try {
+      const request = embedRequest(action === "send" ? "send" : "edit", action === "preserve" ? undefined : whitespace)
+      const plan = await h.service.plan(APPLICATION_ID, BOT_ID, request)
+      assert.equal(plan.desired.message?.kind === "embeds" && plan.desired.message.content, whitespace)
+      await h.service.execute(APPLICATION_ID, BOT_ID, request, plan.digest)
+      assert.equal(h.state.message.content, whitespace)
+      const messageId = action === "send" ? RESULT_MESSAGE_ID : MESSAGE_ID
+      const observed = await h.service.get(APPLICATION_ID, BOT_ID, RECIPIENT_ID, CHANNEL_ID, messageId)
+      assert.equal(observed.presentation, "static-embeds")
+      assert.equal(observed.content, whitespace)
+      assert.equal((await h.service.list(APPLICATION_ID, BOT_ID, RECIPIENT_ID, CHANNEL_ID)).messages[0]?.content, whitespace)
+      const restarted = new DirectMessageService({ ...h.serviceOptions, planKey: new Uint8Array(32).fill(9) })
+      assert.equal((await restarted.verify(APPLICATION_ID, BOT_ID, request)).status, "verified")
+      assert.equal((await restarted.execute(APPLICATION_ID, BOT_ID, request, plan.digest)).recovered, true)
+      assert.equal(h.state.createCalls + h.state.editCalls, 1)
+    } finally { await h.cleanup() }
+  }
+})
+
+test("static embed DM exact plaintext rejects raw overlength padding and restricted controls before contact", async () => {
+  const h = await embedHarness()
+  try {
+    for (const content of [" ".repeat(2500) + "body" + " ".repeat(2500), "x\u0001y", "x\u007Fy", "\uD800", "https://example.test", "<@&123>", "@here"]) {
+      await assert.rejects(h.service.plan(APPLICATION_ID, BOT_ID, embedRequest("send", content)))
+      assert.equal(h.state.createCalls, 0)
+      assert.equal(h.calls.includes("create-channel"), false)
+      assert.equal(h.activity.entries.length, 0)
+    }
+  } finally { await h.cleanup() }
 })

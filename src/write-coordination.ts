@@ -14,6 +14,7 @@ import { dirname, isAbsolute, join, resolve } from "node:path"
 
 import {
   CONNECTOR_LIMITS,
+  CONTENT_FREE_ERROR_PATTERN,
   CONTENT_FREE_IDENTIFIER_PATTERN,
   DISCORD_LIMITS,
   DISCORD_SNOWFLAKE_MAX,
@@ -30,6 +31,8 @@ import {
 import {
   OPERATION_KEY_HASH_PATTERN,
   OPERATION_KINDS,
+  DIRECT_MESSAGE_ACTIONS,
+  DIRECT_MESSAGE_FORMATS,
   isApplicationOperationKind,
   isDirectMessageOperationKind,
   type OperationKind,
@@ -201,6 +204,12 @@ const TARGET_HASH_PATTERN = /^[a-f0-9]{64}$/
 const GUILD_BOT_PROFILE_TARGETS = 2
 const GUILD_MEDIA_TARGETS = 5
 const GUILD_MEDIA_COLLECTIONS = ["guild-settings", "community", "roles", "members"] as const
+const DIRECT_MESSAGE_RECEIPT_SCHEMA_VERSION = 2
+const DIRECT_MESSAGE_RECEIPT_FIELDS = [
+  "action", "activityId", "attachmentSizeBytes", "channelId", "error", "kind", "messageFormat", "messageId",
+  "operationKeyHash", "planDigest", "recipientId", "replyToMessageId", "requestDigest", "schemaVersion", "stage",
+  "status", "timestamp", "verification",
+] as const
 
 function requiresOutcomeGuard(kind: OperationKind): boolean {
   return kind === "guild-bot-profile-change" || kind === "guild-media-change"
@@ -208,6 +217,51 @@ function requiresOutcomeGuard(kind: OperationKind): boolean {
 
 function canonicalPositiveId(value: unknown): value is string {
   return typeof value === "string" && /^[1-9][0-9]{0,19}$/u.test(value) && BigInt(value) <= DISCORD_SNOWFLAKE_MAX
+}
+
+function directMessageReceiptMatchesClaim(value: unknown, claim: WriteClaimRecord): boolean {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false
+  const receipt = value as Record<string, unknown>
+  const keys = Reflect.ownKeys(receipt)
+  if (keys.length !== DIRECT_MESSAGE_RECEIPT_FIELDS.length
+    || keys.some(key => typeof key !== "string" || !DIRECT_MESSAGE_RECEIPT_FIELDS.includes(key as typeof DIRECT_MESSAGE_RECEIPT_FIELDS[number]))
+    || DIRECT_MESSAGE_RECEIPT_FIELDS.some(key => !Object.hasOwn(Object.getOwnPropertyDescriptor(receipt, key) ?? {}, "value"))) return false
+  const validId = (id: unknown) => typeof id === "string" && DISCORD_SNOWFLAKE_PATTERN.test(id)
+    && BigInt(id) > 0n && BigInt(id) <= DISCORD_SNOWFLAKE_MAX
+  const nullableId = (id: unknown) => id === null || validId(id)
+  if (receipt.kind !== "direct-message-change" || receipt.schemaVersion !== DIRECT_MESSAGE_RECEIPT_SCHEMA_VERSION
+    || receipt.operationKeyHash !== claim.operationKeyHash
+    || !(DIRECT_MESSAGE_ACTIONS as readonly unknown[]).includes(receipt.action)
+    || !["reserved", "channel-ready", "message-dispatched", "terminal"].includes(receipt.stage as string)
+    || !["pending", "completed", "failed", "uncertain"].includes(receipt.status as string)
+    || typeof receipt.activityId !== "string" || !CONTENT_FREE_IDENTIFIER_PATTERN.test(receipt.activityId)
+    || typeof receipt.timestamp !== "string" || Number.isNaN(Date.parse(receipt.timestamp))
+    || typeof receipt.planDigest !== "string" || !REVIEWED_PLAN_DIGEST_PATTERN.test(receipt.planDigest)
+    || typeof receipt.requestDigest !== "string" || !REVIEWED_PLAN_DIGEST_PATTERN.test(receipt.requestDigest)
+    || !validId(receipt.recipientId) || !nullableId(receipt.channelId) || !nullableId(receipt.messageId) || !nullableId(receipt.replyToMessageId)
+    || !(receipt.error === null || typeof receipt.error === "string" && CONTENT_FREE_ERROR_PATTERN.test(receipt.error))
+    || ![null, "match", "drift"].includes(receipt.verification as string | null)
+    || (receipt.stage === "terminal") !== (receipt.status !== "pending")
+    || receipt.status === "pending" && (receipt.error !== null || receipt.verification !== null)
+    || receipt.status === "completed" && (receipt.error !== null || receipt.verification !== "match" || receipt.channelId === null || receipt.messageId === null)
+    || (receipt.status === "failed" || receipt.status === "uncertain") && (receipt.error === null || receipt.verification !== null)) return false
+  if (receipt.action === "delete" ? receipt.messageFormat !== null : !(DIRECT_MESSAGE_FORMATS as readonly unknown[]).includes(receipt.messageFormat)) return false
+  if ((receipt.messageFormat === "attachment") !== (receipt.attachmentSizeBytes !== null)
+    || receipt.attachmentSizeBytes !== null && (!Number.isSafeInteger(receipt.attachmentSizeBytes) || (receipt.attachmentSizeBytes as number) < 1 || (receipt.attachmentSizeBytes as number) > DISCORD_LIMITS.attachmentBytes)
+    || receipt.action === "reply" && (receipt.replyToMessageId === null || receipt.messageFormat === "embeds")
+    || (receipt.action === "send" || receipt.action === "delete") && receipt.replyToMessageId !== null
+    || receipt.action !== "send" && receipt.channelId === null
+    || (receipt.action === "edit" || receipt.action === "delete") && receipt.messageId === null
+    || receipt.stage === "reserved" && (receipt.action === "send" && (receipt.channelId !== null || receipt.messageId !== null) || receipt.action === "reply" && receipt.messageId !== null)
+    || receipt.stage === "channel-ready" && (receipt.action !== "send" || receipt.channelId === null || receipt.messageId !== null)
+    || receipt.stage === "message-dispatched" && (receipt.channelId === null || receipt.messageId === null)) return false
+  const user = claim.targets.find(target => target.kind === "user")
+  const channel = claim.targets.find(target => target.kind === "channel")
+  const message = claim.targets.find(target => target.kind === "message")
+  if (user?.kind !== "user" || receipt.recipientId !== user.id) return false
+  if (receipt.action === "send") return channel === undefined && message === undefined
+  return channel?.kind === "channel" && message?.kind === "message" && receipt.channelId === channel.id
+    && (receipt.action === "reply" ? receipt.replyToMessageId === message.id : receipt.messageId === message.id)
 }
 const OUTCOME_GUARD_FILE = "guard.json"
 const MAX_CLAIM_BYTES = 16_384
@@ -1387,6 +1441,7 @@ export class FileWriteCoordinator implements WriteCoordinator {
               record.operationKeyHash,
             )
       if (!receipt) return "missing"
+      if (isDirectMessageOperationKind(record.kind) && !directMessageReceiptMatchesClaim(receipt, record)) return "unreadable"
       if (requiresOutcomeGuard(record.kind)) {
         const member = record.targets.find((target) => target.kind === "member")
         const guild = record.targets.find((target) => target.kind === "guild-collection")
