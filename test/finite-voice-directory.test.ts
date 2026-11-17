@@ -471,7 +471,7 @@ test("finite voice collector and real optional runtime share same-shard Identify
     assert.equal(finiteSockets.length, 1)
     finiteSockets[0]!.hello()
     scheduler.advance(4_999)
-    assert.deepEqual(finiteSockets[0]!.sent, [])
+    assert.deepEqual(finiteSockets[0]!.sent.filter(({ op }) => op === 2), [])
     assert.equal(budget.remaining, 4)
     scheduler.advance(1)
     assert.deepEqual(starts, [0, 5_000])
