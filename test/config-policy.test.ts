@@ -424,6 +424,9 @@ test("configuration strictly parses the MCP tool surface and risk-separated tool
     threadChangesEnabled: false,
     threadRetirementEnabled: false,
     threadRetirementIds: [],
+    voiceDirectoryEnabled: false,
+    voiceDirectoryGuildIds: [],
+    voiceDirectoryChannelIds: [],
     threadMemberDirectoryEnabled: false,
     threadMemberDirectoryIds: [],
     roleNotificationsEnabled: false,
@@ -1959,6 +1962,9 @@ test("configuration and policy require an exact administration guild and protect
     threadChangesEnabled: false,
     threadRetirementEnabled: false,
     threadRetirementIds: [],
+    voiceDirectoryEnabled: false,
+    voiceDirectoryGuildIds: [],
+    voiceDirectoryChannelIds: [],
     threadMemberDirectoryEnabled: false,
     threadMemberDirectoryIds: [],
     roleNotificationsEnabled: false,
@@ -6008,6 +6014,9 @@ test("scope policy enforces guild, read channel, and deletion channel allowlists
     threadChangesEnabled: false,
     threadRetirementEnabled: false,
     threadRetirementIds: [],
+    voiceDirectoryEnabled: false,
+    voiceDirectoryGuildIds: [],
+    voiceDirectoryChannelIds: [],
     threadMemberDirectoryEnabled: false,
     threadMemberDirectoryIds: [],
     roleNotificationsEnabled: false,
@@ -7078,4 +7087,22 @@ test("thread-member directory needs separate discovery authority within exact au
   assert.throws(() => enabled.assertThreadMemberDirectoryAllowed(OTHER_GUILD_ID, CHANNEL_ID), /scope/u)
   assert.throws(() => loadConnectorConfig({ ...base, capabilities: { threadMemberDirectory: true } }, { homeDirectory: "/test/home" }), /requires thread audit/u)
   assert.throws(() => loadConnectorConfig({ ...base, scopes: { threadGuildIds: [GUILD_ID], threadIds: [CHANNEL_ID], threadMemberDirectoryIds: [OTHER_CHANNEL_ID] } }, { homeDirectory: "/test/home" }), /subset/u)
+})
+
+test("finite voice directory requires independent exact guild and channel scope", () => {
+  const base = { token: TOKEN, readScope: { guildIds: [GUILD_ID], channelIds: [CHANNEL_ID, OTHER_CHANNEL_ID] },
+    scopes: { voiceDirectoryGuildIds: [GUILD_ID], voiceDirectoryChannelIds: [CHANNEL_ID] } }
+  const disabled = new ScopePolicy(loadConnectorConfig(base, { homeDirectory: "/test/home" }))
+  assert.throws(() => disabled.assertVoiceDirectoryAllowed(GUILD_ID, CHANNEL_ID), /disabled/u)
+  const config = loadConnectorConfig({ ...base, capabilities: { voiceDirectory: true } }, { homeDirectory: "/test/home" })
+  const policy = new ScopePolicy(config)
+  policy.assertVoiceDirectoryAllowed(GUILD_ID, CHANNEL_ID)
+  assert.equal(config.allowGateway, false)
+  assert.equal(policy.describe().voiceDirectoryEnabled, true)
+  assert.deepEqual(policy.describe().voiceDirectoryChannelIds, [CHANNEL_ID])
+  assert.throws(() => policy.assertVoiceDirectoryAllowed(GUILD_ID, OTHER_CHANNEL_ID), /scope/u)
+  assert.throws(() => policy.assertVoiceDirectoryAllowed(OTHER_GUILD_ID, CHANNEL_ID), /scope/u)
+  for (const scopes of [{ voiceDirectoryGuildIds: [OTHER_GUILD_ID] }, { voiceDirectoryChannelIds: [ROLE_ID] }]) {
+    assert.throws(() => loadConnectorConfig({ ...base, scopes: { ...base.scopes, ...scopes } }, { homeDirectory: "/test/home" }), /subset/u)
+  }
 })

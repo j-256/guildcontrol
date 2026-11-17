@@ -91,6 +91,8 @@ function payloads(socket: FakeSocket): Array<Record<string, unknown>> {
 function fixture(options: {
   maxConcurrency?: number
   random?: number
+  reconnectPolicy?: "automatic" | "forbidden"
+  factoryThrows?: boolean
   remaining?: number
   shardCount?: number
   shardId?: number
@@ -150,12 +152,14 @@ function fixture(options: {
       states.push({ state, ...(category ? { category } : {}) })
     },
     random: () => options.random ?? 1,
+    ...(options.reconnectPolicy === undefined ? {} : { reconnectPolicy: options.reconnectPolicy }),
     scheduler: actorScheduler,
     shardCount,
     shardId,
     token: options.token ?? TOKEN,
     webSocketFactory(url) {
       urls.push(url)
+      if (options.factoryThrows) throw new Error("private network failure")
       const socket = new FakeSocket()
       sockets.push(socket)
       return socket
@@ -513,6 +517,56 @@ test("Gateway shard classifies malformed payloads and fatal close codes", () => 
   assert.ok(invalidVersionSocket)
   invalidVersionSocket.serverClose(4_012)
   assert.deepEqual(invalidVersion.failures, ["invalid-api-version"])
+})
+
+test("Gateway shard forbidden reconnect terminates every continuity path before scheduling or Resume", () => {
+  for (const cause of ["factory", "network", "close", "control-send", "heartbeat", "invalid-session", "reconnect-opcode", "resumed", "connection-timeout", "authentication-timeout"] as const) {
+    const target = fixture({ reconnectPolicy: "forbidden", factoryThrows: cause === "factory" })
+    target.session.start()
+    if (cause !== "factory") {
+      const socket = target.sockets[0]!
+      if (cause === "connection-timeout") target.actorScheduler.runNext()
+      else {
+        hello(socket, 1_000)
+        if (cause !== "authentication-timeout") ready(socket)
+        if (cause === "network") socket.onerror?.()
+        if (cause === "close") socket.serverClose(1_006)
+        if (cause === "control-send") {
+          socket.send = () => { throw new Error("private control failure") }
+          socket.message({ d: null, op: 1 })
+        }
+        if (cause === "heartbeat") {
+          target.actorScheduler.runNext()
+          target.actorScheduler.runNext()
+        }
+        if (cause === "invalid-session") socket.message({ d: false, op: 9 })
+        if (cause === "reconnect-opcode") socket.message({ d: null, op: 7 })
+        if (cause === "resumed") socket.message({ d: {}, op: 0, s: 2, t: "RESUMED" })
+        if (cause === "authentication-timeout") {
+          socket.message({ d: null, op: 11 })
+          while (target.failures.length === 0 && target.actorScheduler.jobs.size > 0) {
+            socket.message({ d: null, op: 11 })
+            target.actorScheduler.runNext()
+          }
+        }
+      }
+    }
+    assert.equal(target.session.state, "failed", cause)
+    assert.equal(target.failures.length, 1, cause)
+    assert.equal(target.actorScheduler.jobs.size, 0, cause)
+    assert.equal(target.identifyScheduler.jobs.size, 0, cause)
+    assert.deepEqual(target.reconnects, [], cause)
+    assert.deepEqual(target.resumes, [], cause)
+    assert.ok(target.sockets.length <= 1, cause)
+    assert.equal(target.sockets.flatMap(payloads).some(({ op }) => op === 6), false, cause)
+    for (const socket of target.sockets) {
+      assert.equal(socket.onmessage, null, cause)
+      assert.equal(socket.onerror, null, cause)
+      assert.equal(socket.onclose, null, cause)
+      assert.equal(socket.onopen, null, cause)
+    }
+    assert.doesNotMatch(JSON.stringify(target.states), /private network|private control/u)
+  }
 })
 
 test("Gateway shard validates construction without opening a socket", () => {

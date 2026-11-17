@@ -1,4 +1,6 @@
 #!/usr/bin/env node
+import { FiniteVoiceDirectoryError } from "./finite-voice-directory.js"
+import { VoiceDirectoryEvidenceError } from "./voice-directory-service.js"
 
 import { createHash, createHmac, randomBytes } from "node:crypto"
 import { writeSync } from "node:fs"
@@ -5778,6 +5780,7 @@ function threadGovernanceRules(
     }
   }
 }
+const voiceDirectoryInputSchema = z.strictObject({ guildId: positiveSnowflakeSchema, channelId: positiveSnowflakeSchema })
 const threadMemberDirectoryInputSchema = z.strictObject({
   guildId: positiveSnowflakeSchema,
   threadId: positiveSnowflakeSchema,
@@ -10710,6 +10713,7 @@ const toolOutputSchema = z.looseObject({
 })
 
 export interface DiscordToolService {
+  listVoiceMembers: ConnectorService["listVoiceMembers"]
   listThreadMembers: ConnectorService["listThreadMembers"]
   planBroadcastMessage: ConnectorService["planBroadcastMessage"]
   executeBroadcastMessage: ConnectorService["executeBroadcastMessage"]
@@ -11496,6 +11500,10 @@ function errorEnvelope(error: unknown, secrets: readonly (string | undefined)[])
   if (error instanceof BroadcastMessageOperationConflictError) {
     details.receipt = { status: error.receipt.status }
     status = "operation-key-conflict"
+  }
+  if (error instanceof VoiceDirectoryEvidenceError || error instanceof FiniteVoiceDirectoryError) {
+    details.reasonCode = error.reasonCode
+    status = "evidence-unavailable"
   }
   if (error instanceof ThreadMemberDirectoryEvidenceError) {
     details.reasonCode = error.reasonCode
@@ -21116,6 +21124,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
       "Voice channel statuses use the existing exact channel-metadata scope and a privacy-minimized Gateway source. Call get_voice_channel_status for one exact ordinary voice channel, or call plan_voice_channel_status_change and review the exact identity, channel, current and desired transient status, bot connection class, complete VIEW_CHANNEL and SET_VOICE_CHANNEL_STATUS evidence, conditional MANAGE_CHANNELS authority, Gateway freshness, privacy boundary, audit reason, risks, warnings, one-shot operation key hash, and keyed digest before execute_voice_channel_status_change. Execution requires signed interactive approval, one non-retried exact PUT, optional exact-channel event settling, and an authoritative fresh exact-channel query. Stage channels, status enumeration, history, retries, rollback, and status-text persistence are unsupported.",
       "Forum-tag audit and changes use a separate exact stable-forum scope. Call audit_forum_tags for the complete ordered transient inventory, or call plan_forum_tag_change and review the exact current and desired tags, target ID, full-inventory replacement boundary, unknown deletion usage, VIEW_CHANNEL and MANAGE_CHANNELS evidence, audit reason, risks, warnings, one-shot operation key hash, and keyed digest before execute_forum_tag_change. Execution requires signed interactive approval, sends one non-retried full available_tags PATCH, and verifies the exact response plus fresh readback. Existing custom emoji IDs are preserved. New customEmojiId selections require complete same-guild emoji eligibility, availability, unmanaged status, and bot role eligibility bound into fresh review. Reorder accepts only the complete exact existing tag-ID permutation and preserves every tag field. Media channels, fuzzy names, raw replacement, retries, and rollback are unsupported.",
       "Thread creation uses a separate exact parent-channel scope: call plan_thread_creation for a message-anchored, standalone public, or standalone private thread, review the exact source preview when present, resolved settings, complete permission evidence, audit reason, one-shot operation key hash, warnings, and keyed digest, then call execute_thread_creation with identical inputs and the digest. A source message that already owns a thread produces a no-op without approval or durable records. Writes are never automatically retried, and forum or media parents, lifecycle changes, membership changes, and starter messages are excluded.",
+      "Voice-directory reads use separate voiceDirectory capability and exact voiceDirectoryGuildIds and voiceDirectoryChannelIds. Call list_voice_members for one finite baseline through a short-lived bot Gateway connection with fixed GUILDS and GUILD_VOICE_STATES intents. Complete exact VIEW_CHANNEL and CONNECT proof brackets collection; socket closure is initiated before the result is exposed. It consumes shared process Identify budget, receives incidental shard data transiently, and retains no roster. Missing flags remain unknown. An observed baseline is not current-occupancy proof, a frozen empty-channel guarantee, or authority for a later write.",
       "Thread-member discovery uses separate threadMemberDirectory capability and exact threadMemberDirectoryIds within existing audited/readable thread scope. It requires usable application GUILD_MEMBERS capability. Call list_thread_members for one bounded page; retain its cursor explicitly and never treat a short or empty page as atomic complete membership. The v10 paginated endpoint receives embedded guild-member data, which is immediately discarded; output contains only membership IDs, timestamps and flags. Each page is bracketed by fresh exact thread/access proof, is not cached or persisted, and grants no write or notification authority. Existing exact thread lookup paths never request member expansion and never enumerate users.",
       "Thread governance uses separate exact guild, thread, and optional member allowlists and never enumerates members. For one rename, archive, unarchive, lock, unlock, auto-archive, slowmode, invitation-policy, connector join, connector leave, add-member, or remove-member change, call plan_thread_change, review the exact guild, parent, thread and optional member, minimized current and desired state, complete inherited permissions, action-specific MANAGE_THREADS, self-membership, membership, send, or private-thread ownership authority, privacy projection, audit reason, risks, warnings, one-shot operation key hash, and keyed digest, then call execute_thread_change with identical inputs and the digest. Each execution performs one non-retried write and exact readback, never combines metadata fields or rolls back, and an uncertain outcome blocks later same-thread changes in the process. Exact active-thread or forum/media-post deletion additionally requires separate threadRetirement capability and exact audited thread scope, irreversible-content-loss and no-recovery-artifact acknowledgements, fresh VIEW_CHANNEL and MANAGE_THREADS, exact DELETE response identity, and fresh Unknown Channel absence readback. Archived deletion and implicit unarchive are unsupported.",
       "Forum-post creation uses a separate exact forum-channel scope: call plan_forum_post, review the exact title, starter content, tags, settings, notifications, audit reason, complete permission evidence, one-shot operation key hash, warnings, and keyed digest, then call execute_forum_post with identical inputs and the digest. Never retry with the same operation key after reservation or an uncertain outcome.",
@@ -21971,6 +21980,18 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
           ? `Discord member ${input.userId} is connected to scoped ${result.state.channel?.type} channel ${result.state.channel?.id}`
           : `Discord member ${input.userId} has no active voice state in guild ${input.guildId}`,
       )
+    }, secrets, observability),
+  ))
+
+  trackCanonicalTool("list_voice_members", () => server.registerTool(
+    "list_voice_members", {
+      annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
+      description: "Read one bounded exact voice/Stage occupant baseline through an explicitly requested short-lived bot Gateway session with fixed GUILDS and GUILD_VOICE_STATES intents. Requires independent exact guild/channel scopes and fresh complete VIEW_CHANNEL plus CONNECT evidence before and after collection. Closes after the baseline, discards incidental profiles, and returns only exact occupant IDs and observed nullable flags. Spends shared process Identify allowance; no ongoing roster, current-occupancy, future-empty, or later write-authority claim follows.",
+      inputSchema: voiceDirectoryInputSchema, outputSchema: toolOutputSchema,
+      title: "Read finite scoped voice membership baseline",
+    }, safeToolHandler("list_voice_members", async (input: z.infer<typeof voiceDirectoryInputSchema>, context) => {
+      const result = await service.listVoiceMembers(input.guildId, input.channelId, { signal: context.mcpReq.signal })
+      return toolResult(result, `Observed ${result.occupants.length} occupants in one finite voice baseline; current occupancy is unverified`)
     }, secrets, observability),
   ))
 
@@ -35647,7 +35668,10 @@ export function runGuildControlServer(options: GuildControlRunOptions = {}) {
     return nativeStopPromise
   }
   const lifecycle = new StdioLifecycle({
-    gateway: async () => { await runtime?.stop() },
+    gateway: async () => {
+      if (toolService instanceof ConnectorService) toolService.stopFiniteReads()
+      await runtime?.stop()
+    },
     nativeInteractions: stopNativeInteractions,
     mcp: async () => {
       try {

@@ -363,6 +363,7 @@ function guidanceService(options: {
   const service: DiscordToolService = {
     planBroadcastMessage: unexpected,
     executeBroadcastMessage: unexpected,
+    listVoiceMembers: unexpected,
     listThreadMembers: unexpected,
     messageNotificationAuthorization: unexpectedSync,
     addReaction: unexpected,
@@ -2488,6 +2489,9 @@ function guidanceService(options: {
         threadChangesEnabled: false,
         threadRetirementEnabled: false,
         threadRetirementIds: [],
+        voiceDirectoryEnabled: false,
+        voiceDirectoryGuildIds: [],
+        voiceDirectoryChannelIds: [],
         threadMemberDirectoryEnabled: false,
         threadMemberDirectoryIds: [],
         roleNotificationsEnabled: false,

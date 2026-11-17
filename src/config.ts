@@ -168,6 +168,7 @@ export interface ConnectorConfig {
   allowThreadChanges: boolean
   allowThreadRetirement: boolean
   allowThreadMemberDirectory: boolean
+  allowVoiceDirectory: boolean
   allowWelcomeScreenAudit: boolean
   allowWelcomeScreenChanges: boolean
   allowWebhookAudit: boolean
@@ -287,6 +288,8 @@ export interface ConnectorConfig {
   threadIds: ReadonlySet<string>
   threadRetirementIds: ReadonlySet<string>
   threadMemberDirectoryIds: ReadonlySet<string>
+  voiceDirectoryGuildIds: ReadonlySet<string>
+  voiceDirectoryChannelIds: ReadonlySet<string>
   threadMemberUserIds: ReadonlySet<string>
   welcomeScreenGuildIds: ReadonlySet<string>
   webhookChannelIds: ReadonlySet<string>
@@ -634,6 +637,8 @@ export function loadConnectorConfigDocument(
   const threadParentIds = configScope(document, "threadParentIds")
   const threadGuildIds = configScope(document, "threadGuildIds", CONNECTOR_LIMITS.threadGovernanceGuildAllowlist)
   const threadIds = configScope(document, "threadIds", CONNECTOR_LIMITS.threadGovernanceThreadAllowlist)
+  const voiceDirectoryGuildIds = configScope(document, "voiceDirectoryGuildIds")
+  const voiceDirectoryChannelIds = configScope(document, "voiceDirectoryChannelIds")
   const threadMemberDirectoryIds = configScope(document, "threadMemberDirectoryIds", CONNECTOR_LIMITS.threadGovernanceThreadAllowlist)
   for (const id of threadMemberDirectoryIds) {
     if (!threadIds.has(id)) throw new ConfigurationError("Thread member directory scope must be a subset of the exact thread audit scope")
@@ -779,6 +784,7 @@ export function loadConnectorConfigDocument(
     [configPolicyPath("roleNotificationGuildIds"), roleNotificationGuildIds],
     [configPolicyPath("broadcastNotificationGuildIds"), broadcastNotificationGuildIds],
     [configPolicyPath("threadGuildIds"), threadGuildIds],
+    [configPolicyPath("voiceDirectoryGuildIds"), voiceDirectoryGuildIds],
     [configPolicyPath("roleCreationGuildIds"), roleCreationGuildIds],
     [configPolicyPath("roleOrderingGuildIds"), roleOrderingGuildIds],
     [configPolicyPath("scheduledEventGuildIds"), scheduledEventGuildIds],
@@ -837,6 +843,7 @@ export function loadConnectorConfigDocument(
     [configPolicyPath("threadIds"), threadIds],
     [configPolicyPath("threadRetirementIds"), threadRetirementIds],
     [configPolicyPath("threadMemberDirectoryIds"), threadMemberDirectoryIds],
+    [configPolicyPath("voiceDirectoryChannelIds"), voiceDirectoryChannelIds],
     [configPolicyPath("webhookChannelIds"), webhookChannelIds],
     [configPolicyPath("webhookMessageChannelIds"), webhookMessageChannelIds],
   ] as const) {
@@ -1570,6 +1577,7 @@ export function loadConnectorConfigDocument(
     allowThreadChanges,
     allowThreadRetirement,
     allowThreadMemberDirectory,
+    allowVoiceDirectory: configCapability(document, "voiceDirectory"),
     allowRoleNotifications: configCapability(document, "roleNotifications"),
     allowBroadcastNotifications: configCapability(document, "broadcastNotifications"),
     allowWelcomeScreenAudit,
@@ -1761,6 +1769,8 @@ export function loadConnectorConfigDocument(
     threadIds,
     threadRetirementIds,
     threadMemberDirectoryIds,
+    voiceDirectoryGuildIds,
+    voiceDirectoryChannelIds,
     roleNotificationGuildIds,
     roleNotificationChannelIds,
     roleNotificationRoleIds,

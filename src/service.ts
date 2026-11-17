@@ -1,3 +1,7 @@
+import { FiniteVoiceDirectoryCollector } from "./finite-voice-directory.js"
+import { getProcessGatewayIdentifyBudget } from "./gateway-identify-budget.js"
+import { GatewayIdentifyCoordinator } from "./gateway-identify-coordinator.js"
+import { VoiceDirectoryService, type VoiceDirectoryResult } from "./voice-directory-service.js"
 import {
   ThreadMemberDirectoryService,
   type ThreadMemberDirectoryListOptions,
@@ -1041,6 +1045,7 @@ export interface DiscordServiceClient {
   getApplicationEntitlement: DiscordClient["getApplicationEntitlement"]
   getGuildForumTags: DiscordClient["getGuildForumTags"]
   getGuildChannelMetadata: DiscordClient["getGuildChannelMetadata"]
+  getGatewayBot?: DiscordClient["getGatewayBot"]
   getCurrentApplication: DiscordClient["getCurrentApplication"]
   getCurrentBotProfile: DiscordClient["getCurrentBotProfile"]
   getCurrentUserVoiceState: DiscordClient["getCurrentUserVoiceState"]
@@ -1188,6 +1193,7 @@ export interface ConnectorServiceOptions {
     AdministrationServiceOptions,
     "clock" | "planKey" | "randomId"
   >
+  voiceDirectoryCollector?: Pick<FiniteVoiceDirectoryCollector, "collect" | "stop">
   activityStore?: ActivityStore
   applicationEmojiOptions?: Pick<
     ApplicationEmojiServiceOptions,
@@ -1691,6 +1697,9 @@ export class ConnectorService {
   readonly #soundboardPlaybackService: SoundboardPlaybackService
   readonly #stageInstanceService: StageInstanceService
   readonly #threadCreationService: ThreadCreationService
+  readonly #finiteReadsAbort = new AbortController()
+  readonly #voiceDirectoryService: VoiceDirectoryService | undefined
+  readonly #voiceDirectoryCollector: Pick<FiniteVoiceDirectoryCollector, "collect" | "stop"> | undefined
   readonly #threadMemberDirectoryService: ThreadMemberDirectoryService
   readonly #threadGovernanceService: ThreadGovernanceService
   readonly #voiceRegionService: VoiceRegionService
@@ -1709,6 +1718,28 @@ export class ConnectorService {
       token: options.config.token,
     })
     this.#policy = options.policy || new ScopePolicy(options.config)
+    if (options.config.allowVoiceDirectory) {
+      let collector = options.voiceDirectoryCollector
+      if (!collector) {
+        const applicationId = options.config.expectedApplicationId
+        const botId = options.config.expectedBotId
+        if (!applicationId || !botId || !this.#client.getGatewayBot) {
+          throw new ConfigurationError("Finite voice directory requires pinned application and bot IDs and Gateway discovery support")
+        }
+        const budget = getProcessGatewayIdentifyBudget({
+          applicationId, botId, discoverGateway: (requestOptions) => this.#client.getGatewayBot!(requestOptions),
+        })
+        collector = new FiniteVoiceDirectoryCollector({
+          token: options.config.token,
+          discoverGateway: (requestOptions) => budget.discovery(requestOptions),
+          createIdentifyCoordinator: ({ discovery, shardId, onFailure }) => new GatewayIdentifyCoordinator({
+            budget, shardCount: discovery.shards, shardIds: [shardId], onFailure,
+          }),
+        })
+      }
+      this.#voiceDirectoryCollector = collector
+      this.#voiceDirectoryService = new VoiceDirectoryService({ client: this.#client, policy: this.#policy, collector })
+    }
     this.#channelInventoryService = new ChannelInventoryService({
       client: this.#client,
       policy: this.#policy,
@@ -2841,6 +2872,22 @@ export class ConnectorService {
       userId,
       options,
     )
+  }
+
+  stopFiniteReads(): void {
+    this.#finiteReadsAbort.abort()
+    this.#voiceDirectoryCollector?.stop()
+  }
+
+  async listVoiceMembers(guildId: string, channelId: string, options: RequestOptions = {}): Promise<VoiceDirectoryResult> {
+    this.#policy.assertVoiceDirectoryAllowed(guildId, channelId)
+    const signal = options.signal ? AbortSignal.any([options.signal, this.#finiteReadsAbort.signal]) : this.#finiteReadsAbort.signal
+    signal.throwIfAborted()
+    const requestOptions = { ...options, signal }
+    const identity = await this.#verifyIdentity(requestOptions)
+    signal.throwIfAborted()
+    if (!this.#voiceDirectoryService) throw new ConfigurationError("Finite voice directory is unavailable")
+    return this.#voiceDirectoryService.list(identity.application.id, identity.bot.id, guildId, channelId, requestOptions)
   }
 
   async listThreadMembers(

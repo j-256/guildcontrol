@@ -146,6 +146,7 @@ export const MCP_TOOLSET_NAMES = [
   "stage-instances",
   "thread-governance",
   "thread-member-directory",
+  "voice-directory",
   "threads",
   "voice-moderation",
   "welcome-screen",

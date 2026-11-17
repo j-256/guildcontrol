@@ -282,6 +282,7 @@ export const CONFIG_CAPABILITY_NAMES = Object.freeze([
   "threadChanges",
   "threadRetirement",
   "threadMemberDirectory",
+  "voiceDirectory",
   "welcomeScreenAudit",
   "welcomeScreenChanges",
   "webhookAudit",
@@ -360,6 +361,7 @@ export const CONFIG_SCOPE_NAMES = Object.freeze([
   "memberVerificationGuildIds",
   "memberVoiceChannelIds",
   "memberVoiceGuildIds",
+  "voiceDirectoryGuildIds",
   "messageForwardSourceChannelIds",
   "messageForwardTargetChannelIds",
   "nativeInteractionChannelIds",
@@ -386,6 +388,7 @@ export const CONFIG_SCOPE_NAMES = Object.freeze([
   "threadIds",
   "threadRetirementIds",
   "threadMemberDirectoryIds",
+  "voiceDirectoryChannelIds",
   "threadMemberUserIds",
   "welcomeScreenGuildIds",
   "webhookChannelIds",
@@ -469,6 +472,7 @@ const GUILD_SCOPE_NAMES = Object.freeze([
   "memberRoleGuildIds",
   "memberVerificationGuildIds",
   "memberVoiceGuildIds",
+  "voiceDirectoryGuildIds",
   "nativeInteractionGuildIds",
   "nicknameGuildIds",
   "onboardingGuildIds",
@@ -514,6 +518,7 @@ const CHANNEL_SCOPE_NAMES = Object.freeze([
   "threadIds",
   "threadRetirementIds",
   "threadMemberDirectoryIds",
+  "voiceDirectoryChannelIds",
   "threadParentIds",
   "webhookChannelIds",
   "webhookMessageChannelIds",
@@ -776,6 +781,7 @@ function capabilityDescription(documentKey: string): string {
   if (documentKey === "botProfileChanges") {
     return BOT_PROFILE_CHANGES_CAPABILITY_DESCRIPTION
   }
+  if (documentKey === "voiceDirectory") return "Allow finite exact-channel voice/Stage baseline reads through a short-lived bot Gateway session"
   if (documentKey === "channelMetadataChanges") {
     return CHANNEL_METADATA_CAPABILITY_DESCRIPTION
   }

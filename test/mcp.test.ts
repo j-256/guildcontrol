@@ -1,3 +1,4 @@
+import { FiniteVoiceDirectoryError } from "../src/finite-voice-directory.js"
 import { BroadcastMessageExecutionError, broadcastMessageContent, normalizeBroadcastMessageRequest, type BroadcastMessagePlan } from "../src/broadcast-message-service.js"
 import { ThreadMemberDirectoryEvidenceError } from "../src/thread-member-directory-service.js"
 import assert from "node:assert/strict"
@@ -9597,6 +9598,9 @@ function fixturePolicy(): PolicyDescription {
     threadChangesEnabled: false,
     threadRetirementEnabled: false,
     threadRetirementIds: [],
+    voiceDirectoryEnabled: false,
+    voiceDirectoryGuildIds: [],
+    voiceDirectoryChannelIds: [],
     threadMemberDirectoryEnabled: false,
     threadMemberDirectoryIds: [],
     roleNotificationsEnabled: false,
@@ -11415,6 +11419,16 @@ function serviceFixture(overrides: {
         membership: planned.membership!,
         status: "ok",
         targetPermission: planned.targetPermission!,
+      }
+    },
+    async listVoiceMembers(guildId, channelId) {
+      return {
+        applicationId: APPLICATION_ID, botId: BOT_ID, guildId, channelId, channelType: 2, parentId: null,
+        schemaVersion: 1, status: "ok", source: "discord-gateway-guild-create", coverage: "finite-gateway-baseline",
+        currentOccupancyVerified: false, baselineSequence: 2, receivedAt: "2026-11-17T00:00:00.000Z", occupants: [],
+        authority: { checkedBeforeAndAfter: true, requiredPermissions: ["VIEW_CHANNEL", "CONNECT"], consistency: "matching-authority-observations" },
+        privacy: { persistence: "none", profiles: "omitted", rawPayloadExposed: false }, runtime: { elapsedMs: 1 },
+        warnings: ["Baseline occupancy can change immediately"],
       }
     },
     async listThreadMembers(guildId, threadId, options = {}) {
@@ -15683,6 +15697,7 @@ test("MCP server advertises bounded tools with accurate write annotations", asyn
       "get_role",
       "get_guild_member",
       "get_member_voice_state",
+      "list_voice_members",
       "list_thread_members",
       "get_thread_state",
       "get_thread_membership",
@@ -43132,4 +43147,31 @@ test("MCP forum-tag reorder signed state rejects a changed ordering", async (con
   } }, specTypeSchemas.CallToolResult)
   assert.equal(structuredContent(result).status, "confirmation-invalid")
   assert.equal(fixture.calls.forumTagExecute, 0)
+})
+
+test("MCP finite voice directory accepts only exact targets and describes baseline coverage", async (context) => {
+  const fixture = await connectedFixture(context)
+  const tools = await fixture.client.listTools()
+  const tool = tools.tools.find((item) => item.name === "list_voice_members")
+  assert.equal(tool?.annotations?.readOnlyHint, true)
+  assert.match(tool?.description ?? "", /finite|short-lived/u)
+  const result = await fixture.client.callTool({ name: "list_voice_members", arguments: { guildId: GUILD_ID, channelId: CHANNEL_ID } })
+  const content = structuredContent(result)
+  assert.equal(content.status, "ok")
+  assert.equal(content.currentOccupancyVerified, false)
+  for (const extra of [{ intents: 1 }, { limit: 100 }, { userId: BOT_ID }, { subscribe: true }, { channelId: "bad" }]) {
+    const invalid = await fixture.client.callTool({ name: "list_voice_members", arguments: { guildId: GUILD_ID, channelId: CHANNEL_ID, ...extra } })
+    assert.equal(invalid.isError, true)
+  }
+})
+
+test("MCP finite voice errors expose bounded categories without a partial roster", async (context) => {
+  const fixture = await connectedFixture(context)
+  fixture.service.listVoiceMembers = async () => { throw new FiniteVoiceDirectoryError("baseline") }
+  const result = await fixture.client.callTool({ name: "list_voice_members", arguments: { guildId: GUILD_ID, channelId: CHANNEL_ID } })
+  const content = structuredContent(result)
+  assert.equal(content.status, "evidence-unavailable")
+  assert.equal((content.error as Record<string, unknown>).reasonCode, "baseline")
+  assert.equal(Object.hasOwn(content, "occupants"), false)
+  assert.doesNotMatch(JSON.stringify(result), /session_id|username|avatar/u)
 })

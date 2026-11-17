@@ -132,6 +132,7 @@ export const MCP_TOOL_RISK_CLASSES = Object.freeze({
   get_thread_membership: "discord-read",
   get_thread_state: "discord-read",
   list_thread_members: "discord-read",
+  list_voice_members: "discord-read",
   get_channel_webhook: "discord-read",
   get_webhook_message: "discord-read",
   get_channel: "discord-read",
