@@ -4603,7 +4603,8 @@ function parseForumTagActivity(
     || (action === "create" && (
       record.status === "completed" ? record.tagId === null : record.tagId !== null
     ))
-    || (action !== "create" && record.tagId === null)
+    || (action === "reorder" && record.tagId !== null)
+    || (!["create", "reorder"].includes(action) && record.tagId === null)
     || (record.status === "pending" && (
       record.error !== null
       || record.verification !== null

@@ -88,6 +88,7 @@ const UPDATE_REQUEST_KEYS = [
   "unicodeEmoji",
 ] as const
 const DELETE_REQUEST_KEYS = [...BASE_REQUEST_KEYS, "tagId"] as const
+const REORDER_REQUEST_KEYS = [...BASE_REQUEST_KEYS, "orderedTagIds"] as const
 const PROJECTED_STATE_KEYS = [
   "flags",
   "guildId",
@@ -111,7 +112,7 @@ const LOCAL_LIMITS = Object.freeze({
   forumTags: DISCORD_LIMITS.forumAvailableTags,
   mediaChannels: false,
   nameCharacters: DISCORD_LIMITS.forumTagNameCharacters,
-  reorder: false,
+  reorder: true,
 })
 
 interface ForumTagChangeBase {
@@ -144,9 +145,15 @@ export interface DeleteForumTagRequest extends ForumTagChangeBase {
   tagId: string
 }
 
+export interface ReorderForumTagRequest extends ForumTagChangeBase {
+  action: "reorder"
+  orderedTagIds: readonly string[]
+}
+
 export type ForumTagChangeRequest =
   | CreateForumTagRequest
   | DeleteForumTagRequest
+  | ReorderForumTagRequest
   | UpdateForumTagRequest
 
 interface NormalizedForumTagChangeBase {
@@ -183,9 +190,15 @@ export interface NormalizedDeleteForumTagRequest
   tagId: string
 }
 
+export interface NormalizedReorderForumTagRequest extends NormalizedForumTagChangeBase {
+  action: "reorder"
+  orderedTagIds: string[]
+}
+
 export type NormalizedForumTagChangeRequest =
   | NormalizedCreateForumTagRequest
   | NormalizedDeleteForumTagRequest
+  | NormalizedReorderForumTagRequest
   | NormalizedUpdateForumTagRequest
 
 export type ForumTagEmojiView =
@@ -287,7 +300,7 @@ export interface ForumTagChangePlan {
     tagUsage: "not-applicable" | "unknown-unavailable"
   }
   localLimits: typeof LOCAL_LIMITS
-  mutation: "create" | "delete" | "none" | "update-metadata"
+  mutation: "create" | "delete" | "none" | "reorder" | "update-metadata"
   operationKeyHash: string
   privacy: ForumTagPrivacyProjection
   risks: string[]
@@ -310,7 +323,7 @@ export interface ForumTagChangeResult {
   responseMatched: boolean
   schemaVersion: number
   status: "already-current" | "completed"
-  tagId: string
+  tagId: string | null
   verification: "match" | "not-required"
 }
 
@@ -369,14 +382,22 @@ interface DesiredChange {
   desired: PlannedForumState
   mutation: ForumTagChangePlan["mutation"]
   target: DiscordForumTagSummary | null
-  targetTagId: string
+  targetTagId: string | null
+}
+
+interface ReservedReorderProof {
+  activityId: string
+  channelId: string
+  guildId: string
+  operationKeyHash: string
+  planDigest: string
 }
 
 interface BuiltPlan {
   desired: PlannedForumState
   plan: ForumTagChangePlan
   state: ForumTagState
-  targetTagId: string
+  targetTagId: string | null
 }
 
 type TargetOutcome = "settled" | "uncertain"
@@ -501,6 +522,15 @@ export function normalizeForumTagChangeRequest(
     channelId: record.channelId,
     guildId: record.guildId,
     operationKeyHash: operationKeyHash(record.operationKey),
+  }
+  if (record.action === "reorder") {
+    const ids = record.orderedTagIds
+    if (!onlyKeys(record, REORDER_REQUEST_KEYS) || !Array.isArray(ids)
+      || ids.length > DISCORD_LIMITS.forumAvailableTags || !Array.from(ids).every(positiveSnowflake)
+      || new Set(ids).size !== ids.length) {
+      throw new RangeError("Discord forum-tag reorder requires a bounded dense unique exact tag ID order")
+    }
+    return { ...base, action: "reorder", orderedTagIds: [...ids] }
   }
   if (record.action === "create") {
     if (
@@ -678,7 +708,7 @@ function exactForumState(
   ) {
     throw new ForumTagEvidenceError("Discord returned invalid forum-tag state evidence")
   }
-  const tags = value.tags.map(exactTag)
+  const tags = Array.from(value.tags, exactTag)
   if (new Set(tags.map(({ id }) => id)).size !== tags.length) {
     throw new ForumTagEvidenceError("Discord returned duplicate forum-tag IDs")
   }
@@ -780,7 +810,7 @@ function limitations(): string[] {
     "Discord exposes no conditional available-tag update, so external same-channel changes can race a reviewed mutation",
     "Discord exposes no bounded tag-use count; deletion impact on existing posts is not enumerated",
     "Custom emoji selection requires an available unmanaged same-guild emoji usable by the connector bot; the complete eligibility inventory is freshness-bound",
-    "Raw full-array replacement, tag reordering, fuzzy matching, automatic retry, and rollback are not exposed",
+    "Raw full-array replacement, partial tag orders, fuzzy matching, automatic retry, and rollback are not exposed",
   ]
 }
 
@@ -999,6 +1029,18 @@ function desiredChange(
   current: DiscordForumTagState,
   request: NormalizedForumTagChangeRequest,
 ): DesiredChange {
+  if (request.action === "reorder") {
+    const byId = new Map(current.tags.map((tag) => [tag.id, tag]))
+    if (request.orderedTagIds.length !== current.tags.length || request.orderedTagIds.some((id) => !byId.has(id))) {
+      throw new ForumTagEvidenceError("Discord forum-tag reorder requires a complete permutation of the exact current tag IDs")
+    }
+    return {
+      desired: { ...current, tags: request.orderedTagIds.map((id) => ({ ...byId.get(id)! })) },
+      mutation: current.tags.every((tag, index) => tag.id === request.orderedTagIds[index]) ? "none" : "reorder",
+      target: null,
+      targetTagId: null,
+    }
+  }
   if (request.action === "create") {
     const requestedTag: PlannedForumTag = {
       emojiId: request.customEmojiId ?? null,
@@ -1104,8 +1146,8 @@ function resolveDesiredState(
   desired: PlannedForumState,
   response: DiscordForumTagState,
   prior: DiscordForumTagState,
-  fallbackTagId: string,
-): { state: DiscordForumTagState; tagId: string } {
+  fallbackTagId: string | null,
+): { state: DiscordForumTagState; tagId: string | null } {
   const missingIndexes = desired.tags.flatMap((tag, index) => (
     tag.id === null ? [index] : []
   ))
@@ -1183,7 +1225,7 @@ function activityEntry(options: {
     planDigest: options.plan.digest,
     schemaVersion: SCHEMA_VERSION,
     status: options.status,
-    tagId: options.tagId === undefined
+    tagId: options.plan.action === "reorder" ? null : options.tagId === undefined
       ? options.plan.target?.id ?? null
       : options.tagId,
     timestamp: options.timestamp,
@@ -1207,7 +1249,8 @@ function operationReceipt(options: {
     kind: "forum-tag-change",
     operationKeyHash: options.plan.operationKeyHash,
     planDigest: options.plan.digest,
-    resourceId: options.status === "completed" ? options.tagId ?? null : null,
+    resourceId: options.plan.action === "reorder" ? options.plan.channel.id
+      : options.status === "completed" ? options.tagId ?? null : null,
     schemaVersion: 1,
     status: options.status,
     timestamp: options.timestamp,
@@ -1286,6 +1329,7 @@ export class ForumTagService {
     mode: "audit" | "change",
     options: RequestOptions,
     operationKeyHashValue?: string,
+    reservedReorder?: ReservedReorderProof,
   ): Promise<ForumTagState> {
     assertPositiveSnowflake(botId, "Discord connector bot ID")
     assertForumTagChannelId(channelId)
@@ -1314,7 +1358,17 @@ export class ForumTagService {
         "forum-tag-change",
         operationKeyHashValue,
       )
-      if (receipt) throw new ForumTagOperationConflictError(receiptView(receipt))
+      if (reservedReorder) {
+        if (mode !== "change" || reservedReorder.channelId !== channelId || reservedReorder.guildId !== guildId
+          || reservedReorder.operationKeyHash !== operationKeyHashValue || !receipt
+          || receipt.kind !== "forum-tag-change" || receipt.status !== "pending"
+          || receipt.activityId !== reservedReorder.activityId || receipt.guildId !== reservedReorder.guildId
+          || receipt.operationKeyHash !== reservedReorder.operationKeyHash || receipt.planDigest !== reservedReorder.planDigest
+          || receipt.resourceId !== reservedReorder.channelId || receipt.error !== null || receipt.verification !== null
+          || receipt.schemaVersion !== 1) {
+          throw new ForumTagEvidenceError("Discord forum-tag reorder final review lacks its exact matching pending reservation")
+        }
+      } else if (receipt) throw new ForumTagOperationConflictError(receiptView(receipt))
     }
     const [guildValue, memberValue, rolesValue] = await Promise.all([
       this.#client.getGuild(guildId, options),
@@ -1359,7 +1413,7 @@ export class ForumTagService {
     state: ForumTagState,
     options: RequestOptions,
   ): Promise<ForumTagCustomEmojiEvidence | null> {
-    const selectedId = request.action === "delete" ? undefined : request.customEmojiId
+    const selectedId = request.action === "create" || request.action === "update-metadata" ? request.customEmojiId : undefined
     if (!selectedId) return null
     let inventory: DiscordGuildEmojiEligibility[]
     try {
@@ -1401,9 +1455,11 @@ export class ForumTagService {
     botId: string,
     request: NormalizedForumTagChangeRequest,
     options: RequestOptions,
+    reservedReorder?: ReservedReorderProof,
   ): Promise<BuiltPlan> {
     assertPositiveSnowflake(applicationId, "Discord connector application ID")
     assertPositiveSnowflake(botId, "Discord connector bot ID")
+    if (reservedReorder && request.action !== "reorder") throw new ForumTagEvidenceError("Discord forum-tag pending proof is restricted to reorder final review")
     const state = await this.#state(
       botId,
       request.channelId,
@@ -1411,12 +1467,13 @@ export class ForumTagService {
       "change",
       options,
       request.operationKeyHash,
+      reservedReorder,
     )
     const customEmojiEvidence = await this.#customEmojiEvidence(request, state, options)
     const change = desiredChange(state.forum, request)
     const currentInventory = inventoryView(state.forum.tags)
     const desiredInventory = inventoryView(change.desired.tags)
-    if (change.mutation !== "none" && currentInventory.unknownTagFields > 0) {
+    if ((change.mutation !== "none" || request.action === "reorder") && currentInventory.unknownTagFields > 0) {
       throw new ForumTagEvidenceError(
         "Discord forum-tag inventory contains future tag fields that block full-array replacement",
       )
@@ -1425,6 +1482,9 @@ export class ForumTagService {
       "Discord accepts forum tags only as a full available_tags array; every untouched tag is preserved exactly and freshness-bound",
       "Discord exposes no conditional update, so external same-channel administration can race the reviewed replacement",
       "The PATCH is sent once without automatic retry; an ambiguous outcome quarantines later same-channel changes",
+      ...(request.action === "reorder"
+        ? ["The exact complete forum-tag display order changes while all tag IDs and metadata remain unchanged"]
+        : []),
       ...(request.action === "delete"
         ? [
             "Discord does not expose a bounded tag-use count, so deletion impact on existing posts is unknown",
@@ -1656,6 +1716,16 @@ export class ForumTagService {
     let responseMatched: boolean | null = null
     let tagId = built.targetTagId
     try {
+      if (request.action === "reorder") {
+        const fresh = await this.#buildPlan(applicationId, botId, request, options, {
+          activityId,
+          channelId: request.channelId,
+          guildId: request.guildId,
+          operationKeyHash: request.operationKeyHash,
+          planDigest: expectedDigest,
+        })
+        if (fresh.plan.digest !== expectedDigest) throw new ForumTagPlanChangedError(expectedDigest, fresh.plan.digest)
+      }
       mutationStarted = true
       const responseValue = await this.#client.modifyGuildForumTags(
         request.channelId,
@@ -1707,7 +1777,7 @@ export class ForumTagService {
         && error.status < 500
         && error.status !== 408
         && error.status !== 429
-      const status = knownRejected ? "failed" : "uncertain"
+      const status = !mutationStarted || knownRejected ? "failed" : "uncertain"
       const category = safeErrorCode(error)
       let recordError: string | null = null
       try {
@@ -1735,7 +1805,8 @@ export class ForumTagService {
       throw new ForumTagExecutionError(
         status === "uncertain"
           ? "Discord forum-tag change has an uncertain outcome and must not be retried"
-          : "Discord rejected the forum-tag change before applying it",
+          : !mutationStarted ? "Discord forum-tag change was blocked by final review before dispatch"
+            : "Discord rejected the forum-tag change before applying it",
         {
           ...baseResult,
           activityId,

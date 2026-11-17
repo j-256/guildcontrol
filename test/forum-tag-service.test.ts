@@ -11,6 +11,7 @@ import {
   DiscordApiError,
   ForumTagEvidenceError,
   ForumTagExecutionError,
+  ForumTagOperationConflictError,
   ForumTagPlanChangedError,
 } from "../src/errors.js"
 import {
@@ -87,12 +88,14 @@ class MemoryOperationStore implements OperationStore {
   finishFailureAt: number | null = null
   lastReceipt: OperationReceipt | undefined
   readonly receipts = new Map<string, OperationReceipt>()
+  readonly history: OperationReceipt[] = []
 
   constructor(events: string[]) {
     this.events = events
   }
 
   async finish(receipt: OperationReceipt): Promise<void> {
+    this.history.push(receipt)
     this.finishCalls += 1
     this.events.push(`operation:${receipt.status}`)
     if (this.finishFailureAt === this.finishCalls) {
@@ -107,6 +110,7 @@ class MemoryOperationStore implements OperationStore {
   }
 
   async reserve(receipt: OperationReceipt): Promise<OperationReservation> {
+    this.history.push(receipt)
     this.events.push("operation:reserve")
     const key = `${receipt.kind}:${receipt.operationKeyHash}`
     const existing = this.receipts.get(key)
@@ -124,8 +128,11 @@ interface FixtureState {
   forum: DiscordForumTagState
   mutationError: unknown
   preflightError: unknown
+  pendingEffect: (() => void) | null
   readbackDrift: boolean
+  readbackOrderDrift: boolean
   responseDrift: boolean
+  responseOrderDrift: boolean
   roles: DiscordRole[]
 }
 
@@ -142,8 +149,11 @@ function fixture(options: { permissions?: bigint; state?: Partial<FixtureState> 
     forum: forum(),
     mutationError: undefined,
     preflightError: undefined,
+    pendingEffect: null,
     readbackDrift: false,
+    readbackOrderDrift: false,
     responseDrift: false,
+    responseOrderDrift: false,
     roles: [
       role(GUILD_ID, 0n, 0),
       role(BOT_ROLE_ID, permissions, 10),
@@ -169,6 +179,7 @@ function fixture(options: { permissions?: bigint; state?: Partial<FixtureState> 
         throw new Error("activity store unavailable")
       }
       activities.push(entry)
+      if (entry.status === "pending") state.pendingEffect?.()
     },
     async list() {
       return { entries: activities, file: "/memory/activity.jsonl", skippedLines: 0 }
@@ -191,6 +202,7 @@ function fixture(options: { permissions?: bigint; state?: Partial<FixtureState> 
       if (patched && state.readbackDrift && result.tags[0]) {
         result.tags[0].moderated = !result.tags[0].moderated
       }
+      if (patched && state.readbackOrderDrift) result.tags.reverse()
       return result
     },
     async getGuildMember(guildId, userId) {
@@ -226,6 +238,7 @@ function fixture(options: { permissions?: bigint; state?: Partial<FixtureState> 
       if (state.responseDrift && response.tags[0]) {
         response.tags[0].moderated = !response.tags[0].moderated
       }
+      if (state.responseOrderDrift) response.tags.reverse()
       return response
     },
   }
@@ -849,4 +862,195 @@ test("forum-tag custom emoji semantic no-op remains record-free after eligibilit
   assert.equal(target.patches.length, 0)
   assert.equal(target.activities.length, 0)
   assert.equal(target.operationStore.receipts.size, 0)
+})
+
+
+function reorderRequest(orderedTagIds: readonly string[] = [STAFF_TAG_ID, SUPPORT_TAG_ID]): ForumTagChangeRequest {
+  return {
+    action: "reorder",
+    auditReason: AUDIT_REASON,
+    channelId: FORUM_ID,
+    guildId: GUILD_ID,
+    operationKey: OPERATION_KEY,
+    orderedTagIds,
+  }
+}
+
+test("forum-tag reorder normalization accepts only bounded dense unique exact tag ID orders", () => {
+  const ids = [STAFF_TAG_ID, SUPPORT_TAG_ID]
+  const normalized = normalizeForumTagChangeRequest(reorderRequest(ids))
+  assert.equal(normalized.action, "reorder")
+  if (normalized.action !== "reorder") throw new Error("Unexpected action")
+  assert.deepEqual(normalized.orderedTagIds, [STAFF_TAG_ID, SUPPORT_TAG_ID])
+  ids.reverse()
+  assert.deepEqual(normalized.orderedTagIds, [STAFF_TAG_ID, SUPPORT_TAG_ID])
+  assert.deepEqual((normalizeForumTagChangeRequest(reorderRequest([])) as { orderedTagIds: string[] }).orderedTagIds, [])
+  for (const orderedTagIds of [null, "all", [STAFF_TAG_ID, STAFF_TAG_ID], ["0"], ["bad"], new Array(1), Array.from({ length: 21 }, (_, index) => String(BigInt(SUPPORT_TAG_ID) + BigInt(index)))]) {
+    assert.throws(() => normalizeForumTagChangeRequest({ ...reorderRequest(), orderedTagIds } as never), /reorder|ordering/u)
+  }
+  for (const extra of [{ name: "changed" }, { tagId: SUPPORT_TAG_ID }, { customEmojiId: CUSTOM_EMOJI_ID }, { tags: [] }]) {
+    assert.throws(() => normalizeForumTagChangeRequest({ ...reorderRequest(), ...extra } as never), /reorder|ordering/u)
+  }
+})
+
+test("forum-tag reorder moves only array positions and verifies exact complete ordered metadata", async () => {
+  const target = fixture()
+  const prior = structuredClone(target.state.forum)
+  const change = reorderRequest()
+  const plan = await target.service.plan(APPLICATION_ID, BOT_ID, change)
+  assert.equal(plan.mutation, "reorder")
+  assert.equal(plan.target, null)
+  assert.equal(plan.localLimits.reorder, true)
+  assert.match(plan.risks.join(" "), /order/u)
+  assert.deepEqual(plan.currentTags.map(({ id }) => id), [SUPPORT_TAG_ID, STAFF_TAG_ID])
+  assert.deepEqual(plan.desiredTags.map(({ id }) => id), [STAFF_TAG_ID, SUPPORT_TAG_ID])
+  const result = await target.service.execute(APPLICATION_ID, BOT_ID, change, plan.digest)
+  assert.equal(result.status, "completed")
+  assert.equal(result.tagId, null)
+  assert.equal(result.responseMatched, true)
+  assert.equal(result.readbackMatched, true)
+  assert.equal(target.patches.length, 1)
+  assert.deepEqual(target.state.forum, { ...prior, tags: [prior.tags[1], prior.tags[0]] })
+  assert.deepEqual(target.patches[0]?.tags, [
+    { id: STAFF_TAG_ID, emojiId: CUSTOM_EMOJI_ID, emojiName: null, moderated: true, name: "Staff" },
+    { id: SUPPORT_TAG_ID, emojiId: null, emojiName: "📌", moderated: false, name: "Support" },
+  ])
+  assert.equal(target.activities.every((entry) => entry.kind === "forum-tag-change" && entry.action === "reorder" && entry.tagId === null), true)
+  assert.equal(target.operationStore.history.every(({ resourceId }) => resourceId === FORUM_ID), true)
+  assert.equal(target.events.includes("discord:emoji-eligibility"), false)
+  assert.doesNotMatch(JSON.stringify([target.activities, target.operationStore.history]), /Staff|Support|📌|Reviewed forum-tag|orderedTagIds|forum-tag-operation/u)
+  await assert.rejects(() => target.service.plan(APPLICATION_ID, BOT_ID, change), ForumTagOperationConflictError)
+})
+
+test("forum-tag unchanged and empty complete orders are record-free no-ops", async () => {
+  for (const empty of [false, true]) {
+    const target = fixture({ state: { forum: forum({ ...(empty ? { tags: [] } : {}) }) } })
+    const change = reorderRequest(empty ? [] : [SUPPORT_TAG_ID, STAFF_TAG_ID])
+    const plan = await target.service.plan(APPLICATION_ID, BOT_ID, change)
+    const result = await target.service.execute(APPLICATION_ID, BOT_ID, change, plan.digest)
+    assert.equal(plan.status, "already-current")
+    assert.equal(plan.target, null)
+    assert.equal(result.status, "already-current")
+    assert.equal(result.tagId, null)
+    assert.equal(target.activities.length, 0)
+    assert.equal(target.patches.length, 0)
+    assert.equal(target.operationStore.history.length, 0)
+  }
+})
+
+test("forum-tag reorder requires a complete fresh permutation of exactly the observed tag IDs", async () => {
+  for (const ids of [[], [SUPPORT_TAG_ID], [SUPPORT_TAG_ID, CREATED_TAG_ID], [SUPPORT_TAG_ID, STAFF_TAG_ID, CREATED_TAG_ID]]) {
+    const target = fixture()
+    await assert.rejects(() => target.service.plan(APPLICATION_ID, BOT_ID, reorderRequest(ids)), /complete|permutation/u)
+    assert.equal(target.patches.length, 0)
+  }
+  for (const changed of ["new-tag", "removed-tag", "metadata", "current-order"] as const) {
+    const target = fixture()
+    const change = reorderRequest()
+    const plan = await target.service.plan(APPLICATION_ID, BOT_ID, change)
+    if (changed === "new-tag") target.state.forum.tags.push({ ...target.state.forum.tags[0]!, id: CREATED_TAG_ID })
+    if (changed === "removed-tag") target.state.forum.tags.pop()
+    if (changed === "metadata") target.state.forum.tags[0]!.name = "changed-before-reorder"
+    if (changed === "current-order") target.state.forum.tags.reverse()
+    await assert.rejects(() => target.service.execute(APPLICATION_ID, BOT_ID, change, plan.digest), ForumTagPlanChangedError)
+    assert.equal(target.patches.length, 0)
+    assert.equal(target.operationStore.history.length, 0)
+  }
+})
+
+test("forum-tag reorder preserves strict unknown-field, dense inventory, stable forum and permission gates", async () => {
+  for (const invalid of ["unknown", "unknown-no-op", "sparse", "media", "permissions"] as const) {
+    const target = fixture({ ...(invalid === "permissions" ? { permissions: DISCORD_PERMISSIONS.VIEW_CHANNEL } : {}) })
+    if (invalid === "unknown" || invalid === "unknown-no-op") target.state.forum.tags[0]!.unknownFieldCount = 1
+    if (invalid === "sparse") target.state.forum.tags = new Array(2)
+    if (invalid === "media") target.state.forum.type = 16
+    await assert.rejects(() => target.service.plan(APPLICATION_ID, BOT_ID, reorderRequest(invalid === "unknown-no-op" ? [SUPPORT_TAG_ID, STAFF_TAG_ID] : undefined)), ForumTagEvidenceError)
+    assert.equal(target.patches.length, 0)
+  }
+})
+
+test("forum-tag reorder rejects order drift in either response or independent complete readback", async () => {
+  for (const drift of ["responseOrderDrift", "readbackOrderDrift"] as const) {
+    const target = fixture({ state: { [drift]: true } })
+    const change = reorderRequest()
+    const plan = await target.service.plan(APPLICATION_ID, BOT_ID, change)
+    await assert.rejects(() => target.service.execute(APPLICATION_ID, BOT_ID, change, plan.digest),
+      (error: unknown) => error instanceof ForumTagExecutionError && (error.result as { status: string }).status === "uncertain")
+    assert.equal(target.patches.length, 1)
+    assert.equal(target.operationStore.lastReceipt?.resourceId, FORUM_ID)
+    assert.equal(target.operationStore.history.every(({ resourceId }) => resourceId === FORUM_ID), true)
+    assert.equal(target.activities.every((entry) => entry.kind === "forum-tag-change" && entry.tagId === null), true)
+  }
+})
+
+test("forum-tag reorder retains channel identity through pending audit and failed or uncertain mutation outcomes", async () => {
+  for (const state of [
+    { activityFailureAt: 1 },
+    { mutationError: new DiscordApiError({ message: "Discord request failed", method: "PATCH", route: "/channels/{channel.id}", status: 403 }) },
+    { mutationError: new Error("network lost") },
+  ]) {
+    const target = fixture({ state })
+    const change = reorderRequest()
+    const plan = await target.service.plan(APPLICATION_ID, BOT_ID, change)
+    await assert.rejects(() => target.service.execute(APPLICATION_ID, BOT_ID, change, plan.digest), ForumTagExecutionError)
+    assert.equal(target.patches.length, "activityFailureAt" in state ? 0 : 1)
+    assert.equal(target.operationStore.history.every(({ resourceId }) => resourceId === FORUM_ID), true)
+    assert.equal(target.activities.every((entry) => entry.kind === "forum-tag-change" && entry.tagId === null), true)
+  }
+})
+
+
+test("forum-tag reorder repeats exact review after pending activity and refuses intervening inventory or authority drift", async () => {
+  for (const changed of ["name", "order", "permission"] as const) {
+    const target = fixture()
+    const change = reorderRequest()
+    const plan = await target.service.plan(APPLICATION_ID, BOT_ID, change)
+    target.state.pendingEffect = () => {
+      if (changed === "name") target.state.forum.tags[0]!.name = "Changed after audit"
+      if (changed === "order") target.state.forum.tags.reverse()
+      if (changed === "permission") target.state.roles.find(({ id }) => id === BOT_ROLE_ID)!.permissions = DISCORD_PERMISSIONS.VIEW_CHANNEL.toString()
+    }
+    await assert.rejects(() => target.service.execute(APPLICATION_ID, BOT_ID, change, plan.digest), (error: unknown) => {
+      assert.ok(error instanceof ForumTagExecutionError)
+      assert.equal((error.result as { status: string }).status, "failed")
+      return true
+    })
+    assert.equal(target.patches.length, 0)
+    assert.equal(target.operationStore.lastReceipt?.status, "failed")
+    assert.equal(target.operationStore.lastReceipt?.resourceId, FORUM_ID)
+    await assert.rejects(() => target.service.plan(APPLICATION_ID, BOT_ID, change), ForumTagOperationConflictError)
+    assert.equal(target.activities.every((entry) => entry.kind === "forum-tag-change" && entry.tagId === null), true)
+  }
+})
+
+test("forum-tag reorder final review accepts only its exact matching pending operation identity", async () => {
+  const wrongIdentity: Array<Partial<OperationReceipt>> = [
+    { activityId: "different-activity" },
+    { guildId: OWNER_ID },
+    { kind: "thread-governance-change" },
+    { operationKeyHash: "sha256:" + "0".repeat(64) },
+    { planDigest: "hmac-sha256:" + "0".repeat(64) },
+    { resourceId: STAFF_TAG_ID },
+    { resourceId: null },
+    { status: "completed" },
+    { error: "UnrelatedError" },
+    { verification: "match" },
+  ]
+  for (const tampering of [...wrongIdentity, null]) {
+    const target = fixture()
+    const change = reorderRequest()
+    const plan = await target.service.plan(APPLICATION_ID, BOT_ID, change)
+    target.state.pendingEffect = () => {
+      const pending = target.operationStore.lastReceipt
+      assert.ok(pending)
+      if (tampering === null) target.operationStore.receipts.clear()
+      else Object.assign(pending, tampering)
+    }
+    await assert.rejects(() => target.service.execute(APPLICATION_ID, BOT_ID, change, plan.digest), (error: unknown) => {
+      assert.ok(error instanceof ForumTagExecutionError)
+      assert.equal((error.result as { status: string }).status, "failed")
+      return true
+    })
+    assert.equal(target.patches.length, 0)
+  }
 })

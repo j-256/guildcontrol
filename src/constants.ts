@@ -251,6 +251,7 @@ export const GUILD_PRUNE_DEFAULTS = Object.freeze({
 })
 
 export const FORUM_TAG_ACTIONS = [
+  "reorder",
   "create",
   "delete",
   "update-metadata",
