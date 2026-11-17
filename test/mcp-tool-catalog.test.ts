@@ -563,6 +563,10 @@ test("tool readiness distinguishes static setup, credentials, and live proof", (
     byName.get("audit_application_commands")?.requirements.targetScope,
     "guild",
   )
+  assert.equal(byName.get("get_application_command_definition")?.requirements.targetScope, "guild")
+  assert.deepEqual(byName.get("get_application_command_definition")?.requirements.configuration.policyPaths, ["$.readScope.guildIds"])
+  assert.deepEqual(byName.get("get_application_command_definition")?.requirements.discord.permissions, [])
+
   assert.deepEqual(
     byName.get("inspect_application_activity_instance")?.requirements.configuration.policyPaths,
     ["$.readScope.channelIds", "$.readScope.guildIds"],

@@ -2,6 +2,8 @@ import type { MigrationGroupDefinition, MigrationSourceDefinition } from "./migr
 
 export const FORUM_MEDIA_STARTER_MIGRATION_INSTRUCTION = " For starter creation, use plan_forum_post and execute_forum_post for one exact independently allowlisted observed forum or media parent. Review pinned application and bot, complete permissions, tags, settings, notifications, and final freshness after pending audit. Completion requires matching response and independent thread and starter reads. Owned local-file starters require the same exact parent in independent attachment scope, configured owned roots and byte limits, and ATTACH_FILES. Review ordered paths, upload names, descriptions, bytes and disclosure before one atomic multipart POST. Readback verifies attachment IDs and metadata, not remote byte hashes. Authored embeds, components, stickers, remote media, transported file data, and compound tag replacement remain unfinished variants; media entitlement and live server acceptance remain qualified."
 
+const COMMAND_DEFINITION_READ_MIGRATION_INSTRUCTION = " Inspect selected authored metadata with get_application_command_definition for one exact global or guild command of the pinned current application, anchored to configured guild read scope. This transient read needs no write capability, preserves omitted, null and reported fields, applies no defaults, and reports unknown evidence as partial. It is not an automatic rich inventory export, invocation-permission proof, editable-definition certificate, or live localization completeness guarantee."
+
 const TIMEOUT_SECONDS_MIGRATION_INSTRUCTION = " For timeout, explicitly choose durationMinutes or durationSeconds, never both; seconds retain the same conservative maximum duration. Review the original unit and value, with actual expiry calculated at final dispatch and independently verified. Source absolute communication_disabled_until values are not imported; removal uses remove-timeout."
 
 const AUDIT_QUERY_MIGRATION_INSTRUCTION = " Re-author audit selectors explicitly: descending beforeEntryId or ascending afterEntryId (zero starts oldest-first), with exact targetId, actor and action filters. One bounded observation and its proven lookahead cursor do not establish history completeness or target absence. Target filtering has schema-only provider support with live honoring unverified; a mismatching page fails without a scan or target-resource fetch. Reasons remain transient opt-in content."
@@ -23,11 +25,11 @@ const CAPPYEO_GROUPS = Object.freeze([
   {
     disposition: "review-required",
     id: "application-commands",
-    instruction: "Audit the pinned application's command inventories, then use the matching global or guild reviewed lifecycle.",
+    instruction: "Audit the pinned application's command inventories, then use the matching global or guild reviewed lifecycle." + COMMAND_DEFINITION_READ_MIGRATION_INSTRUCTION,
     outcome: "Application command inspection and replacement",
     recipes: [],
     sourceNames: ["commands_create_global", "commands_create_guild", "commands_delete_global", "commands_delete_guild", "commands_get_command_permissions", "commands_get_global", "commands_get_guild", "commands_get_guild_command_permissions", "commands_list_global", "commands_list_guild", "commands_modify_global", "commands_modify_guild"],
-    targetTools: ["audit_application_commands", "execute_global_application_command_change", "execute_guild_application_command_change", "plan_global_application_command_change", "plan_guild_application_command_change"],
+    targetTools: ["audit_application_commands", "get_application_command_definition", "execute_global_application_command_change", "execute_guild_application_command_change", "plan_global_application_command_change", "plan_guild_application_command_change"],
     trustChange: "Direct command CRUD becomes complete inventory review bound to the pinned application.",
   },
   {
@@ -326,11 +328,11 @@ const ORYGN_GROUPS = Object.freeze([
   {
     disposition: "review-required",
     id: "application-commands",
-    instruction: "Review the exact source outcome and independently configure only the named target route. Rebuild complete command definitions with exact contexts/install types and exact update/deletion IDs. Source name-upsert behavior is not supported; global exposure and permission reset require review.",
+    instruction: "Review the exact source outcome and independently configure only the named target route. Rebuild complete command definitions with exact contexts/install types and exact update/deletion IDs. Source name-upsert behavior is not supported; global exposure and permission reset require review." + COMMAND_DEFINITION_READ_MIGRATION_INSTRUCTION,
     outcome: "Global or guild application commands",
     recipes: [],
     sourceNames: ["delete_app_command", "list_app_commands", "register_app_command", "update_app_command"],
-    targetTools: ["audit_application_commands", "execute_global_application_command_change", "execute_guild_application_command_change", "plan_global_application_command_change", "plan_guild_application_command_change"],
+    targetTools: ["audit_application_commands", "get_application_command_definition", "execute_global_application_command_change", "execute_guild_application_command_change", "plan_global_application_command_change", "plan_guild_application_command_change"],
     trustChange: "Rebuild complete command definitions with exact contexts/install types and exact update/deletion IDs. Source name-upsert behavior is not supported; global exposure and permission reset require review",
   },
   {
@@ -898,11 +900,11 @@ const PR5IAS_GROUPS = Object.freeze([
   {
     disposition: "review-required",
     id: "commands",
-    instruction: "Inspect exact source intent, author new exact scope, and follow the named reviewed target lifecycle; do not copy arguments or authority. Not migrated: Select exact guild or global context and installation exposure; no generic command payload or inferred defaults.",
+    instruction: "Inspect exact source intent, author new exact scope, and follow the named reviewed target lifecycle; do not copy arguments or authority. Not migrated: Select exact guild or global context and installation exposure; no generic command payload or inferred defaults." + COMMAND_DEFINITION_READ_MIGRATION_INSTRUCTION,
     outcome: "Pinned-application command inspection and deletion",
     recipes: [],
     sourceNames: ["delete_command", "list_commands"],
-    targetTools: ["audit_application_commands", "execute_global_application_command_change", "execute_guild_application_command_change", "plan_global_application_command_change", "plan_guild_application_command_change"],
+    targetTools: ["audit_application_commands", "get_application_command_definition", "execute_global_application_command_change", "execute_guild_application_command_change", "plan_global_application_command_change", "plan_guild_application_command_change"],
     trustChange: "Direct source requests become exact-scope operations with fresh authority and review, signed confirmation where required, durable content-free coordination, and independent readback.",
   },
   {
@@ -1334,11 +1336,11 @@ const STREAMCODE_GROUPS = Object.freeze([
   {
     disposition: "review-required",
     id: "command-reads",
-    instruction: "Inspect exact source intent, author new exact scope, and follow the named reviewed target lifecycle; do not copy arguments or authority. Not migrated: Bind the pinned application and complete guild/global exposure evidence; no mutable application defaults.",
+    instruction: "Inspect exact source intent, author new exact scope, and follow the named reviewed target lifecycle; do not copy arguments or authority. Not migrated: Bind the pinned application and complete guild/global exposure evidence; no mutable application defaults." + COMMAND_DEFINITION_READ_MIGRATION_INSTRUCTION,
     outcome: "Application command inspection",
     recipes: [],
     sourceNames: ["discord_list_application_commands"],
-    targetTools: ["audit_application_commands"],
+    targetTools: ["audit_application_commands", "get_application_command_definition"],
     trustChange: "Direct source requests become exact-scope operations with fresh authority and review, signed confirmation where required, durable content-free coordination, and independent readback.",
   },
   {

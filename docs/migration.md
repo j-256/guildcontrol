@@ -10,6 +10,8 @@ Before choosing target workflows, use [selected source reference inspection](sou
 
 Audit-history outcomes can use bounded descending or ascending pages and exact actor, action, and target selectors through `list_guild_audit_entries`. A page and its lookahead cursor establish only that observation, not a complete history or target absence. Target filtering is documented in Discord's OpenAPI schema; live honoring remains unverified and mismatched rows fail without a scan or target lookup. See [privacy-safe guild audit logs](reference.md#privacy-safe-guild-audit-logs).
 
+For authored command metadata, audit the pinned application's inventory to select exact IDs, then call `get_application_command_definition` for each selected global or guild command under the configured guild read anchor. This transient read preserves omitted, null, and reported fields and needs no write capability. It does not automatically export a rich inventory or certify editable payloads, invocation permissions, complete localizations, or runtime equivalence. See [exact command definition reads](reference.md#exact-transient-application-command-definition-reads).
+
 ## Supported source releases
 
 Run `migrate list` instead of guessing an alias:

@@ -520,6 +520,7 @@ function toolService(
   }
   return {
     getGuildBotProfile: unexpected,
+    getApplicationCommandDefinition: unexpected,
     getGuildMedia: unexpected,
     planGuildMediaChange: unexpected,
     executeGuildMediaChange: unexpected,

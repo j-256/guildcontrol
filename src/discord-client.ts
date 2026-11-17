@@ -1819,6 +1819,8 @@ const CONTENT_SENSITIVE_REST_OPERATIONS: ReadonlySet<DiscordRestOperation> = new
   "get_application_emoji",
   "get_application_activity_instance",
   "get_application_entitlement",
+  "get_global_application_command",
+  "get_guild_application_command",
   "get_current_user_voice_state",
   "get_guild_auto_moderation_rule",
   "get_guild_emoji",
@@ -6673,6 +6675,13 @@ function assertPositiveSnowflake(value: string, name: string): void {
   }
 }
 
+function assertCanonicalPositiveSnowflake(value: string, name: string): void {
+  assertPositiveSnowflake(value, name)
+  if (BigInt(value).toString() !== value) {
+    throw new RangeError(`${name} must be a canonical Discord snowflake`)
+  }
+}
+
 function assertInteractionToken(value: string): void {
   if (!/^[A-Za-z0-9._~-]{1,512}$/.test(value)) {
     throw new RangeError("Discord Interaction token is invalid")
@@ -10003,6 +10012,46 @@ export class DiscordClient {
       )
     }
     return response as DiscordSkuSubscription[]
+  }
+
+  getGlobalApplicationCommand(
+    applicationId: string,
+    commandId: string,
+    options: RequestOptions = {},
+  ): Promise<DiscordApplicationCommand> {
+    assertCanonicalPositiveSnowflake(applicationId, "Discord application-command application ID")
+    assertCanonicalPositiveSnowflake(commandId, "Discord application-command ID")
+    return this.#request(
+      "get_global_application_command",
+      `/applications/${applicationId}/commands/${commandId}`,
+      {
+        ...options,
+        diagnosticRoute: "/applications/{application.id}/commands/{command.id}",
+        maxResponseBytes: DISCORD_LIMITS.applicationCommandInventoryResponseBytes,
+        suppressFailureCause: true,
+      },
+    )
+  }
+
+  getGuildApplicationCommand(
+    applicationId: string,
+    guildId: string,
+    commandId: string,
+    options: RequestOptions = {},
+  ): Promise<DiscordApplicationCommand> {
+    assertCanonicalPositiveSnowflake(applicationId, "Discord application-command application ID")
+    assertCanonicalPositiveSnowflake(guildId, "Discord application-command guild ID")
+    assertCanonicalPositiveSnowflake(commandId, "Discord application-command ID")
+    return this.#request(
+      "get_guild_application_command",
+      `/applications/${applicationId}/guilds/${guildId}/commands/${commandId}`,
+      {
+        ...options,
+        diagnosticRoute: "/applications/{application.id}/guilds/{guild.id}/commands/{command.id}",
+        maxResponseBytes: DISCORD_LIMITS.applicationCommandInventoryResponseBytes,
+        suppressFailureCause: true,
+      },
+    )
   }
 
   listGlobalApplicationCommands(

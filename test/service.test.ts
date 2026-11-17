@@ -11481,6 +11481,68 @@ test("service snapshots audit selectors and reason consent before identity verif
   assert.doesNotMatch(JSON.stringify(page), /Unapproved private reason/u)
 })
 
+test("service captures exact command selection and signal before identity awaits", async () => {
+  const commandId = "310000000000000002"
+  let release!: () => void
+  const gate = new Promise<void>((resolve) => { release = resolve })
+  const signal = new AbortController().signal
+  const request = { guildId: GUILD_ID, commandId, scope: "global" as const }
+  const options = { signal }
+  let observedSignal: AbortSignal | undefined
+  const { service } = serviceFixture({ client: {
+    async getCurrentApplication() { await gate; return application() },
+    async getGlobalApplicationCommand(applicationId, selectedId, forwarded) {
+      assert.equal(applicationId, APPLICATION_ID)
+      assert.equal(selectedId, commandId)
+      observedSignal = forwarded?.signal
+      return { application_id: APPLICATION_ID, default_member_permissions: null, description: "Selected metadata", id: commandId, name: "review", type: 1, version: "310000000000000003" }
+    },
+  }, configOverrides: { readScope: { guildIds: [GUILD_ID] } } })
+  const pending = service.getApplicationCommandDefinition(request, options)
+  request.guildId = OTHER_GUILD_ID
+  request.commandId = "310000000000000004"
+  options.signal = AbortSignal.abort()
+  release()
+  const result = await pending
+  assert.equal(result.guildId, GUILD_ID)
+  assert.equal(result.commandId, commandId)
+  assert.equal(observedSignal, signal)
+})
+
+test("service reads only exact pinned application command definitions under allowed guild scope", async () => {
+  const commandId = "310000000000000002"
+  const reads: unknown[] = []
+  let wrongApplication = false
+  const command = () => ({ application_id: wrongApplication ? OTHER_GUILD_ID : APPLICATION_ID, default_member_permissions: null, description: "Selected private description", id: commandId, name: "review", type: 1, version: "310000000000000003" })
+  const { calls, service } = serviceFixture({ client: {
+    async getGlobalApplicationCommand(applicationId, selectedId, options) {
+      reads.push({ applicationId, commandId: selectedId, signal: options?.signal, scope: "global" })
+      return command()
+    },
+    async getGuildApplicationCommand(applicationId, guildId, selectedId, options) {
+      reads.push({ applicationId, guildId, commandId: selectedId, signal: options?.signal, scope: "guild" })
+      return { ...command(), guild_id: guildId }
+    },
+  }, configOverrides: { readScope: { guildIds: [GUILD_ID] } } })
+  await assert.rejects(() => service.getApplicationCommandDefinition({ guildId: OTHER_GUILD_ID, commandId, scope: "global" }))
+  assert.equal(calls.application, 0)
+  assert.deepEqual(reads, [])
+  const signal = new AbortController().signal
+  for (const scope of ["global", "guild"] as const) {
+    const result = await service.getApplicationCommandDefinition({ guildId: GUILD_ID, commandId, scope }, { signal })
+    assert.equal(result.application.id, APPLICATION_ID)
+    assert.equal(result.application.botId, BOT_ID)
+    assert.equal(result.guildId, GUILD_ID)
+    assert.equal(result.scope, scope)
+    assert.equal(result.command.description, "Selected private description")
+  }
+  assert.deepEqual(reads, [{ applicationId: APPLICATION_ID, commandId, scope: "global", signal }, { applicationId: APPLICATION_ID, guildId: GUILD_ID, commandId, scope: "guild", signal }])
+  wrongApplication = true
+  await assert.rejects(() => service.getApplicationCommandDefinition({ guildId: GUILD_ID, commandId, scope: "global" }))
+  assert.equal(reads.length, 3)
+  assert.equal(calls.activityAppends, 0)
+})
+
 test("service verifies identity before reviewed additive role creation", async () => {
   const operationStore = new MemoryOperationStore()
   const botRoleId = "600000000000000001"

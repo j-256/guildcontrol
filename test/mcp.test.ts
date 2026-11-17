@@ -609,7 +609,7 @@ import {
   type DiscordPermissionName,
 } from "../src/permissions.js"
 import type { PolicyDescription } from "../src/policy.js"
-import type { DiscordChannel, DiscordMessage } from "../src/types.js"
+import type { DiscordChannel, DiscordMessage, DiscordGuild } from "../src/types.js"
 import type {
   ThreadCreationPlan,
   ThreadCreationRequest,
@@ -619,6 +619,7 @@ import {
   type FixtureConfigOverrides,
 } from "./config-fixture.js"
 import { escapeRegularExpression } from "./regular-expression.js"
+import { ApplicationCommandDefinitionReadService } from "../src/application-command-definition-read-service.js"
 import { fixtureApplicationCommandAudit } from "./application-command-audit-fixture.js"
 import { fixtureApplicationRoleConnectionMetadataAudit } from "./application-role-connection-metadata-audit-fixture.js"
 import { fixtureApplicationSkuAudit } from "./application-sku-audit-fixture.js"
@@ -9962,6 +9963,7 @@ function serviceFixture(overrides: {
   globalApplicationCommandError?: Error
   globalApplicationCommandPlanDigest?: string
   globalApplicationCommandWriteRequired?: boolean
+  largeApplicationCommandDefinition?: boolean
   onboardingEffect?: "change" | "none"
   onboardingError?: Error
   onboardingPlanDigest?: string
@@ -10132,6 +10134,7 @@ function serviceFixture(overrides: {
     addReaction: 0,
     addReactions: 0,
     applicationCommandAudit: 0,
+    applicationCommandDefinitionRead: 0,
     auditChannelOrder: 0,
     auditRoleOrder: 0,
     auditRoles: 0,
@@ -10662,6 +10665,22 @@ function serviceFixture(overrides: {
       }
       communityActivityCalls.arguments = arguments_
       return overrides.communityActivityResult ?? fixtureCommunityActivityResult()
+    },
+    async getApplicationCommandDefinition(request, options) {
+      calls.applicationCommandDefinitionRead += 1
+      const raw = { id: request.commandId, application_id: APPLICATION_ID, version: "310000000000000003", type: 1,
+        name: "review", description: "Selected untrusted command description", default_member_permissions: null,
+        name_localizations: { de: "pruefen" }, options: [{ type: 3, name: "target", description: "Selected option description", choices: [{ name: "Private choice", value: "private-choice-value" }] }],
+      }
+      if (overrides.largeApplicationCommandDefinition) raw.options = Array.from({ length: 25 }, (_, index) => ({
+        type: 3, name: `target${index}`, description: "Selected option description",
+        choices: Array.from({ length: 25 }, (_, choice) => ({ name: `Private choice ${choice}`, value: "private-choice-value".padEnd(100, "x") })),
+      }))
+      return new ApplicationCommandDefinitionReadService({ client: {
+        async getGuild() { return { id: request.guildId } as DiscordGuild },
+        async getGlobalApplicationCommand() { return raw },
+        async getGuildApplicationCommand() { return { ...raw, guild_id: request.guildId } },
+      }, policy: { assertGuildAllowed() {} } }).get(APPLICATION_ID, BOT_ID, request, options)
     },
     async auditApplicationCommands(guildId) {
       calls.applicationCommandAudit += 1
@@ -19688,6 +19707,7 @@ test("MCP thread and permission tools validate cursors and invoke read-only serv
     addReaction: 0,
     addReactions: 0,
     applicationCommandAudit: 0,
+    applicationCommandDefinitionRead: 0,
     auditChannelOrder: 0,
     auditRoleOrder: 0,
     auditRoles: 0,
@@ -20248,6 +20268,45 @@ test("MCP guild audit-log tools enforce bounded privacy tiers and exact IDs", as
   assert.equal(structuredContent(exact).found, true)
   assert.equal(JSON.stringify(exact).includes(AUDIT_REASON), true)
   assert.equal(invalid.isError, true)
+})
+
+test("MCP exact command definitions expose bounded transient observations without write authority", async (context) => {
+  const { client, calls } = await connectedFixture(context, { configOverrides: { tools: { toolsets: ["application-commands"] }, capabilities: { applicationCommandChanges: false, globalApplicationCommandChanges: false } } })
+  for (const scope of ["global", "guild"] as const) {
+    const result = await client.callTool({ name: "get_application_command_definition", arguments: { guildId: GUILD_ID, scope, commandId: "310000000000000002" } })
+    assert.equal(result.isError, undefined)
+    const content = structuredContent(result)
+    assert.equal(content.scope, scope)
+    assert.deepEqual(content.application, { id: APPLICATION_ID, botId: BOT_ID })
+    const command = content.command as Record<string, unknown>
+    assert.equal(command.description, "Selected untrusted command description")
+    assert.deepEqual(command.nsfw, { state: "omitted" })
+    assert.deepEqual((content.evidence as Record<string, unknown>).defaultsApplied, false)
+    assert.match(JSON.stringify(content), /private-choice-value/u)
+    const receiptText = (result.content ?? []).filter((item) => item.type === "text" && item.text.startsWith("GUILDCONTROL_RECEIPT ")).map((item) => (item as { text: string }).text).join("\n")
+    assert.doesNotMatch(receiptText, /Selected untrusted|private-choice-value/u)
+  }
+  for (const fields of [{ commandId: "not-an-id" }, { commandId: "01" }, { commandId: "0" }, { commandId: "18446744073709551616" }, { guildId: "00" }, { scope: "all" }, { applicationId: APPLICATION_ID }, { name: "review" }, { withLocalizations: true }, { definition: {} }]) {
+    const result = await client.callTool({ name: "get_application_command_definition", arguments: { guildId: GUILD_ID, scope: "global", commandId: "310000000000000002", ...fields } })
+    assert.equal(result.isError, true)
+  }
+  assert.equal(calls.applicationCommandDefinitionRead, 2)
+  const tools = (await client.listTools()).tools
+  const tool = listedTool(tools, "get_application_command_definition")
+  assert.equal(tool.annotations?.readOnlyHint, true)
+  assert.equal(tool.annotations?.destructiveHint, false)
+})
+
+test("MCP command definition budgets withhold a whole oversized rich observation", async (context) => {
+  const { client, calls } = await connectedFixture(context, {
+    configOverrides: { tools: { toolsets: ["application-commands"] }, limits: { mcpReadResponseMaxBytes: MCP_READ_RESPONSE_LIMITS.minimumBytes } },
+    serviceOverrides: { largeApplicationCommandDefinition: true },
+  })
+  const result = await client.callTool({ name: "get_application_command_definition", arguments: { guildId: GUILD_ID, scope: "global", commandId: "310000000000000002" } })
+  assert.equal(result.isError, true)
+  assert.equal(structuredContent(result).status, "response-too-large")
+  assert.doesNotMatch(JSON.stringify(result), /private-choice-value|Selected option description/u)
+  assert.equal(calls.applicationCommandDefinitionRead, 1)
 })
 
 test("MCP guild audit-log queries forward canonical oldest-start and exact target filters", async (context) => {
