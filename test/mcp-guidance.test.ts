@@ -363,6 +363,8 @@ function guidanceService(options: {
     throw new Error("Unexpected service call")
   }
   const service: DiscordToolService = {
+    getGuildPreview: unexpected,
+    listStickerPacks: unexpected,
     getApplicationCommandDefinition: unexpected,
     getGuildMedia: unexpected,
     planGuildMediaChange: unexpected,
@@ -2411,6 +2413,7 @@ function guidanceService(options: {
         scheduledEventGuildIds: [],
         scheduledEventRootCount: 0,
         scheduledEventUserAuditEnabled: false,
+        stickerCatalogAuditEnabled: false,
         soundboardAuditEnabled: false,
         soundboardChangesEnabled: false,
         soundboardCreationEnabled: false,

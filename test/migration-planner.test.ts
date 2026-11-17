@@ -514,3 +514,24 @@ test("audited initial position migration promises exact raw evidence without vis
     assert.match(mapping.instruction, /Live normalization and acceptance remain unverified/u)
   }
 })
+
+test("audited preview and standard sticker reads retain installed scope and catalog qualifications", async () => {
+  for (const [source, name, tool] of [["orygn@2.0.0", "get_server_preview", "get_guild_preview"], ["qungtai@0.2.0", "discord_get_guild_preview", "get_guild_preview"], ["cappyeo@0.34.1", "stickers_list_packs", "list_sticker_packs"]] as const) {
+    const plan = await createMigrationPlan(source, { checkCatalog: checkDiscordCatalog })
+    const mapping = plan.mappings.find(row => row.sourceTools.includes(name))
+    assert.ok(mapping)
+    assert.equal(mapping.disposition, "review-required")
+    assert.deepEqual(mapping.targetTools, [tool])
+    if (tool === "get_guild_preview") {
+      assert.match(mapping.instruction, /exact installed guild/u)
+      assert.match(mapping.instruction, /Nonmember discoverable-guild lookup.*not migrated/u)
+      assert.match(mapping.instruction, /fresh configured application\/bot identity/u)
+    } else {
+      assert.match(mapping.instruction, /separate sticker-catalog toolset/u)
+      assert.match(mapping.instruction, /No catalog pagination.*sendability guarantee/u)
+      assert.match(mapping.instruction, /public widget payloads are not migrated/u)
+    }
+  }
+  const cappyeo = await createMigrationPlan("cappyeo@0.34.1", { checkCatalog: checkDiscordCatalog })
+  assert.equal(cappyeo.mappings.find(row => row.sourceTools.includes("guild_get_widget"))?.disposition, "intentionally-excluded")
+})

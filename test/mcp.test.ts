@@ -9652,6 +9652,7 @@ function fixturePolicy(): PolicyDescription {
     scheduledEventGuildIds: [],
     scheduledEventRootCount: 0,
     scheduledEventUserAuditEnabled: false,
+    stickerCatalogAuditEnabled: false,
     soundboardAuditEnabled: false,
     soundboardChangesEnabled: false,
     soundboardCreationEnabled: false,
@@ -10348,6 +10349,8 @@ function serviceFixture(overrides: {
     scheduledEventUsers: 0,
     scheduledEventPlan: 0,
     soundboardDefaultList: 0,
+    guildPreviewRead: 0,
+    stickerCatalogRead: 0,
     soundboardExecute: 0,
     soundboardGet: 0,
     soundboardGuildList: 0,
@@ -11973,6 +11976,17 @@ function serviceFixture(overrides: {
     async getGuildIncidentActions() {
       guildIncidentCalls.get += 1
       return guildIncidentAudit()
+    },
+    async getGuildPreview(guildId) {
+      calls.guildPreviewRead += 1
+      return { application: { id: APPLICATION_ID, botId: BOT_ID }, guildId,
+        preview: { id: guildId, name: "Untrusted preview name", description: { state: "reported", value: "Untrusted preview description" }, approximateMemberCount: 4, approximatePresenceCount: 8, features: { values: [], unknownValues: 0 }, mediaPresence: { icon: { state: "null" }, splash: { state: "null" }, discoverySplash: { state: "null" }, homeHeader: { state: "null" } }, emojis: [], stickers: [] },
+        evidence: { collectionComplete: true, completeSupportedProjection: true, unknownFieldCount: 0, unknownEnumValueCount: 0, missingSpecFieldCount: 0, documentationConflictCount: 0, privateFieldPresenceCount: 0, boundary: "single-response" as const, defaultsApplied: false }, privacy: { persistence: "none" as const, rawPayloads: "omitted" as const, unknownFieldValues: "omitted" as const, text: "selected-transient-untrusted" as const, media: "presence-only-unverified" as const }, schemaVersion: 1, status: "ok" }
+    },
+    async listStickerPacks() {
+      calls.stickerCatalogRead += 1
+      return { application: { id: APPLICATION_ID, botId: BOT_ID }, packs: [], page: { observed: 0, returned: 0, safetyLimit: 200 },
+        evidence: { collectionComplete: true, completeSupportedProjection: true, unknownFieldCount: 0, unknownEnumValueCount: 0, missingSpecFieldCount: 0, documentationConflictCount: 0, privateFieldPresenceCount: 0, boundary: "single-response" as const, defaultsApplied: false }, privacy: { persistence: "none" as const, rawPayloads: "omitted" as const, unknownFieldValues: "omitted" as const, text: "selected-transient-untrusted" as const, media: "presence-only-unverified" as const }, schemaVersion: 1, status: "ok" }
     },
     async getGuildProfile() {
       guildProfileCalls.get += 1
@@ -15991,6 +16005,8 @@ test("MCP server advertises bounded tools with accurate write annotations", asyn
       "get_guild_settings",
       "audit_guild_community",
       "get_guild_incident_actions",
+      "get_guild_preview",
+      "list_sticker_packs",
       "get_guild_profile",
       "list_guild_audit_entries",
       "get_guild_audit_entry",
@@ -44349,5 +44365,33 @@ test("MCP channel creation prompt renders canonical initial raw position without
   assert.equal(target.calls.channelCreationExecute, 0)
   for (const position of ["00", "01", "-1", "0.5", "2147483648"]) {
     await assert.rejects(target.client.getPrompt({ name: "review_channel_creation", arguments: { ...input, position } }))
+  }
+})
+
+test("MCP scoped preview and standard catalog reads use strict schemas without write confirmation", async (context) => {
+  const { client, calls } = await connectedFixture(context, { configOverrides: { tools: { toolsets: ["guild-profile", "sticker-catalog"] } } })
+  const preview = await client.callTool({ name: "get_guild_preview", arguments: { guildId: GUILD_ID } })
+  assert.equal(preview.isError, undefined)
+  const observed = structuredContent(preview)
+  assert.equal((observed.preview as Record<string, unknown>).name, "Untrusted preview name")
+  assert.equal((observed.evidence as Record<string, unknown>).collectionComplete, true)
+  const receiptText = (preview.content ?? []).filter(item => item.type === "text" && item.text.startsWith("GUILDCONTROL_RECEIPT ")).map(item => (item as { text: string }).text).join("\n")
+  assert.doesNotMatch(receiptText, /Untrusted preview/u)
+  const packs = await client.callTool({ name: "list_sticker_packs", arguments: {} })
+  assert.equal(packs.isError, undefined)
+  assert.deepEqual(structuredContent(packs).packs, [])
+  for (const guildId of ["0", "01", "18446744073709551616", "not-an-id"]) {
+    assert.equal((await client.callTool({ name: "get_guild_preview", arguments: { guildId } })).isError, true)
+  }
+  assert.equal((await client.callTool({ name: "get_guild_preview", arguments: { guildId: GUILD_ID, outsider: true } })).isError, true)
+  for (const fields of [{ guildId: GUILD_ID }, { packId: "100" }, { limit: 1 }, { after: "0" }]) {
+    assert.equal((await client.callTool({ name: "list_sticker_packs", arguments: fields })).isError, true)
+  }
+  assert.equal(calls.guildPreviewRead, 1)
+  assert.equal(calls.stickerCatalogRead, 1)
+  const tools = (await client.listTools()).tools
+  for (const name of ["get_guild_preview", "list_sticker_packs"]) {
+    assert.equal(listedTool(tools, name).annotations?.readOnlyHint, true)
+    assert.equal(listedTool(tools, name).annotations?.destructiveHint, false)
   }
 })

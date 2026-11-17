@@ -334,6 +334,7 @@ test("configuration strictly parses the MCP tool surface and risk-separated tool
     scheduledEventGuildIds: [],
     scheduledEventRootCount: 0,
     scheduledEventUserAuditEnabled: false,
+    stickerCatalogAuditEnabled: false,
     soundboardAuditEnabled: false,
     soundboardChangesEnabled: false,
     soundboardCreationEnabled: false,
@@ -1879,6 +1880,7 @@ test("configuration and policy require an exact administration guild and protect
     scheduledEventGuildIds: [],
     scheduledEventRootCount: 0,
     scheduledEventUserAuditEnabled: false,
+    stickerCatalogAuditEnabled: false,
     soundboardAuditEnabled: false,
     soundboardChangesEnabled: false,
     soundboardCreationEnabled: false,
@@ -5939,6 +5941,7 @@ test("scope policy enforces guild, read channel, and deletion channel allowlists
     scheduledEventGuildIds: [],
     scheduledEventRootCount: 0,
     scheduledEventUserAuditEnabled: false,
+    stickerCatalogAuditEnabled: false,
     soundboardAuditEnabled: false,
     soundboardChangesEnabled: false,
     soundboardCreationEnabled: false,
@@ -7178,4 +7181,15 @@ test("guild server media needs independent exact write scope and local owned roo
       readScope: { guildIds: [guildId] }, scopes: { guildProfileGuildIds: [guildId], guildMediaGuildIds: [guildId] },
     }), /canonical positive/u)
   }
+})
+
+test("standard sticker catalog authority is independent of guild expression and soundboard scopes", () => {
+  const disabled = new ScopePolicy(loadConnectorConfig({ token: TOKEN }))
+  assert.throws(() => disabled.assertStickerCatalogAuditable(), PolicyError)
+  assert.equal(disabled.describe().stickerCatalogAuditEnabled, false)
+  const enabled = new ScopePolicy(loadConnectorConfig({ token: TOKEN, capabilities: { stickerCatalogAudit: true } }))
+  assert.doesNotThrow(() => enabled.assertStickerCatalogAuditable())
+  assert.equal(enabled.describe().stickerCatalogAuditEnabled, true)
+  assert.throws(() => enabled.assertGuildExpressionAuditable(GUILD_ID), PolicyError)
+  assert.throws(() => enabled.assertSoundboardAuditable(GUILD_ID), PolicyError)
 })

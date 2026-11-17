@@ -164,6 +164,7 @@ export interface ConnectorConfig {
   allowScheduledEventAudit: boolean
   allowScheduledEventChanges: boolean
   allowScheduledEventUserAudit: boolean
+  allowStickerCatalogAudit: boolean
   allowSoundboardAudit: boolean
   allowSoundboardChanges: boolean
   allowSoundboardPlayback: boolean
@@ -1596,6 +1597,7 @@ export function loadConnectorConfigDocument(
     allowScheduledEventAudit,
     allowScheduledEventChanges,
     allowScheduledEventUserAudit,
+    allowStickerCatalogAudit: configCapability(document, "stickerCatalogAudit"),
     allowSoundboardAudit,
     allowSoundboardChanges,
     allowSoundboardPlayback,

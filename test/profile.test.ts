@@ -596,3 +596,18 @@ test("profile activation leaves guild bot presentation disabled and rejects pers
     await assert.rejects(() => loadProfile(candidate.name, { directory }), /portable profiles|private local configuration/)
   }
 })
+
+test("portable profiles preserve selected sticker catalog read policy without ambient overrides", async (context) => {
+  const directory = await profileRoot(context)
+  await saveProfile(profile({ capabilities: { stickerCatalogAudit: true } }), { directory })
+  const active = await activateProfile("support-bot", { directory, environment: { [ALIAS]: TOKEN } })
+  assert.equal(active.config.allowStickerCatalogAudit, true)
+  assert.equal(active.config.allowGuildExpressionAudit, false)
+  assert.equal(active.profile.capabilities.stickerCatalogAudit, true)
+  await assert.rejects(activateProfile("support-bot", { directory, environment: {
+    [ALIAS]: TOKEN, GUILDCONTROL_STICKER_CATALOG_AUDIT: "false",
+  } }), /undeclared environment variables/)
+  await saveProfile(profile(), { directory, overwrite: true })
+  const disabled = await activateProfile("support-bot", { directory, environment: { [ALIAS]: TOKEN } })
+  assert.equal(disabled.config.allowStickerCatalogAudit, false)
+})

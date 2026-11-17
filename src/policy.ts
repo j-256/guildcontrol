@@ -219,6 +219,7 @@ export interface PolicyDescription {
   scheduledEventGuildIds: string[]
   scheduledEventRootCount: number
   scheduledEventUserAuditEnabled: boolean
+  stickerCatalogAuditEnabled: boolean
   soundboardAuditEnabled: boolean
   soundboardChangesEnabled: boolean
   soundboardCreationEnabled: boolean
@@ -409,6 +410,7 @@ export class ScopePolicy {
   readonly #allowScheduledEventAudit: boolean
   readonly #allowScheduledEventChanges: boolean
   readonly #allowScheduledEventUserAudit: boolean
+  readonly #allowStickerCatalogAudit: boolean
   readonly #allowSoundboardAudit: boolean
   readonly #allowSoundboardChanges: boolean
   readonly #allowSoundboardPlayback: boolean
@@ -661,6 +663,7 @@ export class ScopePolicy {
     | "allowScheduledEventAudit"
     | "allowScheduledEventChanges"
     | "allowScheduledEventUserAudit"
+    | "allowStickerCatalogAudit"
     | "allowSoundboardAudit"
     | "allowSoundboardChanges"
     | "allowSoundboardPlayback"
@@ -917,6 +920,7 @@ export class ScopePolicy {
     this.#allowScheduledEventAudit = config.allowScheduledEventAudit ?? false
     this.#allowScheduledEventChanges = config.allowScheduledEventChanges ?? false
     this.#allowScheduledEventUserAudit = config.allowScheduledEventUserAudit ?? false
+    this.#allowStickerCatalogAudit = config.allowStickerCatalogAudit ?? false
     this.#allowSoundboardAudit = config.allowSoundboardAudit ?? false
     this.#allowSoundboardChanges = config.allowSoundboardChanges ?? false
     this.#allowSoundboardPlayback = config.allowSoundboardPlayback ?? false
@@ -1434,6 +1438,7 @@ export class ScopePolicy {
       scheduledEventUserAuditEnabled: this.#allowScheduledEventAudit
         && this.#allowScheduledEventUserAudit
         && this.#scheduledEventGuildIds.size > 0,
+      stickerCatalogAuditEnabled: this.#allowStickerCatalogAudit,
       soundboardAuditEnabled: this.#allowSoundboardAudit
         && this.#soundboardGuildIds.size > 0,
       soundboardChangesEnabled: this.#allowSoundboardAudit
@@ -2619,6 +2624,10 @@ export class ScopePolicy {
         "Discord scheduled event user audit is disabled by connector configuration",
       )
     }
+  }
+
+  assertStickerCatalogAuditable(): void {
+    if (!this.#allowStickerCatalogAudit) throw new PolicyError("Discord standard sticker catalog audit is disabled by connector configuration")
   }
 
   assertSoundboardAuditEnabled(): void {

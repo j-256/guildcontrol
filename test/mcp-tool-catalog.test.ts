@@ -361,7 +361,7 @@ test("tool access manifest classifies every tool and binds reviewed companions",
     ),
     targetAccessProven: false,
     targetScopeCounts: Object.fromEntries(
-      ["application", "channel", "guild", "interaction", "local", "user", "webhook"]
+      ["application", "channel", "catalog", "guild", "interaction", "local", "user", "webhook"]
         .map((name) => [name, manifest.entries.filter(({ requirements }) => (
           requirements.targetScope === name
         )).length]),
@@ -884,4 +884,20 @@ test("initial position readiness keeps Gateway conditional on the selected creat
   assert.ok(requirements.discord.intents.some(value => value.name === "GUILDS" && value.status === "conditional"))
   assert.ok(requirements.discord.conditions.some(value => value.case === "explicit-initial-position-requires-complete-Gateway-topology"))
   assert.equal(requirements.configuration.policyPaths.includes("$.capabilities.channelOrderingChanges"), false)
+})
+
+test("guild previews and sticker catalogs expose separate read authority", () => {
+  assert.equal(MCP_TOOL_CATALOG.get_guild_preview.toolset, "guild-profile")
+  const preview = mcpToolStaticRequirements("get_guild_preview", "guild-profile")
+  assert.equal(preview.targetScope, "guild")
+  assert.deepEqual(preview.configuration.policyPaths, ["$.capabilities.guildProfileAudit", "$.readScope.guildIds", "$.scopes.guildProfileGuildIds"])
+  assert.deepEqual(preview.discord.permissions, [])
+  assert.deepEqual(preview.discord.intents, [])
+  assert.equal(MCP_TOOL_CATALOG.list_sticker_packs.toolset, "sticker-catalog")
+  const catalog = mcpToolStaticRequirements("list_sticker_packs", "sticker-catalog")
+  assert.equal(catalog.targetScope, "catalog")
+  assert.equal(catalog.authentication, "bot")
+  assert.deepEqual(catalog.configuration.policyPaths, ["$.capabilities.stickerCatalogAudit"])
+  assert.deepEqual(catalog.discord.permissions, [])
+  assert.deepEqual(catalog.discord.intents, [])
 })

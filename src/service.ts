@@ -1,4 +1,9 @@
 import {
+  GuildResourceReadService,
+  type GuildPreviewReadResult,
+  type StickerPackCatalogReadResult,
+} from "./guild-resource-read-service.js"
+import {
   GuildMediaService,
   normalizeGuildMediaChangeRequest,
   type GuildMediaAuditResult,
@@ -1096,6 +1101,8 @@ export interface DiscordServiceClient {
   getGuild: DiscordClient["getGuild"]
   getGuildVanityUrl: DiscordClient["getGuildVanityUrl"]
   getGuildIncidentActions: DiscordClient["getGuildIncidentActions"]
+  getGuildPreview?: DiscordClient["getGuildPreview"]
+  listStickerPacks?: DiscordClient["listStickerPacks"]
   getGuildProfile: DiscordClient["getGuildProfile"]
   getGuildPruneCount: DiscordClient["getGuildPruneCount"]
   getGuildAutoModerationRule: DiscordClient["getGuildAutoModerationRule"]
@@ -1740,6 +1747,7 @@ export class ConnectorService {
   readonly #applicationActivityInstanceService: ApplicationActivityInstanceService
   readonly #applicationEntitlementService: ApplicationEntitlementService
   readonly #applicationCommandAuditService: ApplicationCommandAuditService
+  readonly #guildResourceReadService: GuildResourceReadService
   readonly #applicationCommandDefinitionReadService: ApplicationCommandDefinitionReadService
   readonly #guildApplicationCommandService: GuildApplicationCommandService
   readonly #globalApplicationCommandService: GlobalApplicationCommandService
@@ -1945,6 +1953,12 @@ export class ConnectorService {
     this.#applicationCommandAuditService = new ApplicationCommandAuditService({
       client: this.#client,
       policy: this.#policy,
+    })
+    this.#guildResourceReadService = new GuildResourceReadService({
+      client: this.#client,
+      policy: this.#policy,
+      ...(options.config.expectedApplicationId === undefined ? {} : { expectedApplicationId: options.config.expectedApplicationId }),
+      ...(options.config.expectedBotId === undefined ? {} : { expectedBotId: options.config.expectedBotId }),
     })
     this.#applicationCommandDefinitionReadService = new ApplicationCommandDefinitionReadService({
       client: {
@@ -3368,6 +3382,14 @@ export class ConnectorService {
       guildId,
       options,
     )
+  }
+
+  async getGuildPreview(guildId: string, options: RequestOptions = {}): Promise<GuildPreviewReadResult> {
+    return this.#guildResourceReadService.getGuildPreview(guildId, options)
+  }
+
+  async listStickerPacks(options: RequestOptions = {}): Promise<StickerPackCatalogReadResult> {
+    return this.#guildResourceReadService.listStickerPacks(options)
   }
 
   async getGuildProfile(

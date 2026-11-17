@@ -12800,3 +12800,208 @@ test("Discord positioned operation uses private cancellation state after caller 
   assert.equal(reads, 0)
   assert.equal(calls, 1)
 })
+
+test("Discord guild resource reads use finite exact private GET routes and retain raw private observations", async () => {
+  const requests: Array<{ method: string | undefined; url: string; redirect: RequestInit["redirect"] }> = []
+  const observations: RecordedObservation[] = []
+  const client = new DiscordClient({
+    apiBaseUrl: "https://resource-read.invalid/api/v10",
+    token: TOKEN,
+    observer: recordingObserver(observations),
+    fetchImplementation: async (input, init) => {
+      requests.push({ method: init?.method, url: String(input), redirect: init?.redirect })
+      assert.equal(new URL(String(input)).hostname, "resource-read.invalid")
+      return jsonResponse({ id: "100", optional: null, unmodeled: { value: "private preview value" }, items: [] })
+    },
+  })
+  const expected = { id: "100", optional: null, unmodeled: { value: "private preview value" }, items: [] }
+  assert.deepEqual(await client.getGuildPreview("100"), expected)
+  assert.deepEqual(await client.listStickerPacks(), expected)
+  assert.deepEqual(requests, [
+    { method: "GET", url: "https://resource-read.invalid/api/v10/guilds/100/preview", redirect: "error" },
+    { method: "GET", url: "https://resource-read.invalid/api/v10/sticker-packs", redirect: "error" },
+  ])
+  assert.deepEqual(observations.map(item => item.operation), ["get_guild_preview", "list_sticker_packs"])
+  assert.doesNotMatch(JSON.stringify(observations), /private preview|\/100|test-discord-token/)
+})
+
+test("Discord guild resource reads reject noncanonical scope and hostile options without callbacks", async () => {
+  let requests = 0
+  let callbacks = 0
+  const client = new DiscordClient({ apiBaseUrl: "https://resource-read.invalid/api/v10", token: TOKEN,
+    fetchImplementation: async () => { requests++; return jsonResponse({}) } })
+  for (const guildId of ["", "0", "0100", "18446744073709551616", "100/preview?private", { toString() { callbacks++; return "100" } }]) {
+    await assert.rejects(client.getGuildPreview(guildId as string), RangeError)
+  }
+  const proxy = new Proxy({}, { getPrototypeOf() { callbacks++; return Object.prototype }, ownKeys() { callbacks++; return [] } })
+  const accessor = Object.defineProperty({}, "signal", { enumerable: true, get() { callbacks++; return new AbortController().signal } })
+  const toJSON = { toJSON() { callbacks++; return {} } }
+  for (const options of [proxy, accessor, toJSON, { query: "private" }, { maxResponseBytes: 1e9 }, { signal: undefined }, Object.create({ signal: new AbortController().signal })]) {
+    await assert.rejects(client.getGuildPreview("100", options), RangeError)
+    await assert.rejects(client.listStickerPacks(options), RangeError)
+  }
+  assert.equal(requests, 0)
+  assert.equal(callbacks, 0)
+})
+
+test("Discord guild resource reads reject callback-bearing signals without prototype walks", async () => {
+  let callbacks = 0
+  let requests = 0
+  const client = new DiscordClient({ apiBaseUrl: "https://resource-read.invalid/api/v10", token: TOKEN,
+    fetchImplementation: async () => { requests++; return jsonResponse({}) } })
+  const proxy = new Proxy(new AbortController().signal, { getPrototypeOf() { callbacks++; return AbortSignal.prototype } })
+  const prototypeProxySignal = new AbortController().signal
+  Object.setPrototypeOf(prototypeProxySignal, new Proxy(AbortSignal.prototype, { getPrototypeOf() { callbacks++; return AbortSignal.prototype } }))
+  const ownAborted = new AbortController().signal
+  Object.defineProperty(ownAborted, "aborted", { get() { callbacks++; return false } })
+  const ownThrow = new AbortController().signal
+  Object.defineProperty(ownThrow, "throwIfAborted", { value() { callbacks++ } })
+  for (const signal of [proxy, prototypeProxySignal, ownAborted, ownThrow]) {
+    await assert.rejects(client.getGuildPreview("100", { signal }), RangeError)
+    await assert.rejects(client.listStickerPacks({ signal }), RangeError)
+  }
+  assert.equal(callbacks, 0)
+  assert.equal(requests, 0)
+})
+
+test("Discord guild resource reads retain captured native cancellation despite caller option mutation", async () => {
+  for (const preview of [true, false]) {
+    const controller = new AbortController()
+    const options: { signal?: AbortSignal } = { signal: controller.signal }
+    let requests = 0
+    let callbacks = 0
+    const client = new DiscordClient({ apiBaseUrl: "https://resource-read.invalid/api/v10", token: TOKEN, maxRetries: 0,
+      fetchImplementation: async (_input, init) => {
+        requests++
+        delete options.signal
+        Object.defineProperty(controller.signal, "aborted", { get() { callbacks++; return false } })
+        Object.defineProperty(controller.signal, "throwIfAborted", { value() { callbacks++ } })
+        controller.abort(new Error("private read cancellation"))
+        assert.equal(init?.signal?.aborted, true)
+        throw init!.signal!.reason
+      } })
+    await assert.rejects(preview ? client.getGuildPreview("100", options) : client.listStickerPacks(options), error => {
+      assert.ok(error instanceof Error)
+      assert.doesNotMatch(error.message, /private|\/100|test-discord-token/)
+      assert.equal("cause" in error, false)
+      return true
+    })
+    assert.equal(requests, 1)
+    assert.equal(callbacks, 0)
+  }
+  const controller = new AbortController()
+  controller.abort(new Error("private already aborted"))
+  const client = new DiscordClient({ apiBaseUrl: "https://resource-read.invalid/api/v10", token: TOKEN,
+    fetchImplementation: async () => assert.fail("Aborted resource reads must not reach fetch") })
+  await assert.rejects(client.getGuildPreview("100", { signal: controller.signal }))
+  await assert.rejects(client.listStickerPacks({ signal: controller.signal }))
+})
+
+test("Discord guild resource reads enforce UTF-8 accepted-response bounds before JSON parsing", async () => {
+  let text = ""
+  const client = new DiscordClient({ apiBaseUrl: "https://resource-read.invalid/api/v10", token: TOKEN,
+    fetchImplementation: async () => new Response(text) })
+  for (const invoke of [() => client.getGuildPreview("100"), () => client.listStickerPacks()]) {
+    const prefix = '{"value":"'
+    const suffix = '"}'
+    text = prefix + "a".repeat(2_500_000 - prefix.length - suffix.length - 2) + "é" + suffix
+    assert.equal(Buffer.byteLength(text, "utf8"), 2_500_000)
+    assert.equal(typeof await invoke(), "object")
+    text += " "
+    await assert.rejects(invoke, /exceeded its local response bound/)
+    text = "{" + " ".repeat(2_500_000)
+    await assert.rejects(invoke, /exceeded its local response bound/)
+    text = "{"
+    await assert.rejects(invoke, error => {
+      assert.ok(error instanceof Error)
+      assert.equal("cause" in error, false)
+      return true
+    })
+  }
+})
+
+test("Discord guild resource reads capture closed JSON data without unsafe keys or unbounded graphs", async () => {
+  let text = "null"
+  const client = new DiscordClient({ apiBaseUrl: "https://resource-read.invalid/api/v10", token: TOKEN,
+    fetchImplementation: async () => new Response(text) })
+  for (const invoke of [() => client.getGuildPreview("100"), () => client.listStickerPacks()]) {
+    for (const valid of [null, { present: null, nested: [{ futureField: 1 }] }, [true, "private unprojected value"]]) {
+      text = JSON.stringify(valid)
+      assert.deepEqual(await invoke(), valid)
+    }
+    for (const invalid of ['{"__proto__":{"private":true}}', '{"nested":{"toJSON":"private"}}', "[".repeat(30) + "0" + "]".repeat(30), JSON.stringify(new Array(10_001).fill(null))]) {
+      text = invalid
+      await assert.rejects(invoke, error => {
+        assert.ok(error instanceof Error)
+        assert.doesNotMatch(error.message, /private|\/100/)
+        assert.equal("cause" in error, false)
+        return true
+      })
+    }
+  }
+})
+
+test("Discord guild resource reads keep numeric error codes and suppress response and transport details", async () => {
+  for (const preview of [true, false]) for (const code of [50013, "private-code", null, -1, 1.5, Number.MAX_SAFE_INTEGER + 1]) {
+    let calls = 0
+    const observations: RecordedObservation[] = []
+    const client = new DiscordClient({ apiBaseUrl: "https://resource-read.invalid/api/v10", token: TOKEN, maxRetries: 0,
+      observer: recordingObserver(observations), fetchImplementation: async () => {
+        calls++
+        return jsonResponse({ code, message: "private resource response" }, 403)
+      } })
+    await assert.rejects(preview ? client.getGuildPreview("100") : client.listStickerPacks(), error => {
+      assert.ok(error instanceof DiscordApiError)
+      assert.equal(error.code, code === 50013 ? 50013 : undefined)
+      assert.doesNotMatch(error.message, /private|\/100|test-discord-token/)
+      assert.equal("cause" in error, false)
+      return true
+    })
+    assert.equal(calls, 1)
+    assert.doesNotMatch(JSON.stringify(observations), /private|\/100|test-discord-token/)
+  }
+  for (const preview of [true, false]) for (const variant of ["redirect", "network", "body-read", "partial-success"] as const) {
+    let calls = 0
+    const client = new DiscordClient({ apiBaseUrl: "https://resource-read.invalid/api/v10", token: TOKEN, maxRetries: 0,
+      fetchImplementation: async () => {
+        calls++
+        if (variant === "network") throw new Error("private transport cause")
+        const response = jsonResponse({ private: "provider" }, variant === "redirect" ? 302 : variant === "partial-success" ? 206 : 200)
+        if (variant === "body-read") Object.defineProperty(response, "text", { value: async () => { throw new Error("private body cause") } })
+        return response
+      } })
+    await assert.rejects(preview ? client.getGuildPreview("100") : client.listStickerPacks(), error => {
+      assert.ok(error instanceof Error)
+      assert.doesNotMatch(error.message, /private|\/100|test-discord-token/)
+      assert.equal("cause" in error, false)
+      return true
+    })
+    assert.equal(calls, 1)
+  }
+})
+
+test("Discord guild resource reads refuse a successful body arriving after captured cancellation", async () => {
+  for (const preview of [true, false]) {
+    const controller = new AbortController()
+    const options: { signal?: AbortSignal } = { signal: controller.signal }
+    let requests = 0
+    const client = new DiscordClient({ apiBaseUrl: "https://resource-read.invalid/api/v10", token: TOKEN,
+      fetchImplementation: async () => {
+        requests++
+        const response = jsonResponse({ private: "must not return after abort" })
+        Object.defineProperty(response, "text", { value: async () => {
+          delete options.signal
+          controller.abort(new Error("private read-body cancellation"))
+          return '{"private":"must not return after abort"}'
+        } })
+        return response
+      } })
+    await assert.rejects(preview ? client.getGuildPreview("100", options) : client.listStickerPacks(options), error => {
+      assert.ok(error instanceof Error)
+      assert.doesNotMatch(error.message, /private|\/100|test-discord-token/)
+      assert.equal("cause" in error, false)
+      return true
+    })
+    assert.equal(requests, 1)
+  }
+})

@@ -146,6 +146,7 @@ export const MCP_TOOLSET_NAMES = [
   "scheduled-events",
   "soundboard",
   "stage-instances",
+  "sticker-catalog",
   "thread-governance",
   "thread-member-directory",
   "voice-directory",

@@ -11117,6 +11117,8 @@ export interface DiscordToolService {
   getGuildSettings: ConnectorService["getGuildSettings"]
   getGuildCommunity: ConnectorService["getGuildCommunity"]
   getGuildIncidentActions: ConnectorService["getGuildIncidentActions"]
+  getGuildPreview: ConnectorService["getGuildPreview"]
+  listStickerPacks: ConnectorService["listStickerPacks"]
   getGuildProfile: ConnectorService["getGuildProfile"]
   getGuildMember: ConnectorService["getGuildMember"]
   getMemberVoiceState: ConnectorService["getMemberVoiceState"]
@@ -21622,6 +21624,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
       "Guild-settings audit and changes require a separate exact guild scope plus complete continuity-safe channel evidence. Call get_guild_settings for the named privacy-minimized state, or call plan_guild_settings_change and review the exact requested and changed fields, complete current and desired settings, effects, MANAGE_GUILD authority, AFK and system-channel references, unknown system-bit boundary, audit reason, one-shot operation key hash, risks, warnings, and keyed digest before execute_guild_settings_change. Omitted fields are preserved, raw bitfields are never accepted, the sparse PATCH is never retried, and an uncertain outcome blocks later same-guild changes until process restart and manual review.",
       "Discord Community audit and changes require a separate exact guild scope plus complete continuity-safe channel and permission evidence. Call audit_guild_community for privacy-minimized feature, routing, authority, and rules-access evidence. For a change, call plan_guild_community_change and review the complete current and desired routing state, preserved feature digest, dynamic ADMINISTRATOR enablement or MANAGE_GUILD routing authority, exact direct channels, @everyone rules visibility and sendability, explicit enablement acknowledgement, audit reason, one-shot operation key hash, risks, warnings, and keyed digest before execute_guild_community_change. The operation can only add COMMUNITY, never remove or edit arbitrary features, infer channels by name, grant permissions, retry, or roll back. An uncertain outcome blocks later same-guild Community changes until process restart and manual review.",
       "Guild incident-action audit and changes require a separate exact guild scope and complete known permission evidence. Call get_guild_incident_actions for exact invite and direct-message disable deadlines, presence-only raid and direct-message-spam detection, source availability, schema-drift count, and an explicit change-authority verdict, or call plan_guild_incident_action_change and review the exact requested and changed actions, complete current and desired deadlines, effects, owner or MANAGE_GUILD authority, local review reason, risks, warnings, one-shot operation key hash, and keyed digest before execute_guild_incident_action_change. Omitted actions are preserved, null clears one action early, non-null deadlines must remain in the future and no more than 24 hours ahead, the reason is not sent through an undocumented audit header, the sparse PUT is never retried, and ambiguous outcomes quarantine later same-guild incident changes.",
+      "get_guild_preview reads one exact installed guild under guild-profile audit scope after fresh pinned identity and bot membership, with bounded transient text, approximate counts and media presence. It never discovers outsider guilds or infers privacy from errors. list_sticker_packs uses separate sticker-catalog tool exposure and capabilities.stickerCatalogAudit. Its single-response inventory does not grant purchases, entitlements, sending or downloads; projection coverage remains separate from collection completeness.",
       "Guild profile text audit and changes require a separate exact guild scope and complete permission evidence. Call get_guild_profile for transient untrusted name and description text, presence-only media state, and an explicit change-authority verdict, or call plan_guild_profile_change and review the exact requested and changed fields, complete current and desired profile, guild-owner or MANAGE_GUILD authority, audit reason, risks, warnings, one-shot operation key hash, and keyed digest before execute_guild_profile_change. Omitted text fields and all media are preserved, empty strings never mean clear, the sparse PATCH is never retried, and profile text is never persisted or exported.",
       "Soundboard inventory requires a separate feature gate, and guild inventory requires an exact guild scope. Results project audio bytes, CDN URLs, creator profiles, and unknown raw fields out before returning data. Guarded playback is independently opt-in: call check_soundboard_playback for fresh exact channel, permission, current voice-state, source-scope, and sound-availability evidence, then call play_soundboard_sound with the identical target and a unique one-shot operation key only when playback is intended. Playback uses host write approval, durable exact-channel coordination, shared anti-spam controls, pending content-free records, one non-retried request, and optional exact Gateway corroboration; never issue a new key after an uncertain result. For create, metadata update, or delete, call plan_guild_soundboard_change, review the exact identity, privacy-safe current and desired metadata, ownership-aware CREATE_GUILD_EXPRESSIONS and MANAGE_GUILD_EXPRESSIONS evidence, custom emoji evidence, local audio validation when present, privacy omissions, audit reason, one-shot operation key hash, warnings, and keyed digest, then call execute_guild_soundboard_change with identical inputs and the digest. Creation accepts only canonical owned local MP3 or Ogg files from dedicated roots, never URLs or base64. Never retry with the same operation key after reservation or an uncertain outcome.",
       "AutoMod inventory requires a separate exact guild scope. Lists expose policy-entry counts and reference health without policy strings; exact lookup returns a complete projected policy transiently. Action-execution content and match data are never exposed or persisted. For create, disabled-rule policy update, enable-state change, or disabled-rule delete, call plan_automod_change, review the complete current and desired policy, trigger compatibility and capacity, MANAGE_GUILD and conditional MODERATE_MEMBERS evidence, every role and channel reference, alert-channel scope and visibility, privacy omissions, audit reason, one-shot operation key hash, warnings, and keyed digest, then call execute_automod_change with identical inputs and the digest. After a completed operation or process restart, call verify_automod_change with the exact caller-retained request to bind its content-free keyed receipt to fresh exact rule state. New rules are always disabled, and policy update or deletion requires a disabled rule. Never retry with the same operation key after reservation or an uncertain outcome.",
@@ -22974,6 +22977,36 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
         result,
         `Discord guild incident-action audit returned sourceAvailable=${result.actions.sourceAvailable} for guild ${input.guildId}`,
       )
+    }, secrets, observability),
+  ))
+
+  trackCanonicalTool("get_guild_preview", () => server.registerTool(
+    "get_guild_preview",
+    {
+      annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
+      description: "Read one exact installed and profile-audit-allowlisted guild preview after fresh pinned identity and bot membership proof. Returns transient untrusted display metadata, approximate counts, bounded expression summaries and media presence. Every accepted response row is retained; projection coverage is separate. No outsider discovery, media download, persistence or fallback occurs.",
+      inputSchema: z.strictObject({ guildId: canonicalPositiveSnowflakeSchema }),
+      outputSchema: toolOutputSchema,
+      title: "Read scoped Discord guild preview",
+    },
+    safeToolHandler("get_guild_preview", async (input: { guildId: string }, context) => {
+      const result = await service.getGuildPreview(input.guildId, { signal: context.mcpReq.signal })
+      return toolResult(result, `Discord returned a bounded preview observation for guild ${input.guildId}`)
+    }, secrets, observability),
+  ))
+
+  trackCanonicalTool("list_sticker_packs", () => server.registerTool(
+    "list_sticker_packs",
+    {
+      annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
+      description: "Read the standard sticker-pack catalog through a separate explicitly enabled read gate. Returns every row of one bounded accepted response with selected transient metadata and separate projection coverage. No guild sticker writes, purchases, entitlement or sending guarantees, media downloads, URLs or persistence are included.",
+      inputSchema: z.strictObject({}),
+      outputSchema: toolOutputSchema,
+      title: "List standard Discord sticker packs",
+    },
+    safeToolHandler("list_sticker_packs", async (_input: Record<string, never>, context) => {
+      const result = await service.listStickerPacks({ signal: context.mcpReq.signal })
+      return toolResult(result, "Discord returned a bounded single-response standard sticker-pack observation")
     }, secrets, observability),
   ))
 
