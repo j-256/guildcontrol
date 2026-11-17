@@ -3867,3 +3867,9 @@ test("guild blueprints do not inherit standalone forum posting policy fields", (
     assert.throws(() => normalizeGuildBlueprintRequest({ ...request(), channelMetadata: [{ channelId: CHANNEL_ID, ...extra }] } as never))
   }
 })
+
+test("blueprint scaffold rejects standalone initial forum settings", () => {
+  const input = request()
+  Object.assign(input.scaffold.channels[0]!, { forumSettings: { defaultSortOrder: "creation-date" } })
+  assert.throws(() => normalizeGuildBlueprintRequest(input), /exact object/)
+})

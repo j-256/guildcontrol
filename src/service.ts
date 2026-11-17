@@ -1085,6 +1085,7 @@ export interface DiscordServiceClient {
   getThreadMember: DiscordClient["getThreadMember"]
   listThreadMemberDirectory: DiscordClient["listThreadMemberDirectory"]
   getThreadState: DiscordClient["getThreadState"]
+  getCreatedForumChannel?: DiscordClient["getCreatedForumChannel"]
   getForumPostThread?: DiscordClient["getForumPostThread"]
   getForumPostStarterMessage?: DiscordClient["getForumPostStarterMessage"]
   getUser: DiscordClient["getUser"]

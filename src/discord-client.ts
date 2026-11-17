@@ -1359,6 +1359,7 @@ export interface CreateGuildChannelInput {
     emojiName: string | null
   } | null
   defaultSortOrder?: number | null
+  defaultTagSetting?: DiscordForumTagFilter
   defaultThreadRateLimitPerUser?: number
   flags?: number
   name: string
@@ -1750,6 +1751,8 @@ const CONTENT_SENSITIVE_REST_OPERATIONS: ReadonlySet<DiscordRestOperation> = new
   "create_application_emoji",
   "create_component_message",
   "create_forum_post",
+  "create_forum_channel",
+  "get_created_forum_channel",
   "get_forum_post_thread",
   "get_forum_post_starter_message",
   "create_direct_attachment_message",
@@ -7051,6 +7054,7 @@ const CREATE_GUILD_CHANNEL_INPUT_KEYS = [
   "defaultForumLayout",
   "defaultReactionEmoji",
   "defaultSortOrder",
+  "defaultTagSetting",
   "defaultThreadRateLimitPerUser",
   "flags",
   "name",
@@ -7222,6 +7226,10 @@ function assertCreateGuildChannelInput(input: CreateGuildChannelInput): void {
   if (typeof input.rtcRegion === "string") {
     assertValidUnicode(input.rtcRegion, "Discord channel voice region")
   }
+  if (Object.hasOwn(input, "defaultTagSetting")
+    && !Object.values(DISCORD_FORUM_TAG_FILTERS).includes(input.defaultTagSetting as DiscordForumTagFilter)) {
+    throw new RangeError("Discord initial forum tag search default is unsupported")
+  }
   if (
     input.defaultSortOrder !== undefined
     && input.defaultSortOrder !== null
@@ -7358,6 +7366,7 @@ function assertCreateGuildChannelInput(input: CreateGuildChannelInput): void {
     "defaultReactionEmoji",
   )
   createField(input.defaultSortOrder, CREATE_CHANNEL_TAG_TYPES, input.type, "defaultSortOrder")
+  createField(input.defaultTagSetting, CREATE_CHANNEL_TAG_TYPES, input.type, "defaultTagSetting")
   createField(
     input.defaultForumLayout,
     CREATE_CHANNEL_FORUM_TYPES,
@@ -10388,6 +10397,19 @@ export class DiscordClient {
     return this.#request("get_guild_channels", `/guilds/${guildId}/channels`, options)
   }
 
+  async getCreatedForumChannel(channelId: string, options: RequestOptions = {}): Promise<DiscordChannel> {
+    assertPositiveSnowflake(channelId, "Discord created forum channel ID")
+    if (BigInt(channelId).toString() !== channelId) throw new RangeError("Discord created forum channel ID must be an exact positive snowflake")
+    const response = await this.#request<unknown>("get_created_forum_channel", `/channels/${channelId}`, {
+      ...(options.signal ? { signal: options.signal } : {}),
+      diagnosticRoute: "/channels/{channel.id}",
+      maxResponseBytes: DISCORD_LIMITS.forumChannelResponseBytes,
+      suppressFailureCause: true,
+    })
+    if (!response || typeof response !== "object" || Array.isArray(response)) throw new ChannelMetadataEvidenceError("Discord returned an invalid created forum channel record")
+    return response as DiscordChannel
+  }
+
   createGuildChannel(
     guildId: string,
     input: CreateGuildChannelInput,
@@ -10400,10 +10422,16 @@ export class DiscordClient {
       throw new RangeError("Discord channel creation audit reason must be a string")
     }
     encodeDiscordAuditReason(auditReason)
-    return this.#request("create_guild_channel", `/guilds/${guildId}/channels`, {
+    const forumOrMedia = CREATE_CHANNEL_TAG_TYPES.has(input.type)
+    return this.#request(forumOrMedia ? "create_forum_channel" : "create_guild_channel", `/guilds/${guildId}/channels`, {
       ...options,
       auditReason,
       automaticRateLimitRetry: false,
+      ...(forumOrMedia ? {
+        diagnosticRoute: "/guilds/{guild.id}/channels",
+        maxResponseBytes: DISCORD_LIMITS.forumChannelResponseBytes,
+        suppressFailureCause: true,
+      } : {}),
       body: {
         ...(input.availableTags !== undefined
           ? {
@@ -10435,6 +10463,7 @@ export class DiscordClient {
         ...(input.defaultSortOrder !== undefined
           ? { default_sort_order: input.defaultSortOrder }
           : {}),
+        ...(input.defaultTagSetting !== undefined ? { default_tag_setting: input.defaultTagSetting } : {}),
         ...(input.defaultThreadRateLimitPerUser !== undefined
           ? {
               default_thread_rate_limit_per_user:

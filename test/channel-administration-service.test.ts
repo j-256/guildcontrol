@@ -22,7 +22,7 @@ import {
 } from "../src/errors.js"
 import type { GuildScaffoldAuthority } from "../src/guild-scaffold-authority.js"
 import { GUILD_SCAFFOLD_AUTHORITY } from "../src/guild-scaffold-authority.js"
-import type { CreateGuildChannelInput } from "../src/discord-client.js"
+import type { CreateGuildChannelInput, DiscordGuildEmojiEligibility } from "../src/discord-client.js"
 import type {
   OperationReceipt,
   OperationReservation,
@@ -183,6 +183,8 @@ interface FixtureState {
   readback: DiscordChannel
   readbackError: unknown
   roles: DiscordRole[]
+  emojis: DiscordGuildEmojiEligibility[]
+  pendingEffect: (() => void | Promise<void>) | null
 }
 
 function fixture(options: {
@@ -193,6 +195,8 @@ function fixture(options: {
     | DISCORD_PERMISSIONS.VIEW_CHANNEL
   const state: FixtureState = {
     activityFailureAt: null,
+    emojis: [],
+    pendingEffect: null,
     addCreatedToChannels: false,
     botMember: {
       roles: [BOT_ROLE_ID],
@@ -228,6 +232,7 @@ function fixture(options: {
         throw new Error("activity unavailable")
       }
       activities.push(entry)
+      if (entry.status === "pending") await state.pendingEffect?.()
     },
     async list() {
       return { entries: activities, file: "/memory/activity.jsonl", skippedLines: 0 }
@@ -272,6 +277,11 @@ function fixture(options: {
     async getGuildMember() {
       events.push("read:member")
       return state.botMember
+    },
+    async listGuildEmojiEligibility(guildId) {
+      assert.equal(guildId, GUILD_ID)
+      events.push("read:emojis")
+      return state.emojis
     },
     async listGuildVoiceRegions() {
       return state.voiceRegions
@@ -1001,4 +1011,295 @@ test("channel creation reports completed local record failures with the known ch
     },
   )
   assert.equal(auditFailure.operationStore.receipt?.status, "completed")
+})
+
+const INITIAL_TAG_ID = "710000000000000001"
+const INITIAL_EMOJI_ID = "810000000000000001"
+function initialForumRequest(kind: "forum" | "media" = "forum"): ChannelCreationRequest {
+  return request({ kind, forumSettings: {
+    availableTags: [{ name: "Support", moderated: false, emoji: null }],
+    defaultReactionEmoji: null,
+    defaultSortOrder: "creation-date",
+    ...(kind === "forum" ? { defaultForumLayout: "list" as const } : {}),
+    defaultThreadRateLimitPerUser: 0,
+    defaultTagFilter: "match-all",
+    requireTag: true,
+  } })
+}
+function initialForumChannel(kind: "forum" | "media" = "forum"): DiscordChannel {
+  return createdChannel({
+    type: kind === "forum" ? DISCORD_CHANNEL_TYPES.forum : DISCORD_CHANNEL_TYPES.media,
+    flags: 16,
+    available_tags: [{ id: INITIAL_TAG_ID, name: "Support", moderated: false, emoji_id: null, emoji_name: null }],
+    default_reaction_emoji: null,
+    default_sort_order: 1,
+    ...(kind === "forum" ? { default_forum_layout: 1 } : {}),
+    default_thread_rate_limit_per_user: 0,
+    default_tag_setting: "match_all",
+  })
+}
+
+test("standalone initial forum/media settings are selected atomically and independently verified", async () => {
+  for (const kind of ["forum", "media"] as const) {
+    const target = fixture({ state: { created: initialForumChannel(kind), readback: initialForumChannel(kind) } })
+    const input = initialForumRequest(kind)
+    const plan = await target.service.plan(BOT_ID, input)
+    assert.deepEqual(plan.target.forumSettings, input.forumSettings)
+    const result = await target.service.execute(BOT_ID, input, plan.digest)
+    assert.equal(result.status, "completed")
+    assert.equal(result.observed.forumSettings?.availableTags?.[0]?.id, INITIAL_TAG_ID)
+    assert.equal(target.createInputs.length, 1)
+    assert.deepEqual(target.createInputs[0]?.availableTags, [{ name: "Support", moderated: false, emojiId: null, emojiName: null }])
+    assert.equal(target.createInputs[0]?.defaultTagSetting, "match_all")
+    assert.equal(target.createInputs[0]?.flags, 16)
+    assert.equal(target.events.includes("read:emojis"), false)
+    assert.doesNotMatch(JSON.stringify([target.activities, target.operationStore.receipt]), /Support|Private support queue|Reviewed support/u)
+  }
+})
+
+test("initial forum settings cannot enter unrelated kinds or scaffold authority", async () => {
+  for (const kind of ["text", "category", "voice", "stage", "announcement"] as const) {
+    assert.throws(() => normalizeChannelCreationRequest(request({ kind, forumSettings: { defaultSortOrder: null } })))
+  }
+  const target = fixture()
+  const forged = initialForumRequest() as GuildScaffoldChannelCreationRequest
+  await assert.rejects(() => target.service.planForGuildScaffold(GUILD_SCAFFOLD_AUTHORITY, BOT_ID, forged), /forum settings|forumSettings/u)
+  await assert.rejects(() => target.service.executeForGuildScaffold(GUILD_SCAFFOLD_AUTHORITY, BOT_ID, forged, "hmac-sha256:" + "0".repeat(64)), /forum settings|forumSettings/u)
+})
+
+test("new forum settings require complete Community evidence and media preserves eligibility qualification", async () => {
+  for (const features of [undefined, [], ["COMMUNITY", "COMMUNITY"], new Array(1), ["COMMUNITY", "A".repeat(10_000)]]) {
+    await assert.rejects(() => fixture({ state: { guildFeatures: features } }).service.plan(BOT_ID, initialForumRequest()))
+  }
+  const target = fixture({ state: { guildFeatures: [] } })
+  assert.match((await target.service.plan(BOT_ID, initialForumRequest("media"))).warnings.join(" "), /media.*unverified|unverified.*media/iu)
+})
+
+test("initial selected custom emoji uses strict same-guild full eligibility and allows managed assets", async () => {
+  const target = fixture({ state: { emojis: [{ id: INITIAL_EMOJI_ID, available: true, managed: true, roleIds: [BOT_ROLE_ID] }] } })
+  const input = initialForumRequest()
+  input.forumSettings = { defaultReactionEmoji: { emojiId: INITIAL_EMOJI_ID, emojiName: null } }
+  const plan = await target.service.plan(BOT_ID, input)
+  assert.equal(target.events.filter((event) => event === "read:emojis").length, 1)
+  target.state.emojis[0]!.managed = false
+  const changed = await target.service.plan(BOT_ID, input)
+  assert.notEqual(changed.digest, plan.digest)
+  for (const invalid of ["unavailable", "unknown-role", "restricted", "sparse", "extra"] as const) {
+    const target = fixture({ state: { emojis: [{ id: INITIAL_EMOJI_ID, available: true, managed: true, roleIds: [] }] } })
+    if (invalid === "unavailable") target.state.emojis[0]!.available = false
+    if (invalid === "unknown-role") target.state.emojis[0]!.roleIds = [OWNER_ID]
+    if (invalid === "restricted") target.state.emojis[0]!.roleIds = [CATEGORY_ID]
+    if (invalid === "restricted") target.state.roles.push(role(CATEGORY_ID, 0n, 2))
+    if (invalid === "sparse") target.state.emojis = new Array(1)
+    if (invalid === "extra") Object.assign(target.state.emojis[0]!, { private: "not-projected" })
+    await assert.rejects(() => target.service.plan(BOT_ID, input))
+  }
+})
+
+test("initial partial desired no-op requires present evidence and binds full ordered tag IDs", async () => {
+  const input = initialForumRequest()
+  input.forumSettings = { defaultSortOrder: "creation-date" }
+  const target = fixture({ state: { channels: [category(), initialForumChannel()] } })
+  const plan = await target.service.plan(BOT_ID, input)
+  assert.equal(plan.action, "none")
+  const result = await target.service.execute(BOT_ID, input, plan.digest)
+  assert.equal(result.status, "already-current")
+  assert.equal(target.activities.length, 0)
+  assert.equal(target.createInputs.length, 0)
+  target.state.channels[1]!.available_tags![0]!.id = INITIAL_EMOJI_ID
+  assert.notEqual((await target.service.plan(BOT_ID, input)).digest, plan.digest)
+  delete target.state.channels[1]!.default_sort_order
+  await assert.rejects(() => target.service.plan(BOT_ID, input), /conflicts/u)
+})
+
+test("initial forum settings repeat complete exact own-pending review before the single create", async () => {
+  for (const changed of ["community", "permission", "capacity", "candidate", "receipt", "emoji"] as const) {
+    const target = fixture({ state: { created: initialForumChannel(), readback: initialForumChannel(), emojis: [{ id: INITIAL_EMOJI_ID, available: true, managed: true, roleIds: [] }] } })
+    const input = initialForumRequest()
+    if (changed === "emoji") input.forumSettings!.defaultReactionEmoji = { emojiId: INITIAL_EMOJI_ID, emojiName: null }
+    const plan = await target.service.plan(BOT_ID, input)
+    target.state.pendingEffect = () => {
+      if (changed === "community") target.state.guildFeatures = []
+      if (changed === "permission") target.state.roles[0]!.permissions = "0"
+      if (changed === "capacity") target.state.channels = Array.from({ length: 500 }, (_, index) => category({ id: `90000000000000${index.toString().padStart(4, "0")}` }))
+      if (changed === "candidate") target.state.channels.push(initialForumChannel())
+      if (changed === "receipt") target.operationStore.receipt!.activityId = "foreign-pending"
+      if (changed === "emoji") target.state.emojis[0]!.available = false
+    }
+    await assert.rejects(() => target.service.execute(BOT_ID, input, plan.digest), (error: unknown) => executionResult(error).status === "failed")
+    assert.equal(target.createInputs.length, 0)
+  }
+})
+
+test("initial forum response and GET cannot hide missing settings, tag IDs/order or flags drift", async () => {
+  for (const response of [true, false]) {
+    for (const changed of ["missing", "tag-id", "tag-name", "flags", "reaction", "type"] as const) {
+      const target = fixture({ state: { created: initialForumChannel(), readback: initialForumChannel() } })
+      const input = initialForumRequest()
+      const plan = await target.service.plan(BOT_ID, input)
+      const channel = response ? target.state.created : target.state.readback
+      if (changed === "missing") delete channel.default_sort_order
+      if (changed === "tag-id") {
+        if (response) channel.available_tags![0]!.id = INITIAL_EMOJI_ID
+        else channel.available_tags![0]!.id = INITIAL_EMOJI_ID
+      }
+      if (changed === "tag-name") channel.available_tags![0]!.name = "Unexpected name"
+      if (changed === "flags") channel.flags = response ? 0 : 16 + 2
+      if (changed === "reaction") channel.default_reaction_emoji = { emoji_id: INITIAL_EMOJI_ID, emoji_name: null }
+      if (changed === "type") channel.type = DISCORD_CHANNEL_TYPES.media
+      await assert.rejects(() => target.service.execute(BOT_ID, input, plan.digest), (error: unknown) => executionResult(error).status === "uncertain")
+      assert.equal(target.createInputs.length, 1)
+    }
+  }
+})
+
+test("initial custom tags/reaction share one fresh full managed eligibility proof", async () => {
+  const channel = initialForumChannel()
+  channel.available_tags![0]!.emoji_id = INITIAL_EMOJI_ID
+  channel.default_reaction_emoji = { emoji_id: INITIAL_EMOJI_ID, emoji_name: null }
+  const target = fixture({ state: { created: channel, readback: structuredClone(channel), emojis: [{ id: INITIAL_EMOJI_ID, available: true, managed: true, roleIds: [GUILD_ID] }] } })
+  const input = initialForumRequest()
+  input.forumSettings!.availableTags = [{ name: "Support", moderated: false, emoji: { emojiId: INITIAL_EMOJI_ID, emojiName: null } }]
+  input.forumSettings!.defaultReactionEmoji = { emojiId: INITIAL_EMOJI_ID, emojiName: null }
+  const plan = await target.service.plan(BOT_ID, input)
+  assert.deepEqual(plan.forumEmojiEvidence?.selectedIds, [INITIAL_EMOJI_ID])
+  const result = await target.service.execute(BOT_ID, input, plan.digest)
+  assert.equal(result.status, "completed")
+  assert.equal(target.events.filter((event) => event === "read:emojis").length, 3)
+  assert.equal(target.createInputs.length, 1)
+})
+
+test("initial forum tags preserve assigned order and IDs, and reject incomplete success evidence", async () => {
+  for (const changed of ["order", "emoji-missing", "tag-future", "reaction-missing", "duplicate-id", "flags-missing"] as const) {
+    const channel = initialForumChannel()
+    channel.available_tags!.push({ id: INITIAL_EMOJI_ID, name: "Staff", moderated: true, emoji_id: null, emoji_name: null })
+    const target = fixture({ state: { created: channel, readback: structuredClone(channel) } })
+    const input = initialForumRequest()
+    input.forumSettings!.availableTags = [{ name: "Support", moderated: false }, { name: "Staff", moderated: true }]
+    const plan = await target.service.plan(BOT_ID, input)
+    if (changed === "order") target.state.readback.available_tags!.reverse()
+    if (changed === "emoji-missing") delete target.state.created.available_tags![0]!.emoji_name
+    if (changed === "tag-future") Object.assign(target.state.created.available_tags![0]!, { future: true })
+    if (changed === "reaction-missing") delete target.state.created.default_reaction_emoji
+    if (changed === "duplicate-id") target.state.readback.available_tags![1]!.id = INITIAL_TAG_ID
+    if (changed === "flags-missing") delete target.state.readback.flags
+    await assert.rejects(() => target.service.execute(BOT_ID, input, plan.digest), (error: unknown) => executionResult(error).status === "uncertain")
+    assert.equal(target.createInputs.length, 1)
+  }
+})
+
+test("initial forum final review refuses every foreign pending receipt component", async () => {
+  for (const field of ["activityId", "guildId", "operationKeyHash", "planDigest", "resourceId", "status", "timestamp", "error", "verification", "schemaVersion", "kind"] as const) {
+    const target = fixture({ state: { created: initialForumChannel(), readback: initialForumChannel() } })
+    const input = initialForumRequest()
+    const plan = await target.service.plan(BOT_ID, input)
+    target.state.pendingEffect = () => { Object.assign(target.operationStore.receipt!, { [field]: field === "schemaVersion" ? 2 : "foreign-pending" }) }
+    await assert.rejects(() => target.service.execute(BOT_ID, input, plan.digest), (error: unknown) => executionResult(error).status === "failed")
+    assert.equal(target.createInputs.length, 0)
+  }
+})
+
+test("initial forum final review rechecks reservation ownership after network evidence", async () => {
+  const target = fixture({ state: { created: initialForumChannel(), readback: initialForumChannel() } })
+  let calls = 0
+  const original = target.client.getGuildRoles.bind(target.client)
+  target.client.getGuildRoles = async (...args) => {
+    calls += 1
+    if (calls === 3) target.operationStore.receipt!.activityId = "changed-during-final-network"
+    return original(...args)
+  }
+  const input = initialForumRequest()
+  const plan = await target.service.plan(BOT_ID, input)
+  await assert.rejects(() => target.service.execute(BOT_ID, input, plan.digest), (error: unknown) => executionResult(error).status === "failed")
+  assert.equal(target.createInputs.length, 0)
+})
+
+test("initial forum creation uses the optional bounded GET and preserves strict failure privacy", async () => {
+  const target = fixture({ state: { created: initialForumChannel(), readback: initialForumChannel() } })
+  let reads = 0
+  target.client.getCreatedForumChannel = async (channelId) => { assert.equal(channelId, CREATED_CHANNEL_ID); reads += 1; return target.state.readback }
+  target.client.getChannel = async () => { throw new Error("generic fallback must not run") }
+  const input = initialForumRequest()
+  const plan = await target.service.plan(BOT_ID, input)
+  assert.equal((await target.service.execute(BOT_ID, input, plan.digest)).status, "completed")
+  assert.equal(reads, 1)
+  for (const status of [408, 429]) {
+    const refused = fixture({ state: { createError: new DiscordApiError({ status, method: "POST", route: "/guilds/{guild.id}/channels", message: "private-discord-message" }) } })
+    const plan = await refused.service.plan(BOT_ID, input)
+    await assert.rejects(() => refused.service.execute(BOT_ID, input, plan.digest), (error: unknown) => executionResult(error).status === "uncertain")
+    assert.equal(refused.createInputs.length, 1)
+  }
+  const failure = new Error("private-error-text")
+  failure.name = "PrivateErrorNameExample"
+  const failed = fixture({ state: { createError: failure } })
+  const failedPlan = await failed.service.plan(BOT_ID, input)
+  await assert.rejects(() => failed.service.execute(BOT_ID, input, failedPlan.digest))
+  assert.doesNotMatch(JSON.stringify([failed.activities, failed.operationStore.receipt]), /private-error-text|PrivateErrorNameExample/u)
+})
+
+test("initial forum settings require exact canonical bot membership before planning and final dispatch", async () => {
+  for (const invalid of ["missing", "false", "sparse-role", "duplicate-role", "noncanonical-role", "noncanonical-id"] as const) {
+    const target = fixture()
+    if (invalid === "missing") delete target.state.botMember.user!.bot
+    if (invalid === "false") target.state.botMember.user!.bot = false
+    if (invalid === "sparse-role") target.state.botMember.roles = new Array(1)
+    if (invalid === "duplicate-role") target.state.botMember.roles = [BOT_ROLE_ID, BOT_ROLE_ID]
+    if (invalid === "noncanonical-role") target.state.botMember.roles = ["01"]
+    if (invalid === "noncanonical-id") target.state.botMember.user!.id = "0200000000000000001"
+    await assert.rejects(() => target.service.plan(BOT_ID, initialForumRequest()))
+    assert.equal(target.createInputs.length, 0)
+  }
+  for (const afterPending of ["missing", "false"] as const) {
+    const target = fixture({ state: { created: initialForumChannel(), readback: initialForumChannel() } })
+    const input = initialForumRequest()
+    const plan = await target.service.plan(BOT_ID, input)
+    target.state.pendingEffect = () => {
+      if (afterPending === "missing") delete target.state.botMember.user!.bot
+      else target.state.botMember.user!.bot = false
+    }
+    await assert.rejects(() => target.service.execute(BOT_ID, input, plan.digest), (error: unknown) => executionResult(error).status === "failed")
+    assert.equal(target.createInputs.length, 0)
+  }
+})
+
+test("initial forum creation rejects noncanonical resource identities without retaining or reading them", async () => {
+  for (const id of ["0", "01", "18446744073709551616"]) {
+    const target = fixture({ state: { created: { ...initialForumChannel(), id }, readback: initialForumChannel() } })
+    const input = initialForumRequest()
+    const plan = await target.service.plan(BOT_ID, input)
+    await assert.rejects(() => target.service.execute(BOT_ID, input, plan.digest), (error: unknown) => executionResult(error).status === "uncertain" && executionResult(error).channelId === null)
+    assert.equal(target.events.includes("read:created"), false)
+    assert.equal(target.operationStore.receipt?.resourceId, null)
+  }
+  for (const field of ["guildId", "parentId"] as const) {
+    assert.throws(() => normalizeChannelCreationRequest({ ...initialForumRequest(), [field]: "01" }))
+  }
+})
+
+test("initial forum settings reject unknown guild permission authority before and after reservation", async () => {
+  const unknownPermissions = (DISCORD_PERMISSIONS.MANAGE_CHANNELS | DISCORD_PERMISSIONS.VIEW_CHANNEL | (1n << 80n)).toString()
+  const initial = fixture()
+  initial.state.roles[0]!.permissions = unknownPermissions
+  await assert.rejects(() => initial.service.plan(BOT_ID, initialForumRequest()))
+  const final = fixture({ state: { created: initialForumChannel(), readback: initialForumChannel() } })
+  const input = initialForumRequest()
+  const plan = await final.service.plan(BOT_ID, input)
+  final.state.pendingEffect = () => { final.state.roles[0]!.permissions = unknownPermissions }
+  await assert.rejects(() => final.service.execute(BOT_ID, input, plan.digest), (error: unknown) => executionResult(error).status === "failed")
+  assert.equal(final.createInputs.length, 0)
+})
+
+test("initial forum emoji known-role proof requires a complete canonical dense role inventory", async () => {
+  for (const malformed of ["sparse", "duplicate", "noncanonical", "missing-everyone", "bad-unapplied"] as const) {
+    const target = fixture({ state: { emojis: [{ id: INITIAL_EMOJI_ID, available: true, managed: true, roleIds: [] }] } })
+    const input = initialForumRequest()
+    input.forumSettings!.defaultReactionEmoji = { emojiId: INITIAL_EMOJI_ID, emojiName: null }
+    if (malformed === "sparse") target.state.roles = new Array(1)
+    if (malformed === "duplicate") target.state.roles.push(target.state.roles[0]!)
+    if (malformed === "noncanonical") target.state.roles.push(role("01", 0n, 5))
+    if (malformed === "missing-everyone") target.state.roles.shift()
+    if (malformed === "bad-unapplied") target.state.roles.push({ ...role(CREATED_CHANNEL_ID, 0n, 5), permissions: "invalid" })
+    await assert.rejects(() => target.service.plan(BOT_ID, input))
+    assert.equal(target.events.includes("read:emojis"), false)
+  }
 })
