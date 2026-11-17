@@ -869,3 +869,11 @@ test("guild bot presentation metadata keeps independent self-member authority", 
   }
   assert.equal(MCP_TOOL_CATALOG.plan_guild_bot_profile_change.workflow, MCP_TOOL_CATALOG.execute_guild_bot_profile_change.workflow)
 })
+
+
+test("attachment publication readiness distinguishes own-message reads from external replies", () => {
+  const requirement = mcpToolStaticRequirements("plan_attachment_message", "attachments")
+  assert.ok(requirement.configuration.policyPaths.includes("$.limits.attachmentMaxBytes"))
+  assert.ok(requirement.discord.intents.some(value => value.name === "MESSAGE_CONTENT" && value.status === "conditional"))
+  assert.ok(requirement.discord.permissions.includes("ATTACH_FILES"))
+})

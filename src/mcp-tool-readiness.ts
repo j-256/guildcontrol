@@ -231,12 +231,13 @@ const MCP_TOOLSET_REQUIREMENTS = Object.freeze({
     "$.capabilities.attachments",
     "$.scopes.attachmentChannelIds",
     "$.storage.attachmentRoots",
+    "$.limits.attachmentMaxBytes",
   ], ["VIEW_CHANNEL", "READ_MESSAGE_HISTORY", "ATTACH_FILES"], {
     conditions: [
       condition("direct-channel", ["SEND_MESSAGES"]),
       condition("thread-channel", ["SEND_MESSAGES_IN_THREADS"]),
     ],
-    intents: [intent("MESSAGE_CONTENT", "required")],
+    intents: [intent("MESSAGE_CONTENT", "conditional")],
     permissionMode: "conditional",
   }),
   "audit-logs": guild([

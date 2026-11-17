@@ -1,5 +1,6 @@
 import { setTimeout as wait } from "node:timers/promises"
 import { randomBytes } from "node:crypto"
+import { types as utilTypes } from "node:util"
 
 import { normalizeForumDefaultReaction, type ForumDefaultReaction } from "./forum-defaults.js"
 
@@ -1367,6 +1368,14 @@ export interface PollVoterPageOptions extends RequestOptions {
   limit?: number
 }
 
+export interface CreateChannelFileMessageInput {
+  content?: string
+  files: readonly { bytes: Uint8Array; filename: string; description?: string }[]
+  nonce: string
+}
+
+export const CHANNEL_FILE_MESSAGE_RESPONSE_LIMITS = Object.freeze({ messageBytes: 256 * 1_024 })
+
 export interface CreateAttachmentMessageInput {
   allowedMentions: DiscordAllowedMentions
   bytes: Uint8Array
@@ -1773,6 +1782,11 @@ function transientReadRetryDelay(
 type QueryScalar = boolean | number | string
 type QueryValue = QueryScalar | readonly QueryScalar[] | undefined
 
+const CHANNEL_FILE_MESSAGE_CONTROL_PATTERN = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/u
+const TYPED_ARRAY_PROTOTYPE = Object.getPrototypeOf(Uint8Array.prototype) as object
+const TYPED_ARRAY_BYTE_LENGTH = Object.getOwnPropertyDescriptor(TYPED_ARRAY_PROTOTYPE, "byteLength")!.get!
+const TYPED_ARRAY_BUFFER = Object.getOwnPropertyDescriptor(TYPED_ARRAY_PROTOTYPE, "buffer")!.get!
+
 const DIRECT_STATIC_EMBED_FLAGS = 0
 const DIRECT_STATIC_EMBED_CONTENT_CONTROL_PATTERN = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/u
 const DIRECT_STATIC_EMBED_SNAPSHOT_LIMITS = Object.freeze({
@@ -1783,6 +1797,8 @@ const DIRECT_STATIC_EMBED_SNAPSHOT_LIMITS = Object.freeze({
 })
 
 const CONTENT_SENSITIVE_REST_OPERATIONS: ReadonlySet<DiscordRestOperation> = new Set([
+  "create_channel_file_message",
+  "get_channel_file_message",
   "create_direct_embed_message",
   "edit_direct_embed_message",
   "get_direct_message",
@@ -7131,6 +7147,80 @@ function assertCreatePollInput(input: CreatePollInput): void {
   }
 }
 
+function snapshotChannelFileMessageInput(value: CreateChannelFileMessageInput): Omit<CreateChannelFileMessageInput, "files"> & {
+  files: readonly { bytes: Uint8Array<ArrayBuffer>; filename: string; description?: string }[]
+} {
+  try {
+    function ownData(input: unknown, required: readonly string[], optional: readonly string[]): Record<string, unknown> {
+      if (!input || typeof input !== "object" || utilTypes.isProxy(input) || Array.isArray(input)
+        || ![Object.prototype, null].includes(Object.getPrototypeOf(input))) throw new RangeError()
+      const allowed = new Set([...required, ...optional])
+      const keys = Reflect.ownKeys(input)
+      if (keys.some((key) => typeof key !== "string" || !allowed.has(key))
+        || required.some((key) => !Object.hasOwn(input, key))) throw new RangeError()
+      const result: Record<string, unknown> = Object.create(null) as Record<string, unknown>
+      for (const key of keys as string[]) {
+        const descriptor = Object.getOwnPropertyDescriptor(input, key)
+        if (!descriptor || !("value" in descriptor) || !descriptor.enumerable) throw new RangeError()
+        result[key] = descriptor.value
+      }
+      return result
+    }
+    const input = ownData(value, ["files", "nonce"], ["content"])
+    if (utilTypes.isProxy(input.files) || !Array.isArray(input.files) || Object.getPrototypeOf(input.files) !== Array.prototype) throw new RangeError()
+    const length = Object.getOwnPropertyDescriptor(input.files, "length")?.value as unknown
+    if (typeof length !== "number" || !Number.isSafeInteger(length) || length < 1
+      || length > DISCORD_LIMITS.channelMessageFiles || Reflect.ownKeys(input.files).length !== length + 1) throw new RangeError()
+    let totalBytes = 0
+    const files: Array<{ bytes: Uint8Array<ArrayBuffer>; filename: string; description?: string }> = []
+    for (let index = 0; index < length; index += 1) {
+      const descriptor = Object.getOwnPropertyDescriptor(input.files, String(index))
+      if (!descriptor || !("value" in descriptor) || !descriptor.enumerable) throw new RangeError()
+      const file = ownData(descriptor.value, ["bytes", "filename"], ["description"])
+      const bytes = file.bytes
+      if (utilTypes.isProxy(bytes) || !(bytes instanceof Uint8Array) || Object.getPrototypeOf(bytes) !== Uint8Array.prototype
+        || Object.getOwnPropertySymbols(bytes).length !== 0
+        || ["byteLength", "byteOffset", "length", "buffer", "constructor", "toJSON"].some((key) => Object.hasOwn(bytes, key))) throw new RangeError()
+      const byteLength = TYPED_ARRAY_BYTE_LENGTH.call(bytes) as number
+      const buffer = TYPED_ARRAY_BUFFER.call(bytes) as ArrayBuffer
+      if (utilTypes.isProxy(buffer) || Object.getPrototypeOf(buffer) !== ArrayBuffer.prototype
+        || byteLength < 1 || byteLength > DISCORD_LIMITS.attachmentBytes - totalBytes) throw new RangeError()
+      const resizable = Object.getOwnPropertyDescriptor(ArrayBuffer.prototype, "resizable")?.get
+      if (resizable?.call(buffer)) throw new RangeError()
+      const copied = new Uint8Array(byteLength)
+      Uint8Array.prototype.set.call(copied, bytes)
+      totalBytes += byteLength
+      files.push({ bytes: copied, filename: file.filename as string,
+        ...(Object.hasOwn(file, "description") ? { description: file.description as string } : {}) })
+    }
+    const content = input.content
+    if (Object.hasOwn(input, "content")) {
+      if (typeof content !== "string" || content.length > DISCORD_LIMITS.messageContentCharacters
+        || CHANNEL_FILE_MESSAGE_CONTROL_PATTERN.test(content) || /<@&|@everyone|@here/iu.test(content)) throw new RangeError()
+      encodeURIComponent(content)
+    }
+    if (typeof input.nonce !== "string" || !/^[A-Za-z0-9_-]+$/u.test(input.nonce)
+      || input.nonce.length > DISCORD_LIMITS.messageNonceCharacters) throw new RangeError()
+    const filenames = new Set<string>()
+    for (const file of files) {
+      assertAttachmentFilename(file.filename)
+      if (file.filename.normalize("NFC") !== file.filename) throw new RangeError()
+      const nameKey = file.filename.normalize("NFKC").toLocaleLowerCase("en-US")
+      if (filenames.has(nameKey)) throw new RangeError()
+      filenames.add(nameKey)
+      if (Object.hasOwn(file, "description")) {
+        if (typeof file.description !== "string" || !file.description.trim()
+          || file.description.length > DISCORD_LIMITS.attachmentDescriptionCharacters
+          || CHANNEL_FILE_MESSAGE_CONTROL_PATTERN.test(file.description)) throw new RangeError()
+        encodeURIComponent(file.description)
+      }
+    }
+    return { files, nonce: input.nonce, ...(content ? { content: content as string } : {}) }
+  } catch {
+    throw new RangeError("Discord channel file message input is invalid")
+  }
+}
+
 function assertAttachmentFilename(filename: string): void {
   if (
     typeof filename !== "string"
@@ -9535,8 +9625,12 @@ export class DiscordClient {
           const detail = contentSensitive
             ? "request failed"
             : discordError?.message || response.statusText || "request failed"
+          const rawCode: unknown = discordError?.code
+          const code = operation === "create_channel_file_message" || operation === "get_channel_file_message"
+            ? typeof rawCode === "number" && Number.isSafeInteger(rawCode) && rawCode >= 0 ? rawCode : undefined
+            : discordError?.code
           throw new DiscordApiError({
-            ...(discordError?.code !== undefined ? { code: discordError.code } : {}),
+            ...(code !== undefined ? { code } : {}),
             message: redactText(
               `Discord API ${method} ${diagnosticRoute} returned ${response.status}${attempt > 0 ? ` after ${attempt + 1} attempts` : ""}: ${detail}`,
               [this.#token],
@@ -14636,6 +14730,51 @@ export class DiscordClient {
         automaticRateLimitRetry: false,
       },
     )
+  }
+
+  createChannelFileMessage(
+    channelId: string,
+    input: CreateChannelFileMessageInput,
+    options: RequestOptions = {},
+  ): Promise<DiscordMessage> {
+    assertCanonicalPositiveSnowflake(channelId, "Discord channel file message channel ID")
+    const snapshot = snapshotChannelFileMessageInput(input)
+    const payload = {
+      allowed_mentions: { parse: [], roles: [], users: [], replied_user: false },
+      attachments: snapshot.files.map((file, index) => ({ id: String(index), filename: file.filename,
+        ...(file.description === undefined ? {} : { description: file.description }) })),
+      ...(snapshot.content === undefined ? {} : { content: snapshot.content }),
+      enforce_nonce: true,
+      flags: 0,
+      nonce: snapshot.nonce,
+      tts: false,
+    }
+    const form = new FormData()
+    form.set("payload_json", JSON.stringify(payload))
+    for (const [index, file] of snapshot.files.entries()) form.set(`files[${index}]`, new Blob([file.bytes]), file.filename)
+    return this.#request("create_channel_file_message", `/channels/${channelId}/messages`, {
+      ...options,
+      automaticRateLimitRetry: false,
+      diagnosticRoute: "/channels/{channel.id}/messages",
+      maxResponseBytes: CHANNEL_FILE_MESSAGE_RESPONSE_LIMITS.messageBytes,
+      multipartBody: form,
+      suppressFailureCause: true,
+    })
+  }
+
+  getChannelFileMessage(
+    channelId: string,
+    messageId: string,
+    options: RequestOptions = {},
+  ): Promise<DiscordMessage> {
+    assertCanonicalPositiveSnowflake(channelId, "Discord channel file message channel ID")
+    assertCanonicalPositiveSnowflake(messageId, "Discord channel file message ID")
+    return this.#request("get_channel_file_message", `/channels/${channelId}/messages/${messageId}`, {
+      ...options,
+      diagnosticRoute: "/channels/{channel.id}/messages/{message.id}",
+      maxResponseBytes: CHANNEL_FILE_MESSAGE_RESPONSE_LIMITS.messageBytes,
+      suppressFailureCause: true,
+    })
   }
 
   createAttachmentMessage(

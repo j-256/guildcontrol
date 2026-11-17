@@ -306,6 +306,8 @@ export const DISCORD_REST_OPERATIONS = Object.freeze({
   send_soundboard_sound: "POST",
   create_guild_scheduled_event: "POST",
   create_attachment_message: "POST",
+  create_channel_file_message: "POST",
+  get_channel_file_message: "GET",
   create_component_message: "POST",
   create_embed_message: "POST",
   create_direct_attachment_message: "POST",

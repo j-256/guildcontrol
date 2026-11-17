@@ -2387,3 +2387,143 @@ test("direct-message valid pending stages remain quarantined rather than becomin
     }
   }
 })
+
+function coordinatedAttachmentReceipt(status: OperationReceipt["status"] = "completed"): StandardOperationReceipt {
+  return { ...receipt(status, { kind: "attachment-message" }), resourceId: status === "completed" ? MESSAGE_ID : null }
+}
+
+test("attachment coordination rejects malformed or foreign receipt evidence and retains its exact channel across restart", async (context) => {
+  let getterReads = 0
+  const changes: Array<[string, (value: StandardOperationReceipt) => unknown]> = [
+    ["kind", value => ({ ...value, kind: "channel-metadata-change" })],
+    ["schema", value => ({ ...value, schemaVersion: 2 })],
+    ["operation key", value => ({ ...value, operationKeyHash: operationKeyHash(OTHER_OPERATION_KEY) })],
+    ["plan", value => ({ ...value, planDigest: OTHER_PLAN_DIGEST })],
+    ["activity", value => ({ ...value, activityId: "" })],
+    ["private activity", value => ({ ...value, activityId: "private file name" })],
+    ["zero guild", value => ({ ...value, guildId: "0" })],
+    ["noncanonical guild", value => ({ ...value, guildId: "01" })],
+    ["overflow guild", value => ({ ...value, guildId: "18446744073709551616" })],
+    ["noncanonical resource", value => ({ ...value, resourceId: "0300" })],
+    ["completed without resource", value => ({ ...value, resourceId: null })],
+    ["completed drift", value => ({ ...value, verification: "drift" })],
+    ["completed error", value => ({ ...value, error: "Error" })],
+    ["unknown status", value => ({ ...value, status: "approved" })],
+    ["pending resource", value => ({ ...value, status: "pending", verification: null })],
+    ["pending error", value => ({ ...value, status: "pending", resourceId: null, error: "Error", verification: null })],
+    ["failed without error", value => ({ ...value, status: "failed", verification: null })],
+    ["failed verification", value => ({ ...value, status: "failed", error: "Error" })],
+    ["uncertain without error", value => ({ ...value, status: "uncertain", verification: null })],
+    ["uncertain verification", value => ({ ...value, status: "uncertain", error: "Error" })],
+    ["private error", value => ({ ...value, status: "failed", error: "private file name", verification: null })],
+    ["invalid timestamp", value => ({ ...value, timestamp: "not-a-timestamp" })],
+    ["impossible timestamp", value => ({ ...value, timestamp: "2026-02-31T00:00:00.000Z" })],
+    ["extra key", value => ({ ...value, privatePayload: undefined })],
+    ["symbol key", value => ({ ...value, [Symbol("private")]: "discarded" })],
+    ["nonenumerable extra", value => Object.defineProperty({ ...value }, "privatePayload", { value: undefined })],
+    ["inherited record", value => Object.create(value)],
+    ["custom prototype", value => Object.assign(Object.create({ privatePayload: "discarded" }), value)],
+    ["accessor", value => Object.defineProperty({ ...value }, "status", { enumerable: true, get() { getterReads += 1; return "completed" } })],
+    ["missing field", value => { const { error, ...rest } = value; void error; return rest }],
+  ]
+  for (const [label, change] of changes) {
+    await context.test(label, async (caseContext) => {
+      const target = await fixture(caseContext)
+      const disk = new FileOperationStore(join(target.root, "operations"))
+      const store: OperationStore = {
+        reserve: value => disk.reserve(value),
+        finish: value => disk.finish(value),
+        async get(kind, hash) {
+          const value = await disk.get(kind, hash)
+          return value ? change(value as StandardOperationReceipt) as OperationReceipt : undefined
+        },
+      }
+      const coordinator = new FileWriteCoordinator(target.directory, store, { ownerPid: DEAD_PID, processAlive: () => false })
+      await assert.rejects(coordinator.run(intent(undefined, { kind: "attachment-message" }), async () => {
+        await disk.reserve(coordinatedAttachmentReceipt("pending"))
+        await disk.finish(coordinatedAttachmentReceipt())
+        throw new Error("terminal recording failure")
+      }), WriteCoordinationQuarantinedError)
+      assert.equal((await claimFiles(target.directory)).length, 1)
+      const restarted = new FileWriteCoordinator(target.directory, store, { processAlive: () => false })
+      assert.equal((await restarted.list()).claims[0]?.receiptState, "unreadable")
+      await assert.rejects(restarted.run(intent(undefined, { kind: "attachment-message", operationKey: OTHER_OPERATION_KEY }), async () => assert.fail("Invalid attachment receipt cannot release channel")), WriteCoordinationQuarantinedError)
+      assert.equal((await claimFiles(target.directory)).length, 1)
+    })
+  }
+  assert.equal(getterReads, 0)
+})
+
+test("attachment coordination requires exactly one canonical channel before invoking the callback", async (context) => {
+  for (const targets of [
+    [],
+    [writeResourceTarget("message", MESSAGE_ID)],
+    [writeResourceTarget("channel", CHANNEL_ID), writeResourceTarget("channel", OTHER_CHANNEL_ID)],
+    [writeResourceTarget("channel", CHANNEL_ID), writeResourceTarget("channel", CHANNEL_ID)],
+    [writeGuildCollectionTarget("channels", GUILD_ID)],
+    [writeResourceTarget("channel", "0")],
+    [writeResourceTarget("channel", "0200")],
+    Object.assign([writeResourceTarget("channel", CHANNEL_ID)], {
+      *[Symbol.iterator]() { yield writeResourceTarget("message", MESSAGE_ID) },
+    }),
+    Object.assign([writeResourceTarget("channel", CHANNEL_ID)], {
+      *[Symbol.iterator]() {
+        yield writeResourceTarget("channel", CHANNEL_ID)
+        yield writeResourceTarget("channel", OTHER_CHANNEL_ID)
+      },
+    }),
+  ]) {
+    const target = await fixture(context)
+    await assert.rejects(target.coordinator.run(intent(targets, { kind: "attachment-message" }), async () => assert.fail("Invalid topology must not invoke callback")), WriteCoordinationStateError)
+    assert.deepEqual(await claimFiles(target.directory), [])
+  }
+})
+
+test("attachment valid terminal disk receipts retain completion-record failure settlement semantics", async (context) => {
+  for (const status of ["completed", "failed"] as const) {
+    for (const callbackThrows of [false, true]) {
+      const target = await fixture(context)
+      const disk = new FileOperationStore(join(target.root, "operations"))
+      const coordinator = new FileWriteCoordinator(target.directory, disk)
+      const recordingFailure = new Error("terminal activity recording failed")
+      const run = coordinator.run(intent(undefined, { kind: "attachment-message" }), async () => {
+        await disk.reserve(coordinatedAttachmentReceipt("pending"))
+        await disk.finish(coordinatedAttachmentReceipt(status))
+        if (callbackThrows) throw recordingFailure
+        return "settled"
+      })
+      if (callbackThrows) await assert.rejects(run, error => error === recordingFailure)
+      else assert.equal(await run, "settled")
+      assert.deepEqual(await claimFiles(target.directory), [])
+      assert.equal((await disk.get("attachment-message", operationKeyHash(OPERATION_KEY)))?.status, status)
+    }
+  }
+})
+
+test("attachment pending and uncertain receipts retain claims while known failed resources may settle", async (context) => {
+  for (const [status, knownResource] of [
+    ["pending", false], ["uncertain", false], ["uncertain", true], ["failed", true],
+  ] as const) {
+    const target = await fixture(context)
+    const value = { ...coordinatedAttachmentReceipt(status), resourceId: knownResource ? MESSAGE_ID : null }
+    const store: OperationStore = Object.assign(target.operationStore, { async get() { return value } })
+    const coordinator = new FileWriteCoordinator(target.directory, store)
+    const run = coordinator.run(intent(undefined, { kind: "attachment-message" }), async () => "returned")
+    if (status === "failed") {
+      assert.equal(await run, "returned")
+      assert.deepEqual(await claimFiles(target.directory), [])
+    } else {
+      await assert.rejects(run, WriteCoordinationQuarantinedError)
+      assert.equal((await coordinator.list()).claims[0]?.receiptState, status)
+      assert.equal((await claimFiles(target.directory)).length, 1)
+    }
+  }
+})
+
+test("attachment receipts validate their available identities without inventing channel or guild binding", async (context) => {
+  const target = await fixture(context)
+  const value = Object.assign(Object.create(null), coordinatedAttachmentReceipt(), { guildId: OTHER_CHANNEL_ID }) as StandardOperationReceipt
+  const store: OperationStore = Object.assign(target.operationStore, { async get() { return value } })
+  assert.equal(await new FileWriteCoordinator(target.directory, store).run(intent(undefined, { kind: "attachment-message" }), async () => "backend owns guild and message proof"), "backend owns guild and message proof")
+  assert.deepEqual(await claimFiles(target.directory), [])
+})
