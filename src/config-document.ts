@@ -211,6 +211,7 @@ export const CONFIG_CAPABILITY_NAMES = Object.freeze([
   "channelMetadataChanges",
   "channelOrderingAudit",
   "channelOrderingChanges",
+  "channelMoveSyncChanges",
   "deletions",
   "directMessageAudit",
   "directMessageAttachments",
@@ -390,6 +391,7 @@ export const CONFIG_SCOPE_NAMES = Object.freeze([
   "reactionChannelIds",
   "permissionOverwriteChannelIds",
   "permissionSyncChannelIds",
+  "channelMoveSyncCategoryIds",
   "roleCreationGuildIds",
   "roleConfigurationIds",
   "roleDeletionIds",
@@ -534,6 +536,7 @@ const CHANNEL_SCOPE_NAMES = Object.freeze([
   "nativeInteractionChannelIds",
   "permissionOverwriteChannelIds",
   "permissionSyncChannelIds",
+  "channelMoveSyncCategoryIds",
   "pinChannelIds",
   "pollChannelIds",
   "reactionChannelIds",
@@ -806,6 +809,7 @@ function capabilityDescription(documentKey: string): string {
   }
   if (documentKey === "webhookAvatars") return "Allow separately reviewed static local-image default avatar set or clear for exact Incoming webhook administration"
   if (documentKey === "widgetImageUrls") return "Allow exact installed-guild widget image URL synthesis without requesting images or verifying availability"
+  if (documentKey === "channelMoveSyncChanges") return "Allow separately reviewed exact category moves with a captured complete destination permission policy, intersected with ordering and permission-sync authority"
   if (documentKey === "stageSelfAudit") return "Allow finite exact already-joined pinned-bot self Stage observations within member voice read scope"
   if (documentKey === "stageSelfChanges") return "Allow separately reviewed pinned-bot self Stage suppression and fixed request-to-speak state without other-member write authority"
   if (documentKey === "stageParticipantAudit") return "Allow finite exact Stage participant suppression and request-state observations within member voice read scope"
@@ -888,6 +892,7 @@ function capabilityDescription(documentKey: string): string {
 }
 
 function scopeDescription(documentKey: string): string {
+  if (documentKey === "channelMoveSyncCategoryIds") return "Exact canonical positive destination category IDs for reviewed combined moves and permission copies, within ordinary read scope"
   if (documentKey === "stageEventIds") return "Exact canonical positive scheduled event IDs for separately reviewed Stage associations, intersected with Stage channel and scheduled-event guild audit scope"
   if (documentKey === "channelInitialOverwriteRoleIds") return "Exact canonical positive role IDs for reviewed initial channel overwrite selections, inherited grants and discarded parent policy"
   if (documentKey === "channelInitialOverwriteUserIds") return "Exact canonical positive user IDs for reviewed initial channel overwrite selections, inherited grants and discarded parent policy; protected users remain denied"

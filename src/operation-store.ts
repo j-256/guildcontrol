@@ -48,6 +48,7 @@ export const OPERATION_KINDS = [
   "channel-ordering",
   "channel-permission-overwrite",
   "channel-permission-sync",
+  "channel-move-sync",
   "component-message",
   "embed-message",
   "direct-message-change",

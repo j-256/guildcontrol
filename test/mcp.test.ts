@@ -1,3 +1,4 @@
+import { normalizeChannelMoveSyncRequest, type ChannelMoveSyncPlan, type ChannelMoveSyncRequest } from "../src/channel-move-sync-service.js"
 import type { StageSelfAuditRequest, StageSelfAuditResult, StageSelfChangeRequest, StageSelfChangePlan } from "../src/stage-self-service.js"
 import { normalizeStageSelfSelection, compileStageSelfPostcondition } from "../src/stage-self.js"
 import type { StageParticipantAuditRequest, StageParticipantAuditResult, StageParticipantChangeRequest, StageParticipantChangePlan } from "../src/stage-participant-service.js"
@@ -9805,6 +9806,8 @@ function fixturePolicy(): PolicyDescription {
     onboardingGuildIds: [],
     permissionOverwriteChannelIds: [],
     permissionOverwritesEnabled: false,
+    channelMoveSyncChangesEnabled: false,
+    channelMoveSyncCategoryIds: [],
     permissionSyncChannelIds: [],
     permissionSyncsEnabled: false,
     protectedUserCount: 0,
@@ -9926,6 +9929,34 @@ function partialChannelCoverage(evaluatedChannelCount: number) {
       channelId: "900000000000000020", parentChannelId: null, position: 0, type: 20,
     }],
   }
+}
+
+function channelMoveSyncPlan(request: ChannelMoveSyncRequest, digest = DIGEST, writeRequired = true): ChannelMoveSyncPlan {
+  const normalized = normalizeChannelMoveSyncRequest(request)
+  const before = { id: USER_ID, type: 1 as const, allow: "0", deny: DISCORD_PERMISSIONS.SEND_MESSAGES.toString() }
+  const after = { id: GUILD_ID, type: 0 as const, allow: DISCORD_PERMISSIONS.VIEW_CHANNEL.toString(), deny: "0" }
+  const authority = { effectivePermissions: (DISCORD_PERMISSIONS.VIEW_CHANNEL | DISCORD_PERMISSIONS.MANAGE_CHANNELS | DISCORD_PERMISSIONS.MANAGE_ROLES).toString(),
+    effectivePermissionNames: ["VIEW_CHANNEL", "MANAGE_CHANNELS", "MANAGE_ROLES"] as Array<"VIEW_CHANNEL" | "MANAGE_CHANNELS" | "MANAGE_ROLES">, confidence: "complete" as const, unknownPermissionBits: "0" as const }
+  return { action: "move-and-sync", applicationId: APPLICATION_ID, botId: BOT_ID, guild: { id: normalized.guildId },
+    channel: { id: normalized.channelId, name: "Untrusted child move label", type: 0, parentId: CHANNEL_ORDERING_MID_ID, position: 7 },
+    sourceCategory: { id: CHANNEL_ORDERING_MID_ID, name: "Untrusted source category" },
+    destinationCategory: { id: normalized.destinationCategoryId, name: "Untrusted destination category" },
+    sourceCategoryId: CHANNEL_ORDERING_MID_ID, destinationCategoryId: normalized.destinationCategoryId,
+    policy: { before: [{ targetId: before.id, targetType: "member", allow: before.allow, deny: before.deny, allowPermissions: [], denyPermissions: ["SEND_MESSAGES"] }],
+      after: [{ targetId: after.id, targetType: "role", allow: after.allow, deny: after.deny, allowPermissions: ["VIEW_CHANNEL"], denyPermissions: [] }],
+      changes: [{ targetId: before.id, targetType: "member", before, after: null, allowAdded: [], allowRemoved: [], denyAdded: [], denyRemoved: ["SEND_MESSAGES"] },
+        { targetId: after.id, targetType: "role", before: null, after, allowAdded: ["VIEW_CHANNEL"], allowRemoved: [], denyAdded: [], denyRemoved: [] }],
+      changedMemberIds: [USER_ID], structuralOnly: true },
+    capacity: { sourceCategoryId: CHANNEL_ORDERING_MID_ID, destinationCategoryId: normalized.destinationCategoryId, sourceChildrenBefore: 3, sourceChildrenAfter: 2, destinationChildrenBefore: 1, destinationChildrenAfter: 2, limit: 50 },
+    permission: { guild: authority, currentChild: authority, destinationCategory: authority, sourceCategory: authority, prospectiveChild: authority },
+    layout: { gatewayChannelCount: 7, httpChannelCount: 6, httpMode: "visibility-bounded", layoutRevision: 4, layoutUpdatedAt: "2026-11-17T00:00:00.000Z", metadataCoverage: "visibility-bounded", obfuscatedChannelCount: 1, trustedMetadataCount: 5, opaqueTypeChannelCount: 1, managementCoverage: "modeled-visible-only" },
+    managementCoverage: { visibleModeledChannelCount: 5, opaqueTopologyCount: 2, unknownFieldCount: 1, excludedVolatileFieldCount: 2, survivorsPreserved: true },
+    acknowledgeReparenting: true, acknowledgeOverwriteReplacement: true, acknowledgeFutureParentPropagation: true, acknowledgeConcurrentPermissionChangesStopped: true,
+    auditReason: normalized.auditReason, createdAt: "2026-11-17T00:00:00.000Z", digest, operationKeyHash: normalized.operationKeyHash,
+    writeRequired, status: writeRequired ? "planned" : "already-current", schemaVersion: 1,
+    privacy: { persistence: "content-free-outcomes-only", unknownValues: "omitted", hiddenMetadata: "omitted", labels: "transient-untrusted" },
+    risks: ["Dropped denies can expand access; protected member removals must be refused", "Future matching destination policy may propagate"],
+    warnings: ["Raw positions must remain unchanged; no rank guarantee", "All-member effective audience and provider atomicity are unverified"] }
 }
 
 function stageParticipantAudit(request: StageParticipantAuditRequest, suppressed = false, botKind: "bot" | "human" | "unknown" = "unknown"): StageParticipantAuditResult {
@@ -10132,6 +10163,9 @@ function serviceFixture(overrides: {
   memberRoleError?: Error
   memberRolePlanDigest?: string
   memberVoiceError?: Error
+  channelMoveSyncError?: Error
+  channelMoveSyncPlanDigest?: string
+  channelMoveSyncWriteRequired?: boolean
   stageSelfError?: Error
   stageSelfPlanDigest?: string
   stageSelfWriteRequired?: boolean
@@ -10455,6 +10489,8 @@ function serviceFixture(overrides: {
     memberRoleExecute: 0,
     memberRolePlan: 0,
     memberVoiceExecute: 0,
+    channelMoveSyncPlan: 0,
+    channelMoveSyncExecute: 0,
     stageSelfGet: 0,
     stageSelfPlan: 0,
     stageSelfExecute: 0,
@@ -13934,6 +13970,20 @@ function serviceFixture(overrides: {
             : "match" as const,
       }
     },
+    async planChannelMoveSync(request) {
+      calls.channelMoveSyncPlan++
+      return channelMoveSyncPlan(request, overrides.channelMoveSyncPlanDigest ?? DIGEST, overrides.channelMoveSyncWriteRequired ?? true)
+    },
+    async executeChannelMoveSync(request, planDigest) {
+      calls.channelMoveSyncExecute++
+      if (overrides.channelMoveSyncError) throw overrides.channelMoveSyncError
+      const planned = channelMoveSyncPlan(request, planDigest, overrides.channelMoveSyncWriteRequired ?? true)
+      return { action: "move-and-sync", activityId: planned.writeRequired ? "activity-channel-move-sync" : null,
+        guildId: request.guildId, channelId: request.channelId, sourceCategoryId: planned.sourceCategoryId, destinationCategoryId: request.destinationCategoryId,
+        overwriteChangeCount: planned.policy.changes.length, responseMatched: planned.writeRequired, readbackMatched: true,
+        layoutMatched: true, destinationPolicyMatched: true, managementMatched: true,
+        operationKeyHash: planned.operationKeyHash, planDigest, schemaVersion: 1, status: planned.writeRequired ? "completed" : "already-current" }
+    },
     async getCurrentStageState(request) {
       calls.stageSelfGet++
       return stageSelfAudit(request)
@@ -16421,6 +16471,8 @@ test("MCP server advertises bounded tools with accurate write annotations", asyn
       "execute_role_order",
       "plan_channel_clone",
       "execute_channel_clone",
+      "plan_channel_move_sync",
+      "execute_channel_move_sync",
       "plan_channel_order",
       "execute_channel_order",
       "plan_channel_deletion",
@@ -16858,6 +16910,7 @@ test("MCP server advertises bounded tools with accurate write annotations", asyn
     "audit_forum_tags",
     "audit_channel_order",
     "plan_channel_clone",
+    "plan_channel_move_sync",
     "plan_channel_order",
     "plan_forum_tag_change",
     "plan_channel_metadata_change",
@@ -45055,4 +45108,138 @@ test("MCP self Stage uncertain collateral is exposed without raw key session or 
   assert.equal(structuredContent(result).status, "outcome-uncertain")
   assert.equal(target.calls.stageSelfExecute, 1)
   assert.doesNotMatch(JSON.stringify(result), new RegExp(`${input.operationKey}|private-stage-participant-session|session_id|rawRemainder`))
+})
+
+function channelMoveSyncInput() {
+  return { guildId: GUILD_ID, channelId: CHANNEL_ID, destinationCategoryId: PARENT_ID,
+    acknowledgeReparenting: true, acknowledgeOverwriteReplacement: true,
+    acknowledgeFutureParentPropagation: true, acknowledgeConcurrentPermissionChangesStopped: true,
+    auditReason: AUDIT_REASON, operationKey: "channel-move-sync-reviewed-operation" }
+}
+
+test("MCP combined move sync plans complete policy structural risks and strictly excludes raw mutation selectors", async context => {
+  const target = await connectedFixture(context)
+  const result = await target.client.callTool({ name: "plan_channel_move_sync", arguments: channelMoveSyncInput() })
+  assert.equal(structuredContent(result).status, "planned", JSON.stringify(result))
+  assert.equal((structuredContent(result).policy as { structuralOnly: boolean }).structuralOnly, true)
+})
+
+test("MCP combined move sync strict schemas bind every acknowledgement and forbid raw or positional selectors", async context => {
+  const target = await connectedFixture(context)
+  const input = channelMoveSyncInput()
+  const acknowledgements = ["acknowledgeReparenting", "acknowledgeOverwriteReplacement", "acknowledgeFutureParentPropagation", "acknowledgeConcurrentPermissionChangesStopped"] as const
+  const invalid: Record<string, unknown>[] = [
+    { guildId: "01" }, { channelId: "18446744073709551616" }, { destinationCategoryId: null }, { destinationCategoryId: "@me" },
+    { permissionOverwrites: [] }, { permission_overwrites: [] }, { parentId: PARENT_ID }, { parent_id: PARENT_ID }, { lock_permissions: true },
+    { position: 0 }, { anchorChannelId: CHANNEL_ID }, { placement: "above" }, { action: "move-and-sync" }, { auditReason: "" }, { extra: {} },
+  ]
+  for (const acknowledgement of acknowledgements) {
+    invalid.push({ [acknowledgement]: false }, { [acknowledgement]: "true" }, { [acknowledgement]: null })
+    const omitted: Record<string, unknown> = { ...input }
+    Reflect.deleteProperty(omitted, acknowledgement)
+    for (const name of ["plan_channel_move_sync", "execute_channel_move_sync"]) assert.equal((await target.client.callTool({ name, arguments: omitted })).isError, true)
+  }
+  for (const fields of invalid) {
+    for (const name of ["plan_channel_move_sync", "execute_channel_move_sync"]) assert.equal((await target.client.callTool({ name, arguments: { ...input, ...fields } })).isError, true)
+  }
+  assert.equal(target.calls.channelMoveSyncPlan, 0)
+  assert.equal(target.calls.channelMoveSyncExecute, 0)
+  const tools = (await target.client.listTools()).tools
+  assert.deepEqual(listedTool(tools, "plan_channel_move_sync").annotations, { destructiveHint: false, idempotentHint: true, openWorldHint: true, readOnlyHint: true })
+  assert.deepEqual(listedTool(tools, "execute_channel_move_sync").annotations, { destructiveHint: true, idempotentHint: true, openWorldHint: true, readOnlyHint: false })
+  const names = tools.map(tool => tool.name)
+  assert.ok(names.indexOf("plan_channel_move_sync") < names.indexOf("plan_channel_order"))
+  assert.ok(names.indexOf("execute_channel_move_sync") < names.indexOf("execute_channel_order"))
+})
+
+test("MCP combined move sync modern signed consent binds exact intent and displays complete structural access review", async context => {
+  const target = await connectedModernStdioFixture(context)
+  const input = channelMoveSyncInput()
+  const initial = await target.client.request({ method: "tools/call", params: { name: "execute_channel_move_sync", arguments: input } }, withInputRequired(specTypeSchemas.CallToolResult), { allowInputRequired: true })
+  assert.equal(initial.resultType, "input_required")
+  const review = JSON.stringify(initial)
+  for (const id of [APPLICATION_ID, BOT_ID, GUILD_ID, CHANNEL_ID, CHANNEL_ORDERING_MID_ID, PARENT_ID, USER_ID]) assert.match(review, new RegExp(id))
+  for (const text of [/Complete child policy before/u, /reviewed destination policy/u, /named bit deltas/u, /SEND_MESSAGES/u, /denyRemoved/u,
+    /Changed member principal IDs/u, /Dropped denies/u, /expand access/u, /structural-only/u, /all members.*not evaluated/u,
+    /reparenting/u, /overwrite replacement/u, /future destination-category propagation/u, /concurrent permission editors/u,
+    /topology capacity/u, /prospective connector authority/u, /Gateway\/HTTP coverage/u, /management coverage/u,
+    /raw positions.*unchanged/u, /provider normalization/u, /untrusted/u, /non-retried PATCH/u, /No invalid-response rescue/u]) assert.match(review, text)
+  assert.match(review, new RegExp(AUDIT_REASON))
+  assert.match(review, new RegExp(DIGEST))
+  assert.doesNotMatch(review, new RegExp(input.operationKey))
+  const approve = { confirm_channel_move_sync: { action: "accept", content: { approve: true } } }
+  for (const change of [{ guildId: USER_ID }, { channelId: MESSAGE_ID }, { destinationCategoryId: CHANNEL_ORDERING_MID_ID },
+    { auditReason: "Changed move-sync review" }, { operationKey: "changed-move-sync-operation" }, { planDigest: DIFFERENT_DIGEST }]) {
+    const response = await target.client.request({ method: "tools/call", params: { name: "execute_channel_move_sync", arguments: { ...input, ...change }, requestState: initial.requestState, inputResponses: approve } }, specTypeSchemas.CallToolResult)
+    assert.equal(structuredContent(response).status, "confirmation-invalid")
+  }
+  for (const acknowledgement of ["acknowledgeReparenting", "acknowledgeOverwriteReplacement", "acknowledgeFutureParentPropagation", "acknowledgeConcurrentPermissionChangesStopped"]) {
+    for (const value of [undefined, false]) {
+      const argumentsValue: Record<string, unknown> = { ...input }
+      if (value === undefined) Reflect.deleteProperty(argumentsValue, acknowledgement)
+      else argumentsValue[acknowledgement] = value
+      const refused = await target.client.request({ method: "tools/call", params: { name: "execute_channel_move_sync", arguments: argumentsValue, requestState: initial.requestState, inputResponses: approve } }, specTypeSchemas.CallToolResult)
+      assert.equal(refused.isError, true)
+    }
+  }
+  const other = await target.client.request({ method: "tools/call", params: { name: "execute_current_stage_state_change", arguments: stageSelfInput() } }, withInputRequired(specTypeSchemas.CallToolResult), { allowInputRequired: true })
+  const crossed = await target.client.request({ method: "tools/call", params: { name: "execute_channel_move_sync", arguments: input, requestState: other.requestState, inputResponses: approve } }, specTypeSchemas.CallToolResult)
+  assert.equal(structuredContent(crossed).status, "confirmation-invalid")
+  const missing = await target.client.request({ method: "tools/call", params: { name: "execute_channel_move_sync", arguments: input, requestState: initial.requestState } }, specTypeSchemas.CallToolResult)
+  assert.equal(structuredContent(missing).status, "confirmation-invalid")
+  const notApproved = await target.client.request({ method: "tools/call", params: { name: "execute_channel_move_sync", arguments: input, requestState: initial.requestState,
+    inputResponses: { confirm_channel_move_sync: { action: "accept", content: { approve: false } } } } }, specTypeSchemas.CallToolResult)
+  assert.equal(structuredContent(notApproved).status, "confirmation-invalid")
+  const unsigned = await target.client.request({ method: "tools/call", params: { name: "execute_channel_move_sync", arguments: { ...input, planDigest: DIGEST }, inputResponses: approve } }, specTypeSchemas.CallToolResult)
+  assert.equal(structuredContent(unsigned).status, "confirmation-invalid")
+  assert.equal(target.calls.channelMoveSyncExecute, 0)
+  const accepted = await target.client.request({ method: "tools/call", params: { name: "execute_channel_move_sync", arguments: input, requestState: initial.requestState, inputResponses: approve } }, specTypeSchemas.CallToolResult)
+  assert.equal(structuredContent(accepted).status, "completed")
+  assert.equal(structuredContent(accepted).managementMatched, true)
+  assert.equal(target.calls.channelMoveSyncExecute, 1)
+  assert.doesNotMatch(JSON.stringify(accepted), new RegExp(input.operationKey))
+})
+
+test("MCP combined move sync decline unavailable host missing approval and digest drift refuse while exact no-op skips elicitation", async context => {
+  const input = channelMoveSyncInput()
+  const declined = await connectedFixture(context, { elicitationHandler: async () => ({ action: "decline" }) })
+  assert.equal(structuredContent(await declined.client.callTool({ name: "execute_channel_move_sync", arguments: input })).status, "confirmation-declined")
+  assert.equal(declined.calls.channelMoveSyncExecute, 0)
+  const unavailable = await connectedFixture(context)
+  assert.equal((await unavailable.client.callTool({ name: "execute_channel_move_sync", arguments: input })).isError, true)
+  assert.equal(unavailable.calls.channelMoveSyncExecute, 0)
+  const unapproved = await connectedFixture(context, { elicitationHandler: async () => ({ action: "accept", content: { approve: false } }) })
+  assert.equal(structuredContent(await unapproved.client.callTool({ name: "execute_channel_move_sync", arguments: input })).status, "confirmation-invalid")
+  assert.equal(unapproved.calls.channelMoveSyncExecute, 0)
+  let confirmations = 0
+  const drift = await connectedFixture(context, { serviceOverrides: { channelMoveSyncPlanDigest: DIFFERENT_DIGEST }, elicitationHandler: async () => { confirmations++; return { action: "accept", content: { approve: true } } } })
+  const changed = await drift.client.callTool({ name: "execute_channel_move_sync", arguments: { ...input, planDigest: DIGEST } })
+  assert.equal(structuredContent(changed).status, "plan-changed")
+  assert.equal(drift.calls.channelMoveSyncExecute, 0)
+  const noop = await connectedFixture(context, { serviceOverrides: { channelMoveSyncWriteRequired: false }, elicitationHandler: async () => { confirmations++; return { action: "accept", content: { approve: true } } } })
+  const current = await noop.client.callTool({ name: "execute_channel_move_sync", arguments: input })
+  assert.equal(structuredContent(current).status, "already-current")
+  assert.equal(structuredContent(current).activityId, null)
+  assert.equal(structuredContent(current).responseMatched, false)
+  assert.equal(confirmations, 0)
+})
+
+test("MCP combined move sync uncertain outcome remains structured without raw key or private provider values", async context => {
+  const input = channelMoveSyncInput()
+  const target = await connectedFixture(context, { elicitationHandler: async () => ({ action: "accept", content: { approve: true } }),
+    serviceOverrides: { channelMoveSyncError: new ChannelOrderingExecutionError("Channel move sync outcome is uncertain", { status: "uncertain", responseMatched: true, guildId: GUILD_ID, channelId: CHANNEL_ID, destinationCategoryId: PARENT_ID }) } })
+  const response = await target.client.callTool({ name: "execute_channel_move_sync", arguments: input })
+  assert.equal(response.isError, true)
+  assert.equal(structuredContent(response).status, "outcome-uncertain")
+  assert.equal(target.calls.channelMoveSyncExecute, 1)
+  assert.doesNotMatch(JSON.stringify(response), new RegExp(`${input.operationKey}|private-move-sync|permission_overwrites`))
+})
+
+test("progressive discovery enables only the combined move-sync review and execution workflow", async context => {
+  const { client, calls } = await connectedFixture(context, { configOverrides: PROGRESSIVE_TOOL_SURFACE_CONFIG })
+  const discovery = structuredContent(await client.callTool({ name: "discover_discord_tools", arguments: { query: "execute_channel_move_sync" } }))
+  assert.deepEqual(discovery.newlyEnabledToolNames, ["execute_channel_move_sync", "plan_channel_move_sync"])
+  assert.deepEqual((await client.listTools()).tools.map(tool => tool.name), ["plan_channel_move_sync", "execute_channel_move_sync", "discover_discord_tools", "search_guildcontrol_docs"])
+  assert.equal(calls.channelMoveSyncPlan, 0)
+  assert.equal(calls.channelMoveSyncExecute, 0)
 })

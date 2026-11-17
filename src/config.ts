@@ -101,6 +101,7 @@ export interface ConnectorConfig {
   allowChannelMetadataChanges: boolean
   allowChannelOrderingAudit: boolean
   allowChannelOrderingChanges: boolean
+  allowChannelMoveSyncChanges: boolean
   allowDeletions: boolean
   allowDirectMessageAudit: boolean
   allowDirectMessageAttachments: boolean
@@ -284,6 +285,7 @@ export interface ConnectorConfig {
   onboardingGuildIds: ReadonlySet<string>
   permissionOverwriteChannelIds: ReadonlySet<string>
   permissionSyncChannelIds: ReadonlySet<string>
+  channelMoveSyncCategoryIds: ReadonlySet<string>
   protectedUserIds: ReadonlySet<string>
   pinChannelIds: ReadonlySet<string>
   pollChannelIds: ReadonlySet<string>
@@ -656,6 +658,8 @@ export function loadConnectorConfigDocument(
   const inviteRoleIds = configScope(document, "inviteRoleIds")
   const pinChannelIds = configScope(document, "pinChannelIds")
   const permissionOverwriteChannelIds = configScope(document, "permissionOverwriteChannelIds")
+  const channelMoveSyncCategoryIds = configScope(document, "channelMoveSyncCategoryIds", CONNECTOR_LIMITS.channelMoveSyncCategoryAllowlist)
+  for (const id of channelMoveSyncCategoryIds) if (!/^[1-9][0-9]{0,19}$/u.test(id) || BigInt(id) > DISCORD_SNOWFLAKE_MAX) throw new ConfigurationError("$.scopes.channelMoveSyncCategoryIds requires canonical positive uint64 IDs")
   const permissionSyncChannelIds = configScope(
     document,
     "permissionSyncChannelIds",
@@ -870,6 +874,7 @@ export function loadConnectorConfigDocument(
     [configPolicyPath("nativeInteractionChannelIds"), nativeInteractionChannelIds],
     [configPolicyPath("permissionOverwriteChannelIds"), permissionOverwriteChannelIds],
     [configPolicyPath("permissionSyncChannelIds"), permissionSyncChannelIds],
+    [configPolicyPath("channelMoveSyncCategoryIds"), channelMoveSyncCategoryIds],
     [configPolicyPath("pinChannelIds"), pinChannelIds],
     [configPolicyPath("pollChannelIds"), pollChannelIds],
     [configPolicyPath("reactionChannelIds"), reactionChannelIds],
@@ -1050,6 +1055,13 @@ export function loadConnectorConfigDocument(
     throw new ConfigurationError(
       `${configPolicyPath("allowChannelOrderingAudit")} requires ${configPolicyPath("channelOrderingGuildIds")}`,
     )
+  }
+  const allowChannelMoveSyncChanges = configCapability(document, "channelMoveSyncChanges")
+  if (allowChannelMoveSyncChanges && !allowChannelOrderingChanges) throw new ConfigurationError("$.capabilities.channelMoveSyncChanges requires $.capabilities.channelOrderingChanges")
+  if (allowChannelMoveSyncChanges && !allowPermissionSyncs) throw new ConfigurationError("$.capabilities.channelMoveSyncChanges requires $.capabilities.permissionSyncs")
+  if (allowChannelMoveSyncChanges && channelMoveSyncCategoryIds.size === 0) throw new ConfigurationError("$.capabilities.channelMoveSyncChanges requires $.scopes.channelMoveSyncCategoryIds")
+  if (allowChannelMoveSyncChanges) for (const ids of [channelOrderingGuildIds, permissionSyncChannelIds, protectedUserIds]) {
+    for (const id of ids) if (!/^[1-9][0-9]{0,19}$/u.test(id) || BigInt(id) > DISCORD_SNOWFLAKE_MAX) throw new ConfigurationError("Combined channel move sync policy requires canonical positive uint64 IDs")
   }
   const allowChannelDeletionAudit = configCapability(document, "channelDeletionAudit")
   const allowChannelDeletions = configCapability(document, "channelDeletions")
@@ -1582,6 +1594,7 @@ export function loadConnectorConfigDocument(
     allowChannelMetadataChanges: configCapability(document, "channelMetadataChanges"),
     allowChannelOrderingAudit,
     allowChannelOrderingChanges,
+    allowChannelMoveSyncChanges,
     allowDeletions: configCapability(document, "deletions"),
     allowDirectMessageAudit,
     allowDirectMessageAttachments,
@@ -1828,6 +1841,7 @@ export function loadConnectorConfigDocument(
     onboardingGuildIds,
     permissionOverwriteChannelIds,
     permissionSyncChannelIds,
+    channelMoveSyncCategoryIds,
     protectedUserIds,
     pinChannelIds,
     pollChannelIds,

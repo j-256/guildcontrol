@@ -5870,3 +5870,20 @@ test("self Stage partial intent selectors cannot be discarded by legacy activity
   }
   assert.equal(callbacks, 0)
 })
+
+test("combined channel move sync activity keeps only exact destination provenance and bounded counts", async context => {
+  const root = await mkdtemp(join(tmpdir(), "guildcontrol-move-sync-activity-"))
+  context.after(() => rm(root, { force: true, recursive: true }))
+  const store = new JsonlActivityLog(join(root, "activity.jsonl"))
+  const base = { kind: "channel-move-sync", action: "move-and-sync", guildId: "100", channelId: "200", sourceCategoryId: null, destinationCategoryId: "300", overwriteChangeCount: 0, id: "move-sync-1", operationKeyHash: `sha256:${"a".repeat(64)}`, planDigest: `hmac-sha256:${"b".repeat(64)}`, schemaVersion: 1, status: "pending", timestamp: "2026-11-17T00:00:00.000Z", error: null, verification: null }
+  await store.append(base as never)
+  await store.append({ ...base, sourceCategoryId: "400", overwriteChangeCount: 100, status: "completed", verification: "match" } as never)
+  for (const selected of [{ destinationCategoryId: "200" }, { sourceCategoryId: "200" }, { destinationCategoryId: "0300" }, { overwriteChangeCount: -0 }, { overwriteChangeCount: 101 }, { policy: "private policy" }, { targetIds: ["private target"] }, { auditReason: "private reason" }, { status: "completed", verification: null }]) await assert.rejects(store.append({ ...base, ...selected } as never), AuditLogError)
+  let callbacks = 0
+  const legacy = { desiredBypassesVerification: true, error: null, guildId: "100", id: "safe-move-activity", kind: "member-verification-change", operationKeyHash: base.operationKeyHash, planDigest: base.planDigest, schemaVersion: 1, status: "pending", timestamp: base.timestamp, userId: "400", verification: null }
+  for (const selector of ["sourceCategoryId", "destinationCategoryId", "overwriteChangeCount"]) {
+    for (const value of [{ ...legacy, [selector]: "private intent" }, Object.assign(Object.create({ [selector]: "private intent" }), legacy), Object.defineProperty({ ...legacy, [selector]: "private intent" }, "kind", { enumerable: true, get() { callbacks++; return "member-verification-change" } })]) await assert.rejects(store.append(value as never), AuditLogError)
+  }
+  assert.equal(callbacks, 0)
+  assert.equal((await store.list()).entries.length, 2)
+})

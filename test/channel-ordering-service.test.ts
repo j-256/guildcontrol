@@ -1282,3 +1282,13 @@ test("malformed and incoherent Gateway or HTTP evidence fails closed", async () 
     ChannelOrderingEvidenceError,
   )
 })
+
+test("channel ordering privately copies supplied plan keys across caller buffer changes", async () => {
+  const guildId = "730000000000000099", client = new FixtureClient(guildId), f = fixture({ client, policy: policy(guildId) }), key = new Uint8Array(32).fill(23)
+  const service = new ChannelOrderingService({ activityStore: f.activityStore, client, clock: () => new Date("2026-08-23T12:00:00.000Z"), layoutSource: client.source, operationStore: f.operationStore, planKey: key, policy: policy(guildId), randomId: () => "ordering-key-copy", verificationTimeoutMs: 20 })
+  const input = request({ guildId }), reviewed = await service.plan(APPLICATION_ID, BOT_ID, input)
+  key.fill(99)
+  assert.equal((await service.plan(APPLICATION_ID, BOT_ID, input)).digest, reviewed.digest)
+  assert.equal((await service.execute(APPLICATION_ID, BOT_ID, input, reviewed.digest)).status, "completed")
+  assert.equal(client.patchCalls.length, 1)
+})

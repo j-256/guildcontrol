@@ -1,4 +1,6 @@
 export const MCP_TOOL_RISK_CLASSES = Object.freeze({
+  plan_channel_move_sync: "discord-read",
+  execute_channel_move_sync: "destructive-write",
   get_current_stage_state: "discord-read",
   plan_current_stage_state_change: "discord-read",
   execute_current_stage_state_change: "destructive-write",
@@ -286,6 +288,9 @@ export type McpToolName = keyof typeof MCP_TOOL_RISK_CLASSES
 export type McpToolRiskClass = typeof MCP_TOOL_RISK_CLASSES[McpToolName]
 
 export const DISCORD_REST_OPERATIONS = Object.freeze({
+  get_channel_for_move_sync: "GET",
+  get_guild_channels_for_move_sync: "GET",
+  modify_channel_move_sync: "PATCH",
   get_current_stage_voice_state: "GET",
   set_current_stage_state: "PATCH",
   get_stage_participant_voice_state: "GET",

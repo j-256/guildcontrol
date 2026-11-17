@@ -1,3 +1,5 @@
+import { ChannelMoveSyncService, normalizeChannelMoveSyncRequest, type ChannelMoveSyncRequest, type ChannelMoveSyncPlan, type ChannelMoveSyncResult, type ChannelMoveSyncServiceOptions } from "./channel-move-sync-service.js"
+import { captureChannelMoveSyncValue, captureChannelMoveSyncRequestOptions } from "./channel-move-sync.js"
 import { StageSelfService, normalizeStageSelfAuditRequest, normalizeStageSelfChangeRequest, type StageSelfAuditRequest, type StageSelfChangeRequest, type StageSelfAuditResult, type StageSelfChangePlan, type StageSelfChangeResult, type StageSelfServiceOptions } from "./stage-self-service.js"
 import { captureStageSelfValue, captureStageSelfRequestOptions } from "./stage-self.js"
 import { StageParticipantService, normalizeStageParticipantAuditRequest, normalizeStageParticipantChangeRequest, type StageParticipantAuditRequest, type StageParticipantChangeRequest, type StageParticipantAuditResult, type StageParticipantChangePlan, type StageParticipantChangeResult, type StageParticipantServiceOptions } from "./stage-participant-service.js"
@@ -1134,6 +1136,9 @@ export interface DiscordServiceClient {
   getGuildBan: DiscordClient["getGuildBan"]
   getGuildChannels: DiscordClient["getGuildChannels"]
   getGuildMember: DiscordClient["getGuildMember"]
+  getChannelForMoveSync?: DiscordClient["getChannelForMoveSync"]
+  getGuildChannelsForMoveSync?: DiscordClient["getGuildChannelsForMoveSync"]
+  modifyChannelMoveSync?: DiscordClient["modifyChannelMoveSync"]
   getCurrentStageVoiceState?: DiscordClient["getCurrentStageVoiceState"]
   setCurrentStageState?: DiscordClient["setCurrentStageState"]
   getStageParticipantVoiceState?: DiscordClient["getStageParticipantVoiceState"]
@@ -1380,6 +1385,7 @@ export interface ConnectorServiceOptions {
     "clock" | "planKey" | "randomId"
   >
   channelInventoryOptions?: Pick<ChannelInventoryServiceOptions, "cursorKey">
+  channelMoveSyncOptions?: Pick<ChannelMoveSyncServiceOptions, "clock" | "planKey" | "randomId" | "verificationTimeoutMs">
   channelOrderingOptions?: Pick<
     ChannelOrderingServiceOptions,
     "clock" | "planKey" | "randomId" | "verificationTimeoutMs"
@@ -1836,6 +1842,7 @@ export class ConnectorService {
   readonly #channelDeletionService: ChannelDeletionService
   readonly #channelMetadataService: ChannelMetadataService
   readonly #channelInventoryService: ChannelInventoryService
+  readonly #channelMoveSyncService: ChannelMoveSyncService
   readonly #channelOrderingService: ChannelOrderingService
   readonly #client: DiscordServiceClient
   readonly #config: ConnectorConfig
@@ -2222,6 +2229,16 @@ export class ConnectorService {
     this.#voiceRegionService = new VoiceRegionService({
       client: this.#client,
       policy: this.#policy,
+    })
+    const { clock: moveSyncClock, planKey: moveSyncKey, randomId: moveSyncRandomId, verificationTimeoutMs: moveSyncTimeout } = options.channelMoveSyncOptions ?? {}
+    this.#channelMoveSyncService = new ChannelMoveSyncService({
+      ...(moveSyncClock === undefined ? {} : { clock: moveSyncClock }),
+      ...(moveSyncKey === undefined ? {} : { planKey: moveSyncKey }),
+      ...(moveSyncRandomId === undefined ? {} : { randomId: moveSyncRandomId }),
+      ...(moveSyncTimeout === undefined ? {} : { verificationTimeoutMs: moveSyncTimeout }),
+      activityStore: this.#activityStore, client: this.#client, operationStore, policy: this.#policy, layoutSource: gateway,
+      ...(this.#config.expectedApplicationId === undefined ? {} : { expectedApplicationId: this.#config.expectedApplicationId }),
+      ...(this.#config.expectedBotId === undefined ? {} : { expectedBotId: this.#config.expectedBotId }),
     })
     this.#channelOrderingService = new ChannelOrderingService({
       activityStore: this.#activityStore,
@@ -5291,6 +5308,13 @@ export class ConnectorService {
     )
   }
 
+  async planChannelMoveSync(request: ChannelMoveSyncRequest, options: RequestOptions = {}): Promise<ChannelMoveSyncPlan> {
+    const captured = captureChannelMoveSyncValue(request)
+    const capturedOptions = captureChannelMoveSyncRequestOptions(options)
+    normalizeChannelMoveSyncRequest(captured)
+    return this.#channelMoveSyncService.plan(this.#config.expectedApplicationId ?? "", this.#config.expectedBotId ?? "", captured, capturedOptions)
+  }
+
   async planChannelOrder(
     request: ChannelOrderingRequest,
     options: RequestOptions = {},
@@ -5840,6 +5864,22 @@ export class ConnectorService {
         options,
       ),
     )
+  }
+
+  async executeChannelMoveSync(request: ChannelMoveSyncRequest, planDigest: string, options: RequestOptions = {}): Promise<ChannelMoveSyncResult> {
+    const captured = captureChannelMoveSyncValue(request)
+    const capturedOptions = captureChannelMoveSyncRequestOptions(options)
+    const normalized = normalizeChannelMoveSyncRequest(captured)
+    const applicationId = this.#config.expectedApplicationId ?? ""
+    const botId = this.#config.expectedBotId ?? ""
+    if (typeof planDigest !== "string" || !REVIEWED_PLAN_DIGEST_PATTERN.test(planDigest)) throw new RangeError("Discord channel move sync plan digest is invalid")
+    const fresh = await this.#channelMoveSyncService.plan(applicationId, botId, captured, capturedOptions)
+    if (fresh.digest !== planDigest) throw new ChannelOrderingPlanChangedError(planDigest, fresh.digest)
+    if (!fresh.writeRequired) return this.#channelMoveSyncService.execute(applicationId, botId, captured, planDigest, capturedOptions)
+    const channelIds = new Set([normalized.channelId, normalized.destinationCategoryId, ...(fresh.sourceCategoryId === null ? [] : [fresh.sourceCategoryId])])
+    return this.#coordinateWrite("channel-move-sync", normalized.operationKey, planDigest,
+      [writeGuildCollectionTarget("channels", normalized.guildId), ...Array.from(channelIds, id => writeResourceTarget("channel", id))],
+      () => this.#channelMoveSyncService.execute(applicationId, botId, captured, planDigest, capturedOptions))
   }
 
   async executeChannelOrder(

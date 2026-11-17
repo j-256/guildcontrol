@@ -1228,6 +1228,14 @@ async function withGuildLock<T>(
   }
 }
 
+export function withChannelOrderingGuildLock<T>(
+  guildId: string,
+  operation: () => Promise<T>,
+  priorUncertainError: () => ChannelOrderingExecutionError,
+): Promise<T> {
+  return withGuildLock(guildId, operation, priorUncertainError)
+}
+
 function sameTopology(
   expected: readonly GatewayChannelLayoutEntry[],
   observed: GatewayChannelLayoutSnapshot,
@@ -1426,7 +1434,7 @@ export class ChannelOrderingService {
     this.#clock = options.clock ?? (() => new Date())
     this.#layoutSource = options.layoutSource
     this.#operationStore = options.operationStore
-    this.#planKey = options.planKey ?? createReviewedPlanKey()
+    this.#planKey = options.planKey ? new Uint8Array(options.planKey) : createReviewedPlanKey()
     this.#policy = options.policy
     this.#randomId = options.randomId ?? randomUUID
     this.#verificationTimeoutMs = verificationTimeoutMs
