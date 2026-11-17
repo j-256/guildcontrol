@@ -379,3 +379,17 @@ test("migration distinguishes reviewed media text starters from unfinished rich 
     assert.match(mapping.instruction, /not remote byte hashes/u)
   }
 })
+
+test("migration preserves guild bot image scope and leaves bio unsupported", async () => {
+  const targetCatalog = await checkDiscordCatalog()
+  for (const [source, name] of [["orygn@2.0.0", "update_bot_profile"], ["qungtai@0.2.0", "discord_update_my_guild_member"]]) {
+    const plan = await createMigrationPlan(source!, { checkCatalog: async () => targetCatalog })
+    const mapping = plan.mappings.find((item) => item.sourceTools.includes(name!))
+    assert.ok(mapping)
+    assert.equal(mapping.disposition, "review-required")
+    assert.ok(mapping.targetTools.includes("plan_guild_bot_profile_change"))
+    assert.ok(mapping.targetTools.includes("execute_guild_bot_profile_change"))
+    assert.match(mapping.instruction, /exact guild.*local.*image/iu)
+    assert.match(mapping.instruction, /Bio.*not.*migrated|bio.*unavailable/iu)
+  }
+})

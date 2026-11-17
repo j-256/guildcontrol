@@ -342,11 +342,11 @@ const ORYGN_GROUPS = Object.freeze([
   {
     disposition: "review-required",
     id: "bot-profile",
-    instruction: "Review the exact source outcome and independently configure only the named target route. Bind one credential to pinned application and bot IDs; multi-bot source routing becomes separate policies/processes. The default source SERVER profile must not become a global bot profile write. Only the self nickname has an exact member route; per-guild avatar, banner, bio, and source image backup/restore are unavailable. Global profile changes require their separate application-wide acknowledgement.",
+    instruction: "Review the exact source outcome and independently configure only the named target route. Bind one credential to pinned application and bot IDs; multi-bot source routing becomes separate policies/processes. The default source SERVER profile must not become a global bot profile write. The self nickname retains its exact member route; guild-specific avatar/banner overrides use independent exact guild scope, owned local image files, signed review, and metadata-only readback. Bio and source image backup/restore are not migrated. Global profile changes require their separate application-wide acknowledgement.",
     outcome: "Current bot profile inspection or change",
     recipes: [],
     sourceNames: ["get_bot_info", "update_bot_profile"],
-    targetTools: ["execute_bot_profile_change", "execute_member_nickname_change", "get_current_bot_profile", "plan_bot_profile_change", "plan_member_nickname_change"],
+    targetTools: ["execute_bot_profile_change", "execute_guild_bot_profile_change", "execute_member_nickname_change", "get_current_bot_profile", "get_guild_bot_profile", "plan_bot_profile_change", "plan_guild_bot_profile_change", "plan_member_nickname_change"],
     trustChange: "Bind one credential to pinned application and bot IDs; multi-bot source routing becomes separate policies/processes",
   },
   {
@@ -1217,11 +1217,11 @@ const QUNGTAI_GROUPS = Object.freeze([
   {
     disposition: "review-required",
     id: "member-administration",
-    instruction: "Review the exact source outcome and independently configure only the named target route. Exact member IDs replace friendly resolution; protected-user rules, complete hierarchy, fresh signed review, one-shot coordination and exact readback apply. Reauthor a verification-bypass change separately; arbitrary member flags and atomic multi-field changes are not migrated. Only the self nickname has a target route for update-my-guild-member; per-guild avatar, banner, and bio are not migrated. Whole-role-set replacement requires separate exact role deltas and intermediate-state review.",
+    instruction: "Review the exact source outcome and independently configure only the named target route. Exact member IDs replace friendly resolution; protected-user rules, complete hierarchy, fresh signed review, one-shot coordination and exact readback apply. Reauthor a verification-bypass change separately; arbitrary member flags and atomic multi-field changes are not migrated. For update-my-guild-member, self nickname remains separate from avatar/banner overrides, which require exact guild scope, owned local image files, signed review, and metadata-only readback. Bio is not migrated. Whole-role-set replacement requires separate exact role deltas and intermediate-state review.",
     outcome: "Member reads, moderation, nicknames, role assignment, voice and prune",
     recipes: ["incident-response"],
     sourceNames: ["discord_add_guild_member_role", "discord_ban_user_from_guild", "discord_bulk_ban_users_from_guild", "discord_delete_guild_member", "discord_delete_guild_member_role", "discord_get_guild_ban", "discord_get_guild_member", "discord_list_guild_bans", "discord_list_guild_members", "discord_preview_prune_guild", "discord_prune_guild", "discord_search_guild_members", "discord_unban_user_from_guild", "discord_update_guild_member", "discord_update_my_guild_member"],
-    targetTools: ["execute_bulk_guild_ban", "execute_bulk_member_role_change", "execute_guild_prune", "execute_member_moderation", "execute_member_nickname_change", "execute_member_role_change", "execute_member_verification_change", "execute_member_voice_change", "get_guild_ban", "get_guild_member", "get_member_voice_state", "list_guild_bans", "list_guild_members", "plan_bulk_guild_ban", "plan_bulk_member_role_change", "plan_guild_prune", "plan_member_moderation", "plan_member_nickname_change", "plan_member_role_change", "plan_member_verification_change", "plan_member_voice_change", "search_guild_members"],
+    targetTools: ["execute_bulk_guild_ban", "execute_bulk_member_role_change", "execute_guild_bot_profile_change", "execute_guild_prune", "execute_member_moderation", "execute_member_nickname_change", "execute_member_role_change", "execute_member_verification_change", "execute_member_voice_change", "get_guild_ban", "get_guild_bot_profile", "get_guild_member", "get_member_voice_state", "list_guild_bans", "list_guild_members", "plan_bulk_guild_ban", "plan_bulk_member_role_change", "plan_guild_bot_profile_change", "plan_guild_prune", "plan_member_moderation", "plan_member_nickname_change", "plan_member_role_change", "plan_member_verification_change", "plan_member_voice_change", "search_guild_members"],
     trustChange: "Exact member IDs replace friendly resolution; protected-user rules, complete hierarchy, fresh signed review, one-shot coordination and exact readback apply",
   },
   {

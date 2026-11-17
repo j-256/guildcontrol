@@ -72,6 +72,10 @@ export interface ConnectorConfig {
   allowApplicationMonetizationAudit: boolean
   allowApplicationTestEntitlementChanges: boolean
   allowApplicationRoleConnectionMetadataChanges: boolean
+  allowGuildBotProfileAudit: boolean
+  allowGuildBotProfileChanges: boolean
+  guildBotProfileGuildIds: ReadonlySet<string>
+  guildBotProfileRoots: readonly string[]
   allowBotProfileAudit: boolean
   allowBotProfileChanges: boolean
   allowAnnouncementCrossposts: boolean
@@ -615,6 +619,7 @@ export function loadConnectorConfigDocument(
     CONNECTOR_LIMITS.directMessageUserAllowlist,
   )
   const embedMessageChannelIds = configScope(document, "embedMessageChannelIds")
+  const guildBotProfileGuildIds = configScope(document, "guildBotProfileGuildIds")
   const roleNotificationGuildIds = configScope(document, "roleNotificationGuildIds")
   const roleNotificationChannelIds = configScope(document, "roleNotificationChannelIds")
   const roleNotificationRoleIds = configScope(document, "roleNotificationRoleIds")
@@ -770,6 +775,7 @@ export function loadConnectorConfigDocument(
     [configPolicyPath("guildExpressionGuildIds"), guildExpressionGuildIds],
     [configPolicyPath("guildIncidentGuildIds"), guildIncidentGuildIds],
     [configPolicyPath("guildProfileGuildIds"), guildProfileGuildIds],
+    [configPolicyPath("guildBotProfileGuildIds"), guildBotProfileGuildIds],
     [configPolicyPath("guildSettingsGuildIds"), guildSettingsGuildIds],
     [configPolicyPath("guildTemplateGuildIds"), guildTemplateGuildIds],
     [configPolicyPath("integrationGuildIds"), integrationGuildIds],
@@ -1229,6 +1235,11 @@ export function loadConnectorConfigDocument(
     document,
     "applicationRoleConnectionMetadataChanges",
   )
+  const allowGuildBotProfileAudit = configCapability(document, "guildBotProfileAudit")
+  const allowGuildBotProfileChanges = configCapability(document, "guildBotProfileChanges")
+  if (allowGuildBotProfileChanges && !allowGuildBotProfileAudit) {
+    throw new ConfigurationError("$.capabilities.guildBotProfileChanges requires $.capabilities.guildBotProfileAudit")
+  }
   const allowBotProfileAudit = configCapability(document, "botProfileAudit")
   const allowBotProfileChanges = configCapability(document, "botProfileChanges")
   const allowApplicationTestEntitlementChanges = configCapability(
@@ -1473,6 +1484,10 @@ export function loadConnectorConfigDocument(
     allowApplicationMonetizationAudit,
     allowApplicationTestEntitlementChanges,
     allowApplicationRoleConnectionMetadataChanges,
+    allowGuildBotProfileAudit,
+    allowGuildBotProfileChanges,
+    guildBotProfileGuildIds,
+    guildBotProfileRoots: parseOwnedRoots(document.storage.guildBotProfileRoots, "$.storage.guildBotProfileRoots"),
     allowBotProfileAudit,
     allowBotProfileChanges,
     announcementCrosspostChannelIds,

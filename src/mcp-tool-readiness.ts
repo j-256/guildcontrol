@@ -255,6 +255,12 @@ const MCP_TOOLSET_REQUIREMENTS = Object.freeze({
     "$.capabilities.banAudit",
     "$.scopes.banAuditGuildIds",
   ], ["BAN_MEMBERS"]),
+  "guild-bot-profile": guild([
+    "$.capabilities.guildBotProfileAudit",
+    "$.capabilities.guildBotProfileChanges",
+    "$.scopes.guildBotProfileGuildIds",
+    "$.storage.guildBotProfileRoots",
+  ]),
   "bot-profile": application([
     "$.capabilities.botProfileAudit",
     "$.capabilities.botProfileChanges",
@@ -914,6 +920,9 @@ function exactRequirement(
       "$.scopes.reactionChannelIds",
     ], ["VIEW_CHANNEL", "READ_MESSAGE_HISTORY"])
   }
+  if (name === "get_guild_bot_profile") return guild([
+    "$.capabilities.guildBotProfileAudit", "$.scopes.guildBotProfileGuildIds",
+  ])
   if (name === "get_current_bot_profile") {
     return application(["$.capabilities.botProfileAudit"])
   }

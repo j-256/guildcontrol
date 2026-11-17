@@ -1647,6 +1647,50 @@ export class BotProfileEvidenceError extends Error {
   override name = "BotProfileEvidenceError"
 }
 
+export class GuildBotProfilePlanChangedError extends Error {
+  readonly actualDigest: string
+  readonly expectedDigest: string
+
+  constructor(expectedDigest: string, actualDigest: string) {
+    super("The fresh Discord guild bot-profile snapshot does not match the reviewed plan")
+    this.name = "GuildBotProfilePlanChangedError"
+    this.actualDigest = actualDigest
+    this.expectedDigest = expectedDigest
+  }
+}
+
+export class GuildBotProfileOperationConflictError extends Error {
+  readonly receipt: unknown
+
+  constructor(receipt: unknown) {
+    super("Discord guild bot-profile operation key has already been reserved")
+    this.name = "GuildBotProfileOperationConflictError"
+    this.receipt = receipt
+  }
+}
+
+export class GuildBotProfileExecutionError extends Error {
+  readonly result: unknown
+
+  constructor(message: string, result: unknown, options?: ErrorOptions) {
+    super(message, options)
+    this.name = "GuildBotProfileExecutionError"
+    this.result = result
+  }
+}
+
+export type GuildBotProfileEvidenceReason = "identity" | "avatar-evidence" | "banner-evidence" | "member-evidence" | "unavailable"
+
+export class GuildBotProfileEvidenceError extends Error {
+  override name = "GuildBotProfileEvidenceError"
+  readonly reasonCode: GuildBotProfileEvidenceReason
+
+  constructor(reasonCode: GuildBotProfileEvidenceReason) {
+    super("Discord returned incomplete or invalid guild bot-profile evidence")
+    this.reasonCode = reasonCode
+  }
+}
+
 export class GuildExpressionPlanChangedError extends Error {
   readonly actualDigest: string
   readonly expectedDigest: string

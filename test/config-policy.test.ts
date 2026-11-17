@@ -218,6 +218,10 @@ test("configuration strictly parses the MCP tool surface and risk-separated tool
     applicationConsumableEntitlementUserIds: [],
     applicationEntitlementConsumptionEnabled: false,
     applicationIntentChangesEnabled: false,
+    guildBotProfileAuditEnabled: false,
+    guildBotProfileChangesEnabled: false,
+    guildBotProfileGuildIds: [],
+    guildBotProfileRootCount: 0,
     botProfileAuditEnabled: false,
     botProfileChangesEnabled: false,
     botProfileImageReplacementEnabled: false,
@@ -1756,6 +1760,10 @@ test("configuration and policy require an exact administration guild and protect
     applicationConsumableEntitlementUserIds: [],
     applicationEntitlementConsumptionEnabled: false,
     applicationIntentChangesEnabled: false,
+    guildBotProfileAuditEnabled: false,
+    guildBotProfileChangesEnabled: false,
+    guildBotProfileGuildIds: [],
+    guildBotProfileRootCount: 0,
     botProfileAuditEnabled: false,
     botProfileChangesEnabled: false,
     botProfileImageReplacementEnabled: false,
@@ -5809,6 +5817,10 @@ test("scope policy enforces guild, read channel, and deletion channel allowlists
     applicationConsumableEntitlementUserIds: [],
     applicationEntitlementConsumptionEnabled: false,
     applicationIntentChangesEnabled: false,
+    guildBotProfileAuditEnabled: false,
+    guildBotProfileChangesEnabled: false,
+    guildBotProfileGuildIds: [],
+    guildBotProfileRootCount: 0,
     botProfileAuditEnabled: false,
     botProfileChangesEnabled: false,
     botProfileImageReplacementEnabled: false,
@@ -7106,4 +7118,22 @@ test("finite voice directory requires independent exact guild and channel scope"
   for (const scopes of [{ voiceDirectoryGuildIds: [OTHER_GUILD_ID] }, { voiceDirectoryChannelIds: [ROLE_ID] }]) {
     assert.throws(() => loadConnectorConfig({ ...base, scopes: { ...base.scopes, ...scopes } }, { homeDirectory: "/test/home" }), /subset/u)
   }
+})
+
+test("guild-specific bot presentation has independent exact guild authority and owned roots", async (context) => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), "guildcontrol-guild-bot-policy-")))
+  context.after(() => rm(root, { recursive: true, force: true }))
+  const base = { token: TOKEN, readScope: { guildIds: [GUILD_ID] }, scopes: { guildBotProfileGuildIds: [GUILD_ID] } }
+  const disabled = new ScopePolicy(loadConnectorConfig(base))
+  assert.throws(() => disabled.assertGuildBotProfileAuditable(GUILD_ID), PolicyError)
+  const globalOnly = new ScopePolicy(loadConnectorConfig({ ...base, capabilities: { botProfileAudit: true, botProfileChanges: true } }))
+  assert.throws(() => globalOnly.assertGuildBotProfileChangeAllowed(GUILD_ID), PolicyError)
+  const config = loadConnectorConfig({ ...base, capabilities: { guildBotProfileAudit: true, guildBotProfileChanges: true }, storage: { guildBotProfileRoots: [root] } })
+  assert.deepEqual(config.guildBotProfileRoots, [root])
+  const policy = new ScopePolicy(config)
+  assert.doesNotThrow(() => policy.assertGuildBotProfileAuditable(GUILD_ID))
+  assert.doesNotThrow(() => policy.assertGuildBotProfileChangeAllowed(GUILD_ID))
+  assert.throws(() => policy.assertGuildBotProfileChangeAllowed(OTHER_GUILD_ID), PolicyError)
+  assert.throws(() => loadConnectorConfig({ ...base, capabilities: { guildBotProfileChanges: true } }))
+  assert.throws(() => loadConnectorConfig({ ...base, capabilities: { guildBotProfileAudit: true }, scopes: { guildBotProfileGuildIds: [OTHER_GUILD_ID] } }))
 })

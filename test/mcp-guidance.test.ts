@@ -361,6 +361,9 @@ function guidanceService(options: {
     throw new Error("Unexpected service call")
   }
   const service: DiscordToolService = {
+    getGuildBotProfile: unexpected,
+    planGuildBotProfileChange: unexpected,
+    executeGuildBotProfileChange: unexpected,
     planBroadcastMessage: unexpected,
     executeBroadcastMessage: unexpected,
     listVoiceMembers: unexpected,
@@ -2286,6 +2289,10 @@ function guidanceService(options: {
         applicationConsumableEntitlementUserIds: [],
         applicationEntitlementConsumptionEnabled: false,
         applicationIntentChangesEnabled: false,
+        guildBotProfileAuditEnabled: false,
+        guildBotProfileChangesEnabled: false,
+        guildBotProfileGuildIds: [],
+        guildBotProfileRootCount: 0,
         botProfileAuditEnabled: false,
         botProfileChangesEnabled: false,
         botProfileImageReplacementEnabled: false,

@@ -187,6 +187,8 @@ export const CONFIG_CAPABILITY_NAMES = Object.freeze([
   "applicationTestEntitlementChanges",
   "applicationIntentChanges",
   "applicationRoleConnectionMetadataChanges",
+  "guildBotProfileAudit",
+  "guildBotProfileChanges",
   "botProfileAudit",
   "botProfileChanges",
   "announcementCrossposts",
@@ -299,6 +301,7 @@ export const CONFIG_CAPABILITY_NAMES = Object.freeze([
 ] as const)
 
 export const CONFIG_SCOPE_NAMES = Object.freeze([
+  "guildBotProfileGuildIds",
   "roleNotificationGuildIds",
   "roleNotificationChannelIds",
   "roleNotificationRoleIds",
@@ -418,6 +421,7 @@ export const CONFIG_STORAGE_NAMES = Object.freeze([
   "applicationEmojiRoots",
   "attachmentRoots",
   "auditFile",
+  "guildBotProfileRoots",
   "botProfileRoots",
   "guildExpressionRoots",
   "inviteCapabilityRoots",
@@ -444,6 +448,7 @@ export interface ConnectorConfigDocumentScopeGroups {
 }
 
 const GUILD_SCOPE_NAMES = Object.freeze([
+  "guildBotProfileGuildIds",
   "roleNotificationGuildIds",
   "broadcastNotificationGuildIds",
   "adminGuildIds",
@@ -557,6 +562,7 @@ export interface ConnectorConfigDocumentStorage {
   applicationEmojiRoots?: readonly string[]
   attachmentRoots?: readonly string[]
   auditFile?: string
+  guildBotProfileRoots?: readonly string[]
   botProfileRoots?: readonly string[]
   guildExpressionRoots?: readonly string[]
   inviteCapabilityRoots?: readonly string[]
@@ -775,6 +781,8 @@ function capabilityDescription(documentKey: string): string {
   if (documentKey === "applicationRoleConnectionMetadataChanges") {
     return APPLICATION_ROLE_CONNECTION_METADATA_CHANGES_CAPABILITY_DESCRIPTION
   }
+  if (documentKey === "guildBotProfileAudit") return "Allow exact-guild inspection of the pinned bot member avatar/banner override metadata"
+  if (documentKey === "guildBotProfileChanges") return "Allow reviewed exact-guild self bot avatar/banner changes with independent local authority"
   if (documentKey === "botProfileAudit") {
     return BOT_PROFILE_AUDIT_CAPABILITY_DESCRIPTION
   }
@@ -944,6 +952,7 @@ function authoredScopeDescription(name: ConnectorConfigScopeName): string {
 }
 
 function storageDescription(documentKey: string): string {
+  if (documentKey === "guildBotProfileRoots") return "Owned local image roots for reviewed guild-specific bot avatar/banner changes"
   if (documentKey === "botProfileRoots") {
     return BOT_PROFILE_ROOT_DESCRIPTION
   }

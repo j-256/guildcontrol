@@ -1,3 +1,4 @@
+import type { GuildBotProfileChangePlan, GuildBotProfileChangeRequest } from "../src/guild-bot-profile-service.js"
 import { PollCustomEmojiEvidenceError } from "../src/poll-service.js"
 import { FiniteVoiceDirectoryError } from "../src/finite-voice-directory.js"
 import { BroadcastMessageExecutionError, broadcastMessageContent, normalizeBroadcastMessageRequest, type BroadcastMessagePlan } from "../src/broadcast-message-service.js"
@@ -399,6 +400,7 @@ import {
   ApplicationEntitlementOperationConflictError,
   ApplicationIntentExecutionError,
   ApplicationIntentOperationConflictError,
+  GuildBotProfileEvidenceError,
   BotProfileExecutionError,
   BotProfileOperationConflictError,
   ApplicationRoleConnectionMetadataExecutionError,
@@ -4887,6 +4889,28 @@ function botProfilePlan(
       "Image readback does not prove byte equality",
     ],
     writeRequired: effect === "change",
+  }
+}
+
+function guildBotProfilePlan(request: GuildBotProfileChangeRequest, digest = DIGEST): GuildBotProfileChangePlan {
+  const base = botProfilePlan({ acknowledgeApplicationWideChange: true, operationKey: request.operationKey, reviewReason: request.auditReason,
+    ...(request.avatar ? { avatar: request.avatar } : {}), ...(request.banner ? { banner: request.banner } : {}),
+  })
+  const presentation = (value: typeof base.current) => ({
+    avatar: { overridePresent: value.avatar.present, animated: value.avatar.animated },
+    banner: { overridePresent: value.banner.present, animated: value.banner.animated },
+  })
+  return {
+    applicationId: APPLICATION_ID, botId: BOT_ID, guildId: request.guildId,
+    auditReason: request.auditReason, changedFields: base.changedFields.filter((field) => field !== "username"),
+    requestedFields: base.requestedFields.filter((field) => field !== "username"), createdAt: base.createdAt,
+    current: presentation(base.current), desired: presentation(base.desired), digest, files: base.files,
+    operationKeyHash: base.operationKeyHash, privacy: base.privacy,
+    unknownMemberFieldCount: 0, unknownUserFieldCount: 0,
+    verification: { imageByteEquality: "not-observable", mutationResponse: "strict-self-member", readback: "independent-exact-hashes" },
+    limits: { maximumImageBytes: CONNECTOR_LIMITS.botProfileImageBytes, maximumAggregateImageBytes: 2 * CONNECTOR_LIMITS.botProfileImageBytes },
+    risks: ["Clearing exposes the global fallback"], warnings: ["Unknown member fields are count-only"],
+    schemaVersion: 1, status: "planned", writeRequired: true,
   }
 }
 
@@ -9431,6 +9455,10 @@ function fixturePolicy(): PolicyDescription {
     applicationConsumableEntitlementUserIds: [],
     applicationEntitlementConsumptionEnabled: false,
     applicationIntentChangesEnabled: false,
+    guildBotProfileAuditEnabled: false,
+    guildBotProfileChangesEnabled: false,
+    guildBotProfileGuildIds: [],
+    guildBotProfileRootCount: 0,
     botProfileAuditEnabled: false,
     botProfileChangesEnabled: false,
     botProfileImageReplacementEnabled: false,
@@ -9752,6 +9780,7 @@ function serviceFixture(overrides: {
   applicationIntentError?: Error
   applicationIntentPlanDigest?: string
   botProfileEffect?: "change" | "none"
+  guildBotProfileError?: Error
   botProfileError?: Error
   botProfilePlanDigest?: string
   applicationRoleConnectionMetadataChangeEffect?: "change" | "none"
@@ -10087,6 +10116,9 @@ function serviceFixture(overrides: {
     applicationEntitlementConsumptionPlan: 0,
     applicationIntentExecute: 0,
     applicationIntentPlan: 0,
+    guildBotProfileExecute: 0,
+    guildBotProfileGet: 0,
+    guildBotProfilePlan: 0,
     botProfileExecute: 0,
     botProfileGet: 0,
     botProfilePlan: 0,
@@ -11019,6 +11051,13 @@ function serviceFixture(overrides: {
         status: planned.effect === "none" ? "already-current" : "completed",
       }
     },
+    async executeGuildBotProfileChange(request: GuildBotProfileChangeRequest, planDigest: string) {
+      if (overrides.guildBotProfileError) throw overrides.guildBotProfileError
+      calls.guildBotProfileExecute += 1
+      const plan = guildBotProfilePlan(request, planDigest)
+      return { activityId: "activity-guild-bot-profile", applicationId: APPLICATION_ID, botId: BOT_ID, guildId: request.guildId,
+        changedFields: plan.changedFields, observed: plan.desired, operationKeyHash: plan.operationKeyHash, planDigest, schemaVersion: 1, status: "completed" as const }
+    },
     async executeBotProfileChange(request, planDigest) {
       if (overrides.botProfileError) throw overrides.botProfileError
       calls.botProfileExecute += 1
@@ -11144,6 +11183,11 @@ function serviceFixture(overrides: {
         overrides.applicationIntentPlanDigest || DIGEST,
         overrides.applicationIntentEffect,
       )
+    },
+    async planGuildBotProfileChange(request: GuildBotProfileChangeRequest) {
+      if (overrides.guildBotProfileError) throw overrides.guildBotProfileError
+      calls.guildBotProfilePlan += 1
+      return guildBotProfilePlan(request)
     },
     async planBotProfileChange(request) {
       calls.botProfilePlan += 1
@@ -13950,6 +13994,13 @@ function serviceFixture(overrides: {
     async getApplicationPosture() {
       return fixtureApplicationPosture()
     },
+    async getGuildBotProfile(guildId: string) {
+      if (overrides.guildBotProfileError) throw overrides.guildBotProfileError
+      calls.guildBotProfileGet += 1
+      const plan = guildBotProfilePlan({ guildId, auditReason: AUDIT_REASON, operationKey: OPERATION_KEY, avatar: { action: "clear" } })
+      return { applicationId: APPLICATION_ID, botId: BOT_ID, guildId, profile: plan.current, privacy: plan.privacy,
+        unknownMemberFieldCount: 0, unknownUserFieldCount: 0, schemaVersion: 1, status: "ok" as const }
+    },
     async getCurrentBotProfile() {
       calls.botProfileGet += 1
       return {
@@ -15714,6 +15765,7 @@ test("MCP server advertises bounded tools with accurate write annotations", asyn
     [
       "audit_application_posture",
       "inspect_application_activity_instance",
+      "get_guild_bot_profile",
       "get_current_bot_profile",
       "audit_application_commands",
       "audit_application_role_connection_metadata",
@@ -15891,6 +15943,8 @@ test("MCP server advertises bounded tools with accurate write annotations", asyn
       "execute_application_entitlement_consumption",
       "plan_application_intent_enablement",
       "execute_application_intent_enablement",
+      "plan_guild_bot_profile_change",
+      "execute_guild_bot_profile_change",
       "plan_bot_profile_change",
       "execute_bot_profile_change",
       "plan_application_role_connection_metadata_change",
@@ -19574,6 +19628,9 @@ test("MCP thread and permission tools validate cursors and invoke read-only serv
     applicationEntitlementConsumptionPlan: 0,
     applicationIntentExecute: 0,
     applicationIntentPlan: 0,
+    guildBotProfileExecute: 0,
+    guildBotProfileGet: 0,
+    guildBotProfilePlan: 0,
     botProfileExecute: 0,
     botProfileGet: 0,
     botProfilePlan: 0,
@@ -43538,4 +43595,81 @@ test("MCP poll ending review identifies a custom emoji when its observed name is
   await fixture.client.callTool({ name: "execute_poll_end", arguments: { channelId: CHANNEL_ID, messageId: MESSAGE_ID, operationKey: OPERATION_KEY, planDigest: DIGEST } })
   assert.ok(confirmation.includes(`custom emoji ID ${ROLE_ID} (name unknown)`))
   assert.equal(fixture.calls.pollEndExecute, 0)
+})
+
+test("MCP guild bot presentation uses separate exact scope and reviewed local image fields", async (context) => {
+  let confirmation = ""
+  const { client, calls } = await connectedFixture(context, { elicitationHandler: async (request) => {
+    confirmation = request.params.message
+    return { action: "accept", content: { approve: true } }
+  } })
+  const read = await client.callTool({ name: "get_guild_bot_profile", arguments: { guildId: GUILD_ID } })
+  assert.equal(structuredContent(read).status, "ok")
+  const request = { guildId: GUILD_ID, avatar: { action: "set", filePath: "/test/images/avatar.png" }, banner: { action: "clear" }, auditReason: AUDIT_REASON, operationKey: OPERATION_KEY }
+  const result = await client.callTool({ name: "execute_guild_bot_profile_change", arguments: request })
+  assert.equal(structuredContent(result).status, "completed")
+  assert.equal(calls.guildBotProfileExecute, 1)
+  assert.ok(confirmation.includes(GUILD_ID))
+  assert.ok(confirmation.includes("not-observable"))
+  assert.ok(confirmation.includes("fallback"))
+  for (const extra of [{ username: "renamed" }, { bio: "text" }, { userId: USER_ID }, { avatar: { action: "set", filePath: "https://example.com/image.png" } }]) {
+    const invalid = await client.callTool({ name: "plan_guild_bot_profile_change", arguments: { ...request, ...extra } })
+    assert.equal(invalid.isError, true)
+  }
+  assert.equal(calls.guildBotProfileExecute, 1)
+})
+
+test("MCP guild bot presentation signs exact guild and set/clear intent", async (context) => {
+  const fixture = await connectedModernStdioFixture(context)
+  const request = { guildId: GUILD_ID, avatar: { action: "clear" }, auditReason: AUDIT_REASON, operationKey: OPERATION_KEY, planDigest: DIGEST }
+  const initial = await fixture.client.request({ method: "tools/call", params: { name: "execute_guild_bot_profile_change", arguments: request } }, withInputRequired(specTypeSchemas.CallToolResult), { allowInputRequired: true })
+  assert.equal(initial.resultType, "input_required")
+  for (const change of [{ guildId: OTHER_GUILD_ID }, { avatar: { action: "set", filePath: "/test/image.png" } }, { banner: { action: "clear" } }, { auditReason: "Changed reason" }]) {
+    const result = await fixture.client.request({ method: "tools/call", params: { name: "execute_guild_bot_profile_change", arguments: { ...request, ...change }, requestState: initial.requestState,
+      inputResponses: { confirm_guild_bot_profile_change: { action: "accept", content: { approve: true } } },
+    } }, specTypeSchemas.CallToolResult)
+    assert.equal(structuredContent(result).status, "confirmation-invalid")
+  }
+  assert.equal(fixture.calls.guildBotProfileExecute, 0)
+  const accepted = await fixture.client.request({ method: "tools/call", params: { name: "execute_guild_bot_profile_change", arguments: request, requestState: initial.requestState,
+    inputResponses: { confirm_guild_bot_profile_change: { action: "accept", content: { approve: true } } },
+  } }, specTypeSchemas.CallToolResult)
+  assert.equal(structuredContent(accepted).status, "completed")
+  assert.equal(fixture.calls.guildBotProfileExecute, 1)
+})
+
+test("MCP guild bot presentation prompt validates strict local intent without execution", async (context) => {
+  const { client, calls } = await connectedFixture(context)
+  const request = { guildId: GUILD_ID, avatar: { action: "clear" }, auditReason: AUDIT_REASON, operationKey: OPERATION_KEY }
+  const result = await client.getPrompt({ name: "review_guild_bot_profile_change", arguments: { requestJson: JSON.stringify(request) } })
+  assert.ok(JSON.stringify(result).includes("plan_guild_bot_profile_change"))
+  assert.ok(JSON.stringify(result).includes("fallback behavior"))
+  assert.equal(calls.guildBotProfileExecute, 0)
+  assert.equal(calls.guildBotProfilePlan, 0)
+  for (const extra of [{ username: "new" }, { avatar: { action: "set", filePath: "https://example.com/image" } }, { userId: USER_ID }]) {
+    await assert.rejects(() => client.getPrompt({ name: "review_guild_bot_profile_change", arguments: { requestJson: JSON.stringify({ ...request, ...extra }) } }))
+  }
+})
+
+test("MCP guild bot presentation preserves bounded evidence diagnostics", async (context) => {
+  for (const reasonCode of ["identity", "avatar-evidence", "unavailable"] as const) {
+    const error = new GuildBotProfileEvidenceError(reasonCode)
+    const { client } = await connectedFixture(context, { serviceOverrides: { guildBotProfileError: error } })
+    for (const name of ["get_guild_bot_profile", "plan_guild_bot_profile_change"]) {
+      const args = name === "get_guild_bot_profile" ? { guildId: GUILD_ID } : { guildId: GUILD_ID, avatar: { action: "clear" }, auditReason: AUDIT_REASON, operationKey: OPERATION_KEY }
+      const result = await client.callTool({ name, arguments: args })
+      assert.equal(structuredContent(result).status, "evidence-unavailable")
+      assert.ok(JSON.stringify(result).includes(reasonCode))
+      assert.doesNotMatch(JSON.stringify(result), /avatarHash|memberPreservationDigest|filePath/)
+    }
+  }
+})
+
+test("MCP guild bot presentation refusal does not execute", async (context) => {
+  const { client, calls } = await connectedFixture(context, { elicitationHandler: async () => ({ action: "decline" }) })
+  const result = await client.callTool({ name: "execute_guild_bot_profile_change", arguments: {
+    guildId: GUILD_ID, avatar: { action: "clear" }, auditReason: AUDIT_REASON, operationKey: OPERATION_KEY,
+  } })
+  assert.equal(structuredContent(result).status, "confirmation-declined")
+  assert.equal(calls.guildBotProfileExecute, 0)
 })

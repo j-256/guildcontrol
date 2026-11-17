@@ -1,5 +1,6 @@
 import assert from "node:assert/strict"
 import { once } from "node:events"
+import { chmodSync } from "node:fs"
 import {
   chmod,
   link,
@@ -24,6 +25,7 @@ import {
   WriteCoordinationQuarantinedError,
   WriteCoordinationResolutionError,
   WriteCoordinationStateError,
+  GuildBotProfileExecutionError,
 } from "../src/errors.js"
 import {
   FileOperationStore,
@@ -33,6 +35,7 @@ import {
   type OperationReservation,
   type OperationStore,
   type StandardGuildOperationKind,
+  type StandardOperationReceipt,
 } from "../src/operation-store.js"
 import {
   FileWriteCoordinator,
@@ -117,7 +120,7 @@ function receipt(
     operationKey?: string
     planDigest?: string
   } = {},
-): OperationReceipt {
+): StandardOperationReceipt {
   const kind = options.kind || "channel-metadata-change"
   const operationKeyHashValue = operationKeyHash(options.operationKey || OPERATION_KEY)
   return {
@@ -1167,6 +1170,227 @@ test("overlapping same-process claims wait while disjoint targets remain concurr
   assert.equal(await firstRun, "first")
   assert.equal(await secondRun, "second")
   assert.equal(secondStarted, true)
+})
+
+test("guild bot profile coordination requires one exact nickname member and guild collection pair", async (context) => {
+  const { coordinator, operationStore } = await fixture(context)
+  const member = writeResourceTarget("member", MESSAGE_ID)
+  const collection = writeGuildCollectionTarget("members", GUILD_ID)
+  const invalid = [[member], [collection], [member, member],
+    [member, writeGuildCollectionTarget("roles", GUILD_ID)],
+    [writeResourceTarget("channel", CHANNEL_ID), collection],
+    [member, collection, writeResourceTarget("role", CHANNEL_ID)],
+    [writeResourceTarget("member", "01"), collection],
+    [member, writeGuildCollectionTarget("members", "0")],
+    [writeApplicationCollectionTarget("bot-profile", APPLICATION_ID)],
+  ]
+  for (const targets of invalid) await assert.rejects(
+    coordinator.run(intent(targets, { kind: "guild-bot-profile-change" }), async () => assert.fail("Invalid targets must not run")),
+    WriteCoordinationStateError,
+  )
+  const result = await coordinator.run(intent([member, collection], { kind: "guild-bot-profile-change" }), async () => {
+    await operationStore.finish({ ...receipt("completed"), kind: "guild-bot-profile-change", resourceId: MESSAGE_ID })
+    return guildBotResult()
+  })
+  assert.equal(result.status, "completed")
+})
+
+function guildBotResult(status: "completed" | "already-current" = "completed") {
+  return { activityId: status === "already-current" ? null : "activity-0001", botId: MESSAGE_ID,
+    changedFields: status === "already-current" ? [] : ["avatar"], guildId: GUILD_ID,
+    operationKeyHash: operationKeyHash(OPERATION_KEY), planDigest: PLAN_DIGEST, schemaVersion: 1, status }
+}
+
+async function completedGuildBotUncertainty(context: test.TestContext, generic = false) {
+  const target = await fixture(context)
+  const targets = [writeResourceTarget("member", MESSAGE_ID), writeGuildCollectionTarget("members", GUILD_ID)]
+  const coordinator = new FileWriteCoordinator(target.directory, target.operationStore, { ownerPid: DEAD_PID, processAlive: () => false })
+  await assert.rejects(coordinator.run(intent(targets, { kind: "guild-bot-profile-change" }), async () => {
+    await target.operationStore.finish({ ...receipt("completed"), kind: "guild-bot-profile-change", resourceId: MESSAGE_ID })
+    if (generic) throw new Error("private-unknown-callback-error")
+    throw new GuildBotProfileExecutionError("Verified presentation has uncertain recording", { ...guildBotResult(), status: "uncertain" })
+  }), WriteCoordinationQuarantinedError)
+  const claim = (await coordinator.list()).claims[0]!
+  return { ...target, targets, claim, guardDirectory: join(target.directory, "outcome-guards", claim.claimId),
+    guardFile: join(target.directory, "outcome-guards", claim.claimId, "guard.json") }
+}
+
+test("guild bot profile callback uncertainty survives completed receipts and coordinator restart", async (context) => {
+  for (const generic of [false, true]) {
+    const target = await completedGuildBotUncertainty(context, generic)
+    assert.equal((await claimFiles(target.directory)).length, 2)
+    assert.doesNotMatch(await readFile(target.guardFile, "utf8"), /private-unknown-callback-error/u)
+    const restarted = new FileWriteCoordinator(target.directory, target.operationStore, { processAlive: () => false })
+    await assert.rejects(restarted.run(intent(target.targets, { kind: "member-nickname-change", operationKey: OTHER_OPERATION_KEY }), async () => assert.fail("Retained guard must block restart")), WriteCoordinationQuarantinedError)
+    assert.equal((await restarted.list()).claims[0]?.receiptState, "uncertain")
+    await restarted.resolve(target.claim.claimId, target.claim.claimId)
+    assert.deepEqual(await claimFiles(target.directory), [])
+    assert.deepEqual(await readdir(join(target.directory, "outcome-guards")), [])
+    assert.equal(await restarted.run(intent(target.targets, { kind: "member-nickname-change", operationKey: OTHER_OPERATION_KEY }), async () => "resolved"), "resolved")
+  }
+})
+
+test("guild bot profile known completion, failed refusal and record-free no-op settle only their own guards", async (context) => {
+  for (const outcome of ["completed", "failed", "blocked-audit-failed", "already-current"] as const) {
+    const target = await fixture(context)
+    const targets = [writeResourceTarget("member", MESSAGE_ID), writeGuildCollectionTarget("members", GUILD_ID)]
+    const operation = target.coordinator.run(intent(targets, { kind: "guild-bot-profile-change" }), async () => {
+      if (outcome !== "already-current") await target.operationStore.finish({ ...receipt(outcome === "blocked-audit-failed" ? "failed" : outcome), kind: "guild-bot-profile-change", resourceId: MESSAGE_ID })
+      if (outcome === "failed" || outcome === "blocked-audit-failed") throw new GuildBotProfileExecutionError("Known refusal", { ...guildBotResult(), status: outcome })
+      return guildBotResult(outcome)
+    })
+    if (outcome === "failed" || outcome === "blocked-audit-failed") await assert.rejects(operation, GuildBotProfileExecutionError)
+    else assert.equal((await operation).status, outcome)
+    assert.deepEqual(await claimFiles(target.directory), [])
+    assert.deepEqual(await readdir(join(target.directory, "outcome-guards")), [])
+    if (outcome === "already-current") assert.equal(target.operationStore.receipts.size, 0)
+  }
+})
+
+test("guild bot profile nominal completion cannot settle missing receipts or changed result identity", async (context) => {
+  for (const changed of ["missing-receipt", "bot", "guild", "plan", "operation"] as const) {
+    const target = await fixture(context)
+    const targets = [writeResourceTarget("member", MESSAGE_ID), writeGuildCollectionTarget("members", GUILD_ID)]
+    await assert.rejects(target.coordinator.run(intent(targets, { kind: "guild-bot-profile-change" }), async () => {
+      if (changed !== "missing-receipt") await target.operationStore.finish({ ...receipt("completed"), kind: "guild-bot-profile-change", resourceId: MESSAGE_ID })
+      return { ...guildBotResult(),
+        ...(changed === "bot" ? { botId: CHANNEL_ID } : {}),
+        ...(changed === "guild" ? { guildId: APPLICATION_ID } : {}),
+        ...(changed === "plan" ? { planDigest: OTHER_PLAN_DIGEST } : {}),
+        ...(changed === "operation" ? { operationKeyHash: operationKeyHash(OTHER_OPERATION_KEY) } : {}),
+      }
+    }), WriteCoordinationQuarantinedError)
+    assert.equal((await claimFiles(target.directory)).length, 2)
+    assert.equal((await readdir(join(target.directory, "outcome-guards"))).length, 1)
+  }
+})
+
+test("guild bot profile guards remain reviewable when every target claim was already retired", async (context) => {
+  const target = await completedGuildBotUncertainty(context)
+  for (const selected of target.targets) await rm(join(target.directory, "claims", writeCoordinationTargetHash(selected)), { recursive: true })
+  const restarted = new FileWriteCoordinator(target.directory, target.operationStore, { processAlive: () => false })
+  assert.equal((await restarted.list()).claims[0]?.publishedTargetCount, 0)
+  await assert.rejects(restarted.run(intent(target.targets, { kind: "member-nickname-change", operationKey: OTHER_OPERATION_KEY }), async () => assert.fail("Orphan guard must still protect all targets")), WriteCoordinationQuarantinedError)
+  await restarted.resolve(target.claim.claimId, target.claim.claimId)
+  assert.deepEqual(await readdir(join(target.directory, "outcome-guards")), [])
+})
+
+test("guild bot profile guard identities cannot be reused or removed after callback tampering", async (context) => {
+  const target = await completedGuildBotUncertainty(context)
+  const collision = new FileWriteCoordinator(target.directory, target.operationStore, { randomId: () => target.claim.claimId, processAlive: () => false })
+  await assert.rejects(collision.run(intent(target.targets, { kind: "guild-bot-profile-change", operationKey: OTHER_OPERATION_KEY }), async () => assert.fail("Reused claim ID must not wait on itself")), WriteCoordinationStateError)
+  const active = await fixture(context)
+  const targets = [writeResourceTarget("member", MESSAGE_ID), writeGuildCollectionTarget("members", GUILD_ID)]
+  let marker = ""
+  await assert.rejects(active.coordinator.run(intent(targets, { kind: "guild-bot-profile-change" }), async () => {
+    await active.operationStore.finish({ ...receipt("completed"), kind: "guild-bot-profile-change", resourceId: MESSAGE_ID })
+    const [claimId] = await readdir(join(active.directory, "outcome-guards"))
+    marker = join(active.directory, "outcome-guards", claimId!, "guard.json")
+    const guard = JSON.parse(await readFile(marker, "utf8"))
+    guard.planDigest = OTHER_PLAN_DIGEST
+    await writeFile(marker, `${JSON.stringify(guard)}\n`)
+    return guildBotResult()
+  }))
+  assert.equal((await claimFiles(active.directory)).length, 2)
+  assert.equal(JSON.parse(await readFile(marker, "utf8")).planDigest, OTHER_PLAN_DIGEST)
+})
+
+test("guild bot profile orphaned guards block overlap after partial claim cleanup and resolve safely", async (context) => {
+  const target = await completedGuildBotUncertainty(context)
+  const targets = target.claim.targets
+  const first = join(target.directory, "claims", writeCoordinationTargetHash(targets[0]!))
+  await rm(first, { recursive: true })
+  const restarted = new FileWriteCoordinator(target.directory, target.operationStore, { processAlive: () => false })
+  await assert.rejects(restarted.run(intent([targets[0]!], { kind: "member-nickname-change", operationKey: OTHER_OPERATION_KEY }), async () => assert.fail("Guard must cover a removed claim")), WriteCoordinationQuarantinedError)
+  const lastFile = join(target.directory, "claims", writeCoordinationTargetHash(targets[1]!), "claim.json")
+  const failingResolver = new FileWriteCoordinator(target.directory, target.operationStore, { processAlive: () => {
+    chmodSync(lastFile, 0o644)
+    return false
+  } })
+  await assert.rejects(failingResolver.resolve(target.claim.claimId, target.claim.claimId), WriteCoordinationStateError)
+  assert.equal((await readFile(target.guardFile, "utf8")).includes(target.claim.claimId), true)
+  await chmod(lastFile, 0o600)
+  await restarted.resolve(target.claim.claimId, target.claim.claimId)
+  assert.deepEqual(await claimFiles(target.directory), [])
+  assert.deepEqual(await readdir(join(target.directory, "outcome-guards")), [])
+})
+
+test("guild bot profile outcome guard tampering and unsafe records fail closed", async (context) => {
+  for (const changed of ["identity", "public", "symlink", "malformed", "missing", "public-directory"] as const) {
+    const target = await completedGuildBotUncertainty(context)
+    if (changed === "identity") {
+      const record = JSON.parse(await readFile(target.guardFile, "utf8"))
+      record.planDigest = OTHER_PLAN_DIGEST
+      await writeFile(target.guardFile, `${JSON.stringify(record)}\n`)
+    }
+    if (changed === "public") await chmod(target.guardFile, 0o644)
+    if (changed === "symlink") {
+      const saved = join(target.root, "saved-guard.json")
+      await rename(target.guardFile, saved)
+      await symlink(saved, target.guardFile)
+    }
+    if (changed === "malformed") await writeFile(target.guardFile, "{")
+    if (changed === "missing") await rm(target.guardFile)
+    if (changed === "public-directory") await chmod(target.guardDirectory, 0o755)
+    const restarted = new FileWriteCoordinator(target.directory, target.operationStore, { processAlive: () => false })
+    let called = false
+    await assert.rejects(restarted.run(intent(target.targets, { kind: "member-nickname-change", operationKey: OTHER_OPERATION_KEY }), async () => { called = true }))
+    assert.equal(called, false)
+    assert.equal((await claimFiles(target.directory)).length, 2)
+  }
+})
+
+test("guild bot profile guard publication failure prevents the callback", async (context) => {
+  const target = await fixture(context)
+  await initializeState(target.directory)
+  await mkdir(join(target.directory, "outcome-guards"), { mode: 0o755 })
+  let called = false
+  await assert.rejects(target.coordinator.run(intent([writeResourceTarget("member", MESSAGE_ID), writeGuildCollectionTarget("members", GUILD_ID)], { kind: "guild-bot-profile-change" }), async () => { called = true }), WriteCoordinationStateError)
+  assert.equal(called, false)
+})
+
+test("guild bot profile claims overlap exact self nickname and retain uncertain member authority", async (context) => {
+  const { coordinator, directory, operationStore } = await fixture(context)
+  const targets = [writeResourceTarget("member", MESSAGE_ID), writeGuildCollectionTarget("members", GUILD_ID)]
+  let release: () => void = () => undefined
+  let started: () => void = () => undefined
+  const ready = new Promise<void>((resolve) => { started = resolve })
+  const held = new Promise<void>((resolve) => { release = resolve })
+  const nickname = coordinator.run(intent(targets, { kind: "member-nickname-change" }), async () => {
+    started()
+    await held
+  })
+  await ready
+  let profileStarted = false
+  const profile = coordinator.run(intent(targets, { kind: "guild-bot-profile-change", operationKey: OTHER_OPERATION_KEY }), async () => {
+    profileStarted = true
+    const knownMember = { ...receipt("uncertain"), kind: "guild-bot-profile-change" as const,
+      operationKeyHash: operationKeyHash(OTHER_OPERATION_KEY), resourceId: MESSAGE_ID }
+    await operationStore.finish(knownMember)
+    return { status: "uncertain" }
+  })
+  const quarantined = assert.rejects(profile, WriteCoordinationQuarantinedError)
+  await new Promise<void>((resolve) => setImmediate(resolve))
+  assert.equal(profileStarted, false)
+  release()
+  await nickname
+  await quarantined
+  assert.equal(profileStarted, true)
+  assert.equal((await claimFiles(directory)).length, targets.length)
+  await assert.rejects(coordinator.run(intent(targets, { kind: "member-nickname-change" }), async () => assert.fail("Uncertain profile claim must block nickname")), WriteCoordinationQuarantinedError)
+})
+
+test("guild bot profile coordination refuses foreign receipt guild or bot identity", async (context) => {
+  for (const foreign of ["bot", "guild"] as const) {
+    const { coordinator, directory, operationStore } = await fixture(context)
+    const targets = [writeResourceTarget("member", MESSAGE_ID), writeGuildCollectionTarget("members", GUILD_ID)]
+    await assert.rejects(coordinator.run(intent(targets, { kind: "guild-bot-profile-change" }), async () => {
+      await operationStore.finish({ ...receipt("completed"), kind: "guild-bot-profile-change",
+        guildId: foreign === "guild" ? APPLICATION_ID : GUILD_ID,
+        resourceId: foreign === "bot" ? CHANNEL_ID : MESSAGE_ID })
+    }), WriteCoordinationQuarantinedError)
+    assert.equal((await claimFiles(directory)).length, targets.length)
+  }
 })
 
 test("member verification claims overlap other exact-member administration", async (context) => {

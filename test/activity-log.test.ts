@@ -38,6 +38,7 @@ import {
   type ForumTagActivity,
   type GlobalApplicationCommandActivity,
   type GuildApplicationCommandActivity,
+  type GuildBotProfileActivityEntry,
   type GuildExpressionActivity,
   type GuildCommunityActivity,
   type GuildDepartureActivity,
@@ -1613,6 +1614,11 @@ function botProfile(
     usernameChanged: true,
     verification: status === "completed" ? "match" : null,
   }
+}
+
+function guildBotProfile(id: string, status: GuildBotProfileActivityEntry["status"]): GuildBotProfileActivityEntry {
+  const { usernameChanged: _usernameChanged, ...base } = botProfile(id, status)
+  return { ...base, guildId: "300", kind: "guild-bot-profile-change" }
 }
 
 function applicationRoleConnectionMetadata(
@@ -5023,6 +5029,32 @@ test("JSONL activity log keeps application intent evidence content-free", async 
     assert.equal(JSON.stringify(result).includes(value), false)
     assert.equal(persisted.includes(value), false)
   }
+})
+
+test("JSONL guild bot profile activity requires complete content-free exact identity", async (context) => {
+  const root = await mkdtemp(join(tmpdir(), "guildcontrol-guild-bot-activity-"))
+  context.after(() => rm(root, { force: true, recursive: true }))
+  const file = join(root, "activity.jsonl")
+  const store = new JsonlActivityLog(file)
+  const entries = (["pending", "completed", "failed", "uncertain"] as const)
+    .map((status, index) => guildBotProfile(String(index + 1), status))
+  for (const entry of entries) await store.append(entry)
+  assert.deepEqual((await store.list()).entries, entries.toReversed())
+  for (const field of ["applicationId", "botId", "guildId"] as const) {
+    for (const invalid of [undefined, "0", "01", "18446744073709551616"]) {
+      await assert.rejects(store.append({ ...entries[0], [field]: invalid } as GuildBotProfileActivityEntry), /invalid content-free shape/u)
+    }
+  }
+  for (const changed of [
+    { avatarChanged: false, bannerChanged: false },
+    { avatarChanged: "true" }, { verification: "drift" },
+    { status: "completed", verification: null },
+    { status: "failed", error: null },
+    { avatarHash: "private-image-hash" }, { path: "/private/image.png" },
+    { reason: "private-review-reason" }, { username: "private-profile-name" },
+  ]) await assert.rejects(store.append({ ...entries[0], ...changed } as GuildBotProfileActivityEntry), /invalid content-free shape/u)
+  assert.doesNotMatch(await readFile(file, "utf8"), /private-image-hash|private\/image|private-review-reason|private-profile-name/u)
+  assert.equal((await store.list()).entries.length, entries.length)
 })
 
 test("JSONL activity log keeps bot-profile evidence content-free", async (context) => {

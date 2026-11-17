@@ -23,6 +23,7 @@ import {
   type ComponentMessageOperationReceipt,
   type DirectMessageOperationReceipt,
   type EmbedMessageOperationReceipt,
+  type GuildBotProfileOperationReceipt,
   type OperationReceipt,
   type StandardApplicationOperationReceipt,
   type StandardOperationReceipt,
@@ -791,6 +792,39 @@ test("file operation store keeps application intent receipts content-free", asyn
     }),
     /invalid application-wide outcome evidence/,
   )
+})
+
+test("guild bot profile receipts bind the known bot member in every outcome", async (context) => {
+  const root = await mkdtemp(join(tmpdir(), "guildcontrol-guild-bot-receipts-"))
+  context.after(() => rm(root, { force: true, recursive: true }))
+  const store = new FileOperationStore(join(root, "receipts"))
+  const guildReceipt = (status: OperationReceipt["status"], suffix: string): GuildBotProfileOperationReceipt => ({
+    ...receipt(status), kind: "guild-bot-profile-change", resourceId: BOT_ID,
+    operationKeyHash: operationKeyHash(`guild-bot-profile-${suffix}-0001`),
+  })
+  for (const status of ["completed", "failed", "uncertain"] as const) {
+    const pending = guildReceipt("pending", status)
+    const terminal = guildReceipt(status, status)
+    await store.reserve(pending)
+    assert.deepEqual(await store.get(pending.kind, pending.operationKeyHash), pending)
+    await store.finish(terminal)
+    assert.deepEqual(await store.get(pending.kind, pending.operationKeyHash), terminal)
+  }
+  const pending = guildReceipt("pending", "identity")
+  for (const invalid of [null, "0", "01", "18446744073709551616"]) {
+    await assert.rejects(store.reserve({ ...pending, resourceId: invalid } as unknown as OperationReceipt), OperationStoreError)
+  }
+  await assert.rejects(store.reserve({ ...pending, avatarHash: "private-image-hash" } as unknown as OperationReceipt), OperationStoreError)
+  await store.reserve(pending)
+  for (const status of ["completed", "failed", "uncertain"] as const) {
+    await assert.rejects(store.finish({ ...guildReceipt(status, "identity"), resourceId: null } as unknown as OperationReceipt), OperationStoreError)
+  }
+  await assert.rejects(store.finish({ ...guildReceipt("completed", "identity"), resourceId: CHANNEL_ID }), /changed reserved identity/u)
+  await assert.rejects(store.finish({ ...guildReceipt("completed", "identity"), verification: "drift" }), /drift verification/u)
+  await assert.rejects(store.finish({ ...guildReceipt("completed", "identity"), verification: null }), /lacks verified state/u)
+  const directories = await readdir(join(root, "receipts"))
+  const text = (await Promise.all(directories.map(async (directory) => readFile(join(root, "receipts", directory, "pending.json"), "utf8")))).join("\n")
+  assert.doesNotMatch(text, /private-image-hash|guild-bot-profile-identity-0001/u)
 })
 
 test("file operation store keeps bot-profile receipts content-free", async (context) => {

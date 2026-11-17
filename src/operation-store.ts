@@ -55,6 +55,7 @@ export const OPERATION_KINDS = [
   "forum-tag-change",
   "global-application-command-change",
   "guild-application-command-change",
+  "guild-bot-profile-change",
   "guild-community-change",
   "guild-departure",
   "guild-expression-change",
@@ -116,7 +117,7 @@ export type GuildOperationKind = Exclude<
 >
 export type StandardGuildOperationKind = Exclude<
   GuildOperationKind,
-  "automod-change" | "component-message" | "embed-message"
+  "automod-change" | "component-message" | "embed-message" | "guild-bot-profile-change"
 >
 export type OperationReceiptStatus = "completed" | "failed" | "pending" | "uncertain"
 export type OperationVerification = "drift" | "match" | null
@@ -135,6 +136,12 @@ interface OperationReceiptFields {
 
 export interface StandardOperationReceipt extends OperationReceiptFields {
   kind: StandardGuildOperationKind
+  schemaVersion: 1
+}
+
+export interface GuildBotProfileOperationReceipt extends OperationReceiptFields {
+  kind: "guild-bot-profile-change"
+  resourceId: string
   schemaVersion: 1
 }
 
@@ -160,6 +167,7 @@ export type OperationReceipt =
   | AutoModerationOperationReceipt
   | ComponentMessageOperationReceipt
   | EmbedMessageOperationReceipt
+  | GuildBotProfileOperationReceipt
   | StandardOperationReceipt
 
 interface ApplicationOperationReceiptFields {
@@ -448,6 +456,7 @@ function parseReceipt(value: unknown): OperationReceipt {
     throw new OperationStoreError("Discord operation receipt is not an object")
   }
   const record = value as Record<string, unknown>
+  const guildBotProfile = record.kind === "guild-bot-profile-change"
   const requestBound = ["automod-change", "component-message", "embed-message"].includes(
     String(record.kind),
   )
@@ -490,9 +499,14 @@ function parseReceipt(value: unknown): OperationReceipt {
   ) {
     throw new OperationStoreError("Discord operation receipt has an invalid shape")
   }
+  if (guildBotProfile && [record.guildId, record.resourceId].some((id) => (
+    typeof id !== "string" || !/^[1-9][0-9]{0,19}$/u.test(id) || BigInt(id) > DISCORD_SNOWFLAKE_MAX
+  ))) {
+    throw new OperationStoreError("Guild bot-profile receipt requires exact guild and bot member identity")
+  }
   if (record.status === "pending" && (
     record.error !== null
-    || record.resourceId !== null
+    || !guildBotProfile && record.resourceId !== null
     || record.verification !== null
   )) {
     throw new OperationStoreError("Pending Discord operation receipt contains terminal state")
@@ -506,7 +520,7 @@ function parseReceipt(value: unknown): OperationReceipt {
   }
   if (record.status === "failed" && (
     record.error === null
-    || record.resourceId !== null
+    || !guildBotProfile && record.resourceId !== null
   )) {
     throw new OperationStoreError("Failed Discord operation receipt has invalid outcome state")
   }
@@ -515,6 +529,9 @@ function parseReceipt(value: unknown): OperationReceipt {
   }
   if (record.status !== "completed" && record.verification !== null) {
     throw new OperationStoreError("Incomplete Discord operation receipt contains verification state")
+  }
+  if (guildBotProfile && record.verification === "drift") {
+    throw new OperationStoreError("Guild bot-profile receipt cannot contain drift verification")
   }
   if (
     [
@@ -562,6 +579,9 @@ function parseReceipt(value: unknown): OperationReceipt {
       requestDigest: record.requestDigest as string,
       schemaVersion: REQUEST_BOUND_RECEIPT_SCHEMA_VERSION,
     }
+  }
+  if (guildBotProfile) {
+    return { ...common, kind: "guild-bot-profile-change", resourceId: record.resourceId as string, schemaVersion: OPERATION_RECEIPT_SCHEMA_VERSION }
   }
   return {
     ...common,
@@ -987,6 +1007,7 @@ function assertIdentity(
     || pending.operationKeyHash !== terminal.operationKeyHash
     || pending.planDigest !== terminal.planDigest
     || pending.schemaVersion !== terminal.schemaVersion
+    || pending.kind === "guild-bot-profile-change" && pending.resourceId !== terminal.resourceId
     || ("requestDigest" in pending && (
       !("requestDigest" in terminal)
       || pending.requestDigest !== terminal.requestDigest
