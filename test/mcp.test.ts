@@ -1,3 +1,4 @@
+import { BroadcastMessageExecutionError, broadcastMessageContent, normalizeBroadcastMessageRequest, type BroadcastMessagePlan } from "../src/broadcast-message-service.js"
 import assert from "node:assert/strict"
 import { Buffer } from "node:buffer"
 import { mkdtemp, realpath, rm } from "node:fs/promises"
@@ -9589,6 +9590,13 @@ function fixturePolicy(): PolicyDescription {
     threadChangesEnabled: false,
     threadRetirementEnabled: false,
     threadRetirementIds: [],
+    roleNotificationsEnabled: false,
+    broadcastNotificationsEnabled: false,
+    roleNotificationGuildIds: [],
+    roleNotificationChannelIds: [],
+    roleNotificationRoleIds: [],
+    broadcastNotificationGuildIds: [],
+    broadcastNotificationChannelIds: [],
     threadGuildIds: [],
     threadIds: [],
     threadMemberUserIds: [],
@@ -10017,6 +10025,8 @@ function serviceFixture(overrides: {
     guildPrunePlan: 0,
     attachmentExecute: 0,
     attachmentPlan: 0,
+    broadcastMessageExecute: 0,
+    broadcastMessagePlan: 0,
     announcementCrosspostExecute: 0,
     announcementCrosspostPlan: 0,
     announcementSubscriptionExecute: 0,
@@ -14782,6 +14792,27 @@ function serviceFixture(overrides: {
         overrides.reactionModerationPlanDigest || DIGEST,
       )
     },
+    async planBroadcastMessage(request) {
+      normalizeBroadcastMessageRequest(request)
+      calls.broadcastMessagePlan += 1
+      return {
+        acknowledgeAudienceImpact: true, applicationId: APPLICATION_ID, botId: BOT_ID,
+        audience: request.audience, channel: { guildId: request.guildId, id: request.channelId, name: "Notice channel", type: 0 },
+        content: broadcastMessageContent(normalizeBroadcastMessageRequest(request)), createdAt: "2026-11-17T00:00:00.000Z", digest: DIGEST,
+        guild: { id: request.guildId, name: "Notice guild" }, operationKeyHash: OPERATION_KEY_HASH,
+        permission: { administrator: false, effectivePermissions: "132096", mentionEveryone: true },
+        privacy: { persistence: "content-free", delivery: "unverified" }, risks: ["Dynamic notification audience"], schemaVersion: 1,
+        selectedRoles: request.audience.kind === "roles" ? request.audience.roleIds.map((id) => ({ id, name: "Notice role", mentionable: true })) : [],
+        status: "planned", warnings: ["Push delivery is unverified"], writeRequired: true,
+      } satisfies BroadcastMessagePlan
+    },
+    async executeBroadcastMessage(request, planDigest) {
+      normalizeBroadcastMessageRequest(request)
+      calls.broadcastMessageExecute += 1
+      return { activityId: "broadcast-activity", channelId: request.channelId, delivery: "unverified", guildId: request.guildId,
+        messageId: MESSAGE_ID, operationKeyHash: OPERATION_KEY_HASH, planDigest, readbackMatched: true, responseMatched: true,
+        schemaVersion: 1, status: "completed", url: `https://discord.com/channels/${request.guildId}/${request.channelId}/${MESSAGE_ID}` }
+    },
     async planAnnouncementCrosspost(request) {
       calls.announcementCrosspostPlan += 1
       return announcementCrosspostPlan(
@@ -15717,6 +15748,8 @@ test("MCP server advertises bounded tools with accurate write annotations", asyn
       "delete_messages",
       "plan_message_pin",
       "execute_message_pin",
+      "plan_broadcast_message",
+      "execute_broadcast_message",
       "plan_announcement_crosspost",
       "execute_announcement_crosspost",
       "plan_message_forward",
@@ -15879,6 +15912,9 @@ test("MCP server advertises bounded tools with accurate write annotations", asyn
   const removeOwnReaction = result.tools.find((tool) => (
     tool.name === "remove_own_reaction"
   ))
+  assert.deepEqual(result.tools.find((tool) => tool.name === "execute_broadcast_message")?.annotations, {
+    destructiveHint: true, idempotentHint: false, openWorldHint: true, readOnlyHint: false,
+  })
   const announcementCrosspost = result.tools.find((tool) => (
     tool.name === "execute_announcement_crosspost"
   ))
@@ -16285,6 +16321,7 @@ test("MCP server advertises bounded tools with accurate write annotations", asyn
     "plan_channel_permission_overwrite",
     "plan_channel_permission_sync",
     "plan_message_pin",
+    "plan_broadcast_message",
     "plan_announcement_crosspost",
     "plan_message_forward",
     "plan_native_interaction_command",
@@ -19438,6 +19475,8 @@ test("MCP thread and permission tools validate cursors and invoke read-only serv
     bulkMemberRolePlan: 0,
     guildPruneExecute: 0,
     guildPrunePlan: 0,
+    broadcastMessageExecute: 0,
+    broadcastMessagePlan: 0,
     announcementCrosspostExecute: 0,
     announcementCrosspostPlan: 0,
     announcementSubscriptionExecute: 0,
@@ -42908,4 +42947,105 @@ test("MCP stdio runner stops Gateway and observability runtimes idempotently", a
   assert.equal(flushes, 1)
   assert.equal(telemetryStops, 1)
   assert.equal(observabilityRuntime.getObservabilityStatus().exporter.state, "stopped")
+})
+
+
+test("MCP deliberate notifications review both audience scopes and exact generated content", async (context) => {
+  let confirmation = ""
+  const { client, calls } = await connectedFixture(context, { elicitationHandler: async (request) => {
+    confirmation = request.params.message
+    return { action: "accept", content: { approve: true } }
+  } })
+  for (const audience of [{ kind: "roles", roleIds: [ROLE_ID] }, { kind: "everyone" }, { kind: "here" }]) {
+    const request = { acknowledgeAudienceImpact: true, audience, channelId: CHANNEL_ID, guildId: GUILD_ID,
+      content: "Reviewed notice", operationKey: OPERATION_KEY, planDigest: DIGEST }
+    const result = await client.callTool({ name: "execute_broadcast_message", arguments: request })
+    assert.equal(structuredContent(result).status, "completed")
+    assert.equal(structuredContent(result).delivery, "unverified")
+    for (const literal of [audience.kind as string, "Reviewed notice", "dynamic", "untrusted", "non-retried", "Audience impact acknowledged: true"]) assert.ok(confirmation.includes(literal))
+    assert.doesNotMatch(confirmation, new RegExp(OPERATION_KEY))
+  }
+  assert.equal(calls.broadcastMessageExecute, 3)
+  const invalid = await client.callTool({ name: "plan_broadcast_message", arguments: {
+    acknowledgeAudienceImpact: true, audience: { kind: "here" }, channelId: CHANNEL_ID, guildId: GUILD_ID,
+    content: "Injected @EVERYONE", operationKey: OPERATION_KEY,
+  } })
+  assert.equal(invalid.isError, true)
+})
+
+test("MCP deliberate notification signed review rejects changed content and audience", async (context) => {
+  const fixture = await connectedModernStdioFixture(context)
+  const input = { acknowledgeAudienceImpact: true, audience: { kind: "roles", roleIds: [ROLE_ID] }, channelId: CHANNEL_ID, guildId: GUILD_ID,
+    content: "Reviewed notice", operationKey: OPERATION_KEY, planDigest: DIGEST }
+  const initial = await fixture.client.request({ method: "tools/call", params: {
+    name: "execute_broadcast_message", arguments: input,
+  } }, withInputRequired(specTypeSchemas.CallToolResult), { allowInputRequired: true })
+  assert.equal(initial.resultType, "input_required")
+  const payload = signedRequestStatePayload(initial.requestState as string)
+  assert.deepEqual(Object.keys(payload).sort(), ["planDigest", "requestDigest"])
+  assert.doesNotMatch(JSON.stringify(payload), new RegExp(`${OPERATION_KEY}|Reviewed notice|${ROLE_ID}|${CHANNEL_ID}`))
+  for (const changed of [{ content: "Replacement" }, { audience: { kind: "here" } }, { channelId: PARENT_ID }, { audience: { kind: "roles", roleIds: [BOT_ID] } }, { guildId: PARENT_ID }, { operationKey: "replacement-operation-key" }]) {
+    const result = await fixture.client.request({ method: "tools/call", params: {
+      name: "execute_broadcast_message", arguments: { ...input, ...changed }, requestState: initial.requestState,
+      inputResponses: { confirm_broadcast_message: { action: "accept", content: { approve: true } } },
+    } }, specTypeSchemas.CallToolResult)
+    assert.equal(structuredContent(result).status, "confirmation-invalid")
+  }
+  assert.equal(fixture.calls.broadcastMessageExecute, 0)
+})
+
+
+test("MCP deliberate notifications stop on refusal, unsigned input, and stale digest", async (context) => {
+  const input = { acknowledgeAudienceImpact: true, audience: { kind: "here" }, channelId: CHANNEL_ID, guildId: GUILD_ID,
+    content: "Reviewed notice", operationKey: OPERATION_KEY }
+  for (const response of [{ action: "decline" as const }, { action: "cancel" as const }, { action: "accept" as const, content: { approve: false } }]) {
+    const fixture = await connectedFixture(context, { elicitationHandler: async () => response })
+    const result = await fixture.client.callTool({ name: "execute_broadcast_message", arguments: input })
+    assert.ok(["confirmation-declined", "confirmation-invalid"].includes(String(structuredContent(result).status)))
+    assert.equal(fixture.calls.broadcastMessageExecute, 0)
+  }
+  const fixture = await connectedModernStdioFixture(context)
+  const unsigned = await fixture.client.request({ method: "tools/call", params: {
+    name: "execute_broadcast_message", arguments: input,
+    inputResponses: { confirm_broadcast_message: { action: "accept", content: { approve: true } } },
+  } }, specTypeSchemas.CallToolResult)
+  assert.equal(structuredContent(unsigned).status, "confirmation-invalid")
+  const stale = await fixture.client.callTool({ name: "execute_broadcast_message", arguments: { ...input, planDigest: `hmac-sha256:${"f".repeat(64)}` } })
+  assert.equal(structuredContent(stale).status, "plan-changed")
+  assert.equal(fixture.calls.broadcastMessageExecute, 0)
+})
+
+
+test("MCP deliberate notification modern signed resume resolves an omitted digest", async (context) => {
+  const fixture = await connectedModernStdioFixture(context)
+  const input = { acknowledgeAudienceImpact: true, audience: { kind: "roles", roleIds: [ROLE_ID] }, channelId: CHANNEL_ID, guildId: GUILD_ID,
+    content: "Reviewed notice", operationKey: OPERATION_KEY }
+  const initial = await fixture.client.request({ method: "tools/call", params: {
+    name: "execute_broadcast_message", arguments: input,
+  } }, withInputRequired(specTypeSchemas.CallToolResult), { allowInputRequired: true })
+  assert.equal(initial.resultType, "input_required")
+  const result = await fixture.client.request({ method: "tools/call", params: {
+    name: "execute_broadcast_message", arguments: input, requestState: initial.requestState,
+    inputResponses: { confirm_broadcast_message: { action: "accept", content: { approve: true } } },
+  } }, specTypeSchemas.CallToolResult)
+  assert.equal(structuredContent(result).status, "completed")
+  assert.equal(fixture.calls.broadcastMessageExecute, 1)
+})
+
+test("MCP deliberate notification failure preserves only bounded diagnostic evidence", async (context) => {
+  const fixture = await connectedFixture(context, { elicitationHandler: async () => ({ action: "accept", content: { approve: true } }) })
+  fixture.service.executeBroadcastMessage = async () => { throw new BroadcastMessageExecutionError("Broadcast verification is uncertain", {
+    activityId: "broadcast-failure", activityRecordError: null, channelId: CHANNEL_ID, guildId: GUILD_ID,
+    error: "BroadcastMessageEvidenceError.role-mentions", messageId: MESSAGE_ID, operationKeyHash: OPERATION_KEY_HASH,
+    operationRecordError: null, planDigest: DIGEST, readbackMatched: false, responseMatched: true,
+    retryAfterMs: null, schemaVersion: 1, status: "uncertain",
+  }) }
+  const result = await fixture.client.callTool({ name: "execute_broadcast_message", arguments: {
+    acknowledgeAudienceImpact: true, audience: { kind: "roles", roleIds: [ROLE_ID] }, channelId: CHANNEL_ID, guildId: GUILD_ID,
+    content: "Private diagnostic notice", operationKey: OPERATION_KEY,
+  } })
+  const content = structuredContent(result)
+  assert.equal(content.status, "outcome-uncertain")
+  assert.match(JSON.stringify(content), /BroadcastMessageEvidenceError.role-mentions/u)
+  assert.doesNotMatch(JSON.stringify(content), new RegExp(`Private diagnostic notice|${ROLE_ID}|${OPERATION_KEY}`))
 })

@@ -361,6 +361,8 @@ function guidanceService(options: {
     throw new Error("Unexpected service call")
   }
   const service: DiscordToolService = {
+    planBroadcastMessage: unexpected,
+    executeBroadcastMessage: unexpected,
     messageNotificationAuthorization: unexpectedSync,
     addReaction: unexpected,
     addReactions: unexpected,
@@ -2485,6 +2487,13 @@ function guidanceService(options: {
         threadChangesEnabled: false,
         threadRetirementEnabled: false,
         threadRetirementIds: [],
+        roleNotificationsEnabled: false,
+        broadcastNotificationsEnabled: false,
+        roleNotificationGuildIds: [],
+        roleNotificationChannelIds: [],
+        roleNotificationRoleIds: [],
+        broadcastNotificationGuildIds: [],
+        broadcastNotificationChannelIds: [],
         threadGuildIds: [],
         threadIds: [],
         threadMemberUserIds: [],

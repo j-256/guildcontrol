@@ -5513,3 +5513,23 @@ test("JSONL activity log keeps Stage-instance evidence content-free", async (con
     assert.equal(persisted.includes(value), false)
   }
 })
+
+test("JSONL deliberate notifications persist only reviewed audience kind and content-free evidence", async (context) => {
+  const directory = await mkdtemp(join(tmpdir(), "guildcontrol-broadcast-log-"))
+  context.after(() => rm(directory, { recursive: true, force: true }))
+  const file = join(directory, "activity.jsonl")
+  const log = new JsonlActivityLog(file)
+  const entry = {
+    kind: "broadcast-message" as const, id: "broadcast-notice", timestamp: "2026-11-17T00:00:00.000Z", schemaVersion: 1,
+    guildId: "100000000000000001", channelId: "200000000000000001", audienceKind: "roles" as const,
+    operationKeyHash: `sha256:${"a".repeat(64)}`, planDigest: `hmac-sha256:${"b".repeat(64)}`,
+    status: "pending" as const, messageId: null, error: null, verification: null,
+  }
+  await log.append({ ...entry, content: "private-broadcast-body", roleIds: ["400000000000000001"], nonce: "private-nonce" } as never)
+  const listed = await log.list(10)
+  assert.equal(listed.entries.length, 1)
+  assert.equal(listed.entries[0]?.kind, "broadcast-message")
+  assert.doesNotMatch(await readFile(file, "utf8"), /private-broadcast|private-nonce|roleIds|content|nonce/u)
+  await assert.rejects(log.append({ ...entry, status: "completed", messageId: null, verification: "match" } as never))
+  await assert.rejects(log.append({ ...entry, audienceKind: "all" } as never))
+})

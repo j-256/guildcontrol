@@ -10723,3 +10723,149 @@ test("Discord client suppresses channel metadata content from failures and never
   )
   assert.equal(requests, 1)
 })
+
+test("Discord broadcast transport emits only canonical exact-role and broadcast mention payloads", async () => {
+  const requests: Array<{ body: unknown; method: string; url: string }> = []
+  const client = new DiscordClient({
+    apiBaseUrl: API_BASE_URL,
+    fetchImplementation: async (input, init) => {
+      requests.push({ body: JSON.parse(String(init?.body)), method: String(init?.method), url: String(input) })
+      return jsonResponse({ id: "300" })
+    },
+    token: TOKEN,
+  })
+  await client.createBroadcastMessage("200", {
+    audience: { kind: "roles", roleIds: ["10", "2"] },
+    content: "<@&2> <@&10>\nReviewed announcement",
+    nonce: "role-notice",
+  })
+  await client.createBroadcastMessage("200", {
+    audience: { kind: "everyone" }, content: "@everyone\nReviewed announcement", nonce: "everyone-notice",
+  })
+  await client.createBroadcastMessage("200", {
+    audience: { kind: "here" }, content: "@here\nReviewed announcement", nonce: "here-notice",
+  })
+  assert.deepEqual(requests, [
+    { body: { allowed_mentions: { parse: [], roles: ["2", "10"], replied_user: false }, content: "<@&2> <@&10>\nReviewed announcement", enforce_nonce: true, nonce: "role-notice" }, method: "POST", url: `${API_BASE_URL}/channels/200/messages` },
+    { body: { allowed_mentions: { parse: ["everyone"], replied_user: false }, content: "@everyone\nReviewed announcement", enforce_nonce: true, nonce: "everyone-notice" }, method: "POST", url: `${API_BASE_URL}/channels/200/messages` },
+    { body: { allowed_mentions: { parse: ["everyone"], replied_user: false }, content: "@here\nReviewed announcement", enforce_nonce: true, nonce: "here-notice" }, method: "POST", url: `${API_BASE_URL}/channels/200/messages` },
+  ])
+})
+
+test("Discord broadcast transport never retries failed or uncertain publication", async () => {
+  for (const outcome of [429, 503, "network"] as const) {
+    let requests = 0
+    const sleeps: number[] = []
+    const client = new DiscordClient({
+      apiBaseUrl: API_BASE_URL,
+      fetchImplementation: async () => {
+        requests += 1
+        if (outcome === "network") throw new TypeError("network unavailable")
+        return jsonResponse({ code: 20_016, message: "private failure", retry_after: 0 }, outcome)
+      },
+      maxRetries: 3,
+      sleep: async (milliseconds) => { sleeps.push(milliseconds) },
+      token: TOKEN,
+    })
+    await assert.rejects(async () => client.createBroadcastMessage("200", {
+      audience: { kind: "everyone" }, content: "@everyone\nReviewed announcement", nonce: "one-shot",
+    }, { automaticRateLimitRetry: true } as never))
+    assert.equal(requests, 1)
+    assert.deepEqual(sleeps, [])
+  }
+})
+
+test("Discord broadcast transport rejects raw authority and malformed audiences before fetching", () => {
+  let requests = 0
+  const client = new DiscordClient({
+    apiBaseUrl: API_BASE_URL,
+    fetchImplementation: async () => { requests += 1; return jsonResponse({}) },
+    token: TOKEN,
+  })
+  const safe = { audience: { kind: "roles", roleIds: ["2"] }, content: "<@&2>\nReviewed announcement", nonce: "one-shot" }
+  const inputs: unknown[] = [
+    null, [], {}, { ...safe, audience: null }, { ...safe, audience: [] },
+    { ...safe, audience: { kind: "users", userIds: ["2"] } },
+    { ...safe, audience: { kind: "roles", roleIds: [] } },
+    { ...safe, audience: { kind: "roles", roleIds: "2" } },
+    { ...safe, audience: { kind: "roles", roleIds: ["2", "2"] } },
+    { ...safe, audience: { kind: "roles", roleIds: ["0"] } },
+    { ...safe, audience: { kind: "roles", roleIds: ["02"] } },
+    { ...safe, audience: { kind: "roles", roleIds: [2] } },
+    { ...safe, audience: { kind: "roles", roleIds: ["18446744073709551616"] } },
+    { ...safe, audience: { kind: "roles", roleIds: ["2"], users: ["3"] } },
+    { ...safe, audience: { kind: "everyone", roleIds: ["2"] } },
+    { ...safe, audience: { kind: "here", parse: ["users"] } },
+    { ...safe, audience: { kind: "roles", roleIds: Array.from({ length: 11 }, (_, index) => String(index + 1)) } },
+    ...["allowedMentions", "allowed_mentions", "flags", "reply", "message_reference", "tts", "embeds", "poll", "files"].map((key) => ({ ...safe, [key]: {} })),
+  ]
+  for (const input of inputs) assert.throws(() => client.createBroadcastMessage("200", input as never), RangeError)
+  for (const channelId of ["0", "bad/channel", "", "0200"]) {
+    assert.throws(() => client.createBroadcastMessage(channelId, safe as never), RangeError)
+  }
+  assert.equal(requests, 0)
+})
+
+test("Discord broadcast transport enforces its exact prefix and mention-free Unicode body", () => {
+  let requests = 0
+  const client = new DiscordClient({
+    apiBaseUrl: API_BASE_URL,
+    fetchImplementation: async () => { requests += 1; return jsonResponse({}) },
+    token: TOKEN,
+  })
+  const safe = { audience: { kind: "roles", roleIds: ["10", "2"] }, content: "<@&2> <@&10>\nReviewed announcement", nonce: "one-shot" }
+  for (const content of [
+    "<@&10> <@&2>\nReviewed announcement", "<@&2>\nReviewed announcement", "<@&2> <@&10> Reviewed announcement",
+    " <@&2> <@&10>\nReviewed announcement", "<@&2> <@&10>\r\nReviewed announcement",
+    "<@&2> <@&10>\n", "<@&2> <@&10>\n \t\n", "<@&2> <@&10>\n<@123>",
+    "<@&2> <@&10>\n<@!123>", "<@&2> <@&10>\n<@&3>", "<@&2> <@&10>\n\\<@123>",
+    "<@&2> <@&10>\n`@everyone`", "<@&2> <@&10>\n\\@HERE", "<@&2> <@&10>\n@EvErYoNe",
+    "<@&2> <@&10>\n\ud800", "<@&2> <@&10>\n" + "x".repeat(2_000),
+  ]) assert.throws(() => client.createBroadcastMessage("200", { ...safe, content } as never), RangeError)
+  for (const audience of [{ kind: "everyone" }, { kind: "here" }]) {
+    for (const content of ["@Everyone\nNotice", "@here Notice", "@everyone @here\nNotice", "@here\n@everyone", "@everyone\n<@&2>"]) {
+      assert.throws(() => client.createBroadcastMessage("200", { ...safe, audience, content } as never), RangeError)
+    }
+  }
+  for (const nonce of [null, undefined, 1, "", " ", "x".repeat(26), "\ud800"]) {
+    assert.throws(() => client.createBroadcastMessage("200", { ...safe, nonce } as never), RangeError)
+  }
+  assert.equal(requests, 0)
+})
+
+test("Discord broadcast transport accepts bounded Unicode content and maximum role scope", async () => {
+  let sentContent = ""
+  const client = new DiscordClient({
+    apiBaseUrl: API_BASE_URL,
+    fetchImplementation: async (_input, init) => {
+      sentContent = JSON.parse(String(init?.body)).content
+      return jsonResponse({ id: "300" })
+    },
+    token: TOKEN,
+  })
+  const prefix = "<@&1> <@&2> <@&3> <@&4> <@&5> <@&6> <@&7> <@&8> <@&9> <@&10>\n"
+  const content = prefix + "✅" + "x".repeat(2_000 - prefix.length - 1)
+  await client.createBroadcastMessage("200", {
+    audience: { kind: "roles", roleIds: ["10", "9", "8", "7", "6", "5", "4", "3", "2", "1"] },
+    content, nonce: "x".repeat(25),
+  })
+  assert.equal(sentContent, content)
+})
+
+test("Discord ordinary message transport retains user-only mention authority", () => {
+  let requests = 0
+  const client = new DiscordClient({
+    apiBaseUrl: API_BASE_URL,
+    fetchImplementation: async () => { requests += 1; return jsonResponse({}) },
+    token: TOKEN,
+  })
+  for (const allowedMentions of [
+    { parse: ["roles"], replied_user: false },
+    { parse: ["everyone"], replied_user: false },
+    { parse: [], roles: ["2"], replied_user: false },
+    { users: ["3"], roles: ["2"], replied_user: false },
+  ]) {
+    assert.throws(() => client.createMessage("200", { allowedMentions, content: "@everyone <@&2>", nonce: "one-shot" } as never), RangeError)
+  }
+  assert.equal(requests, 0)
+})

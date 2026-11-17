@@ -845,6 +845,24 @@ export interface MessagePinActivity {
   verification: "drift" | "match" | null
 }
 
+export type BroadcastMessageActivityStatus = "pending" | "completed" | "failed" | "uncertain"
+
+export interface BroadcastMessageActivity {
+  kind: "broadcast-message"
+  id: string
+  timestamp: string
+  schemaVersion: number
+  guildId: string
+  channelId: string
+  audienceKind: "roles" | "everyone" | "here"
+  operationKeyHash: string
+  planDigest: string
+  status: BroadcastMessageActivityStatus
+  messageId: string | null
+  error: string | null
+  verification: "match" | null
+}
+
 export type AnnouncementCrosspostActivityStatus =
   | "completed"
   | "failed"
@@ -1811,6 +1829,7 @@ export interface ReactionModerationActivity {
 }
 
 export type ActivityEntry =
+  | BroadcastMessageActivity
   | AnnouncementCrosspostActivity
   | ApplicationEntitlementActivity
   | AnnouncementSubscriptionActivity
@@ -3252,6 +3271,69 @@ function parseMessagePinActivity(
     status: record.status as MessagePinActivityStatus,
     timestamp: record.timestamp,
     verification: record.verification as "drift" | "match" | null,
+  }
+}
+
+function parseBroadcastMessageActivity(
+  value: unknown,
+): BroadcastMessageActivity | undefined {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return undefined
+  const record = value as Record<string, unknown>
+  if (
+    record.schemaVersion !== SCHEMA_VERSION
+    || record.kind !== "broadcast-message"
+    || typeof record.id !== "string"
+    || !CONTENT_FREE_IDENTIFIER_PATTERN.test(record.id)
+    || typeof record.timestamp !== "string"
+    || Number.isNaN(Date.parse(record.timestamp))
+    || ![
+      "completed",
+      "failed",
+      "pending",
+      "uncertain",
+    ].includes(String(record.status))
+    || typeof record.guildId !== "string"
+    || !DISCORD_SNOWFLAKE_PATTERN.test(record.guildId)
+    || typeof record.channelId !== "string"
+    || !DISCORD_SNOWFLAKE_PATTERN.test(record.channelId)
+    || !(record.messageId === null || (typeof record.messageId === "string" && DISCORD_SNOWFLAKE_PATTERN.test(record.messageId)))
+    || !["roles", "everyone", "here"].includes(String(record.audienceKind))
+    || typeof record.operationKeyHash !== "string"
+    || !OPERATION_KEY_HASH_PATTERN.test(record.operationKeyHash)
+    || typeof record.planDigest !== "string"
+    || !REVIEWED_PLAN_DIGEST_PATTERN.test(record.planDigest)
+    || !(record.error === null || (
+      typeof record.error === "string"
+      && CONTENT_FREE_ERROR_PATTERN.test(record.error)
+    ))
+    || ![null, "match"].includes(record.verification as string | null)
+    || (record.status === "pending" && (
+      record.error !== null
+      || record.verification !== null
+      || record.messageId !== null
+    ))
+    || (record.status === "completed" && (record.verification !== "match" || record.messageId === null || record.error !== null))
+    || (["failed", "uncertain"].includes(String(record.status)) && (
+      record.error === null
+      || record.verification !== null
+    ))
+  ) {
+    return undefined
+  }
+  return {
+    audienceKind: record.audienceKind as BroadcastMessageActivity["audienceKind"],
+    channelId: record.channelId,
+    error: record.error,
+    guildId: record.guildId,
+    id: record.id,
+    kind: "broadcast-message",
+    messageId: record.messageId as string | null,
+    operationKeyHash: record.operationKeyHash,
+    planDigest: record.planDigest,
+    schemaVersion: SCHEMA_VERSION,
+    status: record.status as BroadcastMessageActivityStatus,
+    timestamp: record.timestamp,
+    verification: record.verification as "match" | null,
   }
 }
 
@@ -7175,7 +7257,8 @@ function parseStageInstanceActivity(
 }
 
 function parseActivityEntry(value: unknown): ActivityEntry | undefined {
-  return parseAnnouncementCrosspostActivity(value)
+  return parseBroadcastMessageActivity(value)
+    || parseAnnouncementCrosspostActivity(value)
     || parseBulkGuildBanActivity(value)
     || parseGuildPruneActivity(value)
     || parseMessageForwardActivity(value)

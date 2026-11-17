@@ -424,6 +424,13 @@ test("configuration strictly parses the MCP tool surface and risk-separated tool
     threadChangesEnabled: false,
     threadRetirementEnabled: false,
     threadRetirementIds: [],
+    roleNotificationsEnabled: false,
+    broadcastNotificationsEnabled: false,
+    roleNotificationGuildIds: [],
+    roleNotificationChannelIds: [],
+    roleNotificationRoleIds: [],
+    broadcastNotificationGuildIds: [],
+    broadcastNotificationChannelIds: [],
     threadGuildIds: [],
     threadIds: [],
     threadMemberUserIds: [],
@@ -1950,6 +1957,13 @@ test("configuration and policy require an exact administration guild and protect
     threadChangesEnabled: false,
     threadRetirementEnabled: false,
     threadRetirementIds: [],
+    roleNotificationsEnabled: false,
+    broadcastNotificationsEnabled: false,
+    roleNotificationGuildIds: [],
+    roleNotificationChannelIds: [],
+    roleNotificationRoleIds: [],
+    broadcastNotificationGuildIds: [],
+    broadcastNotificationChannelIds: [],
     threadGuildIds: [],
     threadIds: [],
     threadMemberUserIds: [],
@@ -5990,6 +6004,13 @@ test("scope policy enforces guild, read channel, and deletion channel allowlists
     threadChangesEnabled: false,
     threadRetirementEnabled: false,
     threadRetirementIds: [],
+    roleNotificationsEnabled: false,
+    broadcastNotificationsEnabled: false,
+    roleNotificationGuildIds: [],
+    roleNotificationChannelIds: [],
+    roleNotificationRoleIds: [],
+    broadcastNotificationGuildIds: [],
+    broadcastNotificationChannelIds: [],
     threadGuildIds: [],
     threadIds: [],
     threadMemberUserIds: [],
@@ -7005,4 +7026,34 @@ test("configuration and policy isolate reaction identities and moderation to exa
     }, { homeDirectory: "/test/home" }),
     /at most 100 unique IDs/,
   )
+})
+
+test("deliberate role and broadcast notifications require independent exact authority", () => {
+  const base = {
+    token: TOKEN,
+    readScope: { guildIds: [GUILD_ID], channelIds: [CHANNEL_ID, OTHER_CHANNEL_ID] },
+    scopes: {
+      roleNotificationGuildIds: [GUILD_ID], roleNotificationChannelIds: [CHANNEL_ID], roleNotificationRoleIds: [ROLE_ID],
+      broadcastNotificationGuildIds: [GUILD_ID], broadcastNotificationChannelIds: [OTHER_CHANNEL_ID],
+    },
+  }
+  const roles = { kind: "roles" as const, roleIds: [ROLE_ID] }
+  const disabled = new ScopePolicy(loadConnectorConfig(base, { homeDirectory: "/test/home" }))
+  assert.throws(() => disabled.assertBroadcastMessageAllowed(channel(), roles), /disabled/u)
+  const roleOnly = new ScopePolicy(loadConnectorConfig({ ...base, capabilities: { roleNotifications: true } }, { homeDirectory: "/test/home" }))
+  assert.equal(roleOnly.assertBroadcastMessageAllowed(channel(), roles), GUILD_ID)
+  assert.throws(() => roleOnly.assertBroadcastMessageAllowed(channel(), { kind: "everyone" }), /disabled/u)
+  assert.throws(() => roleOnly.assertBroadcastMessageAllowed(channel({ id: OTHER_CHANNEL_ID }), roles), /scope/u)
+  assert.throws(() => roleOnly.assertBroadcastMessageAllowed(channel(), { kind: "roles", roleIds: [OTHER_ROLE_ID] }), /scope/u)
+  assert.throws(() => roleOnly.assertBroadcastMessageAllowed(channel(), { kind: "roles", roleIds: [GUILD_ID] }), /everyone|scope/u)
+  const broadcastOnly = new ScopePolicy(loadConnectorConfig({ ...base, capabilities: { broadcastNotifications: true } }, { homeDirectory: "/test/home" }))
+  for (const kind of ["everyone", "here"] as const) {
+    assert.equal(broadcastOnly.assertBroadcastMessageAllowed(channel({ id: OTHER_CHANNEL_ID }), { kind }), GUILD_ID)
+    assert.throws(() => broadcastOnly.assertBroadcastMessageAllowed(channel(), { kind }), /scope/u)
+  }
+  assert.throws(() => broadcastOnly.assertBroadcastMessageAllowed(channel(), roles), /disabled/u)
+  assert.throws(() => broadcastOnly.assertBroadcastMessageAllowed(channel({ id: OTHER_CHANNEL_ID, type: DISCORD_CHANNEL_TYPES.publicThread }), { kind: "here" }), /direct|type/u)
+  for (const scopes of [{ roleNotificationGuildIds: [OTHER_GUILD_ID] }, { broadcastNotificationChannelIds: [ROLE_ID] }]) {
+    assert.throws(() => loadConnectorConfig({ ...base, scopes: { ...base.scopes, ...scopes } }, { homeDirectory: "/test/home" }), /subset/u)
+  }
 })

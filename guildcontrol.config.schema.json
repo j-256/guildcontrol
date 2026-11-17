@@ -11,6 +11,14 @@
       "default": {},
       "type": "object",
       "properties": {
+        "roleNotifications": {
+          "type": "boolean",
+          "description": "Enable role notifications policy"
+        },
+        "broadcastNotifications": {
+          "type": "boolean",
+          "description": "Enable broadcast notifications policy"
+        },
         "administration": {
           "type": "boolean",
           "description": "Enable administration policy"
@@ -975,6 +983,96 @@
       "default": {},
       "type": "object",
       "properties": {
+        "roleNotificationGuildIds": {
+          "minItems": 0,
+          "maxItems": 1000,
+          "type": "array",
+          "items": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[0-9]{1,20}$"
+              },
+              {
+                "type": "string",
+                "pattern": "^@[a-z0-9](?:[a-z0-9._-]{0,62}[a-z0-9])?$"
+              }
+            ]
+          },
+          "description": "Exact Discord ID allowlist for role notification guild ids; exact guilds groups may be referenced as @name"
+        },
+        "roleNotificationChannelIds": {
+          "minItems": 0,
+          "maxItems": 1000,
+          "type": "array",
+          "items": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[0-9]{1,20}$"
+              },
+              {
+                "type": "string",
+                "pattern": "^@[a-z0-9](?:[a-z0-9._-]{0,62}[a-z0-9])?$"
+              }
+            ]
+          },
+          "description": "Exact Discord ID allowlist for role notification channel ids; exact channels groups may be referenced as @name"
+        },
+        "roleNotificationRoleIds": {
+          "minItems": 0,
+          "maxItems": 1000,
+          "type": "array",
+          "items": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[0-9]{1,20}$"
+              },
+              {
+                "type": "string",
+                "pattern": "^@[a-z0-9](?:[a-z0-9._-]{0,62}[a-z0-9])?$"
+              }
+            ]
+          },
+          "description": "Exact Discord ID allowlist for role notification role ids; exact roles groups may be referenced as @name"
+        },
+        "broadcastNotificationGuildIds": {
+          "minItems": 0,
+          "maxItems": 1000,
+          "type": "array",
+          "items": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[0-9]{1,20}$"
+              },
+              {
+                "type": "string",
+                "pattern": "^@[a-z0-9](?:[a-z0-9._-]{0,62}[a-z0-9])?$"
+              }
+            ]
+          },
+          "description": "Exact Discord ID allowlist for broadcast notification guild ids; exact guilds groups may be referenced as @name"
+        },
+        "broadcastNotificationChannelIds": {
+          "minItems": 0,
+          "maxItems": 1000,
+          "type": "array",
+          "items": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[0-9]{1,20}$"
+              },
+              {
+                "type": "string",
+                "pattern": "^@[a-z0-9](?:[a-z0-9._-]{0,62}[a-z0-9])?$"
+              }
+            ]
+          },
+          "description": "Exact Discord ID allowlist for broadcast notification channel ids; exact channels groups may be referenced as @name"
+        },
         "adminGuildIds": {
           "minItems": 0,
           "maxItems": 1000,
@@ -2649,11 +2747,12 @@
         },
         "toolsets": {
           "minItems": 1,
-          "maxItems": 72,
+          "maxItems": 73,
           "type": "array",
           "items": {
             "type": "string",
             "enum": [
+              "broadcast-messages",
               "activity",
               "application-commands",
               "application-emojis",

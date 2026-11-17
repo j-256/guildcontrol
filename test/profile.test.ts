@@ -528,3 +528,14 @@ test("missing profiles have stable content-free lifecycle errors", async (contex
     /No trashed profile found: missing/,
   )
 })
+
+
+test("portable profiles cannot carry deliberate notification write authority", () => {
+  const valid = profile()
+  for (const capability of ["roleNotifications", "broadcastNotifications"]) {
+    assert.throws(() => parseConnectorProfile({ ...valid, capabilities: { ...valid.capabilities, [capability]: true } }), /notification.*profile|profile.*notification/iu)
+  }
+  for (const scope of ["roleNotificationGuildIds", "roleNotificationChannelIds", "roleNotificationRoleIds", "broadcastNotificationGuildIds", "broadcastNotificationChannelIds"]) {
+    assert.throws(() => parseConnectorProfile({ ...valid, scopes: { ...valid.scopes, [scope]: [GUILD_ID] } }), /notification.*profile|profile.*notification/iu)
+  }
+})

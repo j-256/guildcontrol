@@ -101,6 +101,11 @@ export function parseConnectorProfile(
     if (profile.readScope.guildMode !== "allowlist") {
       throw new ProfileError("Profiles require an exact guild read allowlist")
     }
+    if (profile.capabilities.roleNotifications || profile.capabilities.broadcastNotifications
+      || ["roleNotificationGuildIds", "roleNotificationChannelIds", "roleNotificationRoleIds", "broadcastNotificationGuildIds", "broadcastNotificationChannelIds"]
+        .some((name) => (profile.scopes[name as keyof typeof profile.scopes]?.length ?? 0) > 0)) {
+      throw new ProfileError("Deliberate notification write authority must remain outside portable profiles; use a private local configuration")
+    }
     return profile
   } catch (error) {
     if (error instanceof ConfigDocumentError) {

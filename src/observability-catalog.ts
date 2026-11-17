@@ -1,4 +1,6 @@
 export const MCP_TOOL_RISK_CLASSES = Object.freeze({
+  plan_broadcast_message: "discord-read",
+  execute_broadcast_message: "destructive-write",
   add_reaction: "interaction-write",
   add_reactions: "interaction-write",
   check_soundboard_playback: "discord-read",
