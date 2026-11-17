@@ -207,6 +207,8 @@ const GUILD_MEDIA_TARGETS = 5
 const GUILD_MEDIA_COLLECTIONS = ["guild-settings", "community", "roles", "members"] as const
 const ATTACHMENT_MESSAGE_TARGETS = 1
 const CHANNEL_CREATION_MAX_TARGETS = 2
+const CHANNEL_TYPE_CONVERSION_MIN_TARGETS = 2
+const CHANNEL_TYPE_CONVERSION_MAX_TARGETS = 3
 const CHANNEL_MOVE_SYNC_MIN_TARGETS = 3
 const CHANNEL_MOVE_SYNC_MAX_TARGETS = 4
 const STAGE_VOICE_TARGETS = 3
@@ -287,13 +289,13 @@ function channelCreationReceiptEvidence(value: unknown, claim: WriteClaimRecord)
   return receipt.status as OperationReceiptStatus
 }
 
-function channelMoveSyncReceiptEvidence(value: unknown, claim: WriteClaimRecord): ReceiptEvidence {
+function channelManagementReceiptEvidence(value: unknown, claim: WriteClaimRecord): ReceiptEvidence {
   const receipt = ownStandardReceipt(value)
   if (!receipt) return "unreadable"
   const guild = claim.targets.find(target => target.kind === "guild-collection")
   const channels = claim.targets.filter(target => target.kind === "channel")
   const resourceMatches = receipt.resourceId === null || typeof receipt.resourceId === "string" && channels.some(target => target.kind === "channel" && target.id === receipt.resourceId)
-  if (receipt.kind !== "channel-move-sync" || receipt.schemaVersion !== STRICT_STANDARD_RECEIPT_SCHEMA_VERSION
+  if (receipt.kind !== claim.kind || !["channel-move-sync", "channel-type-conversion"].includes(claim.kind) || receipt.schemaVersion !== STRICT_STANDARD_RECEIPT_SCHEMA_VERSION
     || receipt.operationKeyHash !== claim.operationKeyHash || receipt.planDigest !== claim.planDigest
     || guild?.kind !== "guild-collection" || guild.collection !== "channels" || receipt.guildId !== guild.guildId || !canonicalPositiveId(receipt.guildId)
     || !resourceMatches || typeof receipt.activityId !== "string" || !CONTENT_FREE_IDENTIFIER_PATTERN.test(receipt.activityId)
@@ -564,6 +566,9 @@ function normalizeTargets(
   } else if (kind === "webhook-change") {
     maximum = WEBHOOK_CHANGE_MAX_TARGETS
     minimum = WEBHOOK_CHANGE_MIN_TARGETS
+  } else if (kind === "channel-type-conversion") {
+    maximum = CHANNEL_TYPE_CONVERSION_MAX_TARGETS
+    minimum = CHANNEL_TYPE_CONVERSION_MIN_TARGETS
   } else if (kind === "channel-move-sync") {
     maximum = CHANNEL_MOVE_SYNC_MAX_TARGETS
     minimum = CHANNEL_MOVE_SYNC_MIN_TARGETS
@@ -617,6 +622,14 @@ function normalizeTargets(
     if (byDescriptor.size !== ATTACHMENT_MESSAGE_TARGETS || target?.kind !== "channel" || !canonicalPositiveId(target.id)) {
       throw new WriteCoordinationStateError("Discord attachment coordination requires one exact canonical channel target")
     }
+  }
+  if (kind === "channel-type-conversion") {
+    const targets = [...byDescriptor.values()]
+    const channels = targets.filter(target => target.kind === "channel")
+    const guilds = targets.filter(target => target.kind === "guild-collection")
+    if (values.length !== byDescriptor.size || channels.length < CHANNEL_TYPE_CONVERSION_MIN_TARGETS - 1 || channels.length > CHANNEL_TYPE_CONVERSION_MAX_TARGETS - 1 || guilds.length !== 1
+      || targets.length !== channels.length + guilds.length || channels.some(target => target.kind !== "channel" || !canonicalPositiveId(target.id))
+      || guilds.some(target => target.kind !== "guild-collection" || target.collection !== "channels" || !canonicalPositiveId(target.guildId))) throw new WriteCoordinationStateError("Channel type conversion requires one channels guild collection and distinct exact target/parent channels")
   }
   if (kind === "channel-move-sync") {
     const targets = [...byDescriptor.values()]
@@ -1673,8 +1686,8 @@ export class FileWriteCoordinator implements WriteCoordinator {
       if (record.kind === "attachment-message") {
         return receipt === undefined ? "missing" : attachmentMessageReceiptEvidence(receipt, record)
       }
-      if (record.kind === "channel-move-sync") {
-        return receipt === undefined ? "missing" : channelMoveSyncReceiptEvidence(receipt, record)
+      if (record.kind === "channel-type-conversion" || record.kind === "channel-move-sync") {
+        return receipt === undefined ? "missing" : channelManagementReceiptEvidence(receipt, record)
       }
       if (record.kind === "stage-participant-change" || record.kind === "stage-self-change") {
         return receipt === undefined ? "missing" : stageVoiceReceiptEvidence(receipt, record)

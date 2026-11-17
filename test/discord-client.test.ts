@@ -14409,3 +14409,257 @@ test("Discord move-sync transport preserves original cancellation and refuses la
     assert.equal(callbacks, 0)
   }
 }))
+
+async function withTypeConversionOfflineTraffic(run: () => Promise<void>): Promise<void> {
+  const original = globalThis.fetch
+  let calls = 0
+  globalThis.fetch = async () => { calls++; throw new Error("Unexpected global fetch in type-conversion test") }
+  try { await run() } finally { globalThis.fetch = original; assert.equal(calls, 0) }
+}
+
+function typeConversionClient(
+  fetchImplementation: NonNullable<ConstructorParameters<typeof DiscordClient>[0]["fetchImplementation"]>,
+  options: Partial<ConstructorParameters<typeof DiscordClient>[0]> = {},
+): DiscordClient {
+  return new DiscordClient({ maxRetries: 0, ...options, apiBaseUrl: "https://channel-type-conversion.invalid/api/v10", token: TOKEN,
+    fetchImplementation: async (input, init) => {
+      assert.equal(new URL(String(input)).hostname, "channel-type-conversion.invalid")
+      assert.equal(init?.redirect, "error")
+      return fetchImplementation(input, init)
+    } })
+}
+
+const TYPE_CONVERSION_WEBHOOK = { id: "400", type: 1, guild_id: "100", channel_id: "200", application_id: null }
+
+test("Discord type-conversion transport uses exact finite dependency reads and a type-only PATCH", () => withTypeConversionOfflineTraffic(async () => {
+  const requests: Array<{ path: string; query: string; method: string | undefined; body: unknown; reason: string | null }> = []
+  const observations: RecordedObservation[] = []
+  const client = typeConversionClient(async (input, init) => {
+    const url = new URL(String(input))
+    requests.push({ path: url.pathname, query: url.search, method: init?.method, body: init?.body ? JSON.parse(String(init.body)) : null,
+      reason: new Headers(init?.headers).get("X-Audit-Log-Reason") })
+    if (url.pathname.endsWith("/webhooks")) return jsonResponse([{ ...TYPE_CONVERSION_WEBHOOK, token: "private-conversion-token", url: "https://private.invalid/token", avatar: "private-conversion-avatar", user: { username: "private-conversion-profile" } }])
+    if (url.pathname.endsWith("/channels")) return jsonResponse([moveSyncResponse()])
+    if (url.pathname.includes("/threads/")) return jsonResponse({ threads: [], members: [], has_more: false })
+    return jsonResponse(moveSyncResponse())
+  }, { observer: recordingObserver(observations) })
+  assert.deepEqual(await client.getChannelForTypeConversion("200"), moveSyncResponse())
+  assert.deepEqual(await client.getGuildChannelsForTypeConversion("100"), [moveSyncResponse()])
+  assert.deepEqual(await client.getActiveThreadsForTypeConversion("100"), { threads: [], members: [], has_more: false })
+  assert.deepEqual(await client.getArchivedThreadsForTypeConversion("200", "public"), { threads: [], members: [], has_more: false })
+  assert.deepEqual(await client.getArchivedThreadsForTypeConversion("200", "private"), { threads: [], members: [], has_more: false })
+  assert.deepEqual(await client.getWebhooksForTypeConversion("200"), [{ id: "400", type: 1, guildId: "100", guildObserved: true, channelId: "200", channelObserved: true, applicationId: null, applicationObserved: true, unknownFieldCount: 0, discardedFieldCount: 4 }])
+  await client.modifyChannelTypeConversion("200", { type: 5 }, "private conversion café / reason")
+  await client.modifyChannelTypeConversion("200", { type: 0 }, "private conversion café / reason")
+  assert.deepEqual(requests, [
+    { path: "/api/v10/channels/200", query: "", method: "GET", body: null, reason: null },
+    { path: "/api/v10/guilds/100/channels", query: "", method: "GET", body: null, reason: null },
+    { path: "/api/v10/guilds/100/threads/active", query: "", method: "GET", body: null, reason: null },
+    { path: "/api/v10/channels/200/threads/archived/public", query: "?limit=100", method: "GET", body: null, reason: null },
+    { path: "/api/v10/channels/200/threads/archived/private", query: "?limit=100", method: "GET", body: null, reason: null },
+    { path: "/api/v10/channels/200/webhooks", query: "", method: "GET", body: null, reason: null },
+    { path: "/api/v10/channels/200", query: "", method: "PATCH", body: { type: 5 }, reason: encodeURIComponent("private conversion café / reason") },
+    { path: "/api/v10/channels/200", query: "", method: "PATCH", body: { type: 0 }, reason: encodeURIComponent("private conversion café / reason") },
+  ])
+  assert.deepEqual(observations.map(row => row.operation), ["get_channel_for_type_conversion", "get_guild_channels_for_type_conversion", "get_active_threads_for_type_conversion", "get_archived_threads_for_type_conversion", "get_archived_threads_for_type_conversion", "get_webhooks_for_type_conversion", "modify_channel_type_conversion", "modify_channel_type_conversion"])
+  assert.doesNotMatch(JSON.stringify(observations), /private-conversion|private conversion|\/100|\/200|test-discord-token/u)
+}))
+
+type TypeConversionTransportMethod = "channel" | "inventory" | "active" | "public" | "private" | "webhooks" | "mutation"
+function invokeTypeConversion(client: DiscordClient, method: TypeConversionTransportMethod, options: { signal?: AbortSignal } = {}): Promise<unknown> {
+  if (method === "channel") return client.getChannelForTypeConversion("200", options)
+  if (method === "inventory") return client.getGuildChannelsForTypeConversion("100", options)
+  if (method === "active") return client.getActiveThreadsForTypeConversion("100", options)
+  if (method === "public" || method === "private") return client.getArchivedThreadsForTypeConversion("200", method, options)
+  if (method === "webhooks") return client.getWebhooksForTypeConversion("200", options)
+  return client.modifyChannelTypeConversion("200", { type: 5 }, "private conversion reason", options)
+}
+function typeConversionPayload(method: TypeConversionTransportMethod): unknown {
+  if (method === "inventory") return [moveSyncResponse()]
+  if (method === "webhooks") return [TYPE_CONVERSION_WEBHOOK]
+  if (method === "active" || method === "public" || method === "private") return { threads: [], members: [], has_more: false }
+  return moveSyncResponse()
+}
+const TYPE_CONVERSION_METHODS: readonly TypeConversionTransportMethod[] = ["channel", "inventory", "active", "public", "private", "webhooks", "mutation"]
+
+test("Discord type-conversion transport closes every selector and options graph before callbacks", () => withTypeConversionOfflineTraffic(async () => {
+  let calls = 0
+  let callbacks = 0
+  const client = typeConversionClient(async () => { calls++; return jsonResponse(moveSyncResponse()) })
+  const proxy = new Proxy({}, { getPrototypeOf() { callbacks++; return Object.prototype }, ownKeys() { callbacks++; return [] } })
+  const coercible = { toString() { callbacks++; return "200" } }
+  for (const id of ["0", "0200", "18446744073709551616", "@me", "200?limit=1", coercible, proxy]) {
+    await assert.rejects(client.getChannelForTypeConversion(id as never))
+    await assert.rejects(client.getGuildChannelsForTypeConversion(id as never))
+    await assert.rejects(client.getActiveThreadsForTypeConversion(id as never))
+    await assert.rejects(client.getArchivedThreadsForTypeConversion(id as never, "public"))
+    await assert.rejects(client.getWebhooksForTypeConversion(id as never))
+    await assert.rejects(client.modifyChannelTypeConversion(id as never, { type: 5 }, "Reviewed"))
+  }
+  const typeGetter = Object.defineProperty({}, "type", { enumerable: true, get() { callbacks++; return 5 } })
+  const serializer = { type: 5, toJSON() { callbacks++; return { type: 0 } } }
+  for (const body of [null, [], proxy, typeGetter, serializer, Object.create({ type: 5 }), { type: undefined }, { type: null }, { type: "5" }, { type: 2 }, { type: 15 }, { type: -0 }, { type: 5, topic: "secret" }, { type: 5, parentId: "300" }, { type: 5, permissionOverwrites: [] }, { type: 5, position: 1 }]) await assert.rejects(client.modifyChannelTypeConversion("200", body as never, "Reviewed"))
+  for (const kind of [undefined, null, "joined-private", "private?limit=1", "public/extra", "PUBLIC", proxy, coercible]) await assert.rejects(client.getArchivedThreadsForTypeConversion("200", kind as never))
+  for (const reason of [undefined, null, "", " ", "\ud800", "x".repeat(513), proxy, coercible]) await assert.rejects(client.modifyChannelTypeConversion("200", { type: 5 }, reason as never))
+  const optionGetter = Object.defineProperty({}, "signal", { enumerable: true, get() { callbacks++; return new AbortController().signal } })
+  const signal = new AbortController().signal
+  Object.defineProperty(signal, "aborted", { get() { callbacks++; return false } })
+  for (const options of [proxy, optionGetter, { signal }, { limit: 1 }, { before: "300" }, { after: "300" }, { reason: "secret" }, { withMember: true }]) {
+    for (const method of TYPE_CONVERSION_METHODS) await assert.rejects(invokeTypeConversion(client, method, options as never))
+  }
+  assert.equal(calls, 0)
+  assert.equal(callbacks, 0)
+  const input = { type: 5 as 0 | 5 }
+  const captured = typeConversionClient(async (_url, init) => {
+    input.type = 0
+    assert.deepEqual(JSON.parse(String(init?.body)), { type: 5 })
+    return jsonResponse(moveSyncResponse())
+  })
+  await captured.modifyChannelTypeConversion("200", input, "Reviewed")
+}))
+
+test("Discord type-conversion transport requires strict200 without redirects retries fallback or private provider error values", () => withTypeConversionOfflineTraffic(async () => {
+  for (const method of TYPE_CONVERSION_METHODS) for (const status of [201, 204, 302, 403, 404, 408, 429, 503, "network", "body"] as const) {
+    for (const code of [50013, "50013", "private-conversion-code", -1, 1.5]) {
+      let calls = 0
+      const observations: RecordedObservation[] = []
+      const client = typeConversionClient(async () => {
+        calls++
+        if (status === "network") throw new Error("private-conversion-network")
+        if (status === 204) return new Response(null, { status })
+        const response = jsonResponse({ code, message: "private-conversion-provider", retry_after: 0.001 }, status === "body" ? 200 : status)
+        if (status === "body") Object.defineProperty(response, "text", { value: async () => { throw new Error("private-conversion-body") } })
+        return response
+      }, { maxRetries: 3, sleep: async () => assert.fail("No type-conversion transport retry"), observer: recordingObserver(observations) })
+      await assert.rejects(invokeTypeConversion(client, method), error => {
+        assert.ok(error instanceof Error)
+        assert.equal("cause" in error, false)
+        assert.doesNotMatch(String(error) + JSON.stringify(error), /private.conversion|\/100|\/200|test-discord-token/u)
+        if (error instanceof DiscordApiError) assert.equal(error.code, code === 50013 ? 50013 : undefined)
+        return true
+      })
+      assert.equal(calls, 1)
+      assert.doesNotMatch(JSON.stringify(observations), /private.conversion|test-discord-token/u)
+    }
+  }
+}))
+
+test("Discord type-conversion transport binds original native cancellation before and after every bounded body read", () => withTypeConversionOfflineTraffic(async () => {
+  for (const method of TYPE_CONVERSION_METHODS) {
+    let calls = 0
+    let callbacks = 0
+    const early = new AbortController()
+    early.abort(new Error("private-conversion-early"))
+    const client = typeConversionClient(async () => { calls++; return jsonResponse(typeConversionPayload(method)) })
+    await assert.rejects(invokeTypeConversion(client, method, { signal: early.signal }))
+    assert.equal(calls, 0)
+    const late = new AbortController()
+    const options: { signal?: AbortSignal } = { signal: late.signal }
+    const delayed = typeConversionClient(async () => {
+      calls++
+      const response = jsonResponse(typeConversionPayload(method))
+      Object.defineProperty(response, "text", { value: async () => {
+        delete options.signal
+        Object.defineProperty(late.signal, "aborted", { get() { callbacks++; return false } })
+        Object.defineProperty(late.signal, "throwIfAborted", { value() { callbacks++ } })
+        late.abort(new Error("private-conversion-late"))
+        return JSON.stringify(typeConversionPayload(method))
+      } })
+      return response
+    })
+    await assert.rejects(invokeTypeConversion(delayed, method, options), error => {
+      assert.ok(error instanceof Error)
+      assert.equal("cause" in error, false)
+      assert.doesNotMatch(String(error) + JSON.stringify(error), /private-conversion/u)
+      return true
+    })
+    assert.equal(calls, 1)
+    assert.equal(callbacks, 0)
+  }
+}))
+
+test("Discord type-conversion transport applies UTF8 record and whole dependency bounds before JSON without per-row truncation", () => withTypeConversionOfflineTraffic(async () => {
+  const recordCap = 65_536
+  const dependencyCap = 8 * 1_024 * 1_024
+  for (const method of TYPE_CONVERSION_METHODS) {
+    const cap = method === "channel" || method === "mutation" ? recordCap : dependencyCap
+    const template = method === "inventory" ? [{ future: "" }] : method === "webhooks" ? [{ ...TYPE_CONVERSION_WEBHOOK, future: "" }] : { future: "" }
+    const encoded = JSON.stringify(template)
+    const replacement = "x".repeat(cap - Buffer.byteLength(encoded) - 2) + "é"
+    let text = encoded.replace('"future":""', `"future":"${replacement}"`)
+    assert.equal(Buffer.byteLength(text), cap)
+    const client = typeConversionClient(async () => new Response(text, { status: 200 }))
+    const value = await invokeTypeConversion(client, method)
+    if (method === "webhooks") {
+      assert.equal((value as Array<{ unknownFieldCount: number }>)[0]?.unknownFieldCount, 1)
+      assert.doesNotMatch(JSON.stringify(value), /future|xxxx/u)
+    } else assert.deepEqual(value, JSON.parse(text))
+    text += " "
+    await assert.rejects(invokeTypeConversion(client, method), /local response bound/u)
+  }
+  for (const method of TYPE_CONVERSION_METHODS) {
+    let text = "{"
+    const client = typeConversionClient(async () => new Response(text, { status: 200 }))
+    for (const raw of [null, "private-conversion-raw", method === "inventory" || method === "webhooks" ? {} : [], { future: "\ud800" }]) {
+      text = JSON.stringify(raw)
+      await assert.rejects(invokeTypeConversion(client, method))
+    }
+    text = "{"
+    await assert.rejects(invokeTypeConversion(client, method))
+  }
+}))
+
+test("Discord type-conversion webhook inventory immediately excludes private fields and preserves known survivor presence", () => withTypeConversionOfflineTraffic(async () => {
+  let raw: unknown = [
+    { ...TYPE_CONVERSION_WEBHOOK, token: "private-conversion-token", url: "private-conversion-url", avatar: "private-conversion-avatar", name: "private-conversion-name", user: { username: "private-conversion-user" }, source_guild: { name: "private-conversion-source" }, source_channel: { name: "private-conversion-source" }, future: "private-conversion-future" },
+    { id: "401", type: 2, channel_id: "200" },
+    { id: "402", type: 3, guild_id: null, channel_id: null, application_id: null },
+  ]
+  const client = typeConversionClient(async () => jsonResponse(raw))
+  const projected = await client.getWebhooksForTypeConversion("200")
+  assert.deepEqual(projected, [
+    { id: "400", type: 1, guildId: "100", guildObserved: true, channelId: "200", channelObserved: true, applicationId: null, applicationObserved: true, unknownFieldCount: 1, discardedFieldCount: 7 },
+    { id: "401", type: 2, guildId: null, guildObserved: false, channelId: "200", channelObserved: true, applicationId: null, applicationObserved: false, unknownFieldCount: 0, discardedFieldCount: 0 },
+    { id: "402", type: 3, guildId: null, guildObserved: true, channelId: null, channelObserved: true, applicationId: null, applicationObserved: true, unknownFieldCount: 0, discardedFieldCount: 0 },
+  ])
+  assert.doesNotMatch(JSON.stringify(projected), /private-conversion|token|url|avatar|username|source_guild|source_channel/u)
+  for (const row of [
+    { ...TYPE_CONVERSION_WEBHOOK, id: "0400" }, { ...TYPE_CONVERSION_WEBHOOK, type: 4 },
+    { ...TYPE_CONVERSION_WEBHOOK, channel_id: "300" }, { ...TYPE_CONVERSION_WEBHOOK, guild_id: null },
+    { id: "400", type: 1, channel_id: "200" }, { ...TYPE_CONVERSION_WEBHOOK, application_id: "01" },
+  ]) { raw = [row]; await assert.rejects(client.getWebhooksForTypeConversion("200")) }
+  raw = [TYPE_CONVERSION_WEBHOOK, TYPE_CONVERSION_WEBHOOK]
+  await assert.rejects(client.getWebhooksForTypeConversion("200"))
+  raw = []
+  assert.deepEqual(await client.getWebhooksForTypeConversion("200"), [])
+}))
+
+test("Discord type-conversion transport accepts exact thread reads without projection and closes bounded provider containers", () => withTypeConversionOfflineTraffic(async () => {
+  let raw: unknown = moveSyncResponse()
+  const client = typeConversionClient(async () => jsonResponse(raw))
+  for (const type of [10, 11, 12]) {
+    raw = { id: "600", guild_id: "100", parent_id: "200", type, name: "private-conversion-thread", thread_metadata: { archived: true }, future: { value: "private-conversion-witness" } }
+    assert.deepEqual(await client.getChannelForTypeConversion("600"), raw)
+  }
+  raw = Array.from({ length: 1_001 }, () => ({}))
+  await assert.rejects(client.getGuildChannelsForTypeConversion("100"))
+  raw = { threads: Array.from({ length: 1_001 }, () => ({})), members: [], has_more: false }
+  await assert.rejects(client.getActiveThreadsForTypeConversion("100"))
+  await assert.rejects(client.getArchivedThreadsForTypeConversion("200", "public"))
+  raw = Array.from({ length: 16 }, (_, index) => ({ ...TYPE_CONVERSION_WEBHOOK, id: String(index + 1_000) }))
+  await assert.rejects(client.getWebhooksForTypeConversion("200"))
+  raw = [{ id: "401", type: 2 }]
+  assert.deepEqual(await client.getWebhooksForTypeConversion("200"), [{ id: "401", type: 2, guildId: null, guildObserved: false, channelId: null, channelObserved: false, applicationId: null, applicationObserved: false, unknownFieldCount: 0, discardedFieldCount: 0 }])
+}))
+
+test("Discord type-conversion transport refuses hostile genuine signal prototypes without reflection callbacks", () => withTypeConversionOfflineTraffic(async () => {
+  let callbacks = 0
+  let calls = 0
+  const controller = new AbortController()
+  const prototype = new Proxy(AbortSignal.prototype, { getPrototypeOf() { callbacks++; return AbortSignal.prototype }, get() { callbacks++; return undefined }, ownKeys() { callbacks++; return [] } })
+  Object.setPrototypeOf(controller.signal, prototype)
+  const client = typeConversionClient(async () => { calls++; return jsonResponse(moveSyncResponse()) })
+  for (const method of TYPE_CONVERSION_METHODS) await assert.rejects(invokeTypeConversion(client, method, { signal: controller.signal }))
+  assert.equal(calls, 0)
+  assert.equal(callbacks, 0)
+}))

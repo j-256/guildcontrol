@@ -413,6 +413,9 @@ test("configuration strictly parses the MCP tool surface and risk-separated tool
     mcpReadResponseMaxBytes: 1_048_576,
     permissionOverwriteChannelIds: [],
     permissionOverwritesEnabled: false,
+    channelTypeConversionsEnabled: false,
+    channelTypeConversionGuildIds: [],
+    channelTypeConversionChannelIds: [],
     channelMoveSyncChangesEnabled: false,
     channelMoveSyncCategoryIds: [],
     permissionSyncChannelIds: [],
@@ -1974,6 +1977,9 @@ test("configuration and policy require an exact administration guild and protect
     mcpReadResponseMaxBytes: 1_048_576,
     permissionOverwriteChannelIds: [],
     permissionOverwritesEnabled: false,
+    channelTypeConversionsEnabled: false,
+    channelTypeConversionGuildIds: [],
+    channelTypeConversionChannelIds: [],
     channelMoveSyncChangesEnabled: false,
     channelMoveSyncCategoryIds: [],
     permissionSyncChannelIds: [],
@@ -6050,6 +6056,9 @@ test("scope policy enforces guild, read channel, and deletion channel allowlists
     mcpReadResponseMaxBytes: 1_048_576,
     permissionOverwriteChannelIds: [],
     permissionOverwritesEnabled: false,
+    channelTypeConversionsEnabled: false,
+    channelTypeConversionGuildIds: [],
+    channelTypeConversionChannelIds: [],
     channelMoveSyncChangesEnabled: false,
     channelMoveSyncCategoryIds: [],
     permissionSyncChannelIds: [],
@@ -7384,4 +7393,26 @@ test("combined channel move sync intersects ordering sync and exact destination 
   assert.deepEqual(policy.describe().channelMoveSyncCategoryIds, [OTHER_CHANNEL_ID])
   for (const invalid of ["0", "01", "18446744073709551616"]) assert.throws(() => loadConnectorConfig({ ...base, scopes: { ...base.scopes, channelMoveSyncCategoryIds: [invalid] } }))
   assert.throws(() => loadConnectorConfig({ ...base, readScope: { ...base.readScope, channelIds: [CHANNEL_ID] } }), /subset/u)
+})
+
+
+test("channel type conversion has separate exact guild and channel authority", () => {
+  const base = { token: TOKEN, readScope: { guildIds: [GUILD_ID], channelIds: [CHANNEL_ID] }, scopes: { channelTypeConversionGuildIds: [GUILD_ID], channelTypeConversionChannelIds: [CHANNEL_ID] } }
+  assert.equal(loadConnectorConfig(base).allowChannelTypeConversions, false)
+  const policy = new ScopePolicy(loadConnectorConfig({ ...base, capabilities: { channelTypeConversions: true } }))
+  assert.equal(policy.assertChannelTypeConversionAllowed(channel()), GUILD_ID)
+  assert.equal(policy.assertChannelTypeConversionAllowed(channel({ type: 5 })), GUILD_ID)
+  assert.throws(() => new ScopePolicy(loadConnectorConfig(base)).assertChannelTypeConversionAllowed(channel()), PolicyError)
+  for (const type of [2, 4, 10, 11, 12, 13, 14, 15, 16]) assert.throws(() => policy.assertChannelTypeConversionAllowed(channel({ type })), PolicyError)
+  assert.throws(() => policy.assertChannelTypeConversionAllowed(channel({ id: OTHER_CHANNEL_ID })), PolicyError)
+  assert.throws(() => policy.assertChannelTypeConversionAllowed(channel({ guild_id: OTHER_GUILD_ID })), PolicyError)
+  for (const key of ["channelTypeConversionGuildIds", "channelTypeConversionChannelIds"] as const) {
+    assert.throws(() => loadConnectorConfig({ ...base, capabilities: { channelTypeConversions: true }, scopes: { ...base.scopes, [key]: [] } }))
+    for (const id of ["0", "01", "18446744073709551616"]) assert.throws(() => loadConnectorConfig({ ...base, scopes: { ...base.scopes, [key]: [id] } }))
+  }
+  assert.throws(() => loadConnectorConfig({ ...base, readScope: { guildIds: [OTHER_GUILD_ID], channelIds: [CHANNEL_ID] } }), /subset/u)
+  assert.throws(() => loadConnectorConfig({ ...base, readScope: { guildIds: [GUILD_ID], channelIds: [OTHER_CHANNEL_ID] } }), /subset/u)
+  assert.equal(policy.describe().channelTypeConversionsEnabled, true)
+  assert.deepEqual(policy.describe().channelTypeConversionGuildIds, [GUILD_ID])
+  assert.deepEqual(policy.describe().channelTypeConversionChannelIds, [CHANNEL_ID])
 })

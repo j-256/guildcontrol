@@ -1,4 +1,11 @@
 import {
+  captureChannelTypeConversionData,
+  captureChannelTypeConversionRequestOptions,
+  projectChannelTypeConversionWebhooks,
+  CHANNEL_TYPE_CONVERSION_LIMITS,
+  type ChannelTypeConversionWebhookSnapshot,
+} from "./channel-type-conversion.js"
+import {
   captureChannelMoveSyncData,
   captureChannelMoveSyncRequestOptions,
   canonicalChannelMoveSyncId,
@@ -1747,6 +1754,10 @@ export type ModifyGuildMemberVoiceInput =
   | { deaf: boolean }
   | { mute: boolean }
 
+export interface ModifyChannelTypeConversionInput {
+  type: 0 | 5
+}
+
 export interface ModifyChannelMoveSyncInput {
   parentId: string
   permissionOverwrites: readonly ChannelMoveSyncOverwrite[]
@@ -1925,6 +1936,12 @@ const DIRECT_STATIC_EMBED_SNAPSHOT_LIMITS = Object.freeze({
 })
 
 const NUMERIC_PROVIDER_CODE_OPERATIONS: ReadonlySet<DiscordRestOperation> = new Set([
+  "get_channel_for_type_conversion",
+  "get_guild_channels_for_type_conversion",
+  "get_active_threads_for_type_conversion",
+  "get_archived_threads_for_type_conversion",
+  "get_webhooks_for_type_conversion",
+  "modify_channel_type_conversion",
   "get_channel_for_move_sync",
   "get_guild_channels_for_move_sync",
   "modify_channel_move_sync",
@@ -1952,6 +1969,12 @@ const NUMERIC_PROVIDER_CODE_OPERATIONS: ReadonlySet<DiscordRestOperation> = new 
 ])
 
 const CONTENT_SENSITIVE_REST_OPERATIONS: ReadonlySet<DiscordRestOperation> = new Set([
+  "get_channel_for_type_conversion",
+  "get_guild_channels_for_type_conversion",
+  "get_active_threads_for_type_conversion",
+  "get_archived_threads_for_type_conversion",
+  "get_webhooks_for_type_conversion",
+  "modify_channel_type_conversion",
   "get_channel_for_move_sync",
   "get_guild_channels_for_move_sync",
   "modify_channel_move_sync",
@@ -4980,6 +5003,44 @@ function capturedStageParticipantSuppressionInput(value: unknown): SetStageParti
     return { channelId: record.channelId as string, suppressed: record.suppressed }
   } catch {
     throw new RangeError("Discord Stage participant input requires exact channel and suppression data")
+  }
+}
+
+function capturedChannelTypeConversionInput(value: unknown): ModifyChannelTypeConversionInput {
+  try {
+    const captured = captureChannelTypeConversionData(value)
+    if (!captured || typeof captured !== "object" || Array.isArray(captured)) throw new RangeError()
+    const record = captured as Record<string, unknown>
+    if (Object.keys(record).length !== 1 || !hasOnlyKeys(record, ["type"]) || record.type !== 0 && record.type !== 5) throw new RangeError()
+    return { type: record.type }
+  } catch {
+    throw new RangeError("Discord channel conversion input requires only a supported type")
+  }
+}
+
+function assertChannelTypeConversionReason(value: unknown): asserts value is string {
+  try {
+    if (typeof value !== "string") throw new RangeError()
+    encodeDiscordAuditReason(value)
+  } catch {
+    throw new RangeError("Discord channel conversion audit reason must be valid bounded text")
+  }
+}
+
+function assertChannelTypeConversionNotAborted(options: Readonly<RequestOptions>): void {
+  if (options.signal && NATIVE_CREATION_SIGNAL_ABORTED.call(options.signal)) {
+    throw new DiscordTransportError("Discord channel conversion request was cancelled", "cancelled")
+  }
+}
+
+function capturedChannelTypeConversionResponse(value: unknown, inventory: boolean): unknown {
+  try {
+    const captured = captureChannelTypeConversionData(value)
+    const record = (item: unknown) => item !== null && typeof item === "object" && !Array.isArray(item)
+    if (inventory ? !Array.isArray(captured) || !captured.every(record) : !record(captured)) throw new RangeError()
+    return captured
+  } catch {
+    throw new DiscordTransportError("Discord channel conversion response evidence is unavailable", "discord-client-error")
   }
 }
 
@@ -11779,6 +11840,144 @@ export class DiscordClient {
           : {}),
       },
     })
+  }
+
+  async getChannelForTypeConversion(
+    channelId: string,
+    options: RequestOptions = {},
+  ): Promise<unknown> {
+    assertCanonicalPositiveSnowflake(channelId, "Discord channel conversion target ID")
+    const capturedOptions = captureChannelTypeConversionRequestOptions(options)
+    assertChannelTypeConversionNotAborted(capturedOptions)
+    const response = await this.#request<unknown>(
+      "get_channel_for_type_conversion", `/channels/${channelId}`, {
+        ...capturedOptions,
+        automaticRateLimitRetry: false,
+        diagnosticRoute: "/channels/{channel.id}",
+        expectedSuccessStatus: 200,
+        maxResponseBytes: CHANNEL_TYPE_CONVERSION_LIMITS.responseBytes,
+        suppressFailureCause: true,
+      },
+    )
+    assertChannelTypeConversionNotAborted(capturedOptions)
+    return capturedChannelTypeConversionResponse(response, false)
+  }
+
+  async getGuildChannelsForTypeConversion(
+    guildId: string,
+    options: RequestOptions = {},
+  ): Promise<unknown> {
+    assertCanonicalPositiveSnowflake(guildId, "Discord channel conversion target ID")
+    const capturedOptions = captureChannelTypeConversionRequestOptions(options)
+    assertChannelTypeConversionNotAborted(capturedOptions)
+    const response = await this.#request<unknown>(
+      "get_guild_channels_for_type_conversion", `/guilds/${guildId}/channels`, {
+        ...capturedOptions,
+        automaticRateLimitRetry: false,
+        diagnosticRoute: "/guilds/{guild.id}/channels",
+        expectedSuccessStatus: 200,
+        maxResponseBytes: CHANNEL_TYPE_CONVERSION_LIMITS.inventoryBytes,
+        suppressFailureCause: true,
+      },
+    )
+    assertChannelTypeConversionNotAborted(capturedOptions)
+    return capturedChannelTypeConversionResponse(response, true)
+  }
+
+  async getActiveThreadsForTypeConversion(
+    guildId: string,
+    options: RequestOptions = {},
+  ): Promise<unknown> {
+    assertCanonicalPositiveSnowflake(guildId, "Discord channel conversion target ID")
+    const capturedOptions = captureChannelTypeConversionRequestOptions(options)
+    assertChannelTypeConversionNotAborted(capturedOptions)
+    const response = await this.#request<unknown>(
+      "get_active_threads_for_type_conversion", `/guilds/${guildId}/threads/active`, {
+        ...capturedOptions,
+        automaticRateLimitRetry: false,
+        diagnosticRoute: "/guilds/{guild.id}/threads/active",
+        expectedSuccessStatus: 200,
+        maxResponseBytes: CHANNEL_TYPE_CONVERSION_LIMITS.inventoryBytes,
+        suppressFailureCause: true,
+      },
+    )
+    assertChannelTypeConversionNotAborted(capturedOptions)
+    return capturedChannelTypeConversionResponse(response, false)
+  }
+
+  async getArchivedThreadsForTypeConversion(
+    channelId: string,
+    kind: "public" | "private",
+    options: RequestOptions = {},
+  ): Promise<unknown> {
+    assertCanonicalPositiveSnowflake(channelId, "Discord channel conversion target ID")
+    if (kind !== "public" && kind !== "private") throw new RangeError("Discord conversion archive kind is invalid")
+    const capturedOptions = captureChannelTypeConversionRequestOptions(options)
+    assertChannelTypeConversionNotAborted(capturedOptions)
+    const response = await this.#request<unknown>(
+      "get_archived_threads_for_type_conversion", `/channels/${channelId}/threads/archived/${kind}?limit=${CHANNEL_TYPE_CONVERSION_LIMITS.archivePage}`, {
+        ...capturedOptions,
+        automaticRateLimitRetry: false,
+        diagnosticRoute: "/channels/{channel.id}/threads/archived/{kind}",
+        expectedSuccessStatus: 200,
+        maxResponseBytes: CHANNEL_TYPE_CONVERSION_LIMITS.inventoryBytes,
+        suppressFailureCause: true,
+      },
+    )
+    assertChannelTypeConversionNotAborted(capturedOptions)
+    return capturedChannelTypeConversionResponse(response, false)
+  }
+
+  async getWebhooksForTypeConversion(
+    channelId: string,
+    options: RequestOptions = {},
+  ): Promise<readonly ChannelTypeConversionWebhookSnapshot[]> {
+    assertCanonicalPositiveSnowflake(channelId, "Discord channel conversion target ID")
+    const capturedOptions = captureChannelTypeConversionRequestOptions(options)
+    assertChannelTypeConversionNotAborted(capturedOptions)
+    const response = await this.#request<unknown>(
+      "get_webhooks_for_type_conversion", `/channels/${channelId}/webhooks`, {
+        ...capturedOptions,
+        automaticRateLimitRetry: false,
+        diagnosticRoute: "/channels/{channel.id}/webhooks",
+        expectedSuccessStatus: 200,
+        maxResponseBytes: CHANNEL_TYPE_CONVERSION_LIMITS.inventoryBytes,
+        suppressFailureCause: true,
+      },
+    )
+    assertChannelTypeConversionNotAborted(capturedOptions)
+    try {
+      return projectChannelTypeConversionWebhooks(response, null, channelId)
+    } catch {
+      throw new DiscordTransportError("Discord channel conversion webhook evidence is unavailable", "discord-client-error")
+    }
+  }
+
+  async modifyChannelTypeConversion(
+    channelId: string,
+    input: ModifyChannelTypeConversionInput,
+    auditReason: string,
+    options: RequestOptions = {},
+  ): Promise<unknown> {
+    const capturedInput = capturedChannelTypeConversionInput(input)
+    assertCanonicalPositiveSnowflake(channelId, "Discord channel conversion target ID")
+    assertChannelTypeConversionReason(auditReason)
+    const capturedOptions = captureChannelTypeConversionRequestOptions(options)
+    assertChannelTypeConversionNotAborted(capturedOptions)
+    const response = await this.#request<unknown>(
+      "modify_channel_type_conversion", `/channels/${channelId}`, {
+        ...capturedOptions,
+        auditReason,
+        automaticRateLimitRetry: false,
+        body: { type: capturedInput.type },
+        diagnosticRoute: "/channels/{channel.id}",
+        expectedSuccessStatus: 200,
+        maxResponseBytes: CHANNEL_TYPE_CONVERSION_LIMITS.responseBytes,
+        suppressFailureCause: true,
+      },
+    )
+    assertChannelTypeConversionNotAborted(capturedOptions)
+    return capturedChannelTypeConversionResponse(response, false)
   }
 
   async getChannelForMoveSync(

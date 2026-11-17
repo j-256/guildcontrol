@@ -78,6 +78,7 @@ export type McpToolWorkflow =
   | "channel-metadata-change"
   | "voice-channel-status-change"
   | "channel-move-sync"
+  | "channel-type-conversion"
   | "channel-ordering"
   | "channel-permission-overwrite"
   | "channel-permission-sync"
@@ -1257,6 +1258,14 @@ export const MCP_TOOL_CATALOG = Object.freeze({
     keywords: ["channel", "ephemeral", "plan", "review", "status", "voice"],
     toolset: "channel-metadata",
     workflow: "voice-channel-status-change",
+  },
+  plan_channel_type_conversion: {
+    keywords: ["channel", "text", "announcement", "convert", "type", "publication", "review"],
+    toolset: "channel-type-conversion", workflow: "channel-type-conversion",
+  },
+  execute_channel_type_conversion: {
+    keywords: ["channel", "text", "announcement", "convert", "type", "publication", "execute"],
+    toolset: "channel-type-conversion", workflow: "channel-type-conversion",
   },
   plan_channel_move_sync: {
     keywords: ["channel", "move", "category", "destination", "permissions", "sync", "review"],

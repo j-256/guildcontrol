@@ -5887,3 +5887,19 @@ test("combined channel move sync activity keeps only exact destination provenanc
   assert.equal(callbacks, 0)
   assert.equal((await store.list()).entries.length, 2)
 })
+
+
+test("channel type conversion activity refuses private collateral and partial selector downgrade", async context => {
+  const root = await mkdtemp(join(tmpdir(), "guildcontrol-type-conversion-activity-"))
+  context.after(() => rm(root, { force: true, recursive: true }))
+  const store = new JsonlActivityLog(join(root, "activity.jsonl"))
+  const base = { kind: "channel-type-conversion", action: "convert", guildId: "100", channelId: "200", fromType: 0, toType: 5, observedThreadCount: 0, observedWebhookCount: 0, id: "type-conversion-1", operationKeyHash: `sha256:${"a".repeat(64)}`, planDigest: `hmac-sha256:${"b".repeat(64)}`, schemaVersion: 1, status: "pending", timestamp: "2026-11-17T00:00:00.000Z", error: null, verification: null }
+  await store.append(base as never)
+  await store.append({ ...base, fromType: 5, toType: 0, observedThreadCount: 1000, observedWebhookCount: 15, status: "completed", verification: "match" } as never)
+  for (const selected of [{ fromType: -0 }, { fromType: 2 }, { toType: 0 }, { channelId: "0200" }, { observedThreadCount: 1001 }, { observedWebhookCount: 16 }, { observedThreadCount: -0 }, { messageHistory: [] }, { threadNames: [] }, { webhookToken: "private" }, { auditReason: "private" }, { status: "completed", verification: null }]) await assert.rejects(store.append({ ...base, ...selected } as never), AuditLogError)
+  let callbacks = 0
+  const legacy = { desiredBypassesVerification: true, error: null, guildId: "100", id: "safe-conversion-activity", kind: "member-verification-change", operationKeyHash: base.operationKeyHash, planDigest: base.planDigest, schemaVersion: 1, status: "pending", timestamp: base.timestamp, userId: "400", verification: null }
+  for (const selector of ["fromType", "toType", "observedThreadCount", "observedWebhookCount"]) for (const value of [{ ...legacy, [selector]: "private intent" }, Object.assign(Object.create({ [selector]: "private intent" }), legacy), Object.defineProperty({ ...legacy, [selector]: "private intent" }, "kind", { enumerable: true, get() { callbacks++; return "member-verification-change" } })]) await assert.rejects(store.append(value as never), AuditLogError)
+  assert.equal(callbacks, 0)
+  assert.equal((await store.list()).entries.length, 2)
+})

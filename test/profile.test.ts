@@ -681,3 +681,10 @@ test("portable profiles cannot carry combined channel move sync authority or des
   assert.throws(() => profile({ capabilities: { channelMoveSyncChanges: true } }), /outside portable profiles/u)
   assert.throws(() => profile({ scopes: { channelMoveSyncCategoryIds: [CHANNEL_ID] } }), /outside portable profiles/u)
 })
+
+
+test("portable profiles reject type conversion scopes even when disabled", () => {
+  assert.throws(() => profile({ capabilities: { channelTypeConversions: true } }), /outside portable profiles/u)
+  assert.doesNotThrow(() => profile({ capabilities: { channelTypeConversions: false } }))
+  for (const key of ["channelTypeConversionGuildIds", "channelTypeConversionChannelIds"]) for (const ids of [[], [CHANNEL_ID]]) assert.throws(() => profile({ capabilities: { channelTypeConversions: false }, scopes: { [key]: ids } }), /outside portable profiles/u)
+})
