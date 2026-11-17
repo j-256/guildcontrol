@@ -1200,6 +1200,8 @@ export interface ArchivedThreadPageOptions extends RequestOptions {
 export interface ApplicationEntitlementPageOptions extends RequestOptions {
   after?: string
   before?: string
+  includeEnded?: boolean
+  includeDeleted?: boolean
   limit?: number
 }
 
@@ -1810,6 +1812,7 @@ const CONTENT_SENSITIVE_REST_OPERATIONS: ReadonlySet<DiscordRestOperation> = new
   "list_application_role_connection_metadata",
   "list_application_skus",
   "list_application_subscriptions",
+  "get_application_subscription",
   "list_channel_webhooks",
   "list_guild_auto_moderation_rules",
   "list_global_application_commands",
@@ -9709,6 +9712,10 @@ export class DiscordClient {
     skuIds: readonly string[],
     options: ApplicationEntitlementPageOptions = {},
   ): Promise<DiscordApplicationEntitlement[]> {
+    if (options.includeEnded !== undefined && typeof options.includeEnded !== "boolean"
+      || options.includeDeleted !== undefined && typeof options.includeDeleted !== "boolean") {
+      throw new RangeError("Discord application entitlement history inclusion settings must be booleans")
+    }
     assertSearchSnowflake(applicationId, "Discord application entitlement application ID")
     if (!beneficiary || typeof beneficiary !== "object") {
       throw new RangeError("Discord application entitlement beneficiary is invalid")
@@ -9744,8 +9751,8 @@ export class DiscordClient {
       `/applications/${applicationId}/entitlements${queryString({
         after: options.after,
         before: options.before,
-        exclude_deleted: true,
-        exclude_ended: true,
+        exclude_deleted: !(options.includeDeleted ?? false),
+        exclude_ended: !(options.includeEnded ?? false),
         guild_id: beneficiary.type === "guild" ? beneficiary.guildId : undefined,
         limit,
         sku_ids: skuIds.join(","),
@@ -9764,6 +9771,34 @@ export class DiscordClient {
       )
     }
     return response as DiscordApplicationEntitlement[]
+  }
+
+  async getApplicationSubscription(
+    skuId: string,
+    subscriptionId: string,
+    userId: string,
+    options: RequestOptions = {},
+  ): Promise<DiscordSkuSubscription> {
+    assertPositiveSnowflake(skuId, "Discord application subscription SKU ID")
+    assertPositiveSnowflake(subscriptionId, "Discord application subscription ID")
+    assertPositiveSnowflake(userId, "Discord application subscription user ID")
+    if ([skuId, subscriptionId, userId].some((id) => BigInt(id).toString() !== id)) {
+      throw new RangeError("Discord application subscription IDs must be exact positive snowflakes")
+    }
+    const response = await this.#request<unknown>(
+      "get_application_subscription",
+      `/skus/${skuId}/subscriptions/${subscriptionId}${queryString({ user_id: userId })}`,
+      {
+        ...(options.signal ? { signal: options.signal } : {}),
+        diagnosticRoute: "/skus/{sku.id}/subscriptions/{subscription.id}",
+        maxResponseBytes: DISCORD_LIMITS.applicationSubscriptionRecordResponseBytes,
+        suppressFailureCause: true,
+      },
+    )
+    if (!response || typeof response !== "object" || Array.isArray(response)) {
+      throw new ApplicationMonetizationEvidenceError("Discord returned an invalid application subscription record")
+    }
+    return response as DiscordSkuSubscription
   }
 
   async listApplicationSubscriptions(

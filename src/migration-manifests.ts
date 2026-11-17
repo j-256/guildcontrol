@@ -751,7 +751,7 @@ const CAPPYEO_GROUPS = Object.freeze([
   {
     disposition: "review-required",
     id: "application",
-    instruction: "Re-select each application-owned asset or monetization outcome against the pinned current application; reviewed changes replace direct mutation.",
+    instruction: "Re-select each application-owned asset or monetization outcome against the pinned current application; reviewed changes replace direct mutation. Exact subscription inspection requires the separately configured user, configured subscription SKU, and get_application_subscription; the mandatory user filter is retained. Select includeEnded and includeDeleted explicitly for entitlement history and do not treat historical rows or subscription status as access authority. Source entitlement links, unconfigured related SKU IDs, and payment geography are not imported; fulfillment, gifting, parent linkage, and unknown types remain qualified as count-only unknown evidence.",
     outcome: "Application identity, Activity, assets, monetization, and bot profile",
     recipes: [],
     sourcePrefixes: ["app_emojis_", "application_", "entitlements_", "skus_", "subscriptions_"],
@@ -763,6 +763,7 @@ const CAPPYEO_GROUPS = Object.freeze([
       "audit_application_subscriptions",
       "get_application_emoji",
       "get_application_entitlement",
+      "get_application_subscription",
       "get_current_bot_profile",
       "inspect_application_activity_instance",
       "list_application_emojis",

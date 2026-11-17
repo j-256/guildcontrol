@@ -56,6 +56,7 @@ import {
   type ApplicationEntitlementAuditResult,
   type ApplicationEntitlementInspectionResult,
   type ApplicationSubscriptionAuditResult,
+  type ApplicationSubscriptionInspectionResult,
 } from "./application-monetization-audit-service.js"
 import type {
   ApplicationEntitlementChangeResult,
@@ -1093,6 +1094,7 @@ export interface DiscordServiceClient {
   listApplicationSkus: DiscordClient["listApplicationSkus"]
   listApplicationEntitlements: DiscordClient["listApplicationEntitlements"]
   listApplicationSubscriptions: DiscordClient["listApplicationSubscriptions"]
+  getApplicationSubscription?: DiscordClient["getApplicationSubscription"]
   listCurrentUserGuilds: DiscordClient["listCurrentUserGuilds"]
   listCurrentUserGuildMemberships: DiscordClient["listCurrentUserGuildMemberships"]
   listGuildAutoModerationRules: DiscordClient["listGuildAutoModerationRules"]
@@ -2689,6 +2691,32 @@ export class ConnectorService {
       identity.application,
       identity.bot.id,
       userId,
+      skuId,
+      configuredSkuScope,
+      skuAudit.records,
+      options,
+    )
+  }
+
+  async getApplicationSubscription(
+    userId: string,
+    subscriptionId: string,
+    skuId: string,
+    options: RequestOptions = {},
+  ): Promise<ApplicationSubscriptionInspectionResult> {
+    this.#policy.assertApplicationSubscriptionsAuditable(userId, skuId)
+    const configuredSkuScope = this.#policy.applicationMonetizationSkuScope()
+    const identity = await this.#verifyIdentity(options)
+    const skuAudit = await this.#applicationSkuAuditService.audit(
+      identity.application,
+      identity.bot.id,
+      options,
+    )
+    return this.#applicationMonetizationAuditService.inspectSubscription(
+      identity.application,
+      identity.bot.id,
+      userId,
+      subscriptionId,
       skuId,
       configuredSkuScope,
       skuAudit.records,

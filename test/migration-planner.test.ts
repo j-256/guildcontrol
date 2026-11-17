@@ -350,3 +350,15 @@ test("migration offers finite voice baselines without importing cached rosters o
     assert.deepEqual(excluded?.targetTools, [])
   }
 })
+
+test("migration preserves exact subscription and selected entitlement history boundaries", async () => {
+  for (const source of ["cappyeo@0.32.0", "cappyeo@0.34.1"]) {
+    const plan = await createMigrationPlan(source, { checkCatalog: checkDiscordCatalog })
+    const mapping = plan.mappings.find(({ sourceTools }) => sourceTools.includes("subscriptions_get"))
+    assert.ok(mapping)
+    assert.ok(mapping.targetTools.includes("get_application_subscription"))
+    assert.match(mapping.instruction, /includeEnded and includeDeleted/u)
+    assert.match(mapping.instruction, /entitlement links.*payment geography.*not imported/u)
+    assert.match(mapping.instruction, /fulfillment.*unknown/u)
+  }
+})

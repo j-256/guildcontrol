@@ -49,6 +49,7 @@ export interface ApplicationMonetizationPage {
 
 export interface ApplicationEntitlementRecord {
   consumed: boolean | null
+  deleted?: boolean
   endsAt: string | null
   id: string
   skuId: string
@@ -106,7 +107,11 @@ export interface ApplicationEntitlementAuditResult {
     unknownTypes: number
   }
   inventory: {
-    completeness: "bounded-present-access-page"
+    completeness: "bounded-present-access-page" | "bounded-historical-beneficiary-page"
+    history?: {
+      includeDeleted: boolean
+      includeEnded: boolean
+    }
     projectionComplete: boolean
     skuIds: string[]
   }
@@ -162,6 +167,31 @@ export interface ApplicationSubscriptionAuditResult {
   warnings: readonly string[]
 }
 
+export interface ApplicationSubscriptionInspectionResult {
+  application: {
+    botId: string
+    id: string
+  }
+  evidence: {
+    projectionComplete: boolean
+    unknownFields: number
+    unknownSkuFlagBits: number
+    unknownSkuFields: number
+    unknownSkuType: boolean
+    unknownStatus: boolean
+  }
+  privacy: ApplicationMonetizationPrivacy
+  schemaVersion: number
+  status: "ok"
+  subject: {
+    accessAuthority: "entitlements-only"
+    skuId: string
+    userId: string
+  }
+  subscription: ApplicationSubscriptionRecord
+  warnings: readonly string[]
+}
+
 export interface ApplicationMonetizationPrivacy {
   omitted: readonly string[]
   persistence: "none"
@@ -172,7 +202,9 @@ export interface ApplicationMonetizationPrivacy {
 export interface ApplicationMonetizationAuditServiceClient extends Pick<
   DiscordClient,
   "getApplicationEntitlement" | "listApplicationEntitlements" | "listApplicationSubscriptions"
-> {}
+> {
+  getApplicationSubscription?: DiscordClient["getApplicationSubscription"]
+}
 
 export interface ApplicationMonetizationAuditServiceOptions {
   client: ApplicationMonetizationAuditServiceClient
@@ -235,6 +267,12 @@ const ENTITLEMENT_WARNINGS = Object.freeze([
   "Consumed state and application-specific product rules still require caller interpretation",
   "The audit cannot enumerate purchasers or mutate entitlements, subscriptions, or SKUs",
 ] as const)
+const HISTORICAL_ENTITLEMENT_WARNINGS = Object.freeze([
+  "The audit contains only a bounded historical page filtered to one exact configured beneficiary and configured application-owned SKUs",
+  "The selected includeEnded and includeDeleted filters are explicit; this page is not a complete entitlement history",
+  "Historical rows do not establish present access; consumed state and application-specific product rules still require caller interpretation",
+  "The audit cannot enumerate purchasers or mutate entitlements, subscriptions, or SKUs",
+] as const)
 const SUBSCRIPTION_WARNINGS = Object.freeze([
   "Subscription state is lifecycle and reporting evidence, not authority to grant access",
   "Use exact beneficiary entitlement evidence to determine access to a SKU",
@@ -246,6 +284,12 @@ const INSPECTION_WARNINGS = Object.freeze([
   "Entitlement state is access evidence only for the exact configured beneficiary and current-application SKU",
   "SKU and entitlement evidence can change after this read",
   "The inspection cannot mutate entitlements, subscriptions, or SKUs",
+] as const)
+const SUBSCRIPTION_INSPECTION_WARNINGS = Object.freeze([
+  "The inspection covers one exact subscription for one configured user and application-owned subscription SKU, not a user inventory",
+  "Subscription state is lifecycle and reporting evidence, not authority to grant access; use exact beneficiary entitlement evidence",
+  "Subscription and SKU evidence can change after this read",
+  "The inspection omits entitlement links, unconfigured related SKU IDs, and payment geography and cannot mutate entitlements, subscriptions, or SKUs",
 ] as const)
 
 function evidenceError(options?: ErrorOptions): ApplicationMonetizationEvidenceError {
@@ -292,7 +336,7 @@ function optionalTimestamp(value: unknown, description: string): string | null {
 
 function snowflakeArray(value: unknown, maximum: number): string[] {
   if (!Array.isArray(value) || value.length > maximum) throw evidenceError()
-  if (!value.every(positiveSnowflake) || new Set(value).size !== value.length) {
+  if (!Array.from(value).every(positiveSnowflake) || new Set(value).size !== value.length) {
     throw evidenceError()
   }
   return value
@@ -304,6 +348,29 @@ function entitlementType(value: number): ApplicationEntitlementTypeName {
 
 function subscriptionStatus(value: number): ApplicationSubscriptionStatusName {
   return SUBSCRIPTION_STATUSES[value as keyof typeof SUBSCRIPTION_STATUSES] || "unknown"
+}
+
+function entitlementHistory(options: ApplicationEntitlementPageOptions) {
+  if ((options.includeEnded !== undefined && typeof options.includeEnded !== "boolean")
+    || (options.includeDeleted !== undefined && typeof options.includeDeleted !== "boolean")) {
+    throw new RangeError("Application entitlement history selectors must be booleans")
+  }
+  const includeEnded = options.includeEnded ?? false
+  const includeDeleted = options.includeDeleted ?? false
+  return { historical: includeEnded || includeDeleted, includeDeleted, includeEnded }
+}
+
+function boundedPage(
+  value: unknown,
+  options: ApplicationEntitlementPageOptions | ApplicationSubscriptionPageOptions,
+  maximum: number,
+): unknown[] {
+  const limit = options.limit ?? CONNECTOR_LIMITS.applicationMonetizationPageDefault
+  if (!Number.isSafeInteger(limit) || limit < 1 || limit > maximum) {
+    throw new RangeError("Application monetization page limit is invalid")
+  }
+  if (!Array.isArray(value) || value.length > limit) throw evidenceError()
+  return Array.from(value)
 }
 
 function page(
@@ -433,14 +500,18 @@ function projectSubscription(
 ): ApplicationSubscriptionRecord {
   const input = recordValue(value, DISCORD_LIMITS.applicationSubscriptionFields)
   if (
-    !positiveSnowflake(input.id)
+    !Object.hasOwn(input, "renewal_sku_ids")
+    || input.renewal_sku_ids === undefined
+    || !Object.hasOwn(input, "canceled_at")
+    || input.canceled_at === undefined
+    || !positiveSnowflake(input.id)
     || input.user_id !== userId
     || !Number.isSafeInteger(input.status)
     || (input.status as number) < 0
   ) throw evidenceError()
   const relatedSkus = projectedSkuSet(input.sku_ids, applicationSkus, configuredSkus)
   if (!relatedSkus.configuredIds.includes(requestedSkuId)) throw evidenceError()
-  const renewalSkus = input.renewal_sku_ids === undefined || input.renewal_sku_ids === null
+  const renewalSkus = input.renewal_sku_ids === null
     ? { configuredIds: null, omittedUnconfigured: 0 }
     : projectedSkuSet(input.renewal_sku_ids, applicationSkus, configuredSkus)
   const entitlementIds = snowflakeArray(
@@ -464,6 +535,7 @@ function projectSubscription(
   )
   if (
     input.country !== undefined
+    && input.country !== null
     && (typeof input.country !== "string" || !/^[A-Z]{2}$/u.test(input.country))
   ) throw evidenceError()
   return {
@@ -478,6 +550,35 @@ function projectSubscription(
       key as typeof SUBSCRIPTION_KEYS[number],
     )).length,
   }
+}
+
+function subscriptionScope(
+  applicationId: string,
+  botId: string,
+  userId: string,
+  requestedSkuId: string,
+  configuredSkuScope: readonly string[],
+  skus: readonly ApplicationSkuRecord[],
+) {
+  if (!positiveSnowflake(applicationId) || !positiveSnowflake(botId) || !positiveSnowflake(userId)) {
+    throw evidenceError()
+  }
+  const skuMap = applicationSkuMap(applicationId, skus)
+  const configuredIds = configuredSkuIds(
+    configuredSkuScope,
+    skuMap,
+    CONNECTOR_LIMITS.applicationMonetizationSkuAllowlist,
+  )
+  if (!configuredIds.includes(requestedSkuId)) {
+    throw new RangeError("Application subscription SKU is outside the configured scope")
+  }
+  const sku = skuMap.get(requestedSkuId)
+  if (sku?.type.name !== "subscription") {
+    throw new ApplicationMonetizationEvidenceError(
+      "Application subscription audit requires a current application subscription SKU",
+    )
+  }
+  return { configuredSet: new Set(configuredIds), sku, skuMap }
 }
 
 export class ApplicationMonetizationAuditService {
@@ -496,6 +597,7 @@ export class ApplicationMonetizationAuditService {
     options: ApplicationEntitlementPageOptions = {},
   ): Promise<ApplicationEntitlementAuditResult> {
     if (!positiveSnowflake(application.id) || !positiveSnowflake(botId)) throw evidenceError()
+    const history = entitlementHistory(options)
     const skuMap = applicationSkuMap(application.id, skus)
     const skuIds = configuredSkuIds(requestedSkuIds, skuMap)
     const raw = await this.#client.listApplicationEntitlements(
@@ -505,13 +607,16 @@ export class ApplicationMonetizationAuditService {
       options,
     )
     const skuSet = new Set(skuIds)
-    const records = raw.map((value) => {
-      const { deleted: _deleted, ...record } = projectEntitlement(
+    const records = boundedPage(raw, options, DISCORD_LIMITS.applicationEntitlementPage).map((value) => {
+      const projected = projectEntitlement(
         value,
         application.id,
         beneficiary,
         skuSet,
+        history.includeDeleted,
       )
+      if (history.historical) return projected
+      const { deleted: _deleted, ...record } = projected
       return record
     })
     if (new Set(records.map((record) => record.id)).size !== records.length) {
@@ -530,7 +635,12 @@ export class ApplicationMonetizationAuditService {
       },
       evidence: { unknownFields, unknownTypes },
       inventory: {
-        completeness: "bounded-present-access-page",
+        completeness: history.historical
+          ? "bounded-historical-beneficiary-page"
+          : "bounded-present-access-page",
+        ...(history.historical ? {
+          history: { includeEnded: history.includeEnded, includeDeleted: history.includeDeleted },
+        } : {}),
         projectionComplete: unknownFields === 0 && unknownTypes === 0,
         skuIds,
       },
@@ -544,7 +654,7 @@ export class ApplicationMonetizationAuditService {
       records,
       schemaVersion: SCHEMA_VERSION,
       status: "ok",
-      warnings: ENTITLEMENT_WARNINGS,
+      warnings: history.historical ? HISTORICAL_ENTITLEMENT_WARNINGS : ENTITLEMENT_WARNINGS,
     }
   }
 
@@ -629,39 +739,27 @@ export class ApplicationMonetizationAuditService {
     skus: readonly ApplicationSkuRecord[],
     options: ApplicationSubscriptionPageOptions = {},
   ): Promise<ApplicationSubscriptionAuditResult> {
-    if (
-      !positiveSnowflake(application.id)
-      || !positiveSnowflake(botId)
-      || !positiveSnowflake(userId)
-    ) throw evidenceError()
-    const skuMap = applicationSkuMap(application.id, skus)
-    const configuredIds = configuredSkuIds(
+    const { configuredSet, skuMap } = subscriptionScope(
+      application.id,
+      botId,
+      userId,
+      requestedSkuId,
       configuredSkuScope,
-      skuMap,
-      CONNECTOR_LIMITS.applicationMonetizationSkuAllowlist,
+      skus,
     )
-    if (!configuredIds.includes(requestedSkuId)) {
-      throw new RangeError("Application subscription SKU is outside the configured scope")
-    }
-    const requestedSku = skuMap.get(requestedSkuId)
-    if (requestedSku?.type.name !== "subscription") {
-      throw new ApplicationMonetizationEvidenceError(
-        "Application subscription audit requires a current application subscription SKU",
-      )
-    }
     const raw = await this.#client.listApplicationSubscriptions(
       requestedSkuId,
       userId,
       options,
     )
-    const configuredSet = new Set(configuredIds)
-    const records = raw.map((value) => projectSubscription(
-      value,
-      userId,
-      requestedSkuId,
-      skuMap,
-      configuredSet,
-    ))
+    const records = boundedPage(raw, options, DISCORD_LIMITS.applicationSubscriptionPage)
+      .map((value) => projectSubscription(
+        value,
+        userId,
+        requestedSkuId,
+        skuMap,
+        configuredSet,
+      ))
     if (new Set(records.map((record) => record.id)).size !== records.length) {
       throw evidenceError()
     }
@@ -691,6 +789,65 @@ export class ApplicationMonetizationAuditService {
       schemaVersion: SCHEMA_VERSION,
       status: "ok",
       warnings: SUBSCRIPTION_WARNINGS,
+    }
+  }
+
+  async inspectSubscription(
+    application: DiscordApplication,
+    botId: string,
+    userId: string,
+    subscriptionId: string,
+    requestedSkuId: string,
+    configuredSkuScope: readonly string[],
+    skus: readonly ApplicationSkuRecord[],
+    options: RequestOptions = {},
+  ): Promise<ApplicationSubscriptionInspectionResult> {
+    if (!positiveSnowflake(subscriptionId)) throw evidenceError()
+    const { configuredSet, sku, skuMap } = subscriptionScope(
+      application.id,
+      botId,
+      userId,
+      requestedSkuId,
+      configuredSkuScope,
+      skus,
+    )
+    if (!this.#client.getApplicationSubscription) {
+      throw new ApplicationMonetizationEvidenceError("Discord application subscription inspection is unavailable")
+    }
+    options.signal?.throwIfAborted()
+    const subscription = projectSubscription(
+      await this.#client.getApplicationSubscription(requestedSkuId, subscriptionId, userId, options),
+      userId,
+      requestedSkuId,
+      skuMap,
+      configuredSet,
+    )
+    options.signal?.throwIfAborted()
+    if (subscription.id !== subscriptionId) throw evidenceError()
+    const unknownStatus = subscription.status === "unknown"
+    const unknownSkuType = sku.type.name === "unknown"
+    return {
+      application: { botId, id: application.id },
+      evidence: {
+        projectionComplete: subscription.unknownFieldCount === 0 && !unknownStatus
+          && sku.flags.unknownBitCount === 0 && sku.unknownFieldCount === 0 && !unknownSkuType,
+        unknownFields: subscription.unknownFieldCount,
+        unknownSkuFlagBits: sku.flags.unknownBitCount,
+        unknownSkuFields: sku.unknownFieldCount,
+        unknownSkuType,
+        unknownStatus,
+      },
+      privacy: {
+        omitted: PRIVACY_OMISSIONS,
+        persistence: "none",
+        rawPayloads: "omitted",
+        unknownFields: "counts-only",
+      },
+      schemaVersion: SCHEMA_VERSION,
+      status: "ok",
+      subject: { accessAuthority: "entitlements-only", skuId: requestedSkuId, userId },
+      subscription,
+      warnings: SUBSCRIPTION_INSPECTION_WARNINGS,
     }
   }
 }

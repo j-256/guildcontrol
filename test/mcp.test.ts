@@ -9991,6 +9991,9 @@ function serviceFixture(overrides: {
     entitlementGetArguments: null as Parameters<
       DiscordToolService["getApplicationEntitlement"]
     > | null,
+    subscriptionGetArguments: null as Parameters<
+      DiscordToolService["getApplicationSubscription"]
+    > | null,
     subscriptionArguments: null as Parameters<
       DiscordToolService["auditApplicationSubscriptions"]
     > | null,
@@ -10683,6 +10686,22 @@ function serviceFixture(overrides: {
         schemaVersion: SCHEMA_VERSION,
         status: "ok" as const,
         warnings: [],
+      }
+    },
+    async getApplicationSubscription(...arguments_) {
+      applicationMonetizationCalls.subscriptionGetArguments = arguments_
+      const audit = fixtureApplicationSubscriptionAudit({
+        applicationId: APPLICATION_ID, botId: BOT_ID,
+        skuId: arguments_[2], subscriptionId: arguments_[1], userId: arguments_[0],
+      })
+      return {
+        application: audit.application,
+        evidence: { projectionComplete: true, unknownFields: 0, unknownSkuFields: 0,
+          unknownSkuFlagBits: 0, unknownSkuType: false, unknownStatus: false },
+        privacy: audit.privacy, schemaVersion: SCHEMA_VERSION, status: "ok" as const,
+        subject: { accessAuthority: "entitlements-only" as const,
+          skuId: arguments_[2], userId: arguments_[0] },
+        subscription: audit.records[0]!, warnings: [],
       }
     },
     async auditApplicationSubscriptions(...arguments_) {
@@ -15682,6 +15701,7 @@ test("MCP server advertises bounded tools with accurate write annotations", asyn
       "audit_application_entitlements",
       "audit_application_subscriptions",
       "get_application_entitlement",
+      "get_application_subscription",
       "get_connector_status",
       "audit_bot_installations",
       "parse_discord_reference",
@@ -20739,6 +20759,40 @@ test("MCP application monetization reads require exact bounded beneficiary queri
       readOnlyHint: true,
     })
   }
+})
+
+test("MCP exact subscription and historical entitlement reads retain separate scope", async (context) => {
+  const { applicationMonetizationCalls, client } = await connectedFixture(context)
+  const exact = await client.callTool({ name: "get_application_subscription", arguments: {
+    userId: USER_ID, subscriptionId: APPLICATION_SUBSCRIPTION_ID, skuId: APPLICATION_SKU_ID,
+  } })
+  assert.notEqual(exact.isError, true)
+  assert.equal((structuredContent(exact).subscription as Record<string, unknown>).id,
+    APPLICATION_SUBSCRIPTION_ID)
+  assert.deepEqual(applicationMonetizationCalls.subscriptionGetArguments?.slice(0, 3),
+    [USER_ID, APPLICATION_SUBSCRIPTION_ID, APPLICATION_SKU_ID])
+  assert.ok(applicationMonetizationCalls.subscriptionGetArguments?.[3]?.signal instanceof AbortSignal)
+  const tool = (await client.listTools()).tools.find(({ name }) => name === "get_application_subscription")
+  assert.deepEqual(tool?.annotations, {
+    destructiveHint: false, idempotentHint: true, openWorldHint: true, readOnlyHint: true,
+  })
+  const historical = await client.callTool({ name: "audit_application_entitlements", arguments: {
+    beneficiary: { userId: USER_ID, type: "user" }, skuIds: [APPLICATION_SKU_ID],
+    includeEnded: true, includeDeleted: true,
+  } })
+  assert.notEqual(historical.isError, true)
+  assert.equal(applicationMonetizationCalls.entitlementArguments?.[2]?.includeEnded, true)
+  assert.equal(applicationMonetizationCalls.entitlementArguments?.[2]?.includeDeleted, true)
+  for (const arguments_ of [
+    { userId: USER_ID, subscriptionId: "0", skuId: APPLICATION_SKU_ID },
+    { userId: USER_ID, subscriptionId: APPLICATION_SUBSCRIPTION_ID, skuId: APPLICATION_SKU_ID, country: "US" },
+  ]) {
+    assert.equal((await client.callTool({ name: "get_application_subscription", arguments: arguments_ })).isError, true)
+  }
+  const badHistory = await client.callTool({ name: "audit_application_entitlements", arguments: {
+    beneficiary: { userId: USER_ID, type: "user" }, skuIds: [APPLICATION_SKU_ID], includeEnded: "true",
+  } })
+  assert.equal(badHistory.isError, true)
 })
 
 test("MCP Gateway tools expose local health and cursor continuity without content", async (context) => {

@@ -1846,6 +1846,55 @@ test("service treats exact-user subscription state as lifecycle evidence only", 
   assert.equal(calls.user, 1)
 })
 
+test("service inspects one scoped subscription after fresh owned SKU evidence", async () => {
+  const reads: string[] = []
+  const controller = new AbortController()
+  const { calls, service } = serviceFixture({
+    configOverrides: {
+      capabilities: { applicationMonetizationAudit: true },
+      scopes: {
+        applicationMonetizationSkuIds: [APPLICATION_SKU_ID],
+        applicationSubscriptionUserIds: [MEMBER_USER_ID],
+      },
+    },
+    client: {
+      async listApplicationSkus() {
+        reads.push("skus")
+        return [{ application_id: APPLICATION_ID, flags: 260,
+          id: APPLICATION_SKU_ID, name: "Private", slug: "private", type: 5 }]
+      },
+      async getApplicationSubscription(skuId, subscriptionId, userId, options) {
+        reads.push("subscription")
+        assert.deepEqual([skuId, subscriptionId, userId],
+          [APPLICATION_SKU_ID, APPLICATION_SUBSCRIPTION_ID, MEMBER_USER_ID])
+        assert.equal(options?.signal, controller.signal)
+        return {
+          canceled_at: null,
+          current_period_end: "2026-09-01T00:00:00Z",
+          current_period_start: "2026-08-01T00:00:00Z",
+          entitlement_ids: [APPLICATION_ENTITLEMENT_ID],
+          id: APPLICATION_SUBSCRIPTION_ID,
+          renewal_sku_ids: [APPLICATION_SKU_ID],
+          sku_ids: [APPLICATION_SKU_ID], status: 0, user_id: MEMBER_USER_ID,
+        }
+      },
+    },
+  })
+  await assert.rejects(service.getApplicationSubscription(
+    "600000000000000002", APPLICATION_SUBSCRIPTION_ID, APPLICATION_SKU_ID,
+  ), PolicyError)
+  assert.equal(calls.application, 0)
+  assert.equal(calls.user, 0)
+  assert.deepEqual(reads, [])
+  const result = await service.getApplicationSubscription(
+    MEMBER_USER_ID, APPLICATION_SUBSCRIPTION_ID, APPLICATION_SKU_ID,
+    { signal: controller.signal },
+  )
+  assert.deepEqual(reads, ["skus", "subscription"])
+  assert.equal(result.subscription.id, APPLICATION_SUBSCRIPTION_ID)
+  assert.equal(result.subject.accessAuthority, "entitlements-only")
+})
+
 test("service pins guild webhook audits to verified connector identity and exact scope", async () => {
   const controller = new AbortController()
   const reads: Array<{

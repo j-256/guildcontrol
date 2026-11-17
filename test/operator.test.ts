@@ -535,6 +535,7 @@ function toolService(
     auditApplicationRoleConnectionMetadata: unexpected,
     auditApplicationSkus: unexpected,
     auditApplicationSubscriptions: unexpected,
+    getApplicationSubscription: unexpected,
     inspectApplicationActivityInstance: unexpected,
     auditGuildWebhooks: unexpected,
     captureGuildBlueprint: unexpected,

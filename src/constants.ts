@@ -299,6 +299,7 @@ export const DISCORD_LIMITS = Object.freeze({
   applicationSkuSlugCharacters: 256,
   applicationSubscriptionFields: 32,
   applicationSubscriptionPage: 100,
+  applicationSubscriptionRecordResponseBytes: 65_536,
   applicationSubscriptionResponseBytes: 2_097_152,
   allowedMentionUsers: 100,
   applicationCommandPermissionOverwrites: 100,
