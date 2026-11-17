@@ -690,3 +690,19 @@ test("thread discovery migration separates combined metadata from scoped native 
   const pr5ias = await createMigrationPlan("pr5ias@1.1.1", { checkCatalog: checkDiscordCatalog })
   assert.ok(!pr5ias.mappings.some(row => row.targetTools.includes("list_threads")))
 })
+
+
+test("event invite migration reauthors exact event association with finite private custody", async () => {
+  const targetCatalog = await checkDiscordCatalog()
+  const plan = await createMigrationPlan("pasympa@2.4.0", { checkCatalog: async () => targetCatalog })
+  const mapping = plan.mappings.find(row => row.sourceTools.includes("discord_create_event_invite"))
+  assert.ok(mapping)
+  assert.equal(mapping.disposition, "review-required")
+  assert.ok(mapping.targetTools.includes("plan_invite_creation"))
+  assert.ok(mapping.targetTools.includes("execute_invite_creation"))
+  assert.match(mapping.instruction, /eventAssociation/u)
+  assert.match(mapping.instruction, /finite/u)
+  assert.match(mapping.instruction, /private/u)
+  assert.match(mapping.instruction, /occurrence/u)
+  assert.equal(plan.mappings.flatMap(row => row.sourceTools).length, plan.source.sourceToolCount)
+})

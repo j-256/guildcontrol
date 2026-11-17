@@ -580,6 +580,8 @@ import {
 import { encodeMessageAttachmentForMcp } from "./message-attachment-mcp.js"
 import { isMainModule } from "./entrypoint.js"
 import { z } from "./lazy-z.js"
+import { hasEventInviteAssociation } from "./event-invite.js"
+import { normalizeEventInviteCreationRequest } from "./event-invite-service.js"
 import {
   normalizeInviteCreationRequest,
   normalizeInviteDeletionRequest,
@@ -3275,7 +3277,20 @@ const inviteRoleAssignmentSchema = z.discriminatedUnion("kind", [
     roleIds: inviteRoleIdsSchema,
   }),
 ])
+const inviteEventAssociationSchema = z.strictObject({
+  scheduledEventId: canonicalPositiveSnowflakeSchema,
+  acknowledgeEventExposure: z.literal(true),
+})
+const inviteEventResultProofSchema = z.strictObject({
+  association: z.literal("url-query"),
+  eventQueryMatched: z.literal(true),
+  nativeEventReadbackMatched: z.literal(true),
+  recipientEligibilityVerified: z.literal(false),
+  independentOptionalMetadata: z.literal("reported-or-unavailable"),
+})
 const inviteCreationFields = {
+  eventAssociation: inviteEventAssociationSchema.optional()
+    .describe("Separately enabled exact scheduled-event association, delivered only as a private URL query with fresh event evidence"),
   acceptance: inviteAcceptanceSchema
     .describe("Explicit finite bearer acceptance or a bounded exact-user acceptance set"),
   acknowledgeBearerCapability: z.literal(true)
@@ -9463,6 +9478,7 @@ const guildDepartureRequestStateSchema = z.strictObject({
     .max(CONNECTOR_LIMITS.guildDepartureReviewReasonCharacters),
 })
 const inviteCreationRequestStateSchema = z.strictObject({
+  eventAssociation: inviteEventAssociationSchema.optional(),
   acceptance: inviteAcceptanceSchema,
   acknowledgeBearerCapability: z.literal(true),
   auditReason: auditReasonSchema,
@@ -10783,6 +10799,8 @@ const inviteCreationRoleAssignmentResultSchema = z.discriminatedUnion("kind", [
   }),
 ])
 const inviteCreationResultSchema = z.strictObject({
+  eventAssociation: inviteEventAssociationSchema.optional(),
+  eventProof: inviteEventResultProofSchema.optional(),
   acceptance: inviteCreationAcceptanceResultSchema,
   activityId: z.string().regex(CONTENT_FREE_IDENTIFIER_PATTERN),
   capabilityFileWritten: z.literal(true),
@@ -10796,6 +10814,12 @@ const inviteCreationResultSchema = z.strictObject({
   schemaVersion: z.literal(SCHEMA_VERSION),
   status: z.literal("completed"),
   verified: z.literal(true),
+}).superRefine((result, context) => {
+  const associationReported = Object.hasOwn(result, "eventAssociation")
+  const proofReported = Object.hasOwn(result, "eventProof")
+  if (associationReported !== proofReported || associationReported && (result.eventAssociation === undefined || result.eventProof === undefined)) {
+    context.addIssue({ code: "custom", message: "Event invite results require both association and proof" })
+  }
 })
 const inviteCreationExecutionStatusSchema = z.enum([
   "blocked-audit-failed",
@@ -10806,6 +10830,8 @@ const inviteCreationExecutionStatusSchema = z.enum([
   "uncertain",
 ])
 const inviteCreationExecutionResultSchema = z.strictObject({
+  eventAssociation: inviteEventAssociationSchema.optional(),
+  eventProof: inviteEventResultProofSchema.optional(),
   acceptance: inviteCreationAcceptanceResultSchema,
   activityId: z.string().regex(CONTENT_FREE_IDENTIFIER_PATTERN).optional(),
   activityRecordError: z.string().regex(CONTENT_FREE_ERROR_PATTERN).nullable().optional(),
@@ -15720,6 +15746,7 @@ function inviteCreationRequest(
     | z.infer<typeof inviteCreationExecuteInputSchema>,
 ): InviteCreationRequest {
   return {
+    ...(input.eventAssociation === undefined ? {} : { eventAssociation: input.eventAssociation }),
     acceptance: input.acceptance,
     acknowledgeBearerCapability: input.acknowledgeBearerCapability,
     auditReason: input.auditReason,
@@ -15740,6 +15767,23 @@ function inviteCreationConfirmationMessage(
   return [
     "Approve creating and privately delivering this exact Discord invite capability?",
     `Action: ${plan.action}`,
+    ...(plan.eventAssociation && plan.eventProof ? [
+      `Scheduled event ID: ${plan.eventAssociation.scheduledEventId}`,
+      `Event association: ${plan.eventProof.association}`,
+      `Event entity type: ${plan.eventProof.event.entityType}`,
+      `Event status: ${plan.eventProof.event.status}`,
+      `Event scheduled start: ${reviewLiteral(plan.eventProof.event.scheduledStartTime)}`,
+      `Event scheduled end: ${reviewLiteral(plan.eventProof.event.scheduledEndTime)}`,
+      `Event exception count: ${plan.eventProof.event.exceptionCount}`,
+      `Event unknown field count: ${plan.eventProof.event.unknownFieldCount}`,
+      `Event channel ID: ${plan.eventProof.event.eventChannelId ?? "external"}`,
+      `Recurring parent event: ${plan.eventProof.event.recurringParent}`,
+      `Occurrence selected: ${plan.eventProof.event.occurrenceSelected}`,
+      `Public event visibility basis: ${plan.eventProof.publicView.basis}`,
+      `Public event VIEW_CHANNEL: ${plan.eventProof.publicView.viewChannel}`,
+      `Additional roles applied to public proof: ${plan.eventProof.publicView.additionalRolesApplied}`,
+      `Recipient eligibility verified: ${plan.eventProof.recipientEligibilityVerified}`,
+    ] : []),
     `Application ID: ${plan.applicationId}`,
     `Bot ID: ${plan.botId}`,
     `Guild ID: ${plan.guild.id}`,
@@ -15815,8 +15859,11 @@ function inviteCreationConfirmationMessage(
 }
 
 function inviteCreationRequestStatePayload(request: InviteCreationRequest) {
-  const normalized = normalizeInviteCreationRequest(request)
+  const normalized = hasEventInviteAssociation(request)
+    ? normalizeEventInviteCreationRequest(request)
+    : normalizeInviteCreationRequest(request)
   return {
+    ...("eventAssociation" in normalized ? { eventAssociation: normalized.eventAssociation } : {}),
     acceptance: normalized.acceptance,
     acknowledgeBearerCapability: normalized.acknowledgeBearerCapability,
     auditReason: normalized.auditReason,
@@ -15850,7 +15897,9 @@ function inviteCreationConfirmationOutcome(
   status: string,
   reason: string,
 ) {
-  const normalized = normalizeInviteCreationRequest(request)
+  const normalized = hasEventInviteAssociation(request)
+    ? normalizeEventInviteCreationRequest(request)
+    : normalizeInviteCreationRequest(request)
   return {
     channelId: normalized.channelId,
     guildId: normalized.guildId,
@@ -28579,7 +28628,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "plan_invite_creation",
     {
       annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
-      description: "Prepare a process-bound keyed plan to create one finite unique Discord invite with explicit bearer or exact-user acceptance and optional separately gated persistent role assignment in an allowlisted direct guild channel. Verifies pinned identity, complete guild, member, role, channel, overwrite, VIEW_CHANNEL, and CREATE_INSTANT_INVITE evidence; conditional MANAGE_GUILD and MANAGE_ROLES authority; role hierarchy, permission subset, minimum new-member channel impact, and an absent canonical private output target, without creating a capability or file.",
+      description: "Prepare a process-bound keyed plan to create one finite unique Discord invite with explicit bearer or exact-user acceptance and optional separately gated persistent role assignment in an allowlisted direct guild channel. Verifies pinned identity, complete guild, member, role, channel, overwrite, VIEW_CHANNEL, and CREATE_INSTANT_INVITE evidence; conditional MANAGE_GUILD and MANAGE_ROLES authority; role hierarchy, permission subset, minimum new-member channel impact, and an absent canonical private output target, without creating a capability or file. Optional eventAssociation requires separate exact event scope, public hosted-event visibility proof, fresh native event and independent event-query resolution; it does not select an occurrence or establish recipient eligibility.",
       inputSchema: inviteCreationPlanInputSchema,
       outputSchema: toolOutputSchema,
       title: "Plan private Discord invite creation",
@@ -28603,7 +28652,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "execute_invite_creation",
     {
       annotations: NON_IDEMPOTENT_WRITE_ANNOTATIONS,
-      description: "Create one reviewed finite unique Discord invite after a fresh matching plan, signed interactive approval, durable channel, invite-collection, and selected-role exclusion, one-shot records, exclusive 0600 private-file reservation, one non-retried mutation, exact identity and assigned-role verification, optional bounded target-user job polling and CSV readback, and a final private capability write. The invite code, URL, and target-user CSV never enter MCP results, errors, diagnostics, observability, receipts, or activity records.",
+      description: "Create one reviewed finite unique Discord invite after a fresh matching plan, signed interactive approval, durable channel, invite-collection, and selected-role exclusion, one-shot records, exclusive 0600 private-file reservation, one non-retried mutation, exact identity and assigned-role verification, optional bounded target-user job polling and CSV readback, and a final private capability write. Optional eventAssociation additionally binds the exact event, public hosted-event visibility, fresh authority and independent event-query readback; only the private URL receives the event query. The invite code, URL, and target-user CSV never enter MCP results, errors, diagnostics, observability, receipts, or activity records.",
       inputSchema: inviteCreationExecuteInputSchema,
       outputSchema: toolOutputSchema,
       title: "Execute reviewed private Discord invite creation",
@@ -28678,6 +28727,9 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
           )
         }
         const result = parsedResult.data
+        if (stableString(result.eventAssociation ?? null) !== stableString(request.eventAssociation ?? null)) {
+          throw new Error("Discord invite creation returned mismatched event association evidence")
+        }
         const acceptanceSummary = result.acceptance.kind === "exact-users"
           ? `exact-user acceptance for ${result.acceptance.targetUserCount} reviewed users`
           : "finite bearer acceptance"

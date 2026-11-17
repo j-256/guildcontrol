@@ -32,6 +32,7 @@ export interface PrivateCapabilityTargetReview {
 
 export interface PrivateCapabilityFileReservation {
   readonly review: PrivateCapabilityTargetReview
+  verifyUnwritten(): Promise<void>
   discard(): Promise<boolean>
   write(content: string): Promise<void>
 }
@@ -234,6 +235,7 @@ class Reservation implements PrivateCapabilityFileReservation {
   readonly #identity: BigIntStats
   readonly #root: string
   readonly #rootIdentity: BigIntStats
+  readonly #maxBytes: number
   #closed = false
   #written = false
 
@@ -245,6 +247,7 @@ class Reservation implements PrivateCapabilityFileReservation {
     review: PrivateCapabilityTargetReview
     root: string
     rootIdentity: BigIntStats
+    maxBytes: number
   }) {
     this.#file = options.file
     this.#fileSystem = options.fileSystem
@@ -252,6 +255,7 @@ class Reservation implements PrivateCapabilityFileReservation {
     this.#identity = options.identity
     this.#root = options.root
     this.#rootIdentity = options.rootIdentity
+    this.#maxBytes = options.maxBytes
     this.review = options.review
   }
 
@@ -312,13 +316,24 @@ class Reservation implements PrivateCapabilityFileReservation {
     }
   }
 
+  async verifyUnwritten(): Promise<void> {
+    try {
+      if (this.#closed || this.#written) {
+        throw new PrivateCapabilityFileError("Discord invite capability reservation is unavailable")
+      }
+      await this.#assertLiveReservation(0)
+    } catch {
+      throw new PrivateCapabilityFileError("Discord invite capability reservation is unavailable")
+    }
+  }
+
   async write(content: string): Promise<void> {
     const size = typeof content === "string" ? Buffer.byteLength(content, "utf8") : 0
     if (
       this.#closed
       || this.#written
       || size < 1
-      || size > INVITE_LIMITS.capabilityFileBytes
+      || size > this.#maxBytes
       || !content.endsWith("\n")
       || content.includes("\0")
     ) {
@@ -348,7 +363,11 @@ export async function reservePrivateCapabilityFile(
   file: string,
   roots: readonly string[],
   fileSystem: PrivateCapabilityFileSystem = DEFAULT_PRIVATE_CAPABILITY_FILE_SYSTEM,
+  maxBytes: number = INVITE_LIMITS.capabilityFileBytes,
 ): Promise<PrivateCapabilityFileReservation> {
+  if (maxBytes !== INVITE_LIMITS.capabilityFileBytes && maxBytes !== INVITE_LIMITS.eventCapabilityFileBytes) {
+    throw new PrivateCapabilityFileError("Discord invite capability file budget is invalid")
+  }
   if (typeof constants.O_NOFOLLOW !== "number") {
     throw new PrivateCapabilityFileError(
       "Discord invite capability output requires no-follow file creation support",
@@ -396,6 +415,7 @@ export async function reservePrivateCapabilityFile(
       review: target.review,
       root: target.root,
       rootIdentity: target.rootIdentity,
+      maxBytes,
     })
   } catch (error) {
     if (handle && !openedIdentity) {

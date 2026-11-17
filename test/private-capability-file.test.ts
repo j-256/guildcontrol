@@ -216,3 +216,45 @@ test("private capability write detects path substitution and preserves the repla
   )
   assert.equal(await readFile(target, "utf8"), "replacement\n")
 })
+
+test("private capability unwritten verification proves only the owned empty live reservation", async (context) => {
+  const root = await privateRoot(context)
+  const target = join(root, "unwritten.json")
+  const reservation = await reservePrivateCapabilityFile(target, [root])
+  await reservation.verifyUnwritten()
+  await writeFile(target, "unreviewed\n")
+  await assert.rejects(reservation.verifyUnwritten(), PrivateCapabilityFileError)
+  await reservation.discard()
+  await assert.rejects(reservation.verifyUnwritten(), PrivateCapabilityFileError)
+  const written = await reservePrivateCapabilityFile(target, [root])
+  await written.write("{}\n")
+  await assert.rejects(written.verifyUnwritten(), PrivateCapabilityFileError)
+})
+
+test("private capability unwritten verification sanitizes a disappeared reserved path", async (context) => {
+  const root = await privateRoot(context)
+  const target = join(root, "private-missing.json")
+  const reservation = await reservePrivateCapabilityFile(target, [root])
+  await unlink(target)
+  await assert.rejects(reservation.verifyUnwritten(), (error: unknown) => {
+    assert.ok(error instanceof PrivateCapabilityFileError)
+    assert.equal(Object.hasOwn(error, "cause"), false)
+    assert.doesNotMatch(error.message, /ENOENT|private-missing|guildcontrol-invite-file/)
+    return true
+  })
+  await reservation.discard()
+})
+
+test("private capability budgets preserve legacy4KiB and allow only selected16KiB", async context => {
+  const root = await privateRoot(context)
+  const legacy = await reservePrivateCapabilityFile(join(root, "legacy-budget.json"), [root])
+  await assert.rejects(legacy.write("x".repeat(4096) + "\n"), PrivateCapabilityFileError)
+  for (const maxBytes of [4097, 0, -1, NaN, "16384", { valueOf() { throw new Error("never coerce") } }]) {
+    await assert.rejects(reservePrivateCapabilityFile(join(root, "invalid-budget.json"), [root], DEFAULT_PRIVATE_CAPABILITY_FILE_SYSTEM, maxBytes as number), PrivateCapabilityFileError)
+  }
+  const selected = await reservePrivateCapabilityFile(join(root, "selected-budget.json"), [root], DEFAULT_PRIVATE_CAPABILITY_FILE_SYSTEM, 16384)
+  await selected.write("x".repeat(16383) + "\n")
+  assert.equal(Buffer.byteLength(await readFile(join(root, "selected-budget.json"), "utf8")), 16384)
+  const overflow = await reservePrivateCapabilityFile(join(root, "overflow-budget.json"), [root], DEFAULT_PRIVATE_CAPABILITY_FILE_SYSTEM, 16384)
+  await assert.rejects(overflow.write("x".repeat(16384) + "\n"), PrivateCapabilityFileError)
+})

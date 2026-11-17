@@ -5903,3 +5903,33 @@ test("channel type conversion activity refuses private collateral and partial se
   assert.equal(callbacks, 0)
   assert.equal((await store.list()).entries.length, 2)
 })
+
+
+test("JSONL event invite evidence preserves only an optional exact scheduled event ID", async context => {
+  const root = await mkdtemp(join(tmpdir(), "guildcontrol-event-invite-activity-"))
+  context.after(() => rm(root, { force: true, recursive: true }))
+  const file = join(root, "activity.jsonl"), store = new JsonlActivityLog(file)
+  const scheduledEventId = "700000000000000001"
+  await store.append({ ...inviteCreation("1", "completed"), scheduledEventId })
+  const result = await store.list()
+  assert.equal(result.skippedLines, 0)
+  assert.deepEqual(result.entries[0], { ...inviteCreation("1", "completed"), scheduledEventId })
+  for (const selected of [undefined, null, "0", "01", "18446744073709551616", "private-event-title"]) await assert.rejects(store.append({ ...inviteCreation("2", "completed"), scheduledEventId: selected } as unknown as InviteCreationActivity), /invalid content-free shape/u)
+  for (const key of ["eventName", "eventLocation", "eventUrl"]) await assert.rejects(store.append({ ...inviteCreation("3", "completed"), scheduledEventId, [key]: "private-event-data" } as InviteCreationActivity), /invalid content-free shape/u)
+  assert.doesNotMatch(await readFile(file, "utf8"), /private-event/u)
+})
+
+
+test("JSONL event selectors cannot disappear through foreign inherited rows or kind getters", async context => {
+  const root = await mkdtemp(join(tmpdir(), "guildcontrol-event-selector-activity-"))
+  context.after(() => rm(root, { force: true, recursive: true }))
+  const store = new JsonlActivityLog(join(root, "activity.jsonl"))
+  let callbacks = 0
+  for (const kindGetter of [false, true]) {
+    const row = Object.assign(Object.create({ scheduledEventId: "300" }), memberVerification("1", "completed"))
+    if (kindGetter) Object.defineProperty(row, "kind", { enumerable: true, get() { callbacks++; return "member-verification-change" } })
+    await assert.rejects(store.append(row), /invalid content-free shape/u)
+  }
+  assert.equal(callbacks, 0)
+  assert.equal((await store.list()).entries.length, 0)
+})

@@ -515,6 +515,7 @@ export const REACTION_LIMITS = Object.freeze({
 
 export const INVITE_LIMITS = Object.freeze({
   capabilityFileBytes: 4_096,
+  eventCapabilityFileBytes: 16_384,
   capabilityPathCharacters: 4_096,
   codeCharacters: 256,
   cursorCharacters: 512,
@@ -643,6 +644,7 @@ export const CONNECTOR_LIMITS = Object.freeze({
   permissionSyncChannelAllowlist: 100,
   channelMoveSyncCategoryAllowlist: 100,
   threadDiscoveryAllowlist: 100,
+  eventInviteAllowlist: 100,
   channelTypeConversionAllowlist: 100,
   channelTypeConversionObservedThreads: 1_000,
   permissionSyncChangedTargets: 100,

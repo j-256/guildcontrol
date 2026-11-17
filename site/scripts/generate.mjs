@@ -463,11 +463,12 @@ function splitMarkdown(markdown, source) {
       const localAnchor = localSlug(child.title)
       if (localAnchor !== child.anchor) aliases.set(child.index, child.anchor)
     }
+    const childHeadingIndexes = new Set(sectionHeadings.map(({ index }) => index))
     const bodyLines = []
     for (let index = heading.index + 1; index < end; index += 1) {
       const alias = aliases.get(index)
       if (alias) bodyLines.push(`<a id="${alias}" aria-hidden="true"></a>`)
-      bodyLines.push(lines[index])
+      bodyLines.push(childHeadingIndexes.has(index) ? lines[index].slice(1) : lines[index])
     }
     return {
       anchor: heading.anchor,

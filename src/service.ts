@@ -607,6 +607,8 @@ import {
   normalizeReactionModerationRequest,
   ReactionService,
 } from "./reaction-service.js"
+import { captureEventInviteRequestOptions, captureEventInviteValue, hasEventInviteAssociation } from "./event-invite.js"
+import { EventInviteService, normalizeEventInviteCreationRequest } from "./event-invite-service.js"
 import type {
   InviteCreationPlan,
   InviteCreationRequest,
@@ -765,7 +767,7 @@ import {
   normalizePollEndRequest,
   PollService,
 } from "./poll-service.js"
-import { REVIEWED_PLAN_DIGEST_PATTERN } from "./reviewed-plan.js"
+import { createReviewedPlanKey, REVIEWED_PLAN_DIGEST_PATTERN } from "./reviewed-plan.js"
 import type {
   RoleAdministrationServiceOptions,
   RoleCreationPlan,
@@ -1163,6 +1165,12 @@ export interface DiscordServiceClient {
   getGuildWelcomeScreen: DiscordClient["getGuildWelcomeScreen"]
   getGuildWidgetSettings: DiscordClient["getGuildWidgetSettings"]
   getInvite: DiscordClient["getInvite"]
+  getScheduledEventForInvite?: DiscordClient["getScheduledEventForInvite"]
+  createChannelEventInvite?: DiscordClient["createChannelEventInvite"]
+  getEventInvite?: DiscordClient["getEventInvite"]
+  getEventInviteTargetUsersJobStatus?: DiscordClient["getEventInviteTargetUsersJobStatus"]
+  getEventInviteTargetUserIds?: DiscordClient["getEventInviteTargetUserIds"]
+  listGuildEventInvites?: DiscordClient["listGuildEventInvites"]
   getInviteTargetUserIds: DiscordClient["getInviteTargetUserIds"]
   getInviteTargetUsersJobStatus: DiscordClient["getInviteTargetUsersJobStatus"]
   getGuildEmoji: DiscordClient["getGuildEmoji"]
@@ -1872,6 +1880,7 @@ export class ConnectorService {
   #identityPromise: Promise<VerifiedIdentity> | undefined
   readonly #interactionService: InteractionService
   readonly #inviteService: InviteService
+  readonly #eventInviteService: EventInviteService
   readonly #onboardingService: OnboardingService
   readonly #messagePinService: MessagePinService
   readonly #messageCatchupService: MessageCatchupService
@@ -2369,6 +2378,7 @@ export class ConnectorService {
       ...options.interactionOptions,
       limiter: interactionLimiter,
     })
+    const invitePlanKey = new Uint8Array(options.inviteOptions?.planKey ?? createReviewedPlanKey())
     this.#inviteService = new InviteService({
       activityStore: this.#activityStore,
       capabilityRoots: options.config.inviteCapabilityRoots,
@@ -2377,6 +2387,21 @@ export class ConnectorService {
       operationStore,
       policy: this.#policy,
       ...options.inviteOptions,
+      planKey: invitePlanKey,
+    })
+    this.#eventInviteService = new EventInviteService({
+      activityStore: this.#activityStore,
+      capabilityRoots: options.config.inviteCapabilityRoots,
+      client: this.#client,
+      layoutSource: gateway,
+      operationStore,
+      policy: this.#policy,
+      ...(options.inviteOptions?.clock === undefined ? {} : { clock: options.inviteOptions.clock }),
+      planKey: invitePlanKey,
+      ...(options.inviteOptions?.privateFileSystem === undefined ? {} : { privateFileSystem: options.inviteOptions.privateFileSystem }),
+      ...(options.inviteOptions?.randomId === undefined ? {} : { randomId: options.inviteOptions.randomId }),
+      ...(options.config.expectedApplicationId === undefined ? {} : { expectedApplicationId: options.config.expectedApplicationId }),
+      ...(options.config.expectedBotId === undefined ? {} : { expectedBotId: options.config.expectedBotId }),
     })
     this.#guildTemplateService = new GuildTemplateService({
       activityStore: this.#activityStore,
@@ -4779,6 +4804,16 @@ export class ConnectorService {
     request: InviteCreationRequest,
     options: RequestOptions = {},
   ): Promise<InviteCreationPlan> {
+    if (hasEventInviteAssociation(request)) {
+      const captured = captureEventInviteValue(request)
+      const normalized = normalizeEventInviteCreationRequest(captured)
+      const selected = Object.freeze({ ...captured, eventAssociation: normalized.eventAssociation })
+      const capturedOptions = captureEventInviteRequestOptions(options)
+      const applicationId = this.#config.expectedApplicationId ?? ""
+      const botId = this.#config.expectedBotId ?? ""
+      this.#policy.assertEventInviteCreationAllowed(captured.guildId, captured.channelId, normalized.eventAssociation.scheduledEventId)
+      return this.#eventInviteService.plan(applicationId, botId, selected, capturedOptions)
+    }
     normalizeInviteCreationRequest(request)
     this.#policy.assertGuildInviteCreatable(request.guildId, request.channelId)
     const identity = await this.#verifyIdentity(options)
@@ -7461,6 +7496,22 @@ export class ConnectorService {
     planDigest: string,
     options: RequestOptions = {},
   ): Promise<InviteCreationResult> {
+    if (hasEventInviteAssociation(request)) {
+      const captured = captureEventInviteValue(request)
+      const normalized = normalizeEventInviteCreationRequest(captured)
+      const selected = Object.freeze({ ...captured, eventAssociation: normalized.eventAssociation })
+      const capturedOptions = captureEventInviteRequestOptions(options)
+      const applicationId = this.#config.expectedApplicationId ?? ""
+      const botId = this.#config.expectedBotId ?? ""
+      if (typeof planDigest !== "string" || !REVIEWED_PLAN_DIGEST_PATTERN.test(planDigest)) throw new RangeError("Discord event invite plan digest is invalid")
+      this.#policy.assertEventInviteCreationAllowed(captured.guildId, captured.channelId, normalized.eventAssociation.scheduledEventId)
+      return this.#coordinateWrite("invite-creation", captured.operationKey, planDigest, [
+        writeResourceTarget("channel", captured.channelId),
+        writeGuildCollectionTarget("invites", captured.guildId),
+        writeGuildCollectionTarget("scheduled-events", captured.guildId),
+        ...(captured.roleAssignment.kind === "grant" ? captured.roleAssignment.roleIds.map(roleId => writeResourceTarget("role", roleId)) : []),
+      ], () => this.#eventInviteService.execute(applicationId, botId, selected, planDigest, capturedOptions))
+    }
     const normalized = normalizeInviteCreationRequest(request)
     if (!REVIEWED_PLAN_DIGEST_PATTERN.test(planDigest)) {
       throw new RangeError("Discord invite-creation plan digest is invalid")

@@ -362,6 +362,9 @@ test("configuration strictly parses the MCP tool surface and risk-separated tool
     inviteCapabilityRootCount: 0,
     inviteCreationChannelIds: [],
     inviteCreationEnabled: false,
+    eventInviteCreationEnabled: false,
+    eventInviteGuildIds: [],
+    eventInviteIds: [],
     inviteDeletionsEnabled: false,
     inviteGuildIds: [],
     inviteRoleAssignmentEnabled: false,
@@ -1930,6 +1933,9 @@ test("configuration and policy require an exact administration guild and protect
     inviteCapabilityRootCount: 0,
     inviteCreationChannelIds: [],
     inviteCreationEnabled: false,
+    eventInviteCreationEnabled: false,
+    eventInviteGuildIds: [],
+    eventInviteIds: [],
     inviteDeletionsEnabled: false,
     inviteGuildIds: [],
     inviteRoleAssignmentEnabled: false,
@@ -6013,6 +6019,9 @@ test("scope policy enforces guild, read channel, and deletion channel allowlists
     inviteCapabilityRootCount: 0,
     inviteCreationChannelIds: [],
     inviteCreationEnabled: false,
+    eventInviteCreationEnabled: false,
+    eventInviteGuildIds: [],
+    eventInviteIds: [],
     inviteDeletionsEnabled: false,
     inviteGuildIds: [],
     inviteRoleAssignmentEnabled: false,
@@ -7453,4 +7462,40 @@ test("thread discovery separates metadata and indexed read authority inside exac
   assert.equal(listing.describe().threadIndexedSearchEnabled, false)
   assert.equal(indexed.describe().threadDiscoveryEnabled, false)
   assert.equal(indexed.describe().threadIndexedSearchEnabled, true)
+})
+
+
+test("event invite creation requires separate local event and ordinary invite authority", async context => {
+  const capabilityRoot = await realpath(await mkdtemp(join(tmpdir(), "guildcontrol-event-invite-policy-")))
+  context.after(() => rm(capabilityRoot, { recursive: true, force: true }))
+  const eventId = "700000000000000001", otherEventId = "700000000000000002"
+  const base = { token: TOKEN, readScope: { guildIds: [GUILD_ID], channelIds: [CHANNEL_ID] }, capabilities: { inviteCreation: true }, scopes: { inviteCreationChannelIds: [CHANNEL_ID], eventInviteGuildIds: [GUILD_ID], eventInviteIds: [eventId] }, storage: { inviteCapabilityRoots: [capabilityRoot] } }
+  const ordinary = new ScopePolicy(loadConnectorConfig(base))
+  assert.equal(loadConnectorConfig(base).allowEventInviteCreation, false)
+  assert.doesNotThrow(() => ordinary.assertGuildInviteCreatable(GUILD_ID, CHANNEL_ID))
+  assert.throws(() => ordinary.assertEventInviteCreationAllowed(GUILD_ID, CHANNEL_ID, eventId), PolicyError)
+  const enabled = { ...base, capabilities: { ...base.capabilities, eventInviteCreation: true } }
+
+  const loaded = loadConnectorConfig(enabled)
+  for (const key of ["eventInviteGuildIds", "eventInviteIds"] as const) {
+    for (const ids of [new Set([...(key === "eventInviteIds" ? [eventId] : [GUILD_ID]), "01"]), new Set(Array.from({ length: 101 }, (_, index) => (700000000000000000n + BigInt(index)).toString()))]) {
+      const invalid = new ScopePolicy({ ...loaded, [key]: ids })
+      assert.throws(() => invalid.assertEventInviteCreationAllowed(GUILD_ID, CHANNEL_ID, eventId), PolicyError)
+      assert.equal(invalid.describe().eventInviteCreationEnabled, false)
+    }
+  }
+  const policy = new ScopePolicy(loadConnectorConfig(enabled))
+  assert.doesNotThrow(() => policy.assertEventInviteCreationAllowed(GUILD_ID, CHANNEL_ID, eventId))
+  assert.equal(policy.describe().eventInviteCreationEnabled, true)
+  assert.deepEqual(policy.describe().eventInviteGuildIds, [GUILD_ID])
+  assert.deepEqual(policy.describe().eventInviteIds, [eventId])
+  assert.equal(policy.describe().inviteRoleAssignmentEnabled, false)
+  for (const [guildId, channelId, selectedEvent] of [[OTHER_GUILD_ID, CHANNEL_ID, eventId], [GUILD_ID, OTHER_CHANNEL_ID, eventId], [GUILD_ID, CHANNEL_ID, otherEventId], [GUILD_ID, CHANNEL_ID, "01"]]) assert.throws(() => policy.assertEventInviteCreationAllowed(guildId!, channelId!, selectedEvent!), PolicyError)
+  for (const key of ["eventInviteGuildIds", "eventInviteIds"] as const) {
+    assert.throws(() => loadConnectorConfig({ ...enabled, scopes: { ...base.scopes, [key]: [] } }))
+    for (const id of ["0", "01", "18446744073709551616"]) assert.throws(() => loadConnectorConfig({ ...base, scopes: { ...base.scopes, [key]: [id] } }))
+    assert.throws(() => loadConnectorConfig({ ...base, scopes: { ...base.scopes, [key]: Array.from({ length: 101 }, (_, index) => (700000000000000000n + BigInt(index)).toString()) } }))
+  }
+  assert.throws(() => loadConnectorConfig({ ...enabled, capabilities: { eventInviteCreation: true } }), /inviteCreation/u)
+  assert.throws(() => loadConnectorConfig({ ...base, readScope: { guildIds: [OTHER_GUILD_ID], channelIds: [CHANNEL_ID] } }), /subset/u)
 })

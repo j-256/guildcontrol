@@ -1,6 +1,8 @@
 import type { ConnectorConfig } from "./config.js"
 import {
+  CONNECTOR_LIMITS,
   DISCORD_CHANNEL_TYPES,
+  DISCORD_SNOWFLAKE_MAX,
   GATEWAY_DEFAULTS,
   MCP_READ_RESPONSE_DEFAULTS,
   MCP_TOOLSET_NAMES,
@@ -152,6 +154,9 @@ export interface PolicyDescription {
   inviteCapabilityRootCount: number
   inviteCreationChannelIds: string[]
   inviteCreationEnabled: boolean
+  eventInviteCreationEnabled: boolean
+  eventInviteGuildIds: string[]
+  eventInviteIds: string[]
   inviteRoleAssignmentEnabled: boolean
   inviteRoleIds: string[]
   inviteDeletionsEnabled: boolean
@@ -380,6 +385,10 @@ export class ScopePolicy {
   readonly #allowInteractions: boolean
   readonly #allowInviteAudit: boolean
   readonly #allowInviteCreation: boolean
+  readonly #eventInviteScopeValid: boolean
+  readonly #allowEventInviteCreation: boolean
+  readonly #eventInviteGuildIds: ReadonlySet<string>
+  readonly #eventInviteIds: ReadonlySet<string>
   readonly #allowInviteRoleAssignment: boolean
   readonly #allowInviteDeletions: boolean
   readonly #allowMemberDirectory: boolean
@@ -668,6 +677,9 @@ export class ScopePolicy {
     | "allowForumTagChanges"
     | "allowInviteAudit"
     | "allowInviteCreation"
+    | "allowEventInviteCreation"
+    | "eventInviteGuildIds"
+    | "eventInviteIds"
     | "allowInviteRoleAssignment"
     | "allowInviteDeletions"
     | "allowMemberDirectory"
@@ -934,6 +946,12 @@ export class ScopePolicy {
     this.#allowInteractions = config.allowInteractions
     this.#allowInviteAudit = config.allowInviteAudit ?? false
     this.#allowInviteCreation = config.allowInviteCreation ?? false
+    this.#allowEventInviteCreation = config.allowEventInviteCreation ?? false
+    this.#eventInviteGuildIds = new Set(config.eventInviteGuildIds ?? [])
+    this.#eventInviteIds = new Set(config.eventInviteIds ?? [])
+    this.#eventInviteScopeValid = [this.#eventInviteGuildIds, this.#eventInviteIds].every(ids =>
+      ids.size <= CONNECTOR_LIMITS.eventInviteAllowlist && [...ids].every(id =>
+        typeof id === "string" && /^[1-9][0-9]{0,19}$/u.test(id) && BigInt(id) <= DISCORD_SNOWFLAKE_MAX))
     this.#allowInviteRoleAssignment = config.allowInviteRoleAssignment ?? false
     this.#allowInviteDeletions = config.allowInviteDeletions ?? false
     this.#allowMemberDirectory = config.allowMemberDirectory ?? false
@@ -1402,6 +1420,11 @@ export class ScopePolicy {
       inviteAuditEnabled: this.#allowInviteAudit && this.#inviteGuildIds.size > 0,
       inviteCapabilityRootCount: this.#inviteCapabilityRoots.length,
       inviteCreationChannelIds: [...this.#inviteCreationChannelIds].sort(),
+      eventInviteCreationEnabled: this.#eventInviteScopeValid && this.#allowEventInviteCreation && this.#allowInviteCreation
+        && this.#eventInviteGuildIds.size > 0 && this.#eventInviteIds.size > 0
+        && this.#inviteCreationChannelIds.size > 0 && this.#inviteCapabilityRoots.length > 0,
+      eventInviteGuildIds: [...this.#eventInviteGuildIds].sort(),
+      eventInviteIds: [...this.#eventInviteIds].sort(),
       inviteCreationEnabled: this.#allowInviteCreation
         && this.#inviteCreationChannelIds.size > 0
         && this.#inviteCapabilityRoots.length > 0,
@@ -1943,6 +1966,16 @@ export class ScopePolicy {
     if (this.#inviteCapabilityRoots.length === 0) {
       throw new PolicyError("Discord invite creation requires a private capability root")
     }
+  }
+
+  assertEventInviteCreationAllowed(guildId: string, channelId: string, scheduledEventId: string): void {
+    for (const id of [guildId, channelId, scheduledEventId]) {
+      if (typeof id !== "string" || !/^[1-9][0-9]{0,19}$/u.test(id) || BigInt(id) > DISCORD_SNOWFLAKE_MAX) throw new PolicyError("Event invite targets require canonical positive uint64 IDs")
+    }
+    this.assertGuildInviteCreatable(guildId, channelId)
+    if (!this.#eventInviteScopeValid) throw new PolicyError("Discord event invite scopes are invalid or exceed the configured bound")
+    if (!this.#allowEventInviteCreation) throw new PolicyError("Discord event invite creation is disabled by connector configuration")
+    if (!this.#eventInviteGuildIds.has(guildId) || !this.#eventInviteIds.has(scheduledEventId)) throw new PolicyError("Discord event invite is outside the exact event scope")
   }
 
   assertInviteRoleAssignmentAllowed(roleIds: readonly string[]): void {
