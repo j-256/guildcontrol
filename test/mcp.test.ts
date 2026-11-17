@@ -6580,6 +6580,7 @@ function forumPostPlan(
   digest = DIGEST,
 ): ForumPostPlan {
   return {
+    application: { id: APPLICATION_ID, botId: BOT_ID },
     createdAt: "2026-08-20T00:00:00.000Z",
     digest,
     guild: {
@@ -35155,6 +35156,7 @@ test("MCP forum posts plan exact tags, settings, notifications, and content", as
   })
 
   assert.equal(structuredContent(planned).status, "planned")
+  assert.deepEqual(structuredContent(planned).application, { id: APPLICATION_ID, botId: BOT_ID })
   assert.deepEqual(
     (structuredContent(planned).target as Record<string, unknown>).appliedTagIds,
     [ROLE_ID],
@@ -35197,6 +35199,8 @@ test("MCP forum posts bind signed approval to the exact reviewed request", async
   assert.equal(structuredContent(result).status, "completed")
   assert.equal(calls.forumPostPlan, 1)
   assert.equal(calls.forumPostExecute, 1)
+  assert.match(confirmationMessage, new RegExp(`Application ID: ${APPLICATION_ID}`))
+  assert.match(confirmationMessage, new RegExp(`Bot ID: ${BOT_ID}`))
   assert.match(confirmationMessage, new RegExp(GUILD_ID))
   assert.match(confirmationMessage, new RegExp(CHANNEL_ID))
   assert.match(confirmationMessage, /Reviewed launch proposal/)

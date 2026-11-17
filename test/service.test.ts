@@ -10822,8 +10822,9 @@ test("service pins identity through native poll audit and reviewed creation", as
   assert.equal(operationStore.receipt?.resourceId, MESSAGE_ID)
 })
 
-test("service pins identity through reviewed forum creation without persisting intent", async () => {
+for (const parentType of [15, 16]) test(`service pins identity through reviewed forum or media creation ${parentType} without persisting intent`, async () => {
   const operationStore = new MemoryOperationStore()
+  const readbacks: string[] = []
   const title = "Private reviewed launch title"
   const content = "Private reviewed launch content"
   const auditReason = "Private reviewed forum reason"
@@ -10841,7 +10842,7 @@ test("service pins identity through reviewed forum creation without persisting i
     flags: 0,
     name: "Private forum name",
     permission_overwrites: [],
-    type: 15,
+    type: parentType,
   })
   const createdThread = thread(THREAD_ID, CHANNEL_ID, {
     applied_tags: [FORUM_TAG_ID],
@@ -10854,6 +10855,11 @@ test("service pins identity through reviewed forum creation without persisting i
     author: bot(),
     channel_id: THREAD_ID,
     components: [],
+    flags: 0,
+    tts: false,
+    mention_everyone: false,
+    mention_roles: [],
+    mentions: [],
     content,
     guild_id: GUILD_ID,
     id: THREAD_ID,
@@ -10892,10 +10898,19 @@ test("service pins identity through reviewed forum creation without persisting i
           "@everyone",
         )]
       },
-      async getMessage(channelId, messageId) {
-        assert.equal(channelId, THREAD_ID)
-        assert.equal(messageId, THREAD_ID)
-        return starter
+      async getForumPostThread(threadId) {
+        assert.equal(threadId, THREAD_ID)
+        readbacks.push("thread")
+        return createdThread
+      },
+      async getForumPostStarterMessage(threadId) {
+        assert.equal(threadId, THREAD_ID)
+        readbacks.push("starter")
+        const { guild_id: _guildId, ...restMessage } = starter
+        return restMessage
+      },
+      async getMessage() {
+        throw new Error("Unexpected generic forum-post readback")
       },
     },
     configOverrides: {
@@ -10932,8 +10947,11 @@ test("service pins identity through reviewed forum creation without persisting i
   }
 
   const plan = await service.planForumPost(request)
+  assert.deepEqual(plan.application, { id: APPLICATION_ID, botId: BOT_ID })
+  assert.equal(plan.parent.type, parentType)
   const result = await service.executeForumPost(request, plan.digest)
 
+  assert.deepEqual(readbacks.sort(), ["starter", "thread"])
   assert.equal(result.status, "completed")
   assert.equal(result.threadId, THREAD_ID)
   assert.equal(result.messageId, THREAD_ID)

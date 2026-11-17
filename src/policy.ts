@@ -3301,7 +3301,7 @@ export class ScopePolicy {
       throw new PolicyError("Discord forum posts are disabled by connector configuration")
     }
     if (this.#forumPostChannelIds.size === 0) {
-      throw new PolicyError("Discord forum posts require an explicit forum-channel allowlist")
+      throw new PolicyError("Discord forum posts require an explicit forum or media parent-channel allowlist")
     }
     if (!this.#forumPostChannelIds.has(channel.id)) {
       throw new PolicyError(`Discord channel ${channel.id} is outside the forum-post scope`)

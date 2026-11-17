@@ -7492,7 +7492,7 @@ const forumPostConfirmationRequestSchema: {
 } = {
   properties: {
     approve: {
-      description: "Set true only after reviewing the exact forum, title, starter content, tags, thread settings, notifications, reason, permission evidence, one-shot operation key hash, warnings, and plan digest",
+      description: "Set true only after reviewing the exact application, bot, guild, forum or media parent and type, title, starter content, tags, thread settings, notifications, reason, permission evidence, one-shot operation key hash, warnings, and plan digest",
       title: "Approve forum post",
       type: "boolean",
     },
@@ -18089,15 +18089,17 @@ function forumPostConfirmationMessage(
     ))
     : ["- none"]
   return [
-    "Approve creation of this Discord forum post and starter message?",
+    "Approve creation of this Discord forum or media post and starter message?",
+    `Application ID: ${plan.application.id}`,
+    `Bot ID: ${plan.application.botId}`,
     `Guild ID: ${plan.guild.id}`,
     `Guild name: ${JSON.stringify(plan.guild.name)}`,
     `Guild owner ID: ${plan.guild.ownerId}`,
-    `Forum channel ID: ${plan.parent.id}`,
-    `Forum channel name: ${JSON.stringify(plan.parent.name)}`,
-    `Forum channel type: ${plan.parent.type}`,
-    `Forum REQUIRE_TAG: ${plan.parent.requireTag}`,
-    `Available forum tags: ${plan.parent.availableTagCount}`,
+    `Parent channel ID: ${plan.parent.id}`,
+    `Parent channel name: ${JSON.stringify(plan.parent.name)}`,
+    `Parent channel type: ${plan.parent.type}`,
+    `Parent REQUIRE_TAG: ${plan.parent.requireTag}`,
+    `Available parent tags: ${plan.parent.availableTagCount}`,
     `Post title: ${JSON.stringify(plan.target.name)}`,
     `Starter content: ${JSON.stringify(plan.target.content)}`,
     `Applied tag IDs: ${plan.target.appliedTagIds.join(", ") || "none"}`,
@@ -31444,7 +31446,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "plan_forum_post",
     {
       annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
-      description: "Prepare a process-bound keyed plan for one public post in one exact allowlisted Discord forum channel. Verifies pinned bot identity, complete forum permission and overwrite evidence, exact available tag IDs, required and moderated tag rules, thread settings, notifications, and a unique one-shot operation key without writing or persisting Discord content.",
+      description: "Prepare a process-bound keyed plan for one public post in one exact allowlisted Discord forum or media channel. Verifies pinned application and bot identity, complete forum permission and overwrite evidence, exact available tag IDs, required and moderated tag rules, thread settings, notifications, and a unique one-shot operation key without writing or persisting Discord content.",
       inputSchema: forumPostPlanInputSchema,
       outputSchema: toolOutputSchema,
       title: "Plan reviewed Discord forum post",
@@ -31468,7 +31470,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "execute_forum_post",
     {
       annotations: NON_IDEMPOTENT_WRITE_ANNOTATIONS,
-      description: "Create one reviewed public Discord forum thread and plain-text starter message after a fresh matching plan, signed interactive approval, unique one-shot operation-key reservation, pending content-free audit records, one non-retried write, and exact thread and message readback. Never edits, deletes, retries, or rolls back the post.",
+      description: "Create one reviewed public Discord forum or media post and plain-text starter message after a fresh matching plan, signed interactive approval, unique one-shot operation-key reservation, pending content-free audit records, a final matching plan after pending audit, one non-retried write, and matching response plus independent exact thread and message readback. Never edits, deletes, retries, or rolls back the post.",
       inputSchema: forumPostExecuteInputSchema,
       outputSchema: toolOutputSchema,
       title: "Execute reviewed Discord forum post",

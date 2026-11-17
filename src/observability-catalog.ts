@@ -391,6 +391,8 @@ export const DISCORD_REST_OPERATIONS = Object.freeze({
   get_stage_instance: "GET",
   get_thread_member: "GET",
   get_thread_state: "GET",
+  get_forum_post_thread: "GET",
+  get_forum_post_starter_message: "GET",
   get_user: "GET",
   get_application_entitlement: "GET",
   get_application_subscription: "GET",

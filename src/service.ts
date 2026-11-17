@@ -1085,6 +1085,8 @@ export interface DiscordServiceClient {
   getThreadMember: DiscordClient["getThreadMember"]
   listThreadMemberDirectory: DiscordClient["listThreadMemberDirectory"]
   getThreadState: DiscordClient["getThreadState"]
+  getForumPostThread?: DiscordClient["getForumPostThread"]
+  getForumPostStarterMessage?: DiscordClient["getForumPostStarterMessage"]
   getUser: DiscordClient["getUser"]
   joinThread: DiscordClient["joinThread"]
   listActiveGuildThreads: DiscordClient["listActiveGuildThreads"]
@@ -4938,7 +4940,7 @@ export class ConnectorService {
     options: RequestOptions = {},
   ): Promise<ForumPostPlan> {
     const identity = await this.#verifyIdentity(options)
-    return this.#forumPostService.plan(identity.bot.id, request, options)
+    return this.#forumPostService.plan(identity.application.id, identity.bot.id, request, options)
   }
 
   async planThreadCreation(
@@ -5874,6 +5876,7 @@ export class ConnectorService {
       planDigest,
       [writeResourceTarget("channel", request.channelId)],
       () => this.#forumPostService.execute(
+        identity.application.id,
         identity.bot.id,
         request,
         planDigest,

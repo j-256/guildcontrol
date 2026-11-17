@@ -362,3 +362,18 @@ test("migration preserves exact subscription and selected entitlement history bo
     assert.match(mapping.instruction, /fulfillment.*unknown/u)
   }
 })
+
+test("migration distinguishes reviewed media text starters from unfinished rich payloads", async () => {
+  for (const [source, tool] of [
+    ["cappyeo@0.34.1", "channels_forum_create_thread"],
+    ["pr5ias@1.1.1", "create_forum_post"],
+    ["orygn@2.0.0", "create_forum_post"],
+  ]) {
+    const plan = await createMigrationPlan(source!, { checkCatalog: checkDiscordCatalog })
+    const mapping = plan.mappings.find(({ sourceTools }) => sourceTools.includes(tool!))
+    assert.ok(mapping, tool!)
+    assert.match(mapping.instruction, /observed forum or media parent/u)
+    assert.match(mapping.instruction, /Files, authored embeds, components, stickers.*unfinished/u)
+    assert.match(mapping.instruction, /matching response and independent thread.*starter/u)
+  }
+})

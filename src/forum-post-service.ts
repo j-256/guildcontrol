@@ -10,6 +10,7 @@ import {
   DISCORD_CHANNEL_FLAGS,
   DISCORD_CHANNEL_TYPES,
   DISCORD_LIMITS,
+  DISCORD_MESSAGE_FLAGS,
   DISCORD_SNOWFLAKE_MAX,
   DISCORD_SNOWFLAKE_PATTERN,
   SCHEMA_VERSION,
@@ -26,7 +27,9 @@ import {
   ForumPostOperationConflictError,
   ForumPostPlanChangedError,
 } from "./errors.js"
+import { EMBED_LAYOUT_LIMITS } from "./embed-layout.js"
 import { InteractionLimiter } from "./interaction-limiter.js"
+import { isExplicitOffsetIso8601Timestamp } from "./iso-timestamp.js"
 import {
   assertDiscordMessageContent,
   canonicalDiscordNotificationUserIds,
@@ -65,6 +68,17 @@ import type {
 } from "./types.js"
 
 const STATE_UNAVAILABLE = "forum-post-state-unavailable"
+const PENDING_REQUEST_DOMAIN = "guildcontrol-forum-post-pending-request.v1"
+const REQUEST_KEYS = new Set([
+  "appliedTagIds", "auditReason", "autoArchiveDuration", "channelId", "content",
+  "name", "notifyUserIds", "operationKey", "rateLimitPerUser",
+])
+const TAG_KEYS = new Set(["id", "name", "moderated", "emoji_id", "emoji_name"])
+const OVERWRITE_KEYS = new Set(["id", "type", "allow", "deny"])
+const UNREQUESTED_STARTER_FIELDS = Object.freeze([
+  "application_id", "interaction", "interaction_metadata", "message_reference", "poll",
+])
+const EMPTY_STARTER_ARRAY_FIELDS = Object.freeze(["message_snapshots", "sticker_items", "stickers"])
 const NAME_CONTROL_PATTERN = /[\u0000-\u001F\u007F]/u
 const TAG_NAME_CONTROL_PATTERN = /[\u0000-\u001F\u007F]/u
 const REQUIRED_PERMISSIONS = [
@@ -100,6 +114,10 @@ export interface NormalizedForumPostRequest {
 }
 
 export interface ForumPostPlan {
+  application: {
+    botId: string
+    id: string
+  }
   createdAt: string
   digest: string
   guild: {
@@ -179,7 +197,7 @@ export interface ForumPostServiceOptions {
     | "getGuildMember"
     | "getGuildRoles"
     | "getMessage"
-  >
+  > & Partial<Pick<DiscordClient, "getForumPostThread" | "getForumPostStarterMessage">>
   clock?: () => Date
   limiter: InteractionLimiter
   operationStore: OperationStore
@@ -204,11 +222,30 @@ interface ObservedForumPost {
   archived: boolean
   autoArchiveDuration: number
   content: string
+  flags: number
   locked: boolean
   messageId: string
   name: string
+  notificationUserIds: string[]
   rateLimitPerUser: number
   threadId: string
+}
+
+interface ReservedForumPostProof {
+  applicationId: string
+  botId: string
+  channelId: string
+  receipt: Readonly<OperationReceipt>
+  requestDigest: string
+}
+
+function pendingReceiptMatches(actual: OperationReceipt | undefined, expected: Readonly<OperationReceipt>): boolean {
+  return !!actual && expected.kind === "forum-post" && expected.status === "pending"
+    && expected.resourceId === null && expected.error === null && expected.verification === null
+    && expected.schemaVersion === 1 && Object.keys(actual).length === Object.keys(expected).length
+    && (Object.keys(expected) as Array<keyof OperationReceipt>).every((key) => (
+      Object.hasOwn(actual, key) && actual[key] === expected[key]
+    ))
 }
 
 function validSnowflake(value: unknown): value is string {
@@ -245,7 +282,7 @@ function canonicalTagIds(value: readonly string[] | undefined): string[] {
   if (
     !Array.isArray(value)
     || value.length > DISCORD_LIMITS.forumAppliedTags
-    || value.some((entry) => !validSnowflake(entry))
+    || Array.from(value).some((entry) => !validSnowflake(entry))
     || new Set(value).size !== value.length
   ) {
     throw new RangeError(
@@ -258,7 +295,8 @@ function canonicalTagIds(value: readonly string[] | undefined): string[] {
 export function normalizeForumPostRequest(
   request: ForumPostRequest,
 ): NormalizedForumPostRequest {
-  if (!request || typeof request !== "object" || Array.isArray(request)) {
+  if (!request || typeof request !== "object" || Array.isArray(request)
+    || Object.keys(request).some((key) => !REQUEST_KEYS.has(key))) {
     throw new RangeError("Discord forum-post request must be an object")
   }
   if (!validSnowflake(request.channelId)) {
@@ -366,7 +404,8 @@ async function withTargetLock<T>(
 
 function assertExactGuild(guild: DiscordGuild, guildId: string): void {
   if (
-    guild.id !== guildId
+    !guild || typeof guild !== "object" || Array.isArray(guild)
+    || guild.id !== guildId
     || typeof guild.name !== "string"
     || guild.name.length < 1
     || guild.name.length > DISCORD_LIMITS.channelNameCharacters
@@ -382,11 +421,12 @@ function assertExactGuild(guild: DiscordGuild, guildId: string): void {
 
 function assertExactMember(member: DiscordGuildMember, botId: string): void {
   if (
-    !member.user
+    !member || typeof member !== "object" || Array.isArray(member)
+    || !member.user
     || member.user.id !== botId
     || member.user.bot !== true
     || !Array.isArray(member.roles)
-    || member.roles.some((roleId) => !validSnowflake(roleId))
+    || Array.from(member.roles).some((roleId) => !validSnowflake(roleId))
     || new Set(member.roles).size !== member.roles.length
   ) {
     throw new ForumPostEvidenceError(
@@ -459,7 +499,8 @@ function assertPermissionOverwrites(
     const overwrite = entry as Partial<DiscordPermissionOverwrite>
     const key = `${overwrite.type}:${overwrite.id}`
     if (
-      !validSnowflake(overwrite.id)
+      Object.keys(entry).some((field) => !OVERWRITE_KEYS.has(field))
+      || !validSnowflake(overwrite.id)
       || (overwrite.type !== 0 && overwrite.type !== 1)
       || typeof overwrite.allow !== "string"
       || !/^(0|[1-9][0-9]*)$/.test(overwrite.allow)
@@ -495,10 +536,12 @@ function assertForumTags(tags: unknown): asserts tags is DiscordForumTag[] {
     const emojiId = tag.emoji_id ?? null
     const emojiName = tag.emoji_name ?? null
     if (
-      !validSnowflake(tag.id)
+      Object.keys(entry).some((field) => !TAG_KEYS.has(field))
+      || !validSnowflake(tag.id)
       || ids.has(tag.id)
       || typeof tag.name !== "string"
-      || tag.name.length > 20
+      || tag.name.length < 1
+      || tag.name.length > DISCORD_LIMITS.forumTagNameCharacters
       || TAG_NAME_CONTROL_PATTERN.test(tag.name)
       || typeof tag.moderated !== "boolean"
       || !(emojiId === null || validSnowflake(emojiId))
@@ -550,17 +593,18 @@ function assertExactForum(
   channelId: string,
 ): DiscordChannel {
   if (
-    channel.id !== channelId
+    !channel || typeof channel !== "object" || Array.isArray(channel)
+    || channel.id !== channelId
     || !validSnowflake(channel.id)
     || !validSnowflake(channel.guild_id)
-    || channel.type !== DISCORD_CHANNEL_TYPES.forum
+    || (channel.type !== DISCORD_CHANNEL_TYPES.forum && channel.type !== DISCORD_CHANNEL_TYPES.media)
     || typeof channel.name !== "string"
     || channel.name.length < 1
     || channel.name.length > DISCORD_LIMITS.channelNameCharacters
     || NAME_CONTROL_PATTERN.test(channel.name)
-    || (channel.flags !== undefined && (
-      !Number.isSafeInteger(channel.flags) || channel.flags < 0
-    ))
+    || !Number.isSafeInteger(channel.flags)
+    || (channel.flags as number) < 0
+    || (BigInt(channel.flags as number) & BigInt(DISCORD_CHANNEL_FLAGS.channelObfuscated)) !== 0n
     || (channel.rate_limit_per_user !== undefined
       && channel.rate_limit_per_user !== null
       && (
@@ -624,7 +668,7 @@ function forumSnapshot(channel: DiscordChannel) {
       .sort((left, right) => left.id.localeCompare(right.id)),
     defaultAutoArchiveDuration: channel.default_auto_archive_duration ?? null,
     defaultThreadRateLimitPerUser: channel.default_thread_rate_limit_per_user ?? null,
-    flags: channel.flags ?? 0,
+    flags: channel.flags,
     guildId: channel.guild_id,
     id: channel.id,
     name: channel.name,
@@ -649,9 +693,11 @@ function safeErrorCode(error: unknown): string {
   if (error instanceof DiscordApiError) {
     return `DiscordApiError.${error.status}.${error.code ?? "unknown"}`
   }
-  const name = error instanceof Error ? error.name : "UnknownError"
-  const normalized = name.replace(/[^A-Za-z0-9._:-]/g, "").slice(0, 128)
-  return normalized || "UnknownError"
+  if (error instanceof ForumPostPlanChangedError) return "ForumPostPlanChangedError"
+  if (error instanceof ForumPostEvidenceError) return "ForumPostEvidenceError"
+  if (error instanceof ForumPostOperationConflictError) return "ForumPostOperationConflictError"
+  if (error instanceof DOMException && error.name === "AbortError") return "AbortError"
+  return "UnexpectedError"
 }
 
 function receiptView(receipt: OperationReceipt) {
@@ -738,11 +784,11 @@ function createInput(request: NormalizedForumPostRequest): CreateForumPostInput 
 }
 
 function normalizedAppliedTags(channel: DiscordChannel): string[] {
-  const tags = channel.applied_tags ?? []
+  const tags = channel.applied_tags
   if (
     !Array.isArray(tags)
     || tags.length > DISCORD_LIMITS.forumAppliedTags
-    || tags.some((tag) => !validSnowflake(tag))
+    || Array.from(tags).some((tag) => !validSnowflake(tag))
     || new Set(tags).size !== tags.length
   ) {
     throw new ForumPostEvidenceError("Discord returned malformed applied forum tags")
@@ -756,10 +802,11 @@ function observedThread(
   guildId: string,
   parentChannelId: string,
   expectedThreadId?: string,
-): Omit<ObservedForumPost, "content" | "messageId"> {
-  const metadata = thread.thread_metadata
+): Omit<ObservedForumPost, "content" | "flags" | "messageId" | "notificationUserIds"> {
+  const metadata = thread?.thread_metadata
   if (
-    !validSnowflake(thread.id)
+    !thread || typeof thread !== "object" || Array.isArray(thread)
+    || !validSnowflake(thread.id)
     || (expectedThreadId !== undefined && thread.id !== expectedThreadId)
     || thread.guild_id !== guildId
     || thread.parent_id !== parentChannelId
@@ -770,18 +817,16 @@ function observedThread(
     || thread.name.length > DISCORD_LIMITS.channelNameCharacters
     || NAME_CONTROL_PATTERN.test(thread.name)
     || !metadata
+    || !Object.hasOwn(metadata, "archive_timestamp")
+    || !(metadata.archive_timestamp === null || isExplicitOffsetIso8601Timestamp(metadata.archive_timestamp))
     || typeof metadata.archived !== "boolean"
     || typeof metadata.locked !== "boolean"
     || !Number.isInteger(metadata.auto_archive_duration)
     || !(CHANNEL_DEFAULT_AUTO_ARCHIVE_DURATIONS as readonly number[])
       .includes(metadata.auto_archive_duration as number)
-    || (thread.rate_limit_per_user !== undefined
-      && thread.rate_limit_per_user !== null
-      && (
-        !Number.isInteger(thread.rate_limit_per_user)
-        || thread.rate_limit_per_user < 0
-        || thread.rate_limit_per_user > DISCORD_LIMITS.channelRateLimitSeconds
-      ))
+    || !Number.isInteger(thread.rate_limit_per_user)
+    || (thread.rate_limit_per_user as number) < 0
+    || (thread.rate_limit_per_user as number) > DISCORD_LIMITS.channelRateLimitSeconds
   ) {
     throw new ForumPostEvidenceError(
       "Discord returned a different or malformed created forum thread",
@@ -794,7 +839,7 @@ function observedThread(
     autoArchiveDuration: metadata.auto_archive_duration as number,
     locked: metadata.locked,
     name: thread.name,
-    rateLimitPerUser: thread.rate_limit_per_user ?? 0,
+    rateLimitPerUser: thread.rate_limit_per_user as number,
     threadId: thread.id,
   }
 }
@@ -804,32 +849,55 @@ function observedStarterMessage(
   botId: string,
   guildId: string,
   threadId: string,
-): Pick<ObservedForumPost, "content" | "messageId"> {
+): Pick<ObservedForumPost, "content" | "flags" | "messageId" | "notificationUserIds"> {
   if (
     !message
     || typeof message !== "object"
+    || Array.isArray(message)
     || message.id !== threadId
     || message.channel_id !== threadId
-    || message.guild_id !== guildId
+    || (message.guild_id !== undefined && message.guild_id !== guildId)
     || !message.author
     || message.author.id !== botId
     || message.author.bot !== true
     || message.webhook_id !== undefined
     || message.type !== 0
     || typeof message.content !== "string"
-    || (message.attachments !== undefined && (
-      !Array.isArray(message.attachments) || message.attachments.length !== 0
-    ))
-    || (message.components !== undefined && (
-      !Array.isArray(message.components) || message.components.length !== 0
-    ))
+    || !Array.isArray(message.attachments) || message.attachments.length !== 0
+    || !Array.isArray(message.components) || message.components.length !== 0
+    || (message.flags !== 0 && message.flags !== DISCORD_MESSAGE_FLAGS.hasThread)
+    || message.tts !== false || message.mention_everyone !== false
+    || !Array.isArray(message.mention_roles) || message.mention_roles.length !== 0
+    || !Array.isArray(message.mentions)
+    || message.mentions.length > DISCORD_LIMITS.allowedMentionUsers
+    || (message.embeds !== undefined && (!Array.isArray(message.embeds)
+      || message.embeds.length > EMBED_LAYOUT_LIMITS.embeds
+      || Array.from(message.embeds).some((embed) => !embed || typeof embed !== "object" || Array.isArray(embed))))
   ) {
     throw new ForumPostEvidenceError(
       "Discord returned a different or malformed forum starter message",
     )
   }
+  const input = message as unknown as Record<string, unknown>
+  if (UNREQUESTED_STARTER_FIELDS.some((field) => Object.hasOwn(input, field))
+    || (Object.hasOwn(input, "referenced_message") && input.referenced_message !== null)
+    || EMPTY_STARTER_ARRAY_FIELDS.some((field) => Object.hasOwn(input, field)
+      && (!Array.isArray(input[field]) || input[field].length !== 0))
+    || (Object.hasOwn(input, "thread") && (!input.thread || typeof input.thread !== "object"
+      || Array.isArray(input.thread) || (input.thread as Record<string, unknown>).id !== threadId))) {
+    throw new ForumPostEvidenceError("Discord forum/media starter contains unrequested message decoration evidence")
+  }
   assertValidUnicode(message.content, "Discord forum starter content")
-  return { content: message.content, messageId: message.id }
+  const mentionIds = Array.from(message.mentions).map((user) => user?.id)
+  if (mentionIds.some((id) => !validSnowflake(id)) || new Set(mentionIds).size !== mentionIds.length) {
+    throw new ForumPostEvidenceError("Discord returned invalid starter notification evidence")
+  }
+  return {
+    content: message.content,
+    flags: message.flags as number,
+    messageId: message.id,
+    notificationUserIds: (mentionIds as string[]).sort(),
+  }
 }
 
 function observedForumPost(
@@ -875,6 +943,13 @@ function driftFields(
   return drift
 }
 
+function assertMatchedPost(observed: ObservedForumPost, request: NormalizedForumPostRequest): void {
+  if (driftFields(observed, request).length > 0
+    || observed.notificationUserIds.join("\0") !== request.notifyUserIds.join("\0")) {
+    throw new ForumPostEvidenceError("Discord forum/media post evidence differs from the reviewed text intent")
+  }
+}
+
 export class ForumPostService {
   readonly #activityStore: ActivityStore
   readonly #client: ForumPostServiceOptions["client"]
@@ -897,15 +972,29 @@ export class ForumPostService {
   }
 
   async #state(
+    applicationId: string,
     botId: string,
     request: NormalizedForumPostRequest,
     options: RequestOptions,
+    reserved?: ReservedForumPostProof,
   ): Promise<ForumPostState> {
+    if (!validSnowflake(applicationId) || !validSnowflake(botId)) {
+      throw new RangeError("Discord forum-post pinned application and bot IDs must be positive snowflakes")
+    }
+    options.signal?.throwIfAborted()
     const existingReceipt = await this.#operationStore.get(
       "forum-post",
       request.operationKeyHash,
     )
-    if (existingReceipt) {
+    if (reserved) {
+      if (reserved.applicationId !== applicationId || reserved.botId !== botId
+        || reserved.channelId !== request.channelId
+        || reserved.receipt.operationKeyHash !== request.operationKeyHash
+        || reserved.requestDigest !== this.#requestDigest(applicationId, botId, request)
+        || !pendingReceiptMatches(existingReceipt, reserved.receipt)) {
+        throw new ForumPostEvidenceError("Discord forum-post final review lacks its exact matching pending reservation")
+      }
+    } else if (existingReceipt) {
       throw new ForumPostOperationConflictError(receiptView(existingReceipt))
     }
     const parent = assertExactForum(
@@ -913,6 +1002,9 @@ export class ForumPostService {
       request.channelId,
     )
     const guildId = this.#policy.assertForumPostAllowed(parent)
+    if (reserved && reserved.receipt.guildId !== guildId) {
+      throw new ForumPostEvidenceError("Discord forum-post final review changed reserved guild identity")
+    }
     const [guild, member, roles] = await Promise.all([
       this.#client.getGuild(guildId, options),
       this.#client.getGuildMember(guildId, botId, options),
@@ -936,7 +1028,7 @@ export class ForumPostService {
       return tag
     })
     if (
-      ((parent.flags ?? 0) & DISCORD_CHANNEL_FLAGS.requireTag) !== 0
+      (BigInt(parent.flags as number) & BigInt(DISCORD_CHANNEL_FLAGS.requireTag)) !== 0n
       && selectedTags.length === 0
     ) {
       throw new ForumPostEvidenceError("Discord forum requires at least one available tag")
@@ -967,6 +1059,7 @@ export class ForumPostService {
   }
 
   #planFromState(
+    applicationId: string,
     botId: string,
     request: NormalizedForumPostRequest,
     state: ForumPostState,
@@ -976,6 +1069,7 @@ export class ForumPostService {
       state.selectedTags.some((tag) => tag.moderated),
     )
     const digest = reviewedPlanDigest(this.#planKey, {
+      applicationId,
       botId,
       guild: {
         id: state.guild.id,
@@ -1011,6 +1105,7 @@ export class ForumPostService {
         .sort((left, right) => left.id.localeCompare(right.id)),
     })
     return {
+      application: { id: applicationId, botId },
       createdAt: this.#clock().toISOString(),
       digest,
       guild: {
@@ -1025,11 +1120,11 @@ export class ForumPostService {
         defaultAutoArchiveDuration: state.parent.default_auto_archive_duration ?? null,
         defaultThreadRateLimitPerUser:
           state.parent.default_thread_rate_limit_per_user ?? null,
-        flags: state.parent.flags ?? 0,
+        flags: state.parent.flags as number,
         guildId: state.guildId,
         id: state.parent.id,
         name: state.parent.name as string,
-        requireTag: ((state.parent.flags ?? 0) & DISCORD_CHANNEL_FLAGS.requireTag) !== 0,
+        requireTag: (BigInt(state.parent.flags as number) & BigInt(DISCORD_CHANNEL_FLAGS.requireTag)) !== 0n,
         type: state.parent.type,
       },
       permission: {
@@ -1059,27 +1154,39 @@ export class ForumPostService {
           : []),
         "The operation key is one-shot and cannot be retried after reservation, including after an uncertain outcome",
         "Same-target serialization is process-local; do not run multiple connector processes with overlapping forum-post scope",
-        "Execution creates one public forum thread and starter message without automatic retry, edit, deletion, or rollback",
+        "Execution creates one public forum/media thread and text starter without automatic retry, edit, deletion, or rollback",
+        ...(state.parent.type === DISCORD_CHANNEL_TYPES.media ? [
+          "Media text starters are documented in developer prose while the retained OpenAPI omits media type 16; target-specific live eligibility remains unverified",
+        ] : []),
         "The activity log and operation receipt never store the title, content, tags, notification users, audit reason, or raw operation key",
       ],
     }
   }
 
   async #prepare(
+    applicationId: string,
     botId: string,
     request: NormalizedForumPostRequest,
     options: RequestOptions,
+    reserved?: ReservedForumPostProof,
   ): Promise<{ plan: ForumPostPlan; state: ForumPostState }> {
-    const state = await this.#state(botId, request, options)
-    return { plan: this.#planFromState(botId, request, state), state }
+    const state = await this.#state(applicationId, botId, request, options, reserved)
+    return { plan: this.#planFromState(applicationId, botId, request, state), state }
+  }
+
+  #requestDigest(applicationId: string, botId: string, request: NormalizedForumPostRequest): string {
+    const { operationKey: _rawOperationKey, ...intent } = request
+    return reviewedPlanDigest(this.#planKey, { applicationId, botId, domain: PENDING_REQUEST_DOMAIN, request: intent })
   }
 
   async plan(
+    applicationId: string,
     botId: string,
     request: ForumPostRequest,
     options: RequestOptions = {},
   ): Promise<ForumPostPlan> {
     return (await this.#prepare(
+      applicationId,
       botId,
       normalizeForumPostRequest(request),
       options,
@@ -1087,6 +1194,7 @@ export class ForumPostService {
   }
 
   async execute(
+    applicationId: string,
     botId: string,
     request: ForumPostRequest,
     expectedDigest: string,
@@ -1098,7 +1206,7 @@ export class ForumPostService {
     }
     return withTargetLock(
       targetLockKey(normalized),
-      () => this.#executeNormalized(botId, normalized, expectedDigest, options),
+      () => this.#executeNormalized(applicationId, botId, normalized, expectedDigest, options),
       () => new ForumPostExecutionError(
         "Discord forum post was blocked because a concurrent creation at the same logical target ended with an uncertain outcome",
         {
@@ -1114,6 +1222,7 @@ export class ForumPostService {
   }
 
   async #executeNormalized(
+    applicationId: string,
     botId: string,
     normalized: NormalizedForumPostRequest,
     expectedDigest: string,
@@ -1121,7 +1230,7 @@ export class ForumPostService {
   ): Promise<ForumPostResult> {
     let prepared: { plan: ForumPostPlan; state: ForumPostState }
     try {
-      prepared = await this.#prepare(botId, normalized, options)
+      prepared = await this.#prepare(applicationId, botId, normalized, options)
     } catch (error) {
       if (
         error instanceof ForumPostEvidenceError
@@ -1138,13 +1247,21 @@ export class ForumPostService {
 
     this.#limiter.reserve(normalized.channelId)
     const activityId = this.#randomId()
-    const reservation = await this.#operationStore.reserve(operationReceipt({
+    const pendingReceipt = operationReceipt({
       activityId,
       plan,
       request: normalized,
       status: "pending",
       timestamp: this.#clock().toISOString(),
-    }))
+    })
+    const reserved: ReservedForumPostProof = Object.freeze({
+      applicationId,
+      botId,
+      channelId: normalized.channelId,
+      receipt: Object.freeze({ ...pendingReceipt }),
+      requestDigest: this.#requestDigest(applicationId, botId, normalized),
+    })
+    const reservation = await this.#operationStore.reserve(pendingReceipt)
     if (!reservation.created) {
       throw new ForumPostOperationConflictError(receiptView(reservation.receipt))
     }
@@ -1191,30 +1308,55 @@ export class ForumPostService {
 
     let threadId: string | null = null
     let observed: ObservedForumPost | null = null
+    let mutationStarted = false
+    let mutationReturned = false
     try {
+      const fresh = await this.#prepare(applicationId, botId, normalized, options, reserved)
+      if (fresh.plan.digest !== expectedDigest) {
+        throw new ForumPostPlanChangedError(expectedDigest, fresh.plan.digest)
+      }
+      if (!pendingReceiptMatches(
+        await this.#operationStore.get("forum-post", normalized.operationKeyHash),
+        reserved.receipt,
+      )) {
+        throw new ForumPostEvidenceError("Discord forum-post final reservation changed during fresh review")
+      }
+      options.signal?.throwIfAborted()
+      mutationStarted = true
       const created: DiscordCreatedForumPost = await this.#client.createForumPost(
         normalized.channelId,
         createInput(normalized),
         normalized.auditReason,
         options,
       )
+      mutationReturned = true
       if (validSnowflake(created?.id)) threadId = created.id
       if (!created.message) {
         throw new ForumPostEvidenceError(
           "Discord forum-post response omitted the starter message",
         )
       }
-      observedForumPost(
+      const responseObserved = observedForumPost(
         created,
         created.message,
         botId,
         plan.guild.id,
         normalized.channelId,
       )
-      const [thread, message] = await Promise.all([
-        this.#client.getChannel(created.id, options),
-        this.#client.getMessage(created.id, created.id, options),
+      assertMatchedPost(responseObserved, normalized)
+      const [thread, message, parent] = await Promise.all([
+        this.#client.getForumPostThread
+          ? this.#client.getForumPostThread(created.id, options)
+          : this.#client.getChannel(created.id, options),
+        this.#client.getForumPostStarterMessage
+          ? this.#client.getForumPostStarterMessage(created.id, options)
+          : this.#client.getMessage(created.id, created.id, options),
+        this.#client.getChannel(normalized.channelId, options),
       ])
+      const readbackParent = assertExactForum(parent, normalized.channelId)
+      if (readbackParent.guild_id !== plan.guild.id || readbackParent.type !== plan.parent.type) {
+        throw new ForumPostEvidenceError("Discord forum/media parent readback changed exact guild or type identity")
+      }
       observed = observedForumPost(
         thread,
         message,
@@ -1223,13 +1365,18 @@ export class ForumPostService {
         normalized.channelId,
         created.id,
       )
+      assertMatchedPost(observed, normalized)
+      if (JSON.stringify(observed) !== JSON.stringify(responseObserved)) {
+        throw new ForumPostEvidenceError("Discord forum/media post response and independent readback disagree")
+      }
+      options.signal?.throwIfAborted()
     } catch (error) {
-      const status = threadId === null
+      const definiteRefusal = mutationStarted && !mutationReturned
         && error instanceof DiscordApiError
         && error.status >= 400
         && error.status < 500
-        ? "failed"
-        : "uncertain"
+        && error.status !== 408 && error.status !== 429
+      const status = !mutationStarted || definiteRefusal ? "failed" : "uncertain"
       const errorCode = safeErrorCode(error)
       let operationRecordError: string | null = null
       try {
@@ -1281,12 +1428,11 @@ export class ForumPostService {
       )
     }
 
-    const drift = driftFields(observed, normalized)
-    const verification = drift.length === 0 ? "match" : "drift"
-    const status = verification === "match" ? "completed" : "completed-with-drift"
+    const verification = "match" as const
+    const status = "completed" as const
     const result: ForumPostResult = {
       activityId,
-      driftFields: drift,
+      driftFields: [],
       guildId: plan.guild.id,
       messageId: observed.messageId,
       operationKeyHash: normalized.operationKeyHash,

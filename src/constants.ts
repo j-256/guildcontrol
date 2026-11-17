@@ -356,6 +356,7 @@ export const DISCORD_LIMITS = Object.freeze({
   guildMessageSearch: 25,
   guildApplicationCommandPermissions: 262,
   forumAppliedTags: 5,
+  forumPostResponseBytes: 65_536,
   forumAvailableTags: 20,
   forumTagNameCharacters: 20,
   guildRoles: 250,
@@ -930,6 +931,7 @@ export const DISCORD_MESSAGE_REFERENCE_TYPES = Object.freeze({
 })
 
 export const DISCORD_MESSAGE_FLAGS = Object.freeze({
+  hasThread: 1 << 5,
   crossposted: 1 << 0,
   ephemeral: 1 << 6,
   hasSnapshot: 1 << 14,
