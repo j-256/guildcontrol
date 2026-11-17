@@ -43673,3 +43673,11 @@ test("MCP guild bot presentation refusal does not execute", async (context) => {
   assert.equal(structuredContent(result).status, "confirmation-declined")
   assert.equal(calls.guildBotProfileExecute, 0)
 })
+
+test("MCP forum-tag guidance keeps managed selection distinct from asset editing", async (context) => {
+  const { client } = await connectedFixture(context)
+  const tools = await client.listTools()
+  const description = tools.tools.find(({ name }) => name === "plan_forum_tag_change")?.description ?? ""
+  assert.match(description, /managed state.*fresh review/u)
+  assert.doesNotMatch(description, /unmanaged status/u)
+})

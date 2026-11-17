@@ -393,3 +393,12 @@ test("migration preserves guild bot image scope and leaves bio unsupported", asy
     assert.match(mapping.instruction, /Bio.*not.*migrated|bio.*unavailable/iu)
   }
 })
+
+test("migration allows eligible managed forum tag emoji without broad asset authority", async () => {
+  const plan = await createMigrationPlan("orygn@2.0.0", { checkCatalog: checkDiscordCatalog })
+  const mapping = plan.mappings.find((item) => item.sourceTools.includes("create_forum_tag"))
+  assert.ok(mapping)
+  assert.match(mapping.instruction, /including managed emoji/u)
+  assert.doesNotMatch(mapping.instruction, /unmanaged custom/u)
+  assert.ok(mapping.targetTools.includes("plan_forum_tag_change"))
+})
