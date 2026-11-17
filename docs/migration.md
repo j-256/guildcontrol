@@ -2,11 +2,13 @@
 
 [Getting started](getting-started.md) | [Field comparison](comparison.md) | [Complete reference](reference.md) | [Privacy policy](../PRIVACY.md) | [Support](../SUPPORT.md)
 
-GuildControl MCP can produce a complete, release-exact switching plan for every competitor in the scored local comparison and retains the audited versions offered by previous published GuildControl releases. The planner maps audited source tools into operator outcomes, then routes each outcome to this connector's least-privilege presets, additive recipes, exact target tools, and reviewed lifecycles.
+GuildControl MCP can produce an inventory-backed, release-scoped switching plan for every competitor in the scored local comparison and retains the audited versions offered by previous published GuildControl releases. The planner maps audited source tools into operator outcomes, then routes each outcome to this connector's least-privilege presets, additive recipes, exact target tools, and reviewed lifecycles. Complete source-name accounting does not certify argument, field, default, return-shape, or execution equivalence; reconstruct each intended operation and retain the documented qualifications.
 
 `migrate plan` reads only bundled public migration evidence. It does not scan another checkout, read an existing policy or MCP host file, resolve a credential, contact a network or Discord endpoint, rewrite prompts or arguments, or change anything. Source environment variables never become an alternate policy interface. The only environment value shown in staged commands is a non-secret reference to the bot-token variable selected by a new schema-v2 configuration file.
 
 Before choosing target workflows, use [selected source reference inspection](source-usage-migration.md) to map exact audited tool names found in explicitly selected credential-free text/code files. The bounded local command reports references and existing migration outcomes; it does not execute source or certify runtime use, field equivalence, or migration completion.
+
+Audit-history outcomes can use bounded descending or ascending pages and exact actor, action, and target selectors through `list_guild_audit_entries`. A page and its lookahead cursor establish only that observation, not a complete history or target absence. Target filtering is documented in Discord's OpenAPI schema; live honoring remains unverified and mismatched rows fail without a scan or target lookup. See [privacy-safe guild audit logs](reference.md#privacy-safe-guild-audit-logs).
 
 ## Supported source releases
 

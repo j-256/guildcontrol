@@ -3294,9 +3294,10 @@ export class ConnectorService {
     guildId: string,
     options: ListGuildAuditEntriesOptions = {},
   ) {
-    await this.#verifyIdentity(options)
+    const capturedOptions = { ...options }
+    await this.#verifyIdentity(capturedOptions)
     this.#policy.assertGuildAllowed(guildId)
-    return this.#guildAuditLogService.list(guildId, options)
+    return this.#guildAuditLogService.list(guildId, capturedOptions)
   }
 
   async getGuildAuditEntry(

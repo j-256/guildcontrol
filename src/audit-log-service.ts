@@ -99,9 +99,11 @@ export interface GuildAuditLogServiceOptions {
 export interface ListGuildAuditEntriesOptions extends RequestOptions {
   actionType?: number
   actorUserId?: string
+  afterEntryId?: string
   beforeEntryId?: string
   includeReasons?: boolean
   limit?: number
+  targetId?: string
 }
 
 export interface GetGuildAuditEntryOptions extends RequestOptions {
@@ -125,9 +127,11 @@ interface ValidatedGuildAuditEntry {
 interface EvidenceRequirements {
   actionType?: number
   actorUserId?: string
+  canonicalEntryIds?: boolean
   cursor?: string
   direction: "ascending" | "descending"
   maximumEntries: number
+  targetId?: string
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -144,6 +148,24 @@ function isPositiveSnowflake(value: unknown): value is string {
 function assertPositiveSnowflake(value: unknown, name: string): asserts value is string {
   if (!isPositiveSnowflake(value)) {
     throw new RangeError(`${name} must be a positive Discord snowflake`)
+  }
+}
+
+function assertCanonicalSnowflake(
+  value: unknown,
+  name: string,
+  allowZero = false,
+): asserts value is string {
+  const numeric = typeof value === "string" && DISCORD_SNOWFLAKE_PATTERN.test(value)
+    ? BigInt(value)
+    : null
+  if (
+    numeric === null
+    || numeric < (allowZero ? 0n : 1n)
+    || numeric > DISCORD_SNOWFLAKE_MAX
+    || numeric.toString() !== value
+  ) {
+    throw new RangeError(`${name} must be a canonical ${allowZero ? "nonnegative" : "positive"} Discord snowflake`)
   }
 }
 
@@ -236,20 +258,20 @@ function validateEntry(value: unknown, index: number): ValidatedGuildAuditEntry 
   if (!isRecord(value)) {
     throw new DiscordAuditEvidenceError(`Discord guild audit entry ${index} is not an object`)
   }
-  if (!isPositiveSnowflake(value.id)) {
+  if (!Object.hasOwn(value, "id") || !isPositiveSnowflake(value.id)) {
     throw new DiscordAuditEvidenceError(`Discord guild audit entry ${index} has an invalid ID`)
   }
-  if (!Number.isSafeInteger(value.action_type) || (value.action_type as number) < 1) {
+  if (!Object.hasOwn(value, "action_type") || !Number.isSafeInteger(value.action_type) || (value.action_type as number) < 1) {
     throw new DiscordAuditEvidenceError(
       `Discord guild audit entry ${value.id} has an invalid action type`,
     )
   }
-  if (!("user_id" in value) || !(value.user_id === null || isPositiveSnowflake(value.user_id))) {
+  if (!Object.hasOwn(value, "user_id") || !(value.user_id === null || isPositiveSnowflake(value.user_id))) {
     throw new DiscordAuditEvidenceError(
       `Discord guild audit entry ${value.id} has an invalid actor user ID`,
     )
   }
-  if (!("target_id" in value) || !(value.target_id === null || typeof value.target_id === "string")) {
+  if (!Object.hasOwn(value, "target_id") || !(value.target_id === null || typeof value.target_id === "string")) {
     throw new DiscordAuditEvidenceError(
       `Discord guild audit entry ${value.id} has an invalid target identifier`,
     )
@@ -277,15 +299,23 @@ function validateEvidence(
   value: unknown,
   requirements: EvidenceRequirements,
 ): ValidatedGuildAuditEntry[] {
-  if (!isRecord(value) || !Array.isArray(value.audit_log_entries)) {
+  if (!isRecord(value) || !Object.hasOwn(value, "audit_log_entries") || !Array.isArray(value.audit_log_entries)) {
     throw new DiscordAuditEvidenceError("Discord guild audit response has an invalid shape")
   }
   if (value.audit_log_entries.length > requirements.maximumEntries) {
     throw new DiscordAuditEvidenceError("Discord guild audit response exceeds the requested limit")
   }
+  for (let index = 0; index < value.audit_log_entries.length; index += 1) {
+    if (!Object.hasOwn(value.audit_log_entries, index)) {
+      throw new DiscordAuditEvidenceError("Discord guild audit response has a sparse entry collection")
+    }
+  }
   const entries = value.audit_log_entries.map(validateEntry)
   const seen = new Set<string>()
   for (const entry of entries) {
+    if (requirements.canonicalEntryIds && BigInt(entry.id).toString() !== entry.id) {
+      throw new DiscordAuditEvidenceError("Discord guild audit forward response has a noncanonical entry ID")
+    }
     if (seen.has(entry.id)) {
       throw new DiscordAuditEvidenceError("Discord guild audit response repeats an entry ID")
     }
@@ -296,7 +326,12 @@ function validateEvidence(
     if (requirements.actionType && entry.actionType !== requirements.actionType) {
       throw new DiscordAuditEvidenceError("Discord guild audit response violates the action filter")
     }
-    if (requirements.cursor) {
+    if (requirements.targetId !== undefined && (
+      entry.targetIdentifierRedacted || entry.targetId !== requirements.targetId
+    )) {
+      throw new DiscordAuditEvidenceError("Discord guild audit response violates the target filter")
+    }
+    if (requirements.cursor !== undefined) {
       const id = BigInt(entry.id)
       const cursor = BigInt(requirements.cursor)
       const withinCursor = requirements.direction === "descending"
@@ -362,71 +397,104 @@ export class GuildAuditLogService {
     guildId: string,
     options: ListGuildAuditEntriesOptions = {},
   ) {
+    const {
+      actionType,
+      actorUserId,
+      afterEntryId,
+      beforeEntryId,
+      includeReasons,
+      limit: requestedLimit,
+      signal,
+      targetId,
+    } = options
     assertPositiveSnowflake(guildId, "Discord guild audit-log guild ID")
-    if (options.beforeEntryId !== undefined) {
+    if (afterEntryId !== undefined && beforeEntryId !== undefined) {
+      throw new RangeError("Discord guild audit-log before and after entry cursors are mutually exclusive")
+    }
+    if (afterEntryId !== undefined) {
+      assertCanonicalSnowflake(afterEntryId, "Discord guild audit-log after entry ID", true)
+    }
+    if (beforeEntryId !== undefined) {
       assertPositiveSnowflake(
-        options.beforeEntryId,
+        beforeEntryId,
         "Discord guild audit-log before entry ID",
       )
     }
-    if (options.actorUserId !== undefined) {
+    if (actorUserId !== undefined) {
       assertPositiveSnowflake(
-        options.actorUserId,
+        actorUserId,
         "Discord guild audit-log actor user ID",
       )
     }
-    if (options.actionType !== undefined) {
+    if (targetId !== undefined) {
+      assertCanonicalSnowflake(targetId, "Discord guild audit-log target ID")
+    }
+    if (actionType !== undefined) {
       assertPositiveSafeInteger(
-        options.actionType,
+        actionType,
         "Discord guild audit-log action type",
       )
     }
     if (
-      options.limit !== undefined
+      requestedLimit !== undefined
       && (
-        !Number.isInteger(options.limit)
-        || options.limit < 1
-        || options.limit > AUDIT_LOG_LIMITS.entryPage
+        !Number.isInteger(requestedLimit)
+        || requestedLimit < 1
+        || requestedLimit > AUDIT_LOG_LIMITS.entryPage
       )
     ) {
       throw new RangeError(
         `Discord guild audit-log limit must be an integer between 1 and ${AUDIT_LOG_LIMITS.entryPage}`,
       )
     }
-    assertBoolean(options.includeReasons, "Discord guild audit-log includeReasons")
-    const limit = options.limit ?? AUDIT_LOG_LIMITS.entryPageDefault
+    assertBoolean(includeReasons, "Discord guild audit-log includeReasons")
+    const limit = requestedLimit ?? AUDIT_LOG_LIMITS.entryPageDefault
     const fetchLimit = limit + 1
+    const direction = afterEntryId !== undefined ? "ascending" : "descending"
     const clientOptions: GuildAuditLogPageOptions = {
-      ...(options.actionType !== undefined ? { actionType: options.actionType } : {}),
-      ...(options.actorUserId ? { actorUserId: options.actorUserId } : {}),
-      ...(options.beforeEntryId ? { before: options.beforeEntryId } : {}),
+      ...(actionType !== undefined ? { actionType } : {}),
+      ...(actorUserId !== undefined ? { actorUserId } : {}),
+      ...(afterEntryId !== undefined ? { after: afterEntryId } : {}),
+      ...(beforeEntryId !== undefined ? { before: beforeEntryId } : {}),
+      ...(targetId !== undefined ? { targetId } : {}),
       limit: fetchLimit,
-      ...(options.signal ? { signal: options.signal } : {}),
+      ...(signal ? { signal } : {}),
     }
     const entries = validateEvidence(
       await this.#client.getGuildAuditLog(guildId, clientOptions),
       {
-        ...(options.actionType !== undefined ? { actionType: options.actionType } : {}),
-        ...(options.actorUserId ? { actorUserId: options.actorUserId } : {}),
-        ...(options.beforeEntryId ? { cursor: options.beforeEntryId } : {}),
-        direction: "descending",
+        ...(actionType !== undefined ? { actionType } : {}),
+        ...(actorUserId !== undefined ? { actorUserId } : {}),
+        ...(afterEntryId !== undefined ? { cursor: afterEntryId } : {}),
+        ...(beforeEntryId !== undefined ? { cursor: beforeEntryId } : {}),
+        ...(targetId !== undefined ? { targetId } : {}),
+        canonicalEntryIds: afterEntryId !== undefined,
+        direction,
         maximumEntries: fetchLimit,
       },
     )
     const returned = entries.slice(0, limit)
     const hasMore = entries.length > limit
-    const includeReasons = options.includeReasons ?? false
+    const includeReason = includeReasons ?? false
     return {
-      entries: returned.map((entry) => projectedEntry(entry, includeReasons)),
+      entries: returned.map((entry) => projectedEntry(entry, includeReason)),
+      filters: {
+        actionType: actionType ?? null,
+        actorUserId: actorUserId ?? null,
+        targetId: targetId ?? null,
+      },
       guildId,
       page: {
-        beforeEntryId: options.beforeEntryId ?? null,
+        afterEntryId: afterEntryId ?? null,
+        beforeEntryId: beforeEntryId ?? null,
+        direction,
         hasMore,
-        nextBeforeEntryId: hasMore ? returned.at(-1)?.id ?? null : null,
+        nextAfterEntryId: hasMore && direction === "ascending" ? returned.at(-1)?.id ?? null : null,
+        nextBeforeEntryId: hasMore && direction === "descending" ? returned.at(-1)?.id ?? null : null,
         requestedLimit: limit,
         returned: returned.length,
       },
-      privacy: privacy(includeReasons),
+      privacy: privacy(includeReason),
       schemaVersion: SCHEMA_VERSION,
       status: "ok" as const,
     }

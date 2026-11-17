@@ -1029,7 +1029,7 @@ export const MCP_TOOL_CATALOG = Object.freeze({
     toolset: "interactions",
   },
   list_guild_audit_entries: {
-    keywords: ["action", "actor", "audit", "guild", "history", "moderation"],
+    keywords: ["action", "actor", "after", "audit", "cursor", "guild", "history", "moderation", "target"],
     toolset: "audit-logs",
   },
   list_guild_bans: {

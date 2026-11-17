@@ -237,6 +237,7 @@ export interface GuildAuditLogPageOptions extends RequestOptions {
   after?: string
   before?: string
   limit?: number
+  targetId?: string
 }
 
 export interface GuildBanPageOptions extends RequestOptions {
@@ -11104,6 +11105,10 @@ export class DiscordClient {
         throw new RangeError(`Discord guild audit-log ${name} must be a snowflake`)
       }
     }
+    if (options.targetId !== undefined) {
+      assertPositiveSnowflake(options.targetId, "Discord guild audit-log target ID")
+      if (BigInt(options.targetId).toString() !== options.targetId) throw new RangeError("Discord guild audit-log target ID must be canonical")
+    }
     assertExclusiveCursors({ after: options.after, before: options.before })
     assertBoundedLimit(
       options.limit,
@@ -11124,6 +11129,7 @@ export class DiscordClient {
       after: options.after,
       before: options.before,
       limit: options.limit,
+      target_id: options.targetId,
       user_id: options.actorUserId,
     })}`
     return this.#request("get_guild_audit_log", route, options)

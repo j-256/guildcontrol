@@ -1335,6 +1335,35 @@ test("Discord client encodes bounded guild audit-log filters and cursors", async
   assert.equal(JSON.stringify(records).includes("100"), false)
 })
 
+test("Discord audit-log forward pages encode exact target filters without changing observation privacy", async () => {
+  let requestUrl = ""
+  let requestSignal: AbortSignal | null | undefined
+  const records: RecordedObservation[] = []
+  const client = new DiscordClient({ token: TOKEN, observer: recordingObserver(records), fetchImplementation: async (input, init) => {
+    requestUrl = String(input)
+    requestSignal = init?.signal
+    return jsonResponse({ audit_log_entries: [], users: [{ username: "private-profile" }] })
+  } })
+  const signal = new AbortController().signal
+  await client.getGuildAuditLog("100", { after: "0", targetId: "300", actorUserId: "200", actionType: 11, limit: 3, signal } as never)
+  const url = new URL(requestUrl)
+  assert.equal(url.origin, "https://discord.com")
+  assert.equal(url.pathname, "/api/v10/guilds/100/audit-logs")
+  assert.deepEqual(Object.fromEntries(url.searchParams), { action_type: "11", after: "0", limit: "3", target_id: "300", user_id: "200" })
+  assert.ok(requestSignal)
+  assert.doesNotMatch(JSON.stringify(records), /private-profile|target_id|user_id|100|200|300/u)
+})
+
+test("Discord audit-log target filters reject noncanonical or malformed IDs before HTTP", () => {
+  let calls = 0
+  const client = new DiscordClient({ token: TOKEN, fetchImplementation: async () => { calls += 1; return jsonResponse({ audit_log_entries: [] }) } })
+  for (const targetId of ["0", "01", "18446744073709551616", "", "-1", "1.0", "1e2", " 100", "invite-code", null, 100, {}, []]) {
+    assert.throws(() => client.getGuildAuditLog("100", { targetId } as never), RangeError)
+  }
+  assert.throws(() => client.getGuildAuditLog("100", { after: "0", before: "200", targetId: "300" } as never), RangeError)
+  assert.equal(calls, 0)
+})
+
 test("Discord client uses documented bounded member-directory routes", async () => {
   const requests: Array<{ method: string | undefined; url: string }> = []
   const records: RecordedObservation[] = []
