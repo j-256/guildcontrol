@@ -557,7 +557,7 @@ export const MCP_TOOL_CATALOG = Object.freeze({
     workflow: "thread-creation",
   },
   execute_thread_change: {
-    keywords: ["add", "archive", "execute", "invite", "lock", "member", "remove", "rename", "slowmode", "thread"],
+    keywords: ["add", "archive", "delete", "execute", "invite", "lock", "member", "remove", "rename", "retire", "slowmode", "thread"],
     toolset: "thread-governance",
     workflow: "thread-governance-change",
   },
@@ -1234,7 +1234,7 @@ export const MCP_TOOL_CATALOG = Object.freeze({
     workflow: "thread-creation",
   },
   plan_thread_change: {
-    keywords: ["add", "archive", "invite", "lock", "member", "plan", "remove", "rename", "review", "slowmode", "thread"],
+    keywords: ["add", "archive", "delete", "invite", "lock", "member", "plan", "remove", "rename", "retire", "review", "slowmode", "thread"],
     toolset: "thread-governance",
     workflow: "thread-governance-change",
   },

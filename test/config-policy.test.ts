@@ -422,6 +422,8 @@ test("configuration strictly parses the MCP tool surface and risk-separated tool
     threadCreationEnabled: false,
     threadAuditEnabled: false,
     threadChangesEnabled: false,
+    threadRetirementEnabled: false,
+    threadRetirementIds: [],
     threadGuildIds: [],
     threadIds: [],
     threadMemberUserIds: [],
@@ -1946,6 +1948,8 @@ test("configuration and policy require an exact administration guild and protect
     threadCreationEnabled: false,
     threadAuditEnabled: false,
     threadChangesEnabled: false,
+    threadRetirementEnabled: false,
+    threadRetirementIds: [],
     threadGuildIds: [],
     threadIds: [],
     threadMemberUserIds: [],
@@ -5088,6 +5092,35 @@ test("configuration and policy isolate pin management to exact readable channels
   assert.deepEqual(enabled.describe().pinChannelIds, [CHANNEL_ID])
 })
 
+test("thread retirement requires separate authority and exact audited readable IDs", () => {
+  const base = {
+    token: TOKEN,
+    capabilities: { threadAudit: true, threadChanges: true },
+    readScope: { guildIds: [GUILD_ID], channelIds: [CHANNEL_ID, OTHER_CHANNEL_ID] },
+    scopes: { threadGuildIds: [GUILD_ID], threadIds: [CHANNEL_ID, OTHER_CHANNEL_ID] },
+  }
+  const target = channel({ type: DISCORD_CHANNEL_TYPES.publicThread, parent_id: OTHER_CHANNEL_ID })
+  const ordinary = new ScopePolicy(loadConnectorConfig(base, { homeDirectory: "/test/home" }))
+  assert.throws(() => ordinary.assertThreadRetirementAllowed(target), /retirement is disabled/)
+  const enabled = new ScopePolicy(loadConnectorConfig({
+    ...base,
+    capabilities: { threadAudit: true, threadChanges: false, threadRetirement: true },
+    scopes: { ...base.scopes, threadRetirementIds: [CHANNEL_ID] },
+  }, { homeDirectory: "/test/home" }))
+  assert.equal(enabled.assertThreadRetirementAllowed(target), GUILD_ID)
+  assert.equal(enabled.describe().threadRetirementEnabled, true)
+  assert.equal(enabled.describe().threadChangesEnabled, false)
+  assert.throws(() => enabled.assertThreadChangeAllowed(GUILD_ID, CHANNEL_ID), /thread changes are disabled/)
+  assert.throws(() => enabled.assertThreadRetirementAllowed({ ...target, id: OTHER_CHANNEL_ID }), /retirement scope/)
+  assert.throws(() => enabled.assertThreadRetirementAllowed({ ...target, type: DISCORD_CHANNEL_TYPES.text }), /thread target/)
+  assert.throws(() => loadConnectorConfig({
+    ...base, capabilities: { threadRetirement: true },
+  }, { homeDirectory: "/test/home" }), /requires thread audit/)
+  assert.throws(() => loadConnectorConfig({
+    ...base, scopes: { ...base.scopes, threadIds: [CHANNEL_ID], threadRetirementIds: [OTHER_CHANNEL_ID] },
+  }, { homeDirectory: "/test/home" }), /subset of the exact thread audit/)
+})
+
 test("configuration and policy isolate announcement crossposts to exact readable channels", () => {
   assert.throws(
     () => loadConnectorConfig({
@@ -5955,6 +5988,8 @@ test("scope policy enforces guild, read channel, and deletion channel allowlists
     threadCreationEnabled: false,
     threadAuditEnabled: false,
     threadChangesEnabled: false,
+    threadRetirementEnabled: false,
+    threadRetirementIds: [],
     threadGuildIds: [],
     threadIds: [],
     threadMemberUserIds: [],

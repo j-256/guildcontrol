@@ -695,12 +695,55 @@ test("channel-deletion blocks nonempty categories and unsupported channel types"
   const announcementClient = new FixtureClient()
   const announcement = announcementClient.channels.find((entry) => entry.id === TARGET_CHANNEL_ID)
   assert.ok(announcement)
-  announcement.type = DISCORD_CHANNEL_TYPES.announcement
+  announcement.type = 99
   announcementClient.source.snapshot = layoutSnapshot(announcementClient.channels, GUILD_ID)
   await assert.rejects(
     fixture({ client: announcementClient }).service.plan(APPLICATION_ID, BOT_ID, request()),
     ChannelDeletionEvidenceError,
   )
+})
+
+test("announcement retirement requires follower impact review and explicit no-recovery mode", async () => {
+  const client = new FixtureClient()
+  const announcement = client.channels.find((entry) => entry.id === TARGET_CHANNEL_ID)
+  assert.ok(announcement)
+  announcement.type = DISCORD_CHANNEL_TYPES.announcement
+  client.source.snapshot = layoutSnapshot(client.channels, GUILD_ID)
+  client.listPrivateArchivedThreads = async () => { throw new Error("Announcement channels have no private archived thread inventory") }
+  const { service } = fixture({ client })
+  await assert.rejects(() => service.plan(APPLICATION_ID, BOT_ID, request()), /follower/i)
+  const input = request({ acknowledgeFollowerImpact: true })
+  const plan = await service.plan(APPLICATION_ID, BOT_ID, input)
+  assert.equal(plan.target.kind, "announcement")
+  assert.equal(plan.acknowledgeFollowerImpact, true)
+  assert.ok(plan.warnings.some((warning) => /already delivered/i.test(warning)))
+  const binding = createGuildRecoveryAttestation(RECOVERY_KEY, {
+    applicationId: APPLICATION_ID, blueprintKey: "announcement-test", botId: BOT_ID,
+    captureDigest: `sha256:${"c".repeat(64)}`, capturedAt: "2026-08-23T11:50:00.000Z",
+    guildId: GUILD_ID, omissionCodes: ["CHANNEL_ORDER_OMITTED"], resourceId: TARGET_CHANNEL_ID,
+    resourceType: "channel", targetStateDigest: `sha256:${"d".repeat(64)}`,
+  })
+  await assert.rejects(() => service.plan(APPLICATION_ID, BOT_ID, {
+    ...input, recovery: { mode: "verified-blueprint-capture", acknowledgeCallerRetentionAndLimitations: true, attestation: binding.attestation },
+  }), /no-recovery-artifact/)
+  const result = await service.execute(APPLICATION_ID, BOT_ID, input, plan.digest)
+  assert.equal(result.status, "completed")
+  assert.equal(client.deleteCalls.length, 1)
+})
+
+test("announcement retirement retains public archived thread and webhook dependencies", async () => {
+  const client = new FixtureClient()
+  const announcement = client.channels.find((entry) => entry.id === TARGET_CHANNEL_ID)
+  assert.ok(announcement)
+  announcement.type = DISCORD_CHANNEL_TYPES.announcement
+  client.source.snapshot = layoutSnapshot(client.channels, GUILD_ID)
+  client.publicArchivedThreads = { has_more: true, threads: [] }
+  const target = fixture({ client })
+  await assert.rejects(() => target.service.plan(APPLICATION_ID, BOT_ID, request({ acknowledgeFollowerImpact: true })), /complete|bounded|incomplete/)
+  client.publicArchivedThreads = { has_more: false, threads: [] }
+  client.listChannelWebhooks = async () => { throw new Error("Webhook evidence is unavailable") }
+  await assert.rejects(() => target.service.plan(APPLICATION_ID, BOT_ID, request({ acknowledgeFollowerImpact: true })), /dependency evidence is unavailable/)
+  assert.equal(client.deleteCalls.length, 0)
 })
 
 test("channel-deletion fails closed on incomplete permission and thread evidence", async () => {

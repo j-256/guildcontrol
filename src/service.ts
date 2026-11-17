@@ -5532,6 +5532,7 @@ export class ConnectorService {
       planDigest,
       [
         writeResourceTarget("channel", request.threadId),
+        ...(request.action === "delete" ? [writeGuildCollectionTarget("channels", request.guildId)] : []),
         ...(["add-member", "remove-member"].includes(request.action)
           ? [
               writeResourceTarget(

@@ -780,6 +780,7 @@ export const THREAD_CREATION_MODES = [
 export type ThreadCreationMode = typeof THREAD_CREATION_MODES[number]
 
 export const THREAD_CHANGE_ACTIONS = [
+  "delete",
   "add-member",
   "archive",
   "join",

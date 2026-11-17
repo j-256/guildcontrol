@@ -146,6 +146,7 @@ const OVERWRITE_KEYS: ReadonlySet<string> = new Set([
   "type",
 ])
 const SUPPORTED_TARGET_TYPES: ReadonlyMap<number, ChannelDeletionTargetKind> = new Map([
+  [DISCORD_CHANNEL_TYPES.announcement, "announcement"],
   [DISCORD_CHANNEL_TYPES.category, "category"],
   [DISCORD_CHANNEL_TYPES.forum, "forum"],
   [DISCORD_CHANNEL_TYPES.media, "media"],
@@ -154,11 +155,13 @@ const SUPPORTED_TARGET_TYPES: ReadonlyMap<number, ChannelDeletionTargetKind> = n
   [DISCORD_CHANNEL_TYPES.voice, "voice"],
 ])
 const THREAD_CAPABLE_TYPES: ReadonlySet<number> = new Set([
+  DISCORD_CHANNEL_TYPES.announcement,
   DISCORD_CHANNEL_TYPES.forum,
   DISCORD_CHANNEL_TYPES.media,
   DISCORD_CHANNEL_TYPES.text,
 ])
 const WEBHOOK_CAPABLE_TYPES: ReadonlySet<number> = new Set([
+  DISCORD_CHANNEL_TYPES.announcement,
   DISCORD_CHANNEL_TYPES.forum,
   DISCORD_CHANNEL_TYPES.media,
   DISCORD_CHANNEL_TYPES.stageVoice,
@@ -186,6 +189,7 @@ const PRIVACY_OMISSIONS = Object.freeze([
 
 type ChannelDeletionTargetOutcome = "settled" | "uncertain"
 export type ChannelDeletionTargetKind =
+  | "announcement"
   | "category"
   | "forum"
   | "media"
@@ -209,6 +213,7 @@ export type ChannelDeletionBlockerKind =
   | "widget-reference"
 
 export interface ChannelDeletionRequest {
+  acknowledgeFollowerImpact?: true
   acknowledgeIrreversibleContentLoss: true
   auditReason: string
   channelId: string
@@ -310,6 +315,7 @@ export interface ChannelDeletionPlan extends Omit<
   ChannelDeletionReadiness,
   "evidenceDigest" | "ready" | "status"
 > {
+  acknowledgeFollowerImpact?: true
   acknowledgeIrreversibleContentLoss: true
   auditReason: string
   createdAt: string
@@ -503,12 +509,14 @@ export function normalizeChannelDeletionRequest(
     || Array.isArray(request)
     || !hasOnlyKeys(request as unknown as Record<string, unknown>, [
       "acknowledgeIrreversibleContentLoss",
+      "acknowledgeFollowerImpact",
       "auditReason",
       "channelId",
       "guildId",
       "operationKey",
       "recovery",
     ])
+    || (Object.hasOwn(request, "acknowledgeFollowerImpact") && request.acknowledgeFollowerImpact !== true)
     || request.acknowledgeIrreversibleContentLoss !== true
     || typeof request.auditReason !== "string"
     || typeof request.operationKey !== "string"
@@ -1595,6 +1603,11 @@ export class ChannelDeletionService {
     const warnings = [
       "The target channel name is untrusted Discord text and is never persisted by this workflow",
       "Message content is not fetched or counted; channel deletion can destroy an unbounded history",
+      ...(state.target.kind === "announcement" ? [
+        "Announcement retirement stops future publication and follower delivery; already delivered crosspost copies remain in destination channels",
+        "Remote follower destinations are outside this exact guild scope and cannot be completely enumerated by this workflow",
+        "Announcement retirement requires explicit follower-impact review and acknowledgement that no recovery artifact is retained",
+      ] : []),
       ...(state.target.lastMessagePresent
         ? ["Discord reports a last-message reference, confirming that the target may contain history"]
         : ["The absence of a last-message reference does not prove that the target has no history"]),
@@ -1696,6 +1709,12 @@ export class ChannelDeletionService {
       throw new ChannelDeletionOperationConflictError(receiptView(existingReceipt))
     }
     const state = await this.#state(botId, request.guildId, request.channelId, options)
+    if (state.target.kind === "announcement") {
+      if (request.acknowledgeFollowerImpact !== true) throw new RangeError("Announcement retirement requires explicit follower-impact acknowledgement")
+      if (request.recovery.mode !== "none") throw new RangeError("Announcement retirement requires explicit no-recovery-artifact acknowledgement")
+    } else if (request.acknowledgeFollowerImpact !== undefined) {
+      throw new RangeError("Follower-impact acknowledgement is only valid for announcement retirement")
+    }
     const readiness = this.#readiness(applicationId, botId, state)
     const recovery = request.recovery.mode === "none"
       ? noGuildRecoveryArtifactEvidence()
@@ -1715,6 +1734,7 @@ export class ChannelDeletionService {
           this.#clock(),
         )
     const digest = reviewedPlanDigest(this.#planKey, {
+      acknowledgeFollowerImpact: request.acknowledgeFollowerImpact ?? null,
       acknowledgeIrreversibleContentLoss: request.acknowledgeIrreversibleContentLoss,
       auditReason: request.auditReason,
       evidenceDigest: readiness.evidenceDigest,
@@ -1730,6 +1750,7 @@ export class ChannelDeletionService {
     } = readiness
     const plan: ChannelDeletionPlan = {
       ...shared,
+      ...(request.acknowledgeFollowerImpact ? { acknowledgeFollowerImpact: request.acknowledgeFollowerImpact } : {}),
       acknowledgeIrreversibleContentLoss: true,
       auditReason: request.auditReason,
       createdAt: this.#clock().toISOString(),

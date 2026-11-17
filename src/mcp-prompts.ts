@@ -2920,6 +2920,8 @@ const promptThreadAppliedTagIdsSchema = z.string()
       && new Set(ids).size === ids.length
   }, "appliedTagIds must contain bounded unique comma-separated exact IDs, or an empty string to clear")
 const reviewThreadChangePromptSchema = z.strictObject({
+  acknowledgeIrreversibleContentLoss: z.literal("true").optional(),
+  acknowledgeNoRecoveryArtifact: z.literal("true").optional(),
   action: z.enum(THREAD_CHANGE_ACTIONS).describe("Exact thread-governance action"),
   appliedTagIds: promptThreadAppliedTagIdsSchema.optional()
     .describe("For set-applied-tags only, comma-separated exact tag IDs; empty string clears the set"),
@@ -2943,6 +2945,11 @@ const reviewThreadChangePromptSchema = z.strictObject({
   threadId: positiveSnowflakeSchema.describe("Exact allowlisted thread ID"),
   userId: positiveSnowflakeSchema.optional().describe("For add-member or remove-member only, exact allowlisted user ID"),
 }).superRefine((input, context) => {
+  for (const field of ["acknowledgeIrreversibleContentLoss", "acknowledgeNoRecoveryArtifact"] as const) {
+    if (input.action === "delete" ? input[field] !== "true" : input[field] !== undefined) {
+      context.addIssue({ code: "custom", message: "Provide only the exact action-specific acknowledgements", path: [field] })
+    }
+  }
   const requiredField = input.action === "set-applied-tags"
     ? "appliedTagIds"
     : input.action === "rename"
@@ -4134,6 +4141,8 @@ export function registerDiscordPrompts(
     (input) => {
       const toolInput = {
         action: input.action,
+        ...(input.acknowledgeIrreversibleContentLoss === undefined ? {} : { acknowledgeIrreversibleContentLoss: input.acknowledgeIrreversibleContentLoss === "true" }),
+        ...(input.acknowledgeNoRecoveryArtifact === undefined ? {} : { acknowledgeNoRecoveryArtifact: input.acknowledgeNoRecoveryArtifact === "true" }),
         ...(input.appliedTagIds === undefined ? {} : { appliedTagIds: parseThreadTagIds(input.appliedTagIds) }),
         auditReason: input.auditReason,
         ...(input.autoArchiveDuration === undefined

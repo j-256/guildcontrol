@@ -62,6 +62,7 @@ import type {
   RequestOptions,
 } from "./types.js"
 
+const DISCORD_UNKNOWN_CHANNEL_CODE = 10003
 const STATE_UNAVAILABLE = "thread-governance-state-unavailable"
 const TEXT_CONTROL_PATTERN = /[\u0000-\u001F\u007F]/u
 const THREAD_OMITTED_FIELDS = Object.freeze([
@@ -122,6 +123,7 @@ interface ThreadChangeRequestBase {
 export type ThreadChangeRequest = ThreadChangeRequestBase & (
   | { action: "add-member"; userId: string }
   | { action: "archive" }
+  | { action: "delete"; acknowledgeIrreversibleContentLoss: true; acknowledgeNoRecoveryArtifact: true }
   | { action: "join" }
   | { action: "leave" }
   | { action: "lock" }
@@ -148,6 +150,7 @@ interface NormalizedThreadChangeRequestBase {
 export type NormalizedThreadChangeRequest = NormalizedThreadChangeRequestBase & (
   | { action: "add-member"; userId: string }
   | { action: "archive" }
+  | { action: "delete"; acknowledgeIrreversibleContentLoss: true; acknowledgeNoRecoveryArtifact: true }
   | { action: "join" }
   | { action: "leave" }
   | { action: "lock" }
@@ -235,7 +238,7 @@ export interface ThreadChangePlan extends Omit<ThreadStateAuditResult, "status">
   authorizationBasis: "already-current" | "connector-owner" | "manage-threads" | "member-send" | "self-membership"
   createdAt: string
   desired: {
-    field: "appliedTagIds" | "archived" | "autoArchiveDuration" | "invitable" | "locked" | "membership" | "name" | "pinned" | "rateLimitPerUser"
+    field: "appliedTagIds" | "archived" | "autoArchiveDuration" | "exists" | "invitable" | "locked" | "membership" | "name" | "pinned" | "rateLimitPerUser"
     value: boolean | number | string | string[]
   }
   digest: string
@@ -266,7 +269,7 @@ export interface ThreadChangeResult {
   driftFields: ThreadGovernanceDriftField[]
   guildId: string
   observedMembership: ThreadMembershipView | null
-  observedThread: ThreadStateView
+  observedThread: ThreadStateView | null
   operationKeyHash: string
   planDigest: string
   schemaVersion: number
@@ -281,6 +284,7 @@ export interface ThreadGovernanceServiceOptions {
   client: Pick<
     DiscordClient,
     | "addThreadMember"
+    | "deleteGuildChannel"
     | "getChannel"
     | "getGuild"
     | "getGuildMember"
@@ -384,6 +388,14 @@ export function normalizeThreadChangeRequest(
     guildId: record.guildId,
     operationKeyHash: operationKeyHash(record.operationKey as string),
     threadId: record.threadId,
+  }
+  if (action === "delete") {
+    if (!onlyKeys(record, [...BASE_REQUEST_KEYS, "acknowledgeIrreversibleContentLoss", "acknowledgeNoRecoveryArtifact"])
+      || record.acknowledgeIrreversibleContentLoss !== true
+      || record.acknowledgeNoRecoveryArtifact !== true) {
+      throw new RangeError("Discord thread retirement requires explicit irreversible-content-loss and no-recovery acknowledgements")
+    }
+    return { ...base, action, acknowledgeIrreversibleContentLoss: true, acknowledgeNoRecoveryArtifact: true }
   }
   if (action === "set-applied-tags") {
     if (!onlyKeys(record, [...BASE_REQUEST_KEYS, "appliedTagIds"])) {
@@ -926,6 +938,7 @@ function membershipUserId(
 }
 
 function desiredState(request: NormalizedThreadChangeRequest): ThreadChangePlan["desired"] {
+  if (request.action === "delete") return { field: "exists", value: false }
   if (request.action === "set-applied-tags") return { field: "appliedTagIds", value: request.appliedTagIds }
   if (request.action === "pin" || request.action === "unpin") return { field: "pinned", value: request.action === "pin" }
   if (request.action === "rename") return { field: "name", value: request.name }
@@ -953,6 +966,7 @@ function writeRequired(
   thread: DiscordThreadStateSummary,
   membership: DiscordThreadMember | null,
 ): boolean {
+  if (request.action === "delete") return true
   if (request.action === "set-applied-tags") return !sameTagIds(thread.appliedTagIds, request.appliedTagIds)
   if (request.action === "pin" || request.action === "unpin") {
     return thread.flags !== pinnedFlags(thread.flags as number, request.action === "pin")
@@ -1006,7 +1020,8 @@ function authorizationBasis(
     throw evidenceError("Discord membership changes require an unlocked active thread")
   }
   if (
-    request.action === "rename"
+    request.action === "delete"
+    || request.action === "rename"
     || request.action === "archive"
     || request.action === "set-auto-archive-duration"
   ) {
@@ -1084,6 +1099,9 @@ function actionWarnings(
     ...(request.action === "leave" && state.thread.type === DISCORD_CHANNEL_TYPES.privateThread
       ? ["Leaving removes the connector's explicit private-thread membership; MANAGE_THREADS is required so exact post-write evidence remains available"]
       : []),
+    ...(request.action === "delete"
+      ? ["Thread retirement permanently deletes the exact thread and its content; no recovery artifact is created and existing structural recovery does not cover thread content"]
+      : []),
     "Same-thread serialization and uncertainty quarantine are process-local",
     "The operation key is one-shot and cannot be retried after reservation",
     "This workflow performs one exact non-retried Discord write and never rolls back",
@@ -1095,27 +1113,29 @@ function actionRisks(
   write: boolean,
 ): string[] {
   if (!write) return []
-  const effect = request.action === "set-applied-tags"
-    ? "The complete applied-tag set on the exact forum or media post will be replaced"
-    : request.action === "pin" || request.action === "unpin"
-      ? "The post's pinned flag will change while every other observed flag bit is preserved"
-      : request.action === "add-member"
-        ? "The exact member will gain access to and notifications from the reviewed thread"
-        : request.action === "join"
-          ? "The connector bot will gain explicit membership in the reviewed thread"
-          : request.action === "leave"
-            ? "The connector bot will lose explicit membership in the reviewed thread and may receive fewer thread notifications"
-            : request.action === "remove-member"
-              ? "The exact member will lose explicit membership in the reviewed thread"
-              : request.action === "archive"
-                ? "The reviewed thread will become archived and ordinary activity will stop"
-                : request.action === "unarchive"
-                  ? "The reviewed thread will become active and resume ordinary activity"
-                  : request.action === "lock"
-                    ? "The reviewed thread will restrict non-moderator activity"
-                    : request.action === "unlock"
-                      ? "The reviewed thread will permit ordinary member activity again"
-                      : "One reviewed thread metadata field will change immediately"
+  const effect = request.action === "delete"
+    ? "The exact reviewed thread and its content will be permanently deleted with irreversible content loss"
+    : request.action === "set-applied-tags"
+      ? "The complete applied-tag set on the exact forum or media post will be replaced"
+      : request.action === "pin" || request.action === "unpin"
+        ? "The post's pinned flag will change while every other observed flag bit is preserved"
+        : request.action === "add-member"
+          ? "The exact member will gain access to and notifications from the reviewed thread"
+          : request.action === "join"
+            ? "The connector bot will gain explicit membership in the reviewed thread"
+            : request.action === "leave"
+              ? "The connector bot will lose explicit membership in the reviewed thread and may receive fewer thread notifications"
+              : request.action === "remove-member"
+                ? "The exact member will lose explicit membership in the reviewed thread"
+                : request.action === "archive"
+                  ? "The reviewed thread will become archived and ordinary activity will stop"
+                  : request.action === "unarchive"
+                    ? "The reviewed thread will become active and resume ordinary activity"
+                    : request.action === "lock"
+                      ? "The reviewed thread will restrict non-moderator activity"
+                      : request.action === "unlock"
+                        ? "The reviewed thread will permit ordinary member activity again"
+                        : "One reviewed thread metadata field will change immediately"
   return [
     effect,
     "A transport or readback failure after dispatch creates an uncertain outcome that blocks later same-thread changes in this process",
@@ -1337,7 +1357,7 @@ export class ThreadGovernanceService {
   readonly #locks: ThreadLockState
   readonly #operationStore: OperationStore
   readonly #planKey: Uint8Array
-  readonly #policy: ScopePolicy
+  readonly #policy: ThreadGovernanceServiceOptions["policy"]
   readonly #randomId: () => string
 
   constructor(options: ThreadGovernanceServiceOptions) {
@@ -1359,13 +1379,15 @@ export class ThreadGovernanceService {
     options: RequestOptions,
     request?: NormalizedThreadChangeRequest,
     requestedUserId?: string,
+    reservedOperation = false,
   ): Promise<ThreadEvidenceState> {
     assertSnowflake(applicationId, "Discord connector application ID")
     assertSnowflake(botId, "Discord connector bot ID")
     assertThreadAuditInput(guildId, threadId)
     if (request) {
-      this.#policy.assertThreadChangeAllowed(guildId, threadId)
-      const receipt = await this.#operationStore.get(
+      if (request.action === "delete") this.#policy.assertThreadAuditable(guildId, threadId)
+      else this.#policy.assertThreadChangeAllowed(guildId, threadId)
+      const receipt = reservedOperation ? null : await this.#operationStore.get(
         "thread-governance-change",
         request.operationKeyHash,
       )
@@ -1396,6 +1418,12 @@ export class ThreadGovernanceService {
       targetMember ? [botMember, targetMember] : [botMember],
     )
     const thread = exactThreadState(rawThread, guildId, threadId)
+    if (request?.action === "delete") {
+      const retirementGuildId = this.#policy.assertThreadRetirementAllowed({
+        id: thread.id, guild_id: thread.guildId, parent_id: thread.parentId, type: thread.type,
+      })
+      if (retirementGuildId !== guildId) throw evidenceError("Discord thread retirement policy returned mismatched guild evidence")
+    }
     const roleIds = new Set(roles.map((role) => role.id))
     const rawParent = await this.#client.getChannel(thread.parentId, options)
     const parent = exactParent(rawParent, thread, roleIds)
@@ -1410,7 +1438,7 @@ export class ThreadGovernanceService {
       parent,
       roles,
       subjectId: botId,
-    }, ["VIEW_CHANNEL"], true, "connector bot")
+    }, request?.action === "delete" ? ["VIEW_CHANNEL", "MANAGE_THREADS"] : ["VIEW_CHANNEL"], true, "connector bot")
     const targetPermission = targetMember
       ? permissionEvidence({
           guildId,
@@ -1527,6 +1555,7 @@ export class ThreadGovernanceService {
     botId: string,
     request: NormalizedThreadChangeRequest,
     options: RequestOptions,
+    reservedOperation = false,
   ): Promise<ThreadChangePlan> {
     const state = await this.#evidence(
       applicationId,
@@ -1535,6 +1564,8 @@ export class ThreadGovernanceService {
       request.threadId,
       options,
       request,
+      undefined,
+      reservedOperation,
     )
     if (state.thread.unknownMetadataFieldCount > 0) {
       throw evidenceError("Discord returned unknown thread metadata fields, so changes are blocked")
@@ -1817,10 +1848,31 @@ export class ThreadGovernanceService {
     let observedThread: DiscordThreadStateSummary | null = null
     let observedMembership: DiscordThreadMember | null = null
     let driftFields: ThreadGovernanceDriftField[] = []
+    let verifiedAbsent = false
     try {
+      if (request.action === "delete") {
+        const finalPlan = await this.#buildPlan(applicationId, botId, request, options, true)
+        if (finalPlan.digest !== expectedDigest) throw new ThreadGovernancePlanChangedError(expectedDigest, finalPlan.digest)
+      }
       mutationStarted = true
       const input = mutationInput(request, before)
-      if (input) {
+      if (request.action === "delete") {
+        const response = await this.#client.deleteGuildChannel(request.threadId, request.auditReason, options)
+        mutationReturned = true
+        if (!response || typeof response !== "object" || Array.isArray(response)
+          || response.id !== before.id || response.guild_id !== before.guildId
+          || response.parent_id !== before.parentId || response.type !== before.type
+          || response.owner_id !== before.ownerId) {
+          throw evidenceError("Discord thread deletion response did not prove exact reviewed identity")
+        }
+        try {
+          await this.#client.getThreadState(request.threadId, options)
+        } catch (error) {
+          if (error instanceof DiscordApiError && error.status === 404 && error.code === DISCORD_UNKNOWN_CHANNEL_CODE) verifiedAbsent = true
+          else throw error
+        }
+        if (!verifiedAbsent) throw evidenceError("Discord exact thread still exists after retirement")
+      } else if (input) {
         const response = exactThreadState(
           await this.#client.modifyThreadState(
             request.threadId,
@@ -1853,42 +1905,44 @@ export class ThreadGovernanceService {
         await this.#client.removeThreadMember(request.threadId, request.userId, options)
         mutationReturned = true
       }
-      observedThread = exactThreadState(
-        await this.#client.getThreadState(request.threadId, options),
-        request.guildId,
-        request.threadId,
-      )
-      if (
-        observedThread.parentId !== before.parentId
-        || observedThread.ownerId !== before.ownerId
-        || observedThread.type !== before.type
-        || observedThread.unknownMetadataFieldCount > 0
-      ) {
-        throw evidenceError("Discord thread readback changed identity or introduced unknown lifecycle evidence")
-      }
-      this.#policy.assertThreadChangeAllowed(request.guildId, request.threadId)
-      if (input && !controlledStateMatches(observedThread, request, before)) {
-        throw evidenceError("Discord thread readback did not match the controlled state")
-      }
-      driftFields = [...new Set([
-        ...driftFields,
-        ...threadDrift(before, observedThread, request),
-      ])]
-      const readbackUserId = membershipUserId(request, botId)
-      if (readbackUserId) {
-        observedMembership = await optionalThreadMember(
-          this.#client,
+      if (request.action !== "delete") {
+        observedThread = exactThreadState(
+          await this.#client.getThreadState(request.threadId, options),
+          request.guildId,
           request.threadId,
-          readbackUserId,
-          options,
         )
         if (
-          ((request.action === "add-member" || request.action === "join")
-            && observedMembership === null)
-          || ((request.action === "leave" || request.action === "remove-member")
-            && observedMembership !== null)
+          observedThread.parentId !== before.parentId
+          || observedThread.ownerId !== before.ownerId
+          || observedThread.type !== before.type
+          || observedThread.unknownMetadataFieldCount > 0
         ) {
-          throw evidenceError("Discord thread membership readback did not match the controlled state")
+          throw evidenceError("Discord thread readback changed identity or introduced unknown lifecycle evidence")
+        }
+        this.#policy.assertThreadChangeAllowed(request.guildId, request.threadId)
+        if (input && !controlledStateMatches(observedThread, request, before)) {
+          throw evidenceError("Discord thread readback did not match the controlled state")
+        }
+        driftFields = [...new Set([
+          ...driftFields,
+          ...threadDrift(before, observedThread, request),
+        ])]
+        const readbackUserId = membershipUserId(request, botId)
+        if (readbackUserId) {
+          observedMembership = await optionalThreadMember(
+            this.#client,
+            request.threadId,
+            readbackUserId,
+            options,
+          )
+          if (
+            ((request.action === "add-member" || request.action === "join")
+              && observedMembership === null)
+            || ((request.action === "leave" || request.action === "remove-member")
+              && observedMembership !== null)
+          ) {
+            throw evidenceError("Discord thread membership readback did not match the controlled state")
+          }
         }
       }
     } catch (error) {
@@ -1898,7 +1952,7 @@ export class ThreadGovernanceService {
         && error.status >= 400
         && error.status < 500
         && error.status !== 429
-      const status = definiteMutationRefusal ? "failed" : "uncertain"
+      const status = !mutationStarted || definiteMutationRefusal ? "failed" : "uncertain"
       const errorCode = safeErrorCode(error)
       let operationRecordError: string | null = null
       try {
@@ -1943,7 +1997,7 @@ export class ThreadGovernanceService {
       )
     }
 
-    if (!observedThread) {
+    if (!observedThread && !verifiedAbsent) {
       throw new ThreadGovernanceExecutionError(
         "Discord thread change omitted verified readback",
         { ...baseResult, activityId, status: "uncertain" },
@@ -1959,7 +2013,7 @@ export class ThreadGovernanceService {
       observedMembership: observedMembershipUserId
         ? membershipView(observedMembershipUserId, observedMembership)
         : null,
-      observedThread: threadView(observedThread),
+      observedThread: observedThread ? threadView(observedThread) : null,
       status,
       verification,
     }
