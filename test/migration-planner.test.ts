@@ -447,14 +447,14 @@ test("audited source audit tools map to bounded forward and target-filtered read
 })
 
 
-test("source timeout outcomes preserve reviewed duration units and qualify absolute expiry", async () => {
+test("source timeout outcomes distinguish reviewed duration units and fixed absolute expiry", async () => {
   const plan = await createMigrationPlan("thestreamcode@0.2.0", { checkCatalog: checkDiscordCatalog })
   const mapping = plan.mappings.find(({ sourceTools }) => sourceTools.includes("discord_timeout_member"))
   assert.ok(mapping)
   assert.ok(mapping.targetTools.includes("plan_member_moderation"))
-  assert.match(mapping.instruction, /durationMinutes or durationSeconds, never both/u)
-  assert.match(mapping.instruction, /actual expiry calculated at final dispatch/u)
-  assert.match(mapping.instruction, /absolute communication_disabled_until values are not imported/u)
+  assert.match(mapping.instruction, /exactly one of durationMinutes, durationSeconds or fixed absolute timeoutUntil/u)
+  assert.match(mapping.instruction, /Duration expiry is calculated at final dispatch/u)
+  assert.match(mapping.instruction, /source absolute communication_disabled_until as timeoutUntil/u)
 })
 
 test("authored command inspection maps to exact transient definitions without write authority", async () => {
@@ -600,4 +600,18 @@ test("audited widget variants distinguish pure URL synthesis from settings and p
   assert.deepEqual(settings.targetTools, ["get_guild_widget_settings"])
   assert.match(settings.instruction, /authenticated widget settings, not public widget JSON/u)
   assert.match(settings.instruction, /equivalence remains uncertified/u)
+})
+
+test("absolute source member deadlines map only through fixed reviewed timeout intent", async () => {
+  for (const [source, tool] of [["cappyeo@0.34.1", "members_modify"], ["qungtai@0.2.0", "discord_update_guild_member"]] as const) {
+    const plan = await createMigrationPlan(source, { checkCatalog: checkDiscordCatalog })
+    const mapping = plan.mappings.find(row => row.sourceTools.includes(tool))!
+    assert.ok(mapping.targetTools.includes("plan_member_moderation"))
+    assert.ok(mapping.targetTools.includes("execute_member_moderation"))
+    assert.match(mapping.instruction, /fixed absolute timeoutUntil/u)
+    assert.match(mapping.instruction, /never rebased or silently rounded/u)
+    assert.match(mapping.instruction, /at most nine fractional digits/u)
+    assert.match(mapping.instruction, /provider precision acceptance remains unverified/u)
+    assert.match(mapping.instruction, /Fractional dispatch-relative durations and compound atomic member patches remain unclaimed/u)
+  }
 })

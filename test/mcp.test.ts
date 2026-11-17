@@ -15127,7 +15127,8 @@ function serviceFixture(overrides: {
           ...plan.parameters,
           durationMinutes: request.durationMinutes ?? null,
           ...(request.durationSeconds !== undefined ? { durationSeconds: request.durationSeconds } : {}),
-          estimatedTimeoutUntil: "2026-08-14T00:01:00.000Z",
+          ...(request.timeoutUntil !== undefined ? { timeoutUntil: request.timeoutUntil } : {}),
+          estimatedTimeoutUntil: request.timeoutUntil !== undefined ? null : "2026-08-14T00:01:00.000Z",
         },
       } : plan
     },
@@ -44675,4 +44676,55 @@ test("MCP widget image URL helper keeps strict styles and structured unrendered 
   const tool = listedTool((await client.listTools()).tools, "get_guild_widget_image_url")
   assert.equal(tool.annotations?.readOnlyHint, true)
   assert.equal(tool.annotations?.destructiveHint, false)
+})
+
+test("MCP absolute timeout review keeps a lossless fixed deadline and strict selector union", async context => {
+  let confirmation = ""
+  const target = await connectedFixture(context, { elicitationHandler: async request => { confirmation = request.params.message; return { action: "accept", content: { approve: true } } } })
+  const request = { action: "timeout", auditReason: AUDIT_REASON, guildId: GUILD_ID, userId: USER_ID, operationKey: MEMBER_MODERATION_OPERATION_KEY, timeoutUntil: "2026-08-14T02:00:00.123456789+01:00" }
+  const planned = await target.client.callTool({ name: "plan_member_moderation", arguments: request })
+  assert.equal(planned.isError, undefined)
+  const parameters = structuredContent(planned).parameters as Record<string, unknown>
+  assert.equal(parameters.timeoutUntil, "2026-08-14T01:00:00.123456789Z")
+  assert.equal(parameters.durationMinutes, null)
+  assert.equal(parameters.estimatedTimeoutUntil, null)
+  assert.equal(Object.hasOwn(parameters, "durationSeconds"), false)
+  const approved = await target.client.callTool({ name: "execute_member_moderation", arguments: { ...request, planDigest: DIGEST } })
+  assert.equal(structuredContent(approved).status, "completed")
+  assert.match(confirmation, /Fixed timeout deadline: 2026-08-14T01:00:00.123456789Z/u)
+  assert.match(confirmation, /never rebased.*silently rounded/u)
+  assert.doesNotMatch(confirmation, /Estimated timeout expiration/u)
+  for (const change of [{ timeoutUntil: null }, { timeoutUntil: "2026-02-31T00:00:00Z" }, { timeoutUntil: "2026-08-14T01:00:00.1234567891Z" }, { durationMinutes: 1 }, { durationSeconds: 1 }, { action: "remove-timeout" }, { action: "ban" }]) assert.equal((await target.client.callTool({ name: "plan_member_moderation", arguments: { ...request, ...change } })).isError, true)
+  assert.equal(target.calls.administrationExecute, 1)
+})
+
+test("MCP absolute timeout signed approval rejects deadline and cross-mode substitution", async context => {
+  const target = await connectedModernStdioFixture(context)
+  const request = { action: "timeout", auditReason: AUDIT_REASON, guildId: GUILD_ID, userId: USER_ID, operationKey: MEMBER_MODERATION_OPERATION_KEY, timeoutUntil: "2026-08-14T01:00:00.123456789Z", planDigest: DIGEST }
+  const initial = await target.client.request({ method: "tools/call", params: { name: "execute_member_moderation", arguments: request } }, withInputRequired(specTypeSchemas.CallToolResult), { allowInputRequired: true })
+  assert.equal(initial.resultType, "input_required")
+  for (const change of [{ timeoutUntil: "2026-08-14T01:00:00.123456788Z" }, { timeoutUntil: undefined, durationSeconds: 60 }, { timeoutUntil: undefined, durationMinutes: 1 }]) {
+    const response = await target.client.request({ method: "tools/call", params: { name: "execute_member_moderation", arguments: { ...request, ...change }, requestState: initial.requestState, inputResponses: { confirm_member_moderation: { action: "accept", content: { approve: true } } } } }, specTypeSchemas.CallToolResult)
+    assert.equal(response.isError, true)
+    assert.equal(structuredContent(response).status, "confirmation-invalid")
+  }
+  assert.equal(target.calls.administrationExecute, 0)
+  const equivalent = await target.client.request({ method: "tools/call", params: { name: "execute_member_moderation", arguments: { ...request, timeoutUntil: "2026-08-14T02:00:00.123456789+01:00" }, requestState: initial.requestState, inputResponses: { confirm_member_moderation: { action: "accept", content: { approve: true } } } } }, specTypeSchemas.CallToolResult)
+  assert.equal(equivalent.isError, undefined)
+  assert.equal(structuredContent(equivalent).status, "completed")
+  assert.equal(target.calls.administrationExecute, 1)
+})
+
+test("MCP timeout prompt preserves fixed deadlines and seconds without executing a plan", async context => {
+  const target = await connectedFixture(context)
+  const input = { action: "timeout", auditReason: AUDIT_REASON, guildId: GUILD_ID, userId: USER_ID, operationKey: MEMBER_MODERATION_OPERATION_KEY }
+  const absolute = await target.client.getPrompt({ name: "review_member_moderation", arguments: { ...input, timeoutUntil: "2026-08-14T02:00:00.123456789+01:00" } })
+  const text = JSON.stringify(absolute)
+  assert.match(text, /2026-08-14T01:00:00.123456789Z/u)
+  assert.match(text, /without rounding or rebasing/u)
+  const seconds = await target.client.getPrompt({ name: "review_member_moderation", arguments: { ...input, durationSeconds: "61" } })
+  assert.match(JSON.stringify(seconds), /durationSeconds/u)
+  for (const selectors of [{}, { timeoutUntil: "2026-02-31T00:00:00Z" }, { timeoutUntil: "2026-08-14T01:00:00Z", durationMinutes: "1" }, { durationSeconds: "1", durationMinutes: "1" }, { action: "remove-timeout", timeoutUntil: "2026-08-14T01:00:00Z" }, { durationSeconds: "1.5" }]) await assert.rejects(target.client.getPrompt({ name: "review_member_moderation", arguments: { ...input, ...selectors } }))
+  assert.equal(target.calls.administrationPlan, 0)
+  assert.equal(target.calls.administrationExecute, 0)
 })

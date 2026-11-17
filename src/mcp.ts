@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { ABSOLUTE_TIMEOUT_LIMITS, normalizeAbsoluteTimeoutTimestamp } from "./absolute-timeout.js"
 import { normalizeStageEventAssociationRequest, type StageEventAssociationRequest, type NormalizedStageEventAssociationRequest } from "./stage-event-association-service.js"
 import { normalizeStageAssociationTopic, STAGE_ASSOCIATION_LIMITS } from "./stage-event-association.js"
 import type { NormalizedStageInstanceChangeRequest } from "./stage-instance-service.js"
@@ -7277,6 +7278,9 @@ const guildBlueprintExecuteInputSchema = z.strictObject({
   ...guildBlueprintFields,
   planDigest: z.string().regex(REVIEWED_PLAN_DIGEST_PATTERN).optional(),
 }).superRefine(guildBlueprintRules)
+const absoluteTimeoutTimestampSchema = z.string().min(ABSOLUTE_TIMEOUT_LIMITS.timestampMinimumCharacters).max(ABSOLUTE_TIMEOUT_LIMITS.timestampCharacters).superRefine((value, context) => {
+  try { normalizeAbsoluteTimeoutTimestamp(value) } catch { context.addIssue({ code: "custom", message: "timeoutUntil requires a bounded lossless explicit-offset timestamp" }) }
+})
 const memberModerationFields = {
   action: z.enum(MEMBER_MODERATION_ACTIONS),
   auditReason: auditReasonSchema,
@@ -7292,7 +7296,8 @@ const memberModerationFields = {
     .min(1)
     .max(ADMINISTRATION_LIMITS.timeoutSeconds)
     .optional()
-    .describe("Explicit timeout duration in seconds, mutually exclusive with durationMinutes; expiry is calculated at final dispatch"),
+    .describe("Explicit timeout duration in seconds, mutually exclusive with durationMinutes and timeoutUntil; expiry is calculated at final dispatch"),
+  timeoutUntil: absoluteTimeoutTimestampSchema.optional().describe("Fixed absolute timeout deadline, mutually exclusive with durationMinutes and durationSeconds; no rounding or dispatch rebasing"),
   guildId: snowflakeSchema,
   operationKey: oneShotOperationKeySchema,
   userId: snowflakeSchema,
@@ -7303,14 +7308,15 @@ function memberModerationRules(
     deleteMessageSeconds?: number | undefined
     durationMinutes?: number | undefined
     durationSeconds?: number | undefined
+    timeoutUntil?: string | undefined
   },
   context: z.RefinementCtx,
 ): void {
   if (input.action === "timeout") {
-    if ((input.durationMinutes !== undefined) === (input.durationSeconds !== undefined)) {
+    if ([input.durationMinutes, input.durationSeconds, input.timeoutUntil].filter(value => value !== undefined).length !== 1) {
       context.addIssue({
         code: "custom",
-        message: "timeout requires exactly one of durationMinutes or durationSeconds",
+        message: "timeout requires exactly one of durationMinutes, durationSeconds or timeoutUntil",
         path: ["durationSeconds"],
       })
     }
@@ -7330,7 +7336,7 @@ function memberModerationRules(
       path: ["deleteMessageSeconds"],
     })
   }
-  for (const field of ["durationMinutes", "durationSeconds"] as const) {
+  for (const field of ["durationMinutes", "durationSeconds", "timeoutUntil"] as const) {
     if (input[field] !== undefined) {
       context.addIssue({
         code: "custom",
@@ -9083,6 +9089,7 @@ const administrationRequestStateSchema = z.strictObject({
   deleteMessageSeconds: z.number().int().nullable(),
   durationMinutes: z.number().int().nullable(),
   durationSeconds: z.number().int().min(1).max(ADMINISTRATION_LIMITS.timeoutSeconds).optional(),
+  timeoutUntil: absoluteTimeoutTimestampSchema.optional(),
   guildId: snowflakeSchema,
   operationKeyHash: z.string().regex(OPERATION_KEY_HASH_PATTERN),
   planDigest: z.string().regex(REVIEWED_PLAN_DIGEST_PATTERN),
@@ -21276,6 +21283,7 @@ function memberModerationRequest(
     ...(input.durationSeconds !== undefined
       ? { durationSeconds: input.durationSeconds }
       : {}),
+    ...(input.timeoutUntil !== undefined ? { timeoutUntil: normalizeAbsoluteTimeoutTimestamp(input.timeoutUntil) } : {}),
     guildId: input.guildId,
     operationKey: input.operationKey,
     userId: input.userId,
@@ -21301,11 +21309,16 @@ function administrationConfirmationMessage(
     parameters.push(`Estimated timeout expiration: ${plan.parameters.estimatedTimeoutUntil}`)
     parameters.push("Timeout expiration is calculated at final dispatch after approval; the estimate is not a fixed absolute expiry")
   }
+  if (plan.parameters.timeoutUntil !== undefined) {
+    parameters.push(`Fixed timeout deadline: ${plan.parameters.timeoutUntil}`)
+    parameters.push("This exact absolute instant is retained after approval; it is never rebased into a duration or silently rounded")
+    parameters.push("An expired deadline is refused locally; provider transit expiry, precision acceptance and clock synchronization remain unverified")
+  }
   const consequence = {
     ban: "ban this user from the guild",
     kick: "remove this member from the guild",
     "remove-timeout": "remove this member's active communication timeout",
-    timeout: "prevent this member from communicating for the reviewed duration",
+    timeout: plan.parameters.timeoutUntil !== undefined ? "prevent this member from communicating until the fixed reviewed deadline" : "prevent this member from communicating for the reviewed duration",
     unban: "remove this user's guild ban",
   }[plan.action]
   return [
@@ -21343,6 +21356,7 @@ function administrationRequestStatePayload(
     deleteMessageSeconds: normalized.deleteMessageSeconds,
     durationMinutes: normalized.durationMinutes,
     ...(normalized.durationSeconds !== undefined ? { durationSeconds: normalized.durationSeconds } : {}),
+    ...(normalized.timeoutUntil !== undefined ? { timeoutUntil: normalized.timeoutUntil } : {}),
     guildId: normalized.guildId,
     operationKeyHash: normalized.operationKeyHash,
     planDigest,
@@ -35962,7 +35976,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "plan_member_moderation",
     {
       annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
-      description: "Prepare a process-bound keyed plan for one exact Discord kick, ban, timeout, timeout removal, or unban. Timeout requires exactly one explicit durationMinutes or durationSeconds; approval binds its unit and value, with expiry calculated at final dispatch rather than fixed to the estimate. Verifies pinned application and bot identities, protected-user policy, current member or ban state, complete permission and hierarchy evidence, a fresh-readback boundary, and a one-shot operation key without writing.",
+      description: "Prepare a process-bound keyed plan for one exact Discord kick, ban, timeout, timeout removal, or unban. Timeout requires exactly one of durationMinutes, durationSeconds or fixed absolute timeoutUntil. Duration expiry is dispatch-relative; an absolute deadline is preserved losslessly and refused if expired, with provider precision and transit behavior unverified. Verifies pinned application and bot identities, protected-user policy, current member or ban state, complete permission and hierarchy evidence, a fresh-readback boundary, and a one-shot operation key without writing.",
       inputSchema: memberModerationPlanInputSchema,
       outputSchema: toolOutputSchema,
       title: "Plan exact Discord member moderation",
