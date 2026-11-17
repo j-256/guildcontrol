@@ -2857,3 +2857,41 @@ test("associated Stage settlement requires match while legacy drift keeps its st
     }
   }
 })
+
+test("Stage participant coordination requires exact member channel and members collection topology", async context => {
+  const member = writeResourceTarget("member", MESSAGE_ID)
+  const channel = writeResourceTarget("channel", CHANNEL_ID)
+  const guild = writeGuildCollectionTarget("members", GUILD_ID)
+  for (const selected of [[member, channel], [member, channel, channel], [member, guild, guild], [member, channel, writeGuildCollectionTarget("roles", GUILD_ID)], [member, channel, guild, writeResourceTarget("channel", OTHER_CHANNEL_ID)], [member, writeResourceTarget("channel", "0200"), guild]]) {
+    const target = await fixture(context)
+    await assert.rejects(target.coordinator.run(intent(selected, { kind: "stage-participant-change" }), async () => assert.fail("Invalid Stage participant topology must refuse before operation")), WriteCoordinationStateError)
+  }
+})
+
+test("Stage participant receipt uncertainty and malformed completion retain every intersecting claim", async context => {
+  let callbacks = 0
+  for (const change of [
+    (value: StandardOperationReceipt) => ({ ...value, resourceId: OTHER_CHANNEL_ID }),
+    (value: StandardOperationReceipt) => ({ ...value, guildId: OTHER_CHANNEL_ID }),
+    (value: StandardOperationReceipt) => ({ ...value, verification: "drift" }),
+    (value: StandardOperationReceipt) => ({ ...value, schemaVersion: 2 }),
+    (value: StandardOperationReceipt) => ({ ...value, extra: "private-stage-session" }),
+    (value: StandardOperationReceipt) => Object.defineProperty({ ...value }, "status", { enumerable: true, get() { callbacks++; return "completed" } }),
+    (value: StandardOperationReceipt) => new Proxy(value, { get(_target, key) { if (key === "then") return undefined; callbacks++; return undefined }, ownKeys() { callbacks++; return [] } }),
+  ]) {
+    const target = await fixture(context)
+    const disk = new FileOperationStore(join(target.root, "operations"))
+    const store: OperationStore = { reserve: value => disk.reserve(value), finish: value => disk.finish(value), async get(kind, key) { const value = await disk.get(kind, key); return value ? change(value as StandardOperationReceipt) as OperationReceipt : undefined } }
+    const coordinator = new FileWriteCoordinator(target.directory, store, { ownerPid: DEAD_PID, processAlive: () => false })
+    const selected = [writeResourceTarget("member", MESSAGE_ID), writeResourceTarget("channel", CHANNEL_ID), writeGuildCollectionTarget("members", GUILD_ID)]
+    await assert.rejects(coordinator.run(intent(selected, { kind: "stage-participant-change" }), async () => {
+      await disk.reserve(receipt("pending", { kind: "stage-participant-change" }))
+      await disk.finish({ ...receipt("completed", { kind: "stage-participant-change" }), resourceId: MESSAGE_ID })
+      return "done"
+    }), WriteCoordinationQuarantinedError)
+    assert.equal((await claimFiles(target.directory)).length, selected.length)
+    const restarted = new FileWriteCoordinator(target.directory, store, { processAlive: () => false })
+    for (const scope of selected) await assert.rejects(restarted.run(intent([scope], { operationKey: OTHER_OPERATION_KEY }), async () => assert.fail("Malformed Stage participant receipt must retain every intersecting claim")), WriteCoordinationQuarantinedError)
+  }
+  assert.equal(callbacks, 0)
+})

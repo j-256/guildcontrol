@@ -1,4 +1,7 @@
 export const MCP_TOOL_RISK_CLASSES = Object.freeze({
+  get_stage_participant: "discord-read",
+  plan_stage_participant_change: "discord-read",
+  execute_stage_participant_change: "destructive-write",
   plan_broadcast_message: "discord-read",
   execute_broadcast_message: "destructive-write",
   add_reaction: "interaction-write",
@@ -280,6 +283,8 @@ export type McpToolName = keyof typeof MCP_TOOL_RISK_CLASSES
 export type McpToolRiskClass = typeof MCP_TOOL_RISK_CLASSES[McpToolName]
 
 export const DISCORD_REST_OPERATIONS = Object.freeze({
+  get_stage_participant_voice_state: "GET",
+  set_stage_participant_suppressed: "PATCH",
   get_stage_instance_for_association: "GET",
   get_stage_association_scheduled_event: "GET",
   create_associated_stage_instance: "POST",

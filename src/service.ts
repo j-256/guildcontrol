@@ -1,3 +1,5 @@
+import { StageParticipantService, normalizeStageParticipantAuditRequest, normalizeStageParticipantChangeRequest, type StageParticipantAuditRequest, type StageParticipantChangeRequest, type StageParticipantAuditResult, type StageParticipantChangePlan, type StageParticipantChangeResult, type StageParticipantServiceOptions } from "./stage-participant-service.js"
+import { captureStageParticipantValue, captureStageParticipantRequestOptions } from "./stage-participant.js"
 import { hasAbsoluteTimeoutSelection, captureAbsoluteTimeoutValue, captureAbsoluteTimeoutRequestOptions } from "./absolute-timeout.js"
 import { StageEventAssociationService, normalizeStageEventAssociationRequest, type StageEventAssociationRequest, type StageEventAssociationPlan, type StageEventAssociationResult, type StageEventAssociationServiceOptions } from "./stage-event-association-service.js"
 import { captureStageAssociationData, captureStageAssociationRequestOptions } from "./stage-event-association.js"
@@ -447,6 +449,7 @@ import {
   GuildPrunePlanChangedError,
   GuildScaffoldPlanChangedError,
   IntegrationDeletionPlanChangedError,
+  MemberVoicePlanChangedError,
   ReactionModerationPlanChangedError,
   RoleDeletionPlanChangedError,
   RoleOrderingPlanChangedError,
@@ -1129,6 +1132,8 @@ export interface DiscordServiceClient {
   getGuildBan: DiscordClient["getGuildBan"]
   getGuildChannels: DiscordClient["getGuildChannels"]
   getGuildMember: DiscordClient["getGuildMember"]
+  getStageParticipantVoiceState?: DiscordClient["getStageParticipantVoiceState"]
+  setStageParticipantSuppressed?: DiscordClient["setStageParticipantSuppressed"]
   getGuildVoiceState: DiscordClient["getGuildVoiceState"]
   getGuildOnboarding: DiscordClient["getGuildOnboarding"]
   getGuildWelcomeScreen: DiscordClient["getGuildWelcomeScreen"]
@@ -1472,6 +1477,7 @@ export interface ConnectorServiceOptions {
     MemberVerificationServiceOptions,
     "clock" | "planKey" | "randomId"
   >
+  stageParticipantOptions?: Pick<StageParticipantServiceOptions, "clock" | "planKey" | "randomId">
   memberVoiceOptions?: Pick<
     MemberVoiceServiceOptions,
     "clock" | "planKey" | "randomId"
@@ -1844,6 +1850,7 @@ export class ConnectorService {
   readonly #memberNicknameService: MemberNicknameService
   readonly #memberRoleService: MemberRoleService
   readonly #memberVerificationService: MemberVerificationService
+  readonly #stageParticipantService: StageParticipantService
   readonly #memberVoiceService: MemberVoiceService
   readonly #nativeInteractionCommandService: NativeInteractionCommandService
   readonly #permissionOverwriteService: ChannelPermissionOverwriteService
@@ -2520,6 +2527,15 @@ export class ConnectorService {
       operationStore,
       policy: this.#policy,
       ...options.bulkMemberRoleOptions,
+    })
+    const { clock: stageParticipantClock, planKey: stageParticipantKey, randomId: stageParticipantRandomId } = options.stageParticipantOptions ?? {}
+    this.#stageParticipantService = new StageParticipantService({
+      ...(stageParticipantClock === undefined ? {} : { clock: stageParticipantClock }),
+      ...(stageParticipantKey === undefined ? {} : { planKey: stageParticipantKey }),
+      ...(stageParticipantRandomId === undefined ? {} : { randomId: stageParticipantRandomId }),
+      activityStore: this.#activityStore, client: this.#client, operationStore, policy: this.#policy,
+      ...(this.#config.expectedApplicationId === undefined ? {} : { expectedApplicationId: this.#config.expectedApplicationId }),
+      ...(this.#config.expectedBotId === undefined ? {} : { expectedBotId: this.#config.expectedBotId }),
     })
     this.#memberVoiceService = new MemberVoiceService({
       activityStore: this.#activityStore,
@@ -3210,6 +3226,33 @@ export class ConnectorService {
   ) {
     await this.#verifyIdentity(options)
     return this.#memberDirectoryService.get(guildId, userId, options)
+  }
+
+  async getStageParticipant(request: StageParticipantAuditRequest, options: RequestOptions = {}): Promise<StageParticipantAuditResult> {
+    const captured = captureStageParticipantValue(request)
+    const capturedOptions = captureStageParticipantRequestOptions(options)
+    normalizeStageParticipantAuditRequest(captured)
+    return this.#stageParticipantService.audit(this.#config.expectedApplicationId ?? "", this.#config.expectedBotId ?? "", captured, capturedOptions)
+  }
+
+  async planStageParticipantChange(request: StageParticipantChangeRequest, options: RequestOptions = {}): Promise<StageParticipantChangePlan> {
+    const captured = captureStageParticipantValue(request)
+    const capturedOptions = captureStageParticipantRequestOptions(options)
+    normalizeStageParticipantChangeRequest(captured)
+    return this.#stageParticipantService.plan(this.#config.expectedApplicationId ?? "", this.#config.expectedBotId ?? "", captured, capturedOptions)
+  }
+
+  async executeStageParticipantChange(request: StageParticipantChangeRequest, planDigest: string, options: RequestOptions = {}): Promise<StageParticipantChangeResult> {
+    const captured = captureStageParticipantValue(request)
+    const capturedOptions = captureStageParticipantRequestOptions(options)
+    const normalized = normalizeStageParticipantChangeRequest(captured)
+    if (typeof planDigest !== "string" || !REVIEWED_PLAN_DIGEST_PATTERN.test(planDigest)) throw new RangeError("Discord Stage participant plan digest is invalid")
+    const fresh = await this.#stageParticipantService.plan(this.#config.expectedApplicationId ?? "", this.#config.expectedBotId ?? "", captured, capturedOptions)
+    if (fresh.digest !== planDigest) throw new MemberVoicePlanChangedError(planDigest, fresh.digest)
+    if (!fresh.writeRequired) return this.#stageParticipantService.execute(this.#config.expectedApplicationId ?? "", this.#config.expectedBotId ?? "", captured, planDigest, capturedOptions)
+    return this.#coordinateWrite("stage-participant-change", normalized.operationKey, planDigest,
+      [writeResourceTarget("member", normalized.userId), writeGuildCollectionTarget("members", normalized.guildId), writeResourceTarget("channel", normalized.channelId)],
+      () => this.#stageParticipantService.execute(this.#config.expectedApplicationId ?? "", this.#config.expectedBotId ?? "", captured, planDigest, capturedOptions))
   }
 
   async getMemberVoiceState(

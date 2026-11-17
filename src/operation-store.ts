@@ -74,6 +74,7 @@ export const OPERATION_KINDS = [
   "member-role-change",
   "member-verification-change",
   "member-voice-change",
+  "stage-participant-change",
   "message-deletion",
   "message-forward",
   "message-pin",

@@ -752,3 +752,17 @@ test("member voice makes malformed readback and receipt failure uncertain", asyn
       === "completed-operation-record-failed",
   )
 })
+
+test("member voice owns the supplied plan key rather than adopting later caller mutation", async () => {
+  const target = fixture()
+  const suppliedKey = new Uint8Array(32).fill(11)
+  const service = new MemberVoiceService({ activityStore: target.activityStore, client: target.client, clock: () => new Date(NOW), operationStore: target.operationStore, planKey: suppliedKey, policy: policy(), randomId: () => "member-voice-owned-key" })
+  const request = moveRequest()
+  const reviewed = await service.plan(APPLICATION_ID, BOT_ID, request)
+  suppliedKey.fill(12)
+  const repeated = await service.plan(APPLICATION_ID, BOT_ID, request)
+  assert.equal(repeated.digest, reviewed.digest)
+  const result = await service.execute(APPLICATION_ID, BOT_ID, request, reviewed.digest)
+  assert.equal(result.status, "completed")
+  assert.equal(target.mutations, 1)
+})

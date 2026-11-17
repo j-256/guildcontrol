@@ -735,6 +735,16 @@ async function withTargetLock<T>(
   }
 }
 
+export function withMemberVoiceTargetLock<T>(
+  operationStore: OperationStore,
+  guildId: string,
+  userId: string,
+  operation: () => Promise<T>,
+  priorUncertainError: () => MemberVoiceExecutionError,
+): Promise<T> {
+  return withTargetLock(memberVoiceLocks(operationStore), targetKey(guildId, userId), operation, priorUncertainError)
+}
+
 function receiptView(receipt: OperationReceipt) {
   return {
     activityId: receipt.activityId,
@@ -870,7 +880,7 @@ export class MemberVoiceService {
     this.#clock = options.clock || (() => new Date())
     this.#locks = memberVoiceLocks(options.operationStore)
     this.#operationStore = options.operationStore
-    this.#planKey = options.planKey || createReviewedPlanKey()
+    this.#planKey = options.planKey ? new Uint8Array(options.planKey) : createReviewedPlanKey()
     this.#policy = options.policy
     this.#randomId = options.randomId || randomUUID
   }

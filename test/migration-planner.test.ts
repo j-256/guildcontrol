@@ -615,3 +615,18 @@ test("absolute source member deadlines map only through fixed reviewed timeout i
     assert.match(mapping.instruction, /Fractional dispatch-relative durations and compound atomic member patches remain unclaimed/u)
   }
 })
+
+test("Stage participant migration separates finite other-member control from unfinished self actions", async () => {
+  const plan = await createMigrationPlan("cappyeo@0.34.1", { checkCatalog: checkDiscordCatalog })
+  const other = plan.mappings.find(row => row.sourceTools.includes("guild_modify_user_voice_state"))!
+  assert.equal(other.disposition, "review-required")
+  assert.deepEqual(other.targetTools, ["execute_stage_participant_change", "get_stage_participant", "plan_stage_participant_change"])
+  assert.match(other.instruction, /Missing bot identity stays unknown/u)
+  assert.match(other.instruction, /bot need not be joined/u)
+  assert.match(other.instruction, /reason stays local/u)
+  assert.match(other.instruction, /empty204 acknowledgement plus independent matching state readback/u)
+  const self = plan.mappings.find(row => row.sourceTools.includes("guild_modify_current_voice_state"))!
+  assert.deepEqual(self.targetTools, [])
+  assert.match(self.instruction, /Self suppression and set\/clear request-to-speak remain unfinished/u)
+  assert.match(self.instruction, /not.*automatic runtime fit exclusion/u)
+})

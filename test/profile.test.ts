@@ -654,3 +654,14 @@ test("portable widget image URL policy remains independently selected on activat
   assert.equal(disabled.config.allowWidgetImageUrls, false)
   await assert.rejects(activateProfile("support-bot", { directory, environment: { [ALIAS]: TOKEN, GUILDCONTROL_WIDGET_IMAGE_URLS: "true" } }), /undeclared environment variables/)
 })
+
+test("portable profiles select Stage participant read policy without write authority", async context => {
+  const directory = await profileRoot(context)
+  await saveProfile(profile({ capabilities: { memberVoiceAudit: true, stageParticipantAudit: true }, scopes: { memberVoiceGuildIds: [GUILD_ID], memberVoiceChannelIds: [CHANNEL_ID] } }), { directory })
+  const active = await activateProfile("support-bot", { directory, environment: { [ALIAS]: TOKEN } })
+  assert.equal(active.config.allowStageParticipantAudit, true)
+  assert.equal(active.config.allowStageParticipantChanges, false)
+  assert.equal(active.config.allowMemberVoiceChanges, false)
+  assert.throws(() => profile({ capabilities: { stageParticipantChanges: true } }), /outside portable profiles/u)
+  await assert.rejects(activateProfile("support-bot", { directory, environment: { [ALIAS]: TOKEN, GUILDCONTROL_STAGE_PARTICIPANT_CHANGES: "true" } }), /undeclared environment variables/u)
+})
