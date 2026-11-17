@@ -2807,8 +2807,8 @@ export class ScopePolicy {
   assertForumTagAuditable(channel: DiscordChannel): string {
     this.assertForumTagAuditConfigured(channel.id)
     const guildId = this.assertChannelReadable(channel)
-    if (channel.type !== DISCORD_CHANNEL_TYPES.forum) {
-      throw new PolicyError("Discord forum-tag scope requires an exact forum channel")
+    if (channel.type !== DISCORD_CHANNEL_TYPES.forum && channel.type !== DISCORD_CHANNEL_TYPES.media) {
+      throw new PolicyError("Discord forum-tag scope requires an exact forum or media channel")
     }
     return guildId
   }

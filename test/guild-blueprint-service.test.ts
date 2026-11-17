@@ -3861,3 +3861,9 @@ test("guild blueprint no-write execution has no confirmation-worthy dispatch", a
   assert.equal(result.nextAction, "done")
   assert.deepEqual(executeCalls, [])
 })
+
+test("guild blueprints do not inherit standalone forum posting policy fields", () => {
+  for (const extra of [{ requireTag: true }, { defaultTagFilter: "match-all" }]) {
+    assert.throws(() => normalizeGuildBlueprintRequest({ ...request(), channelMetadata: [{ channelId: CHANNEL_ID, ...extra }] } as never))
+  }
+})

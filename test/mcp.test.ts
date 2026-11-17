@@ -3566,6 +3566,8 @@ const CHANNEL_METADATA_FIELDS = [
   "topic",
 ] as const
 const CHANNEL_METADATA_REQUEST_FIELDS = [
+  "requireTag",
+  "defaultTagFilter",
   "defaultForumLayout",
   "defaultReactionEmoji",
   "defaultSortOrder",
@@ -3686,6 +3688,8 @@ function channelMetadataPlan(
     : {})
   const desired = channelMetadataView({
     ...baseline,
+    ...(Object.hasOwn(record, "requireTag") ? { requireTag: request.requireTag! } : {}),
+    ...(Object.hasOwn(record, "defaultTagFilter") ? { defaultTagFilter: request.defaultTagFilter! } : {}),
     ...(Object.hasOwn(record, "defaultForumLayout") ? { defaultForumLayout: request.defaultForumLayout! } : {}),
     ...(Object.hasOwn(record, "defaultReactionEmoji") ? { defaultReactionEmoji: request.defaultReactionEmoji! } : {}),
     ...(Object.hasOwn(record, "defaultSortOrder") ? { defaultSortOrder: request.defaultSortOrder! } : {}),
@@ -4099,7 +4103,7 @@ function forumTagPlan(
     localLimits: {
       customEmojiIntroduction: true,
       forumTags: 20,
-      mediaChannels: false,
+      mediaChannels: true,
       nameCharacters: 20,
       reorder: true,
     },
@@ -43174,4 +43178,46 @@ test("MCP finite voice errors expose bounded categories without a partial roster
   assert.equal((content.error as Record<string, unknown>).reasonCode, "baseline")
   assert.equal(Object.hasOwn(content, "occupants"), false)
   assert.doesNotMatch(JSON.stringify(result), /session_id|username|avatar/u)
+})
+
+test("MCP named forum posting and search policy reviews exact typed intent", async (context) => {
+  let confirmation = ""
+  const fixture = await connectedFixture(context, { elicitationHandler: async (request) => {
+    confirmation = request.params.message
+    return { action: "accept", content: { approve: true } }
+  } })
+  const request = { guildId: GUILD_ID, channelId: CHANNEL_ID, requireTag: true, defaultTagFilter: "match-all", auditReason: AUDIT_REASON, operationKey: OPERATION_KEY }
+  const result = await fixture.client.callTool({ name: "execute_channel_metadata_change", arguments: { ...request, planDigest: DIGEST } })
+  assert.equal(structuredContent(result).status, "completed")
+  assert.match(confirmation, /requireTag/u)
+  assert.match(confirmation, /match-all/u)
+  for (const extra of [{ flags: 16 }, { defaultTagFilter: "match_all" }, { requireTag: null }, { availableTags: [] }]) {
+    const invalid = await fixture.client.callTool({ name: "plan_channel_metadata_change", arguments: { ...request, ...extra } })
+    assert.equal(invalid.isError, true)
+  }
+})
+
+test("MCP named forum posting policy signed state rejects a changed requirement", async (context) => {
+  const fixture = await connectedModernStdioFixture(context)
+  const request = { guildId: GUILD_ID, channelId: CHANNEL_ID, requireTag: true, auditReason: AUDIT_REASON, operationKey: OPERATION_KEY }
+  const initial = await fixture.client.request({ method: "tools/call", params: { name: "execute_channel_metadata_change", arguments: request } }, withInputRequired(specTypeSchemas.CallToolResult), { allowInputRequired: true })
+  assert.equal(initial.resultType, "input_required")
+  const result = await fixture.client.request({ method: "tools/call", params: {
+    name: "execute_channel_metadata_change", arguments: { ...request, requireTag: false }, requestState: initial.requestState,
+    inputResponses: { confirm_channel_metadata_change: { action: "accept", content: { approve: true } } },
+  } }, specTypeSchemas.CallToolResult)
+  assert.equal(structuredContent(result).status, "confirmation-invalid")
+  assert.equal(fixture.calls.channelMetadataExecute, 0)
+})
+
+test("MCP forum posting review prompt keeps named policy intent plan-only", async (context) => {
+  const fixture = await connectedFixture(context)
+  const result = await fixture.client.getPrompt({ name: "review_channel_metadata_change", arguments: {
+    requestJson: JSON.stringify({ guildId: GUILD_ID, channelId: CHANNEL_ID, requireTag: false, defaultTagFilter: "match-some", auditReason: AUDIT_REASON, operationKey: OPERATION_KEY }),
+  } })
+  const text = JSON.stringify(result.messages)
+  assert.match(text, /requireTag/u)
+  assert.match(text, /match-some/u)
+  assert.match(text, /Do not call execute_channel_metadata_change/u)
+  assert.equal(fixture.calls.channelMetadataExecute, 0)
 })

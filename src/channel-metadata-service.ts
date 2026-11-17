@@ -7,6 +7,7 @@ import type {
 } from "./activity-log.js"
 import {
   CHANNEL_DEFAULT_AUTO_ARCHIVE_DURATIONS,
+  DISCORD_CHANNEL_FLAGS,
   DISCORD_CHANNEL_TYPES,
   DISCORD_FORUM_LAYOUTS,
   DISCORD_FORUM_SORT_ORDERS,
@@ -40,6 +41,14 @@ import {
   type ForumDefaultReaction,
   type ForumDefaultSortOrder,
 } from "./forum-defaults.js"
+import {
+  assertForumPostingPolicyEvidence,
+  forumDefaultTagFilterName,
+  forumDefaultTagFilterWire,
+  forumRequireTagFlags,
+  normalizeForumDefaultTagFilter,
+  type ForumDefaultTagFilter,
+} from "./forum-posting-policy.js"
 import { stableString } from "./normalize.js"
 import {
   type OperationReceipt,
@@ -76,9 +85,11 @@ export const CHANNEL_METADATA_FIELD_NAMES = [
   "defaultReactionEmoji",
   "defaultSortOrder",
   "defaultThreadRateLimitPerUser",
+  "defaultTagFilter",
   "name",
   "nsfw",
   "rateLimitPerUser",
+  "requireTag",
   "rtcRegion",
   "topic",
   "userLimit",
@@ -88,6 +99,7 @@ export const CHANNEL_METADATA_FIELD_NAMES = [
 export type ChannelMetadataFieldName = typeof CHANNEL_METADATA_FIELD_NAMES[number]
 
 const STATE_UNAVAILABLE = "channel-metadata-state-unavailable"
+const AMBIGUOUS_CLIENT_ERROR_STATUSES: ReadonlySet<number> = new Set([408, 429])
 const GUILD_NAME_CHARACTERS = 100
 const USERNAME_CHARACTERS = 32
 const CHANNEL_METADATA_CONTROL_PATTERN = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/u
@@ -101,17 +113,22 @@ const CHANNEL_METADATA_REQUEST_KEYS = [
   "defaultReactionEmoji",
   "defaultSortOrder",
   "defaultThreadRateLimitPerUser",
+  "defaultTagFilter",
   "guildId",
   "name",
   "nsfw",
   "operationKey",
   "rateLimitPerUser",
+  "requireTag",
   "rtcRegion",
   "topic",
   "userLimit",
   "videoQualityMode",
 ] as const
 const PROJECTED_METADATA_KEYS = [
+  "availableTags",
+  "flags",
+  "defaultTagSetting",
   "bitrate",
   "defaultAutoArchiveDuration",
   "defaultForumLayout",
@@ -211,6 +228,8 @@ export interface ChannelMetadataChangeRequest {
   defaultReactionEmoji?: ForumDefaultReaction | null
   defaultSortOrder?: ForumDefaultSortOrder | null
   defaultThreadRateLimitPerUser?: number
+  defaultTagFilter?: ForumDefaultTagFilter
+  requireTag?: boolean
   guildId: string
   name?: string
   nsfw?: boolean
@@ -236,6 +255,9 @@ export interface ChannelMetadataView {
   defaultReactionEmoji?: ForumDefaultReaction | null
   defaultSortOrder?: ForumDefaultSortOrder | null
   defaultThreadRateLimitPerUser: number | null
+  defaultTagFilter?: ForumDefaultTagFilter | null
+  requireTag?: boolean
+  postingPolicy?: { flagsObserved: boolean; availableTagsObserved: boolean; availableTagCount: number | null; unmoderatedTagCount: number | null; defaultTagFilterObserved: boolean }
   guildId: string
   id: string
   name: string
@@ -524,6 +546,8 @@ export function normalizeChannelMetadataChangeRequest(
     && !(FORUM_DEFAULT_LAYOUTS as readonly unknown[]).includes(request.defaultForumLayout)) {
     throw new RangeError("Discord forum default layout is unsupported")
   }
+  if (Object.hasOwn(record, "defaultTagFilter")) normalizeForumDefaultTagFilter(request.defaultTagFilter)
+  if (Object.hasOwn(record, "requireTag") && typeof request.requireTag !== "boolean") throw new RangeError("Discord forum posting requirement must be a boolean")
   if (Object.hasOwn(record, "name")) assertName(request.name)
   if (Object.hasOwn(record, "topic")) assertTopic(request.topic)
   if (Object.hasOwn(record, "nsfw") && typeof request.nsfw !== "boolean") {
@@ -574,6 +598,8 @@ export function normalizeChannelMetadataChangeRequest(
     auditReason: request.auditReason,
     ...(Object.hasOwn(record, "bitrate") ? { bitrate: request.bitrate } : {}),
     channelId: request.channelId,
+    ...(Object.hasOwn(record, "requireTag") ? { requireTag: request.requireTag } : {}),
+    ...(Object.hasOwn(record, "defaultTagFilter") ? { defaultTagFilter: request.defaultTagFilter } : {}),
     ...(Object.hasOwn(record, "defaultForumLayout") ? { defaultForumLayout: request.defaultForumLayout } : {}),
     ...(Object.hasOwn(record, "defaultReactionEmoji") ? { defaultReactionEmoji: normalizeForumDefaultReaction(request.defaultReactionEmoji) } : {}),
     ...(Object.hasOwn(record, "defaultSortOrder") ? { defaultSortOrder: request.defaultSortOrder } : {}),
@@ -606,7 +632,7 @@ export function normalizeChannelMetadataChangeRequest(
 function applicableFields(type: number): ChannelMetadataFieldName[] {
   return CHANNEL_METADATA_FIELD_NAMES.filter((field) => {
     if (field === "defaultForumLayout") return type === DISCORD_CHANNEL_TYPES.forum
-    if (field === "defaultReactionEmoji" || field === "defaultSortOrder") {
+    if (field === "requireTag" || field === "defaultTagFilter" || field === "defaultReactionEmoji" || field === "defaultSortOrder") {
       return type === DISCORD_CHANNEL_TYPES.forum || type === DISCORD_CHANNEL_TYPES.media
     }
     if (field === "name") return true
@@ -694,6 +720,7 @@ function exactMetadata(
     )
   }
   try {
+    assertForumPostingPolicyEvidence(value, value.type)
     if (value.defaultReactionEmoji !== undefined) normalizeForumDefaultReaction(value.defaultReactionEmoji)
     if (value.defaultSortOrder !== undefined && value.defaultSortOrder !== null
       && !Object.values(DISCORD_FORUM_SORT_ORDERS).includes(value.defaultSortOrder as 0 | 1)) throw new RangeError("sort")
@@ -807,6 +834,7 @@ function exactMetadata(
   return {
     ...value,
     permissionOverwrites: exactOverwrites(value.permissionOverwrites),
+    ...(value.availableTags !== undefined ? { availableTags: value.availableTags.map((tag) => ({ ...tag })) } : {}),
   }
 }
 
@@ -815,6 +843,7 @@ function metadataChannel(metadata: DiscordChannelMetadata): DiscordChannel {
     ...(metadata.bitrate !== null ? { bitrate: metadata.bitrate } : {}),
     default_auto_archive_duration: metadata.defaultAutoArchiveDuration,
     default_thread_rate_limit_per_user: metadata.defaultThreadRateLimitPerUser,
+    ...(metadata.flags !== undefined ? { flags: metadata.flags } : {}),
     guild_id: metadata.guildId,
     id: metadata.id,
     name: metadata.name,
@@ -843,6 +872,14 @@ function videoQualityModeName(
 function metadataView(metadata: DiscordChannelMetadata): ChannelMetadataView {
   return {
     applicableFields: applicableFields(metadata.type),
+    ...(metadata.flags !== undefined ? { requireTag: (BigInt(metadata.flags) & BigInt(DISCORD_CHANNEL_FLAGS.requireTag)) !== 0n } : {}),
+    ...(metadata.defaultTagSetting !== undefined ? { defaultTagFilter: forumDefaultTagFilterName(metadata.defaultTagSetting) } : {}),
+    ...([metadata.flags, metadata.availableTags, metadata.defaultTagSetting].some((value) => value !== undefined) ? { postingPolicy: {
+      flagsObserved: metadata.flags !== undefined, availableTagsObserved: metadata.availableTags !== undefined,
+      availableTagCount: metadata.availableTags?.length ?? null,
+      unmoderatedTagCount: metadata.availableTags?.filter((tag) => !tag.moderated).length ?? null,
+      defaultTagFilterObserved: metadata.defaultTagSetting !== undefined,
+    } } : {}),
     bitrate: metadata.bitrate,
     defaultAutoArchiveDuration: metadata.defaultAutoArchiveDuration,
     ...(metadata.defaultForumLayout !== undefined ? { defaultForumLayout: FORUM_DEFAULT_LAYOUTS[metadata.defaultForumLayout] as ForumDefaultLayout } : {}),
@@ -1134,6 +1171,8 @@ function memberSnapshot(member: DiscordGuildMember) {
 function metadataSnapshot(metadata: DiscordChannelMetadata) {
   return {
     ...metadataView(metadata),
+    ...(metadata.flags !== undefined ? { flags: metadata.flags } : {}),
+    ...(metadata.availableTags !== undefined ? { availableTags: metadata.availableTags } : {}),
     permissionOverwrites: metadata.permissionOverwrites,
   }
 }
@@ -1144,7 +1183,7 @@ function desiredMetadata(
 ): DiscordChannelMetadata {
   const applicable = new Set(applicableFields(current.type))
   for (const field of request.requestedFields) {
-    if (field.startsWith("default") && ["defaultForumLayout", "defaultReactionEmoji", "defaultSortOrder"].includes(field)
+    if ((field === "defaultForumLayout" || field === "defaultReactionEmoji" || field === "defaultSortOrder")
       && current[field] === undefined) {
       throw new ChannelMetadataEvidenceError(`Discord omitted required ${field} evidence`)
     }
@@ -1166,8 +1205,13 @@ function desiredMetadata(
   ) {
     throw new RangeError("Discord channel metadata topic exceeds this channel type's limit")
   }
+  if (request.requireTag !== undefined && (current.flags === undefined || current.availableTags === undefined)) throw new ChannelMetadataEvidenceError("Discord omitted complete forum posting policy evidence")
+  if (request.requireTag !== undefined && current.availableTags?.some((tag) => tag.unknownFieldCount !== 0)) throw new ChannelMetadataEvidenceError("Discord forum posting tag evidence has unknown fields")
+  if (request.defaultTagFilter !== undefined && current.defaultTagSetting === undefined) throw new ChannelMetadataEvidenceError("Discord omitted forum tag search evidence")
   return {
     ...current,
+    ...(request.requireTag !== undefined ? { flags: forumRequireTagFlags(current.flags, current.availableTags, request.requireTag) } : {}),
+    ...(request.defaultTagFilter !== undefined ? { defaultTagSetting: forumDefaultTagFilterWire(request.defaultTagFilter) } : {}),
     ...(request.defaultForumLayout !== undefined ? { defaultForumLayout: FORUM_DEFAULT_LAYOUTS.indexOf(request.defaultForumLayout) } : {}),
     ...(Object.hasOwn(request, "defaultReactionEmoji") ? { defaultReactionEmoji: request.defaultReactionEmoji as ForumDefaultReaction | null } : {}),
     ...(Object.hasOwn(request, "defaultSortOrder") ? { defaultSortOrder: request.defaultSortOrder === null ? null : FORUM_DEFAULT_SORT_ORDERS.indexOf(request.defaultSortOrder!) } : {}),
@@ -1269,6 +1313,8 @@ function fieldValue(
   metadata: DiscordChannelMetadata,
   field: ChannelMetadataFieldName,
 ): boolean | number | string | ForumDefaultReaction | null {
+  if (field === "requireTag") return metadata.flags === undefined ? null : (BigInt(metadata.flags) & BigInt(DISCORD_CHANNEL_FLAGS.requireTag)) !== 0n
+  if (field === "defaultTagFilter") return metadata.defaultTagSetting === undefined ? null : forumDefaultTagFilterName(metadata.defaultTagSetting)
   if (field === "defaultForumLayout") return metadata.defaultForumLayout === undefined ? null : FORUM_DEFAULT_LAYOUTS[metadata.defaultForumLayout]!
   if (field === "defaultSortOrder") return metadata.defaultSortOrder == null ? null : FORUM_DEFAULT_SORT_ORDERS[metadata.defaultSortOrder]!
   if (field === "defaultReactionEmoji") return metadata.defaultReactionEmoji ?? null
@@ -1296,6 +1342,8 @@ function patchInput(
 ): ModifyChannelMetadataInput {
   const fieldSet = new Set(fields)
   return {
+    ...(fieldSet.has("requireTag") ? { flags: desired.flags as number } : {}),
+    ...(fieldSet.has("defaultTagFilter") ? { defaultTagSetting: desired.defaultTagSetting as "match_all" | "match_some" } : {}),
     ...(fieldSet.has("bitrate") ? { bitrate: desired.bitrate as number } : {}),
     ...(fieldSet.has("defaultForumLayout") ? { defaultForumLayout: desired.defaultForumLayout as number } : {}),
     ...(fieldSet.has("defaultReactionEmoji") ? { defaultReactionEmoji: desired.defaultReactionEmoji as ForumDefaultReaction | null } : {}),
@@ -1492,6 +1540,7 @@ export class ChannelMetadataService {
     request: NormalizedChannelMetadataChangeRequest,
     options: RequestOptions,
     allowCompletedReceipt = false,
+    ownPendingReceipt?: OperationReceipt,
   ): Promise<ChannelMetadataState> {
     const metadata = exactMetadata(
       await this.#client.getGuildChannelMetadata(request.channelId, options),
@@ -1509,10 +1558,14 @@ export class ChannelMetadataService {
       "channel-metadata-change",
       request.operationKeyHash,
     )
+    if (ownPendingReceipt && (!existingReceipt || ownPendingReceipt.status !== "pending"
+      || ownPendingReceipt.operationKeyHash !== request.operationKeyHash || ownPendingReceipt.guildId !== request.guildId
+      || stableString(existingReceipt) !== stableString(ownPendingReceipt))) throw new ChannelMetadataEvidenceError("Channel metadata pending operation ownership changed")
     if (
       existingReceipt
       && !(
-        allowCompletedReceipt
+        ownPendingReceipt && stableString(existingReceipt) === stableString(ownPendingReceipt)
+        || allowCompletedReceipt
         && existingReceipt.status === "completed"
         && existingReceipt.verification === "match"
         && existingReceipt.guildId === request.guildId
@@ -1581,6 +1634,7 @@ export class ChannelMetadataService {
     request: NormalizedChannelMetadataChangeRequest,
     options: RequestOptions,
     allowCompletedReceipt = false,
+    ownPendingReceipt?: OperationReceipt,
   ): Promise<BuiltChannelMetadataPlan> {
     assertPositiveSnowflake(applicationId, "Discord connector application ID")
     assertPositiveSnowflake(botId, "Discord connector bot ID")
@@ -1589,6 +1643,7 @@ export class ChannelMetadataService {
       request,
       options,
       allowCompletedReceipt,
+      ownPendingReceipt,
     )
     const desired = desiredMetadata(state.metadata, request)
     const forumEmojiEvidence = this.#forumEmojiEvidence(state, request)
@@ -1602,6 +1657,8 @@ export class ChannelMetadataService {
     const changes = metadataChanges(state.metadata, desired, request.requestedFields)
     const changedFields = changes.map(({ field }) => field)
     const warnings = [
+      ...(request.requireTag === true ? ["Enabling required tags locally requires an observed unmoderated available tag; this is a conservative local posting policy"] : []),
+      ...(request.defaultTagFilter !== undefined ? ["The default tag filter changes post search matching, not which tags a new post must carry"] : []),
       ...(request.requestedFields.includes("name")
         ? ["Renaming a channel can disrupt user navigation, links by name, and operational conventions"]
         : []),
@@ -1689,7 +1746,7 @@ export class ChannelMetadataService {
       voiceSettings,
       writeRequired: changes.length > 0,
     }
-    if (state.priorReceipt && plan.writeRequired) {
+    if (state.priorReceipt && plan.writeRequired && !ownPendingReceipt) {
       throw new ChannelMetadataOperationConflictError(
         receiptView(state.priorReceipt),
       )
@@ -1768,6 +1825,7 @@ export class ChannelMetadataService {
     expectedDigest: string,
     options: RequestOptions,
   ): Promise<ChannelMetadataChangeResult> {
+    const strictPostingPolicy = request.requireTag !== undefined || request.defaultTagFilter !== undefined
     let built: BuiltChannelMetadataPlan
     try {
       built = await this.#buildPlan(applicationId, botId, request, options)
@@ -1805,15 +1863,19 @@ export class ChannelMetadataService {
     }
 
     const activityId = this.#randomId()
-    const reservation = await this.#operationStore.reserve(operationReceipt({
+    const pendingReceipt = operationReceipt({
       activityId,
       guildId: request.guildId,
       plan,
       request,
       status: "pending",
       timestamp: this.#clock().toISOString(),
-    }))
+    })
+    const reservation = await this.#operationStore.reserve(structuredClone(pendingReceipt))
     if (!reservation.created) {
+      throw new ChannelMetadataOperationConflictError(receiptView(reservation.receipt))
+    }
+    if (strictPostingPolicy && stableString(reservation.receipt) !== stableString(pendingReceipt)) {
       throw new ChannelMetadataOperationConflictError(receiptView(reservation.receipt))
     }
     try {
@@ -1855,9 +1917,17 @@ export class ChannelMetadataService {
 
     let mutationCompleted = false
     let observed = plan.current
+    let mutationAttempted = false
     let responseMatched: boolean | null = null
     let readbackMatched: boolean | null = null
     try {
+      if (strictPostingPolicy) {
+        options.signal?.throwIfAborted()
+        const fresh = await this.#buildPlan(applicationId, botId, request, options, false, pendingReceipt)
+        if (fresh.plan.digest !== expectedDigest) throw new ChannelMetadataPlanChangedError(expectedDigest, fresh.plan.digest)
+        options.signal?.throwIfAborted()
+      }
+      mutationAttempted = true
       const response = exactMetadata(
         await this.#client.modifyGuildChannelMetadata(
           request.channelId,
@@ -1885,11 +1955,13 @@ export class ChannelMetadataService {
       }
       observed = metadataView(readback)
       readbackMatched = metadataMatches(readback, desiredMetadata(state.metadata, request))
+      if (strictPostingPolicy && (!responseMatched || !readbackMatched)) throw new ChannelMetadataEvidenceError("Discord forum posting response or readback did not match reviewed policy")
     } catch (error) {
-      const status = !mutationCompleted
+      const status = !mutationAttempted || !mutationCompleted
         && error instanceof DiscordApiError
         && error.status >= 400
         && error.status < 500
+        && !AMBIGUOUS_CLIENT_ERROR_STATUSES.has(error.status)
         ? "failed"
         : "uncertain"
       const errorCode = safeErrorCode(error)
