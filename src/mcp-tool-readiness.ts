@@ -742,6 +742,9 @@ const MCP_TOOLSET_REQUIREMENTS = Object.freeze({
     ],
     permissionMode: "conditional",
   }),
+  "thread-discovery": channel([
+    "$.scopes.threadDiscoveryGuildIds", "$.scopes.threadDiscoveryChannelIds", "$.threads.reads",
+  ], ["VIEW_CHANNEL", "READ_MESSAGE_HISTORY"], { hierarchy: "not-applicable", permissionMode: "conditional" }),
   threads: channel([
     "$.capabilities.threadCreation",
     "$.scopes.threadGuildIds",
@@ -1029,6 +1032,12 @@ function exactRequirement(
     ], ["MANAGE_GUILD"])
   }
   if (name === "list_guild_voice_regions") return guild([])
+  if (name === "list_threads") return channel([
+    "$.capabilities.threadDiscovery", "$.scopes.threadDiscoveryGuildIds", "$.scopes.threadDiscoveryChannelIds", "$.threads.reads",
+  ], ["VIEW_CHANNEL", "READ_MESSAGE_HISTORY"], { hierarchy: "not-applicable", conditions: [condition("all-private-archive", ["MANAGE_THREADS"])], permissionMode: "conditional" })
+  if (name === "search_threads") return channel([
+    "$.capabilities.threadIndexedSearch", "$.scopes.threadDiscoveryGuildIds", "$.scopes.threadDiscoveryChannelIds", "$.threads.reads",
+  ], ["VIEW_CHANNEL", "READ_MESSAGE_HISTORY"], { hierarchy: "not-applicable", conditions: [condition("private-result-without-bot-membership-proof", ["MANAGE_THREADS"])], intents: [intent("MESSAGE_CONTENT", "conditional")], permissionMode: "conditional" })
   if (name === "list_active_threads") return guild([], ["VIEW_CHANNEL"])
   if (name === "list_archived_threads") {
     return channel([], ["VIEW_CHANNEL", "READ_MESSAGE_HISTORY"], {

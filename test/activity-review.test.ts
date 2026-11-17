@@ -26,7 +26,7 @@ import {
 import {
   FileWriteCoordinator,
   writeCoordinationDirectory,
-  writeResourceTarget,
+  writeGuildCollectionTarget,
   type WriteCoordinationClaimStatus,
   type WriteCoordinationList,
 } from "../src/write-coordination.js"
@@ -375,7 +375,7 @@ test("activity review joins and settles real local journal, receipt, and claim s
       kind: pendingReceipt.kind,
       operationKeyHash: OPERATION_KEY_HASH,
       planDigest: PLAN_DIGEST,
-      targets: [writeResourceTarget("channel", CHANNEL_ID)],
+      targets: [writeGuildCollectionTarget("channels", GUILD_ID)],
     }, async () => {
       reportActive?.()
       await operationGate
@@ -402,6 +402,9 @@ test("activity review joins and settles real local journal, receipt, and claim s
     assert.equal(active.outcome, "attention")
     assert.equal(active.records[0]?.disposition, "pending")
     assert.equal(active.claims[0]?.state, "active")
+    assert.deepEqual(active.claims[0]?.targets, [
+      writeGuildCollectionTarget("channels", GUILD_ID),
+    ])
     assert.deepEqual(active.records[0]?.claimIds, [active.claims[0]?.claimId])
 
     releaseOperation?.()

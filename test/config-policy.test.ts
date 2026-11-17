@@ -413,6 +413,10 @@ test("configuration strictly parses the MCP tool surface and risk-separated tool
     mcpReadResponseMaxBytes: 1_048_576,
     permissionOverwriteChannelIds: [],
     permissionOverwritesEnabled: false,
+    threadDiscoveryEnabled: false,
+    threadIndexedSearchEnabled: false,
+    threadDiscoveryGuildIds: [],
+    threadDiscoveryChannelIds: [],
     channelTypeConversionsEnabled: false,
     channelTypeConversionGuildIds: [],
     channelTypeConversionChannelIds: [],
@@ -1977,6 +1981,10 @@ test("configuration and policy require an exact administration guild and protect
     mcpReadResponseMaxBytes: 1_048_576,
     permissionOverwriteChannelIds: [],
     permissionOverwritesEnabled: false,
+    threadDiscoveryEnabled: false,
+    threadIndexedSearchEnabled: false,
+    threadDiscoveryGuildIds: [],
+    threadDiscoveryChannelIds: [],
     channelTypeConversionsEnabled: false,
     channelTypeConversionGuildIds: [],
     channelTypeConversionChannelIds: [],
@@ -6056,6 +6064,10 @@ test("scope policy enforces guild, read channel, and deletion channel allowlists
     mcpReadResponseMaxBytes: 1_048_576,
     permissionOverwriteChannelIds: [],
     permissionOverwritesEnabled: false,
+    threadDiscoveryEnabled: false,
+    threadIndexedSearchEnabled: false,
+    threadDiscoveryGuildIds: [],
+    threadDiscoveryChannelIds: [],
     channelTypeConversionsEnabled: false,
     channelTypeConversionGuildIds: [],
     channelTypeConversionChannelIds: [],
@@ -7415,4 +7427,30 @@ test("channel type conversion has separate exact guild and channel authority", (
   assert.equal(policy.describe().channelTypeConversionsEnabled, true)
   assert.deepEqual(policy.describe().channelTypeConversionGuildIds, [GUILD_ID])
   assert.deepEqual(policy.describe().channelTypeConversionChannelIds, [CHANNEL_ID])
+})
+
+
+test("thread discovery separates metadata and indexed read authority inside exact parent scope", () => {
+  const base = { token: TOKEN, readScope: { guildIds: [GUILD_ID], channelIds: [CHANNEL_ID] }, scopes: { threadDiscoveryGuildIds: [GUILD_ID], threadDiscoveryChannelIds: [CHANNEL_ID] } }
+  assert.equal(loadConnectorConfig(base).allowThreadDiscovery, false)
+  assert.equal(loadConnectorConfig(base).allowThreadIndexedSearch, false)
+  const listing = new ScopePolicy(loadConnectorConfig({ ...base, capabilities: { threadDiscovery: true } }))
+  const indexed = new ScopePolicy(loadConnectorConfig({ ...base, capabilities: { threadIndexedSearch: true } }))
+  for (const type of [0, 5, 15, 16]) {
+    assert.equal(listing.assertThreadDiscoveryAllowed(channel({ type }), "list"), GUILD_ID)
+    assert.equal(indexed.assertThreadDiscoveryAllowed(channel({ type }), "search"), GUILD_ID)
+  }
+  assert.throws(() => listing.assertThreadDiscoveryAllowed(channel(), "search"), PolicyError)
+  assert.throws(() => indexed.assertThreadDiscoveryAllowed(channel(), "list"), PolicyError)
+  for (const type of [2, 4, 10, 11, 12, 13, 14]) assert.throws(() => listing.assertThreadDiscoveryAllowed(channel({ type }), "list"), PolicyError)
+  assert.throws(() => listing.assertThreadDiscoveryAllowed(channel({ id: OTHER_CHANNEL_ID }), "list"), PolicyError)
+  assert.throws(() => listing.assertThreadDiscoveryAllowed(channel({ guild_id: OTHER_GUILD_ID }), "list"), PolicyError)
+  for (const name of ["threadDiscovery", "threadIndexedSearch"]) for (const key of ["threadDiscoveryGuildIds", "threadDiscoveryChannelIds"] as const) assert.throws(() => loadConnectorConfig({ ...base, capabilities: { [name]: true }, scopes: { ...base.scopes, [key]: [] } }))
+  for (const key of ["threadDiscoveryGuildIds", "threadDiscoveryChannelIds"] as const) for (const id of ["0", "01", "18446744073709551616"]) assert.throws(() => loadConnectorConfig({ ...base, scopes: { ...base.scopes, [key]: [id] } }))
+  assert.throws(() => loadConnectorConfig({ ...base, readScope: { guildIds: [OTHER_GUILD_ID], channelIds: [CHANNEL_ID] } }), /subset/u)
+  assert.throws(() => loadConnectorConfig({ ...base, readScope: { guildIds: [GUILD_ID], channelIds: [OTHER_CHANNEL_ID] } }), /subset/u)
+  assert.equal(listing.describe().threadDiscoveryEnabled, true)
+  assert.equal(listing.describe().threadIndexedSearchEnabled, false)
+  assert.equal(indexed.describe().threadDiscoveryEnabled, false)
+  assert.equal(indexed.describe().threadIndexedSearchEnabled, true)
 })

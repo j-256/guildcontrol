@@ -102,6 +102,8 @@ export interface ConnectorConfig {
   allowChannelOrderingAudit: boolean
   allowChannelOrderingChanges: boolean
   allowChannelMoveSyncChanges: boolean
+  allowThreadDiscovery: boolean
+  allowThreadIndexedSearch: boolean
   allowChannelTypeConversions: boolean
   allowDeletions: boolean
   allowDirectMessageAudit: boolean
@@ -287,6 +289,8 @@ export interface ConnectorConfig {
   permissionOverwriteChannelIds: ReadonlySet<string>
   permissionSyncChannelIds: ReadonlySet<string>
   channelMoveSyncCategoryIds: ReadonlySet<string>
+  threadDiscoveryGuildIds: ReadonlySet<string>
+  threadDiscoveryChannelIds: ReadonlySet<string>
   channelTypeConversionGuildIds: ReadonlySet<string>
   channelTypeConversionChannelIds: ReadonlySet<string>
   protectedUserIds: ReadonlySet<string>
@@ -661,6 +665,9 @@ export function loadConnectorConfigDocument(
   const inviteRoleIds = configScope(document, "inviteRoleIds")
   const pinChannelIds = configScope(document, "pinChannelIds")
   const permissionOverwriteChannelIds = configScope(document, "permissionOverwriteChannelIds")
+  const threadDiscoveryGuildIds = configScope(document, "threadDiscoveryGuildIds", CONNECTOR_LIMITS.threadDiscoveryAllowlist)
+  const threadDiscoveryChannelIds = configScope(document, "threadDiscoveryChannelIds", CONNECTOR_LIMITS.threadDiscoveryAllowlist)
+  for (const ids of [threadDiscoveryGuildIds, threadDiscoveryChannelIds]) for (const id of ids) if (!/^[1-9][0-9]{0,19}$/u.test(id) || BigInt(id) > DISCORD_SNOWFLAKE_MAX) throw new ConfigurationError("Thread discovery scope requires canonical positive uint64 IDs")
   const channelTypeConversionGuildIds = configScope(document, "channelTypeConversionGuildIds", CONNECTOR_LIMITS.channelTypeConversionAllowlist)
   const channelTypeConversionChannelIds = configScope(document, "channelTypeConversionChannelIds", CONNECTOR_LIMITS.channelTypeConversionAllowlist)
   for (const ids of [channelTypeConversionGuildIds, channelTypeConversionChannelIds]) for (const id of ids) if (!/^[1-9][0-9]{0,19}$/u.test(id) || BigInt(id) > DISCORD_SNOWFLAKE_MAX) throw new ConfigurationError("Channel type conversion scope requires canonical positive uint64 IDs")
@@ -818,6 +825,7 @@ export function loadConnectorConfigDocument(
     [configPolicyPath("channelCloneGuildIds"), channelCloneGuildIds],
     [configPolicyPath("channelOrderingGuildIds"), channelOrderingGuildIds],
     [configPolicyPath("channelTypeConversionGuildIds"), channelTypeConversionGuildIds],
+    [configPolicyPath("threadDiscoveryGuildIds"), threadDiscoveryGuildIds],
     [configPolicyPath("guildScaffoldGuildIds"), guildScaffoldGuildIds],
     [configPolicyPath("guildCommunityGuildIds"), guildCommunityGuildIds],
     [configPolicyPath("guildDepartureGuildIds"), guildDepartureGuildIds],
@@ -883,6 +891,7 @@ export function loadConnectorConfigDocument(
     [configPolicyPath("permissionSyncChannelIds"), permissionSyncChannelIds],
     [configPolicyPath("channelMoveSyncCategoryIds"), channelMoveSyncCategoryIds],
     [configPolicyPath("channelTypeConversionChannelIds"), channelTypeConversionChannelIds],
+    [configPolicyPath("threadDiscoveryChannelIds"), threadDiscoveryChannelIds],
     [configPolicyPath("pinChannelIds"), pinChannelIds],
     [configPolicyPath("pollChannelIds"), pollChannelIds],
     [configPolicyPath("reactionChannelIds"), reactionChannelIds],
@@ -1064,6 +1073,9 @@ export function loadConnectorConfigDocument(
       `${configPolicyPath("allowChannelOrderingAudit")} requires ${configPolicyPath("channelOrderingGuildIds")}`,
     )
   }
+  const allowThreadDiscovery = configCapability(document, "threadDiscovery")
+  const allowThreadIndexedSearch = configCapability(document, "threadIndexedSearch")
+  if ((allowThreadDiscovery || allowThreadIndexedSearch) && (threadDiscoveryGuildIds.size === 0 || threadDiscoveryChannelIds.size === 0)) throw new ConfigurationError("Thread discovery and indexed search require $.scopes.threadDiscoveryGuildIds and $.scopes.threadDiscoveryChannelIds")
   const allowChannelTypeConversions = configCapability(document, "channelTypeConversions")
   if (allowChannelTypeConversions && (channelTypeConversionGuildIds.size === 0 || channelTypeConversionChannelIds.size === 0)) throw new ConfigurationError("$.capabilities.channelTypeConversions requires $.scopes.channelTypeConversionGuildIds and $.scopes.channelTypeConversionChannelIds")
   const allowChannelMoveSyncChanges = configCapability(document, "channelMoveSyncChanges")
@@ -1605,6 +1617,8 @@ export function loadConnectorConfigDocument(
     allowChannelOrderingAudit,
     allowChannelOrderingChanges,
     allowChannelMoveSyncChanges,
+    allowThreadDiscovery,
+    allowThreadIndexedSearch,
     allowChannelTypeConversions,
     allowDeletions: configCapability(document, "deletions"),
     allowDirectMessageAudit,
@@ -1853,6 +1867,8 @@ export function loadConnectorConfigDocument(
     permissionOverwriteChannelIds,
     permissionSyncChannelIds,
     channelMoveSyncCategoryIds,
+    threadDiscoveryGuildIds,
+    threadDiscoveryChannelIds,
     channelTypeConversionGuildIds,
     channelTypeConversionChannelIds,
     protectedUserIds,

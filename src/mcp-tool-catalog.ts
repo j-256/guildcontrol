@@ -1004,6 +1004,14 @@ export const MCP_TOOL_CATALOG = Object.freeze({
     keywords: ["channel", "ephemeral", "exact", "get", "status", "voice"],
     toolset: "channel-metadata",
   },
+  list_threads: {
+    keywords: ["thread", "active", "archive", "forum", "media", "combined", "discover", "list"],
+    toolset: "thread-discovery",
+  },
+  search_threads: {
+    keywords: ["thread", "indexed", "search", "name", "tags", "forum", "starter", "metadata"],
+    toolset: "thread-discovery",
+  },
   list_active_threads: {
     keywords: ["active", "forum", "list", "thread"],
     toolset: "threads",

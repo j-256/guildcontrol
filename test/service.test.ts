@@ -81,6 +81,7 @@ import {
   soundboardPlaybackRequestDigest,
 } from "../src/soundboard-playback-service.js"
 import {
+  applicationPostureRequirementsForConfig,
   CONNECTOR_STATUS_PRIVACY,
   CONNECTOR_STATUS_SCHEMA_VERSION,
   ConnectorService,
@@ -2513,7 +2514,7 @@ test("service exposes privacy-safe reaction reads and coordinates exact-message 
   assert.equal(writeCoordinator.intents.length, 1)
 })
 
-test("service coordinates every receipt-backed single-step workflow by shared targets", async (context) => {
+test("service coordinates selected receipt-backed single-step workflows by shared targets", async (context) => {
   const writeCoordinator = new CapturingWriteCoordinator()
   const webhookCredentialTemporary = await mkdtemp(join(tmpdir(), "guildcontrol-webhook-coordination-"))
   context.after(() => rm(webhookCredentialTemporary, { force: true, recursive: true }))
@@ -3411,7 +3412,7 @@ test("service coordinates every receipt-backed single-step workflow by shared ta
       name: "invalid-digest",
       operationKey,
     }, "invalid"),
-    /reviewed-write plan digest is invalid/,
+    /Discord channel creation digest is invalid/u,
   )
   assert.equal(writeCoordinator.intents.length, 48)
 })
@@ -13329,4 +13330,14 @@ test("service captures multi-file attachment intent before asynchronous identity
   assert.equal(plan.files[0]?.canonicalPath, originalPath)
   assert.equal(plan.files[0]?.filename, "reviewed.txt")
   assert.equal(plan.target.content, " \n ")
+})
+
+
+test("thread indexed search recommends optional starter intent without requiring it for metadata", () => {
+  const base = { token: TOKEN, readScope: { guildIds: [GUILD_ID], channelIds: [CHANNEL_ID] }, tools: { toolsets: ["thread-discovery"] as const }, scopes: { threadDiscoveryGuildIds: [GUILD_ID], threadDiscoveryChannelIds: [CHANNEL_ID] } }
+  const indexed = loadConnectorConfig({ ...base, capabilities: { threadIndexedSearch: true } })
+  assert.equal(applicationPostureRequirementsForConfig(indexed).messageContentIntent, "recommended")
+  assert.equal(applicationPostureRequirementsForConfig(indexed).guildMembersIntentRequired, false)
+  assert.equal(applicationPostureRequirementsForConfig(loadConnectorConfig({ ...base, capabilities: { threadDiscovery: true } })).messageContentIntent, "not-required")
+  assert.equal(applicationPostureRequirementsForConfig(loadConnectorConfig(base)).messageContentIntent, "not-required")
 })

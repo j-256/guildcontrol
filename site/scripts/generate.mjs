@@ -77,6 +77,7 @@ const REFERENCE_GROUPS = Object.freeze([
       "Finite exact voice-member directory",
       "Privacy-safe guild ban audit",
       "Threads and forums",
+      "Thread discovery and indexed search",
     ],
   },
   {

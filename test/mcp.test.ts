@@ -1,3 +1,5 @@
+import { normalizeListThreadsRequest, normalizeSearchThreadsRequest, parseThreadDiscoveryMetadataPage, parseThreadSearchResponse, projectThreadDiscoveryPage, projectThreadSearchPage, assertThreadDiscoveryContinuation } from "../src/thread-discovery.js"
+import { ThreadDiscoveryReadEvidenceError, type ListThreadDiscoveryRequest, type SearchThreadDiscoveryRequest, type ThreadDiscoveryListResult, type ThreadDiscoverySearchResult } from "../src/thread-discovery-service.js"
 import { normalizeChannelTypeConversionRequest, type ChannelTypeConversionPlan, type ChannelTypeConversionRequest } from "../src/channel-type-conversion-service.js"
 import { normalizeChannelMoveSyncRequest, type ChannelMoveSyncPlan, type ChannelMoveSyncRequest } from "../src/channel-move-sync-service.js"
 import type { StageSelfAuditRequest, StageSelfAuditResult, StageSelfChangeRequest, StageSelfChangePlan } from "../src/stage-self-service.js"
@@ -9807,6 +9809,10 @@ function fixturePolicy(): PolicyDescription {
     onboardingGuildIds: [],
     permissionOverwriteChannelIds: [],
     permissionOverwritesEnabled: false,
+    threadDiscoveryEnabled: false,
+    threadIndexedSearchEnabled: false,
+    threadDiscoveryGuildIds: [],
+    threadDiscoveryChannelIds: [],
     channelTypeConversionsEnabled: false,
     channelTypeConversionGuildIds: [],
     channelTypeConversionChannelIds: [],
@@ -9933,6 +9939,43 @@ function partialChannelCoverage(evaluatedChannelCount: number) {
       channelId: "900000000000000020", parentChannelId: null, position: 0, type: 20,
     }],
   }
+}
+
+const MCP_DISCOVERY_PROFILE = "private-mcp-discovery-incidental-profile"
+const MCP_DISCOVERY_STARTER = "reviewed-discovery-starter-content"
+function discoveryMcpRow(guildId: string, parentId: string, archived = false, unknownType = false) {
+  return { id: THREAD_ID, guild_id: guildId, parent_id: parentId, type: unknownType ? 999 : 11, name: "Untrusted thread discovery name", owner_id: BOT_ID, flags: 0,
+    thread_metadata: { archived, archive_timestamp: "2026-11-17T12:34:56.123456789Z", auto_archive_duration: 1440, locked: false },
+    member: { user: { username: MCP_DISCOVERY_PROFILE } } }
+}
+function discoveryMcpCommon<Mode extends "list" | "search">(guildId: string, channelId: string, mode: Mode, intent: "enabled" | "disabled" | "unknown") {
+  return { mode, application: { id: APPLICATION_ID, botId: BOT_ID }, guildId, channel: { id: channelId, name: "Untrusted discovery parent", type: 0 as const },
+    messageContentIntent: intent, authorization: { refreshed: true as const, scopeDiscarded: 0, privateMembershipUnverified: 0, membershipProofReads: 0, membershipProofBound: 100,
+      membershipProofBoundReached: false, withheldRawObservations: 0, duplicateObservationCount: 0, conflictingObservationGroups: 0, partialReasons: [] }, schemaVersion: 1 }
+}
+function discoveryMcpList(request: ListThreadDiscoveryRequest, intent: "enabled" | "disabled" | "unknown" = "disabled"): ThreadDiscoveryListResult {
+  const normalized = normalizeListThreadsRequest(request)
+  const digest = assertThreadDiscoveryContinuation({ applicationId: APPLICATION_ID, botId: BOT_ID }, normalized)
+  const expected = { guildId: normalized.guildId, channelId: normalized.channelId, parentType: 0 as const }
+  const active = normalized.includeActive ? parseThreadDiscoveryMetadataPage({ threads: [discoveryMcpRow(request.guildId, request.channelId)], members: [{ user: { username: MCP_DISCOVERY_PROFILE } }] }, { ...expected, kind: "active" }) : null
+  const archived = discoveryMcpRow(request.guildId, request.channelId, true)
+  if (normalized.visibility !== "public") archived.type = 12
+  const sample = parseThreadDiscoveryMetadataPage({ threads: [archived], members: [], has_more: true }, { ...expected, kind: normalized.visibility })
+  const page = projectThreadDiscoveryPage(active, sample, [THREAD_ID], digest, normalized)
+  return { ...discoveryMcpCommon(request.guildId, request.channelId, "list", intent), page, status: page.coverage.partial ? "partial" : "ok" }
+}
+function discoveryMcpSearch(request: SearchThreadDiscoveryRequest, intent: "enabled" | "disabled" | "unknown" = "disabled", notReady = false, unknownType = false): ThreadDiscoverySearchResult {
+  const normalized = normalizeSearchThreadsRequest(request)
+  if (normalized.includeStarterMessages && intent !== "enabled") throw new ThreadDiscoveryReadEvidenceError("content-intent")
+  const digest = assertThreadDiscoveryContinuation({ applicationId: APPLICATION_ID, botId: BOT_ID }, normalized)
+  const row = discoveryMcpRow(request.guildId, request.channelId, false, unknownType)
+  const starter = { id: MESSAGE_ID, channel_id: THREAD_ID, guild_id: request.guildId, author: { id: BOT_ID, bot: true, username: "starter-author" }, content: MCP_DISCOVERY_STARTER,
+    timestamp: "2026-11-17T00:00:00Z", edited_timestamp: null, tts: false, mention_everyone: false, mentions: [], mention_roles: [], attachments: [], embeds: [], components: [], pinned: false, type: 0, flags: 0 }
+  const sample = parseThreadSearchResponse(notReady ? { status: 202, body: { code: 110000, message: MCP_DISCOVERY_PROFILE, documents_indexed: 2, retry_after: 7 } } :
+    { status: 200, body: { threads: [row], members: [{ user: { username: MCP_DISCOVERY_PROFILE } }], has_more: true, total_results: 42, first_messages: [starter] } },
+    { guildId: request.guildId, channelId: request.channelId, parentType: 0, includeStarterMessages: normalized.includeStarterMessages })
+  const page = projectThreadSearchPage(sample, [THREAD_ID], digest, normalized, 0)
+  return { ...discoveryMcpCommon(request.guildId, request.channelId, "search", intent), page, status: page.kind === "index-not-ready" ? "index-not-ready" : page.coverage.partial ? "partial" : "ok" }
 }
 
 function channelTypeConversionPlan(request: ChannelTypeConversionRequest, digest = DIGEST, writeRequired = true): ChannelTypeConversionPlan {
@@ -10194,6 +10237,10 @@ function serviceFixture(overrides: {
   memberRoleError?: Error
   memberRolePlanDigest?: string
   memberVoiceError?: Error
+  threadDiscoveryIntent?: "enabled" | "disabled" | "unknown"
+  threadDiscoveryNotReady?: boolean
+  threadDiscoveryUnknownType?: boolean
+  threadDiscoveryError?: Error
   channelTypeConversionError?: Error
   channelTypeConversionPlanDigest?: string
   channelTypeConversionWriteRequired?: boolean
@@ -10523,6 +10570,8 @@ function serviceFixture(overrides: {
     memberRoleExecute: 0,
     memberRolePlan: 0,
     memberVoiceExecute: 0,
+    threadDiscoveryList: 0,
+    threadDiscoverySearch: 0,
     channelTypeConversionPlan: 0,
     channelTypeConversionExecute: 0,
     channelMoveSyncPlan: 0,
@@ -14006,6 +14055,16 @@ function serviceFixture(overrides: {
             : "match" as const,
       }
     },
+    async listThreads(request) {
+      calls.threadDiscoveryList++
+      if (overrides.threadDiscoveryError) throw overrides.threadDiscoveryError
+      return discoveryMcpList(request, overrides.threadDiscoveryIntent)
+    },
+    async searchThreads(request) {
+      calls.threadDiscoverySearch++
+      if (overrides.threadDiscoveryError) throw overrides.threadDiscoveryError
+      return discoveryMcpSearch(request, overrides.threadDiscoveryIntent, overrides.threadDiscoveryNotReady, overrides.threadDiscoveryUnknownType)
+    },
     async planChannelTypeConversion(request) {
       calls.channelTypeConversionPlan++
       return channelTypeConversionPlan(request, overrides.channelTypeConversionPlanDigest ?? DIGEST, overrides.channelTypeConversionWriteRequired ?? true)
@@ -16319,6 +16378,8 @@ test("MCP server advertises bounded tools with accurate write annotations", asyn
       "get_guild_profile",
       "list_guild_audit_entries",
       "get_guild_audit_entry",
+      "list_threads",
+      "search_threads",
       "list_active_threads",
       "list_archived_threads",
       "explain_channel_access",
@@ -16954,6 +17015,8 @@ test("MCP server advertises bounded tools with accurate write annotations", asyn
     "list_scheduled_events",
     "get_scheduled_event",
     "list_scheduled_event_users",
+    "list_threads",
+    "search_threads",
     "get_channel",
     "get_voice_channel_status",
     "list_direct_messages",
@@ -18733,6 +18796,8 @@ test("progressive discovery enables the complete reviewed member voice workflow"
     configOverrides: PROGRESSIVE_TOOL_SURFACE_CONFIG,
   })
 
+  assert.notEqual(MCP_TOOL_CATALOG.execute_member_voice_change.workflow, MCP_TOOL_CATALOG.execute_stage_participant_change.workflow)
+
   const discovery = structuredContent(await client.callTool({
     arguments: { query: "execute_member_voice_change" },
     name: "discover_discord_tools",
@@ -18742,11 +18807,11 @@ test("progressive discovery enables the complete reviewed member voice workflow"
     "execute_member_voice_change",
     "plan_member_voice_change",
   ])
+  const enabledNames = (await client.listTools()).tools.map(({ name }) => name)
+  assert.equal(enabledNames.some(name => name.includes("stage")), false)
   assert.deepEqual(
-    (await client.listTools()).tools.map(({ name }) => name),
+    enabledNames,
     [
-      "plan_stage_participant_change",
-      "execute_stage_participant_change",
       "plan_member_voice_change",
       "execute_member_voice_change",
       "discover_discord_tools",
@@ -20075,6 +20140,7 @@ test("MCP exact attachment errors are fixed, actionable, and secret-safe", async
 
 test("MCP thread and permission tools validate cursors and invoke read-only services", async (context) => {
   const { calls, client } = await connectedFixture(context)
+  const baselineCalls = { ...calls }
 
   const active = await client.callTool({
     arguments: {
@@ -20111,222 +20177,10 @@ test("MCP thread and permission tools validate cursors and invoke read-only serv
   assert.equal(invalidCursor.isError, true)
   assert.equal(structuredContent(access).status, "ok")
   assert.deepEqual(calls, {
-    active: 1,
-    guildVoiceRegions: 0,
-    voiceRegions: 0,
-    addReaction: 0,
-    addReactions: 0,
-    applicationCommandAudit: 0,
-    applicationCommandDefinitionRead: 0,
-    auditChannelOrder: 0,
-    auditRoleOrder: 0,
-    auditRoles: 0,
-    administrationExecute: 0,
-    administrationPlan: 0,
-    bulkGuildBanExecute: 0,
-    bulkGuildBanPlan: 0,
-    bulkMemberRoleExecute: 0,
-    bulkMemberRolePlan: 0,
-    guildPruneExecute: 0,
-    guildPrunePlan: 0,
-    broadcastMessageExecute: 0,
-    broadcastMessagePlan: 0,
-    announcementCrosspostExecute: 0,
-    announcementCrosspostPlan: 0,
-    announcementSubscriptionExecute: 0,
-    announcementSubscriptionList: 0,
-    announcementSubscriptionPlan: 0,
-    applicationEmojiExecute: 0,
-    applicationEmojiGet: 0,
-    applicationEmojiList: 0,
-    applicationEmojiPlan: 0,
-    applicationEntitlementConsumptionExecute: 0,
-    applicationEntitlementConsumptionPlan: 0,
-    applicationIntentExecute: 0,
-    applicationIntentPlan: 0,
-    guildBotProfileExecute: 0,
-    guildMediaGet: 0,
-    guildMediaPlan: 0,
-    guildMediaExecute: 0,
-    guildBotProfileGet: 0,
-    guildBotProfilePlan: 0,
-    botProfileExecute: 0,
-    botProfileGet: 0,
-    botProfilePlan: 0,
-    applicationRoleConnectionMetadataExecute: 0,
-    applicationRoleConnectionMetadataPlan: 0,
-    applicationTestEntitlementExecute: 0,
-    applicationTestEntitlementPlan: 0,
-    archived: 1,
-    attachmentExecute: 0,
-    attachmentPlan: 0,
-    autoModerationExecute: 0,
-    autoModerationGet: 0,
-    autoModerationList: 0,
-    autoModerationPlan: 0,
-    autoModerationVerify: 0,
-    banGet: 0,
-    banList: 0,
-    channelCloneExecute: 0,
-    channelClonePlan: 0,
-    channelDeletionAudit: 0,
-    channelDeletionExecute: 0,
-    channelDeletionPlan: 0,
-    channelCreationExecute: 0,
-    channelCreationPlan: 0,
-    channelMetadataExecute: 0,
-    channelMetadataGet: 0,
-    channelMetadataPlan: 0,
-    voiceChannelStatusExecute: 0,
-    voiceChannelStatusGet: 0,
-    voiceChannelStatusPlan: 0,
-    channelOrderingExecute: 0,
-    channelOrderingPlan: 0,
-    componentMessageExecute: 0,
-    componentMessagePlan: 0,
-    componentMessagePreview: 0,
-    componentMessageVerify: 0,
-    catchUp: 0,
-    coordinationAddressCreate: 0,
-    coordinationAddressList: 0,
-    coordinationNoteList: 0,
-    coordinationNoteSend: 0,
-    embedMessageExecute: 0,
-    embedMessagePlan: 0,
-    embedMessagePreview: 0,
-    embedMessageVerify: 0,
-    delete: 0,
-    directMessageExecute: 0,
-    directMessageGet: 0,
-    directMessageList: 0,
-    directMessagePlan: 0,
-    directMessageVerify: 0,
-    edit: 0,
-    explain: 1,
-    forumPostExecute: 0,
-    forumPostPlan: 0,
-    forumTagAudit: 0,
-    forumTagExecute: 0,
-    forumTagPlan: 0,
-    guildBlueprintExecute: 0,
-    guildBlueprintPlan: 0,
-    guildBlueprintVerify: 0,
-    guildScaffoldExecute: 0,
-    guildScaffoldPlan: 0,
-    guildScaffoldVerify: 0,
-    guildWebhookAudit: 0,
-    guildTemplateExecute: 0,
-    guildTemplateList: 0,
-    guildTemplatePlan: 0,
-    guildExpressionExecute: 0,
-    guildExpressionGet: 0,
-    guildExpressionList: 0,
-    guildExpressionPlan: 0,
-    integrationDeletionExecute: 0,
-    integrationDeletionList: 0,
-    integrationDeletionPlan: 0,
-    inviteCreationExecute: 0,
-    inviteCreationPlan: 0,
-    inviteDeletionExecute: 0,
-    inviteDeletionGet: 0,
-    inviteDeletionList: 0,
-    inviteDeletionPlan: 0,
-    getRole: 0,
-    memberGet: 0,
-    memberList: 0,
-    memberSearch: 0,
-    listRoles: 0,
-    messagePinExecute: 0,
-    messagePinList: 0,
-    messagePinPlan: 0,
-    messageReplies: 0,
-    messageForwardExecute: 0,
-    messageForwardPlan: 0,
-    messageAttachmentRead: 0,
-    memberNicknameExecute: 0,
-    memberNicknamePlan: 0,
-    memberVerificationExecute: 0,
-    memberVerificationPlan: 0,
-    memberRoleExecute: 0,
-    memberRolePlan: 0,
-    memberVoiceExecute: 0,
-    stageSelfGet: 0,
-    stageSelfPlan: 0,
-    stageSelfExecute: 0,
-    stageParticipantGet: 0,
-    stageParticipantPlan: 0,
-    stageParticipantExecute: 0,
-    memberVoiceGet: 0,
-    memberVoicePlan: 0,
-    onboardingExecute: 0,
-    onboardingGet: 0,
-    onboardingPlan: 0,
-    permissionOverwriteExecute: 0,
-    permissionOverwriteList: 0,
-    permissionOverwritePlan: 0,
-    permissionSyncExecute: 0,
-    permissionSyncPlan: 0,
-    plan: 0,
-    pollCreationExecute: 0,
-    pollCreationPlan: 0,
-    pollEndExecute: 0,
-    pollEndPlan: 0,
-    pollGet: 0,
-    pollVoters: 0,
-    principalExplain: 0,
-    reactionModerationExecute: 0,
-    reactionModerationPlan: 0,
-    reactionUsers: 0,
-    reactions: 0,
-    recall: 0,
-    removeOwnReaction: 0,
-    roleCreationExecute: 0,
-    roleCreationPlan: 0,
-    roleConfigurationExecute: 0,
-    roleConfigurationPlan: 0,
-    roleDeletionAudit: 0,
-    roleDeletionExecute: 0,
-    roleDeletionPlan: 0,
-    roleOrderingExecute: 0,
-    roleOrderingPlan: 0,
-    scheduledEventExecute: 0,
-    scheduledEventGet: 0,
-    scheduledEventList: 0,
-    scheduledEventUsers: 0,
-    scheduledEventPlan: 0,
-    soundboardDefaultList: 0,
-    soundboardExecute: 0,
-    soundboardGet: 0,
-    soundboardGuildList: 0,
-    soundboardPlan: 0,
-    soundboardPlaybackCheck: 0,
-    soundboardPlaybackPlay: 0,
-    stageInstanceExecute: 0,
-    stageInstanceGet: 0,
-    stageInstanceList: 0,
-    stageInstancePlan: 0,
-    search: 0,
-    send: 0,
-    signalProcessing: 0,
-    threadCreationExecute: 0,
-    threadCreationPlan: 0,
-    threadGovernanceExecute: 0,
-    threadGovernanceGet: 0,
-    threadGovernanceMembership: 0,
-    threadGovernancePlan: 0,
-    webhookDeletionExecute: 0,
-    webhookDeletionGet: 0,
-    webhookDeletionList: 0,
-    webhookDeletionPlan: 0,
-    webhookChangeExecute: 0,
-    webhookChangePlan: 0,
-    webhookCreationExecute: 0,
-    webhookCreationPlan: 0,
-    webhookMessageDeleteExecute: 0,
-    webhookMessageDeletePlan: 0,
-    webhookMessageEdit: 0,
-    webhookMessageGet: 0,
-    webhookMessageSend: 0,
+    ...baselineCalls,
+    active: baselineCalls.active + 1,
+    archived: baselineCalls.archived + 1,
+    explain: baselineCalls.explain + 1,
   })
 })
 
@@ -45428,4 +45282,129 @@ test("progressive discovery enables only the reviewed channel type-conversion wo
   assert.deepEqual((await client.listTools()).tools.map(tool => tool.name), ["plan_channel_type_conversion", "execute_channel_type_conversion", "discover_discord_tools", "search_guildcontrol_docs"])
   assert.equal(calls.channelTypeConversionPlan, 0)
   assert.equal(calls.channelTypeConversionExecute, 0)
+})
+
+test("MCP thread discovery exposes separate list metadata and explicitly consented indexed search", async context => {
+  const target = await connectedFixture(context)
+  const tools = await target.client.listTools()
+  for (const name of ["list_threads", "search_threads"]) assert.deepEqual(listedTool(tools.tools, name).annotations, { destructiveHint: false, idempotentHint: true, openWorldHint: true, readOnlyHint: true })
+  const listed = await target.client.callTool({ name: "list_threads", arguments: { guildId: GUILD_ID, channelId: CHANNEL_ID } })
+  assert.equal(structuredContent(listed).mode, "list", JSON.stringify(listed))
+  const searched = await target.client.callTool({ name: "search_threads", arguments: { guildId: GUILD_ID, channelId: CHANNEL_ID, acknowledgeIncidentalStarterContent: true } })
+  assert.equal(structuredContent(searched).mode, "search", JSON.stringify(searched))
+})
+
+test("MCP thread discovery schemas keep consent exact native selectors typed and archive cursors family-specific", async context => {
+  const target = await connectedFixture(context)
+  const base = { guildId: GUILD_ID, channelId: CHANNEL_ID, acknowledgeIncidentalStarterContent: true }
+  for (const fields of [{ acknowledgeIncidentalStarterContent: false }, { acknowledgeIncidentalStarterContent: "true" }, { includeStarterMessages: "false" },
+    { guildId: "01" }, { channelId: "18446744073709551616" }, { name: "\ud800" }, { name: "x".repeat(101) }, { slop: -1 }, { slop: 101 },
+    { minId: "00" }, { maxId: "18446744073709551616" }, { tagIds: [ROLE_ID, ROLE_ID] }, { tagIds: ROLE_ID }, { tagSetting: "all" },
+    { archived: "false" }, { sortBy: "name" }, { sortOrder: "ascending" }, { limit: 26 }, { offset: 9_976 },
+    { query: {} }, { withMember: true }, { rawHeaders: {} }, { status: 202 }, { applicationId: APPLICATION_ID }, { visibility: "public" }]) {
+    assert.equal((await target.client.callTool({ name: "search_threads", arguments: { ...base, ...fields } })).isError, true)
+  }
+  assert.equal((await target.client.callTool({ name: "search_threads", arguments: { guildId: GUILD_ID, channelId: CHANNEL_ID } })).isError, true)
+  for (const fields of [{ visibility: "all" }, { visibility: "public", beforeThreadId: THREAD_ID }, { visibility: "joined-private", beforeTimestamp: "2026-11-17T00:00:00Z" },
+    { beforeTimestamp: "2026-02-30T00:00:00Z" }, { beforeTimestamp: "2026-11-17T00:00:00" }, { limit: 1 }, { limit: 101 }, { includeStarterMessages: true }, { name: "unrelated" },
+    { beforeTimestamp: "2026-11-17T00:00:00Z", continuation: { queryDigest: `sha256:${"a".repeat(64)}`, kind: "archive-time", value: "2026-11-16T00:00:00Z" } }]) {
+    assert.equal((await target.client.callTool({ name: "list_threads", arguments: { guildId: GUILD_ID, channelId: CHANNEL_ID, ...fields } })).isError, true)
+  }
+  assert.equal(target.calls.threadDiscoveryList, 0)
+  assert.equal(target.calls.threadDiscoverySearch, 0)
+})
+
+test("MCP thread discovery indexed false mode preserves zero empty Unicode and tags without elicitation or starter disclosure", async context => {
+  let elicitations = 0
+  const target = await connectedFixture(context, { serviceOverrides: { threadDiscoveryIntent: "unknown" }, elicitationHandler: async () => { elicitations++; return { action: "accept", content: { approve: true } } } })
+  const input = { guildId: GUILD_ID, channelId: CHANNEL_ID, acknowledgeIncidentalStarterContent: true, includeStarterMessages: false,
+    name: "", slop: 0, minId: "0", maxId: MESSAGE_ID, archived: false, tagIds: [ROLE_ID], tagSetting: "match_some", sortBy: "archive_time", sortOrder: "asc", limit: 25, offset: 0 }
+  const result = await target.client.callTool({ name: "search_threads", arguments: input })
+  assert.equal(result.isError, undefined)
+  assert.equal(structuredContent(result).messageContentIntent, "unknown")
+  const page = structuredContent(result).page as { firstMessages: { state: string; messages: unknown[] }; page: { totalResults: number; rawReturned: number } }
+  assert.equal(page.firstMessages.state, "discarded")
+  assert.deepEqual(page.firstMessages.messages, [])
+  assert.equal(page.page.totalResults, 42)
+  assert.equal(page.page.rawReturned, 1)
+  const literal = await target.client.callTool({ name: "search_threads", arguments: { ...input, name: "  cafe\u0301 😀 &?+" } })
+  assert.equal(literal.isError, undefined)
+  assert.doesNotMatch(JSON.stringify(result) + JSON.stringify(literal), new RegExp(`${MCP_DISCOVERY_PROFILE}|${MCP_DISCOVERY_STARTER}|starter-author`))
+  assert.equal(elicitations, 0)
+  assert.equal(target.calls.threadDiscoverySearch, 2)
+})
+
+test("MCP thread discovery explicit starter true requires enabled intent and reports provider binding without chronology claim", async context => {
+  const input = { guildId: GUILD_ID, channelId: CHANNEL_ID, acknowledgeIncidentalStarterContent: true, includeStarterMessages: true }
+  const enabled = await connectedFixture(context, { serviceOverrides: { threadDiscoveryIntent: "enabled" } })
+  const result = await enabled.client.callTool({ name: "search_threads", arguments: input })
+  assert.equal(result.isError, undefined)
+  const page = structuredContent(result).page as { firstMessages: { state: string; messages: Array<{ threadId: string; chronologicalStarterVerified: boolean; message: { content: string } }> } }
+  assert.equal(page.firstMessages.state, "reported")
+  assert.equal(page.firstMessages.messages[0]?.threadId, THREAD_ID)
+  assert.equal(page.firstMessages.messages[0]?.chronologicalStarterVerified, false)
+  assert.equal(page.firstMessages.messages[0]?.message.content, MCP_DISCOVERY_STARTER)
+  assert.doesNotMatch(JSON.stringify(result), new RegExp(MCP_DISCOVERY_PROFILE))
+  for (const intent of ["disabled", "unknown"] as const) {
+    const target = await connectedFixture(context, { serviceOverrides: { threadDiscoveryIntent: intent } })
+    const refused = await target.client.callTool({ name: "search_threads", arguments: input })
+    assert.equal(refused.isError, true)
+    assert.doesNotMatch(JSON.stringify(refused), new RegExp(`${MCP_DISCOVERY_PROFILE}|${MCP_DISCOVERY_STARTER}`))
+  }
+})
+
+test("MCP thread discovery202 keeps bounded readiness distinct from an empty observed result", async context => {
+  const target = await connectedFixture(context, { serviceOverrides: { threadDiscoveryNotReady: true } })
+  const result = await target.client.callTool({ name: "search_threads", arguments: { guildId: GUILD_ID, channelId: CHANNEL_ID, acknowledgeIncidentalStarterContent: true } })
+  assert.equal(structuredContent(result).status, "index-not-ready")
+  const page = structuredContent(result).page as Record<string, unknown>
+  assert.equal(page.kind, "index-not-ready")
+  assert.deepEqual(page.retryAfter, { value: 7, unit: "unknown" })
+  assert.equal(Object.hasOwn(page, "threads"), false)
+  assert.equal(Object.hasOwn(page, "totalResults"), false)
+  assert.doesNotMatch(JSON.stringify(result), new RegExp(MCP_DISCOVERY_PROFILE))
+  assert.match(JSON.stringify(result.content), /unknown.*no automatic retry/iu)
+})
+
+test("MCP thread discovery continuations bind exact context and reject conflicting pagination selectors", async context => {
+  const target = await connectedFixture(context)
+  const base = { guildId: GUILD_ID, channelId: CHANNEL_ID, acknowledgeIncidentalStarterContent: true }
+  const first = await target.client.callTool({ name: "search_threads", arguments: base })
+  const page = structuredContent(first).page as { page: { nextContinuation: { queryDigest: string; offset: number } } }
+  const continuation = page.page.nextContinuation
+  assert.ok(continuation)
+  const next = await target.client.callTool({ name: "search_threads", arguments: { ...base, continuation } })
+  assert.equal(next.isError, undefined)
+  const changed = await target.client.callTool({ name: "search_threads", arguments: { ...base, name: "different context", continuation } })
+  assert.equal(changed.isError, true)
+  const calls = target.calls.threadDiscoverySearch
+  assert.equal((await target.client.callTool({ name: "search_threads", arguments: { ...base, offset: 0, continuation } })).isError, true)
+  assert.equal(target.calls.threadDiscoverySearch, calls)
+  const listed = await target.client.callTool({ name: "list_threads", arguments: { guildId: GUILD_ID, channelId: CHANNEL_ID } })
+  const listPage = structuredContent(listed).page as { page: { nextContinuation: unknown } }
+  const archiveContinuation = listPage.page.nextContinuation
+  assert.ok(archiveContinuation)
+  assert.equal((await target.client.callTool({ name: "list_threads", arguments: { guildId: GUILD_ID, channelId: CHANNEL_ID, continuation: archiveContinuation } })).isError, undefined)
+})
+
+test("MCP thread discovery unknown enums remain partial and fixed cancellation errors never echo private source", async context => {
+  const target = await connectedFixture(context, { serviceOverrides: { threadDiscoveryUnknownType: true } })
+  const input = { guildId: GUILD_ID, channelId: CHANNEL_ID, acknowledgeIncidentalStarterContent: true }
+  const result = await target.client.callTool({ name: "search_threads", arguments: input })
+  assert.equal(structuredContent(result).status, "partial")
+  assert.equal((structuredContent(result).page as { threads: Array<{ type: unknown }> }).threads[0]?.type, null)
+  assert.doesNotMatch(JSON.stringify(result), /"type":999/u)
+  const refused = await connectedFixture(context, { serviceOverrides: { threadDiscoveryError: new ThreadDiscoveryReadEvidenceError("unavailable") } })
+  const failed = await refused.client.callTool({ name: "search_threads", arguments: input })
+  assert.equal(failed.isError, true)
+  assert.doesNotMatch(JSON.stringify(failed), new RegExp(`${MCP_DISCOVERY_PROFILE}|${MCP_DISCOVERY_STARTER}|private abort`))
+})
+
+test("progressive thread discovery exposes only the exact read contract without a mutation workflow", async context => {
+  const { client, calls } = await connectedFixture(context, { configOverrides: PROGRESSIVE_TOOL_SURFACE_CONFIG })
+  const discovered = structuredContent(await client.callTool({ name: "discover_discord_tools", arguments: { query: "search_threads" } }))
+  assert.deepEqual(discovered.newlyEnabledToolNames, ["search_threads"])
+  assert.deepEqual((await client.listTools()).tools.map(tool => tool.name), ["search_threads", "discover_discord_tools", "search_guildcontrol_docs"])
+  assert.equal(calls.threadDiscoveryList, 0)
+  assert.equal(calls.threadDiscoverySearch, 0)
 })

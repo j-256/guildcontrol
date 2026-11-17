@@ -2495,6 +2495,10 @@ function guidanceService(options: {
         onboardingGuildIds: [],
         permissionOverwriteChannelIds: [],
         permissionOverwritesEnabled: false,
+        threadDiscoveryEnabled: false,
+        threadIndexedSearchEnabled: false,
+        threadDiscoveryGuildIds: [],
+        threadDiscoveryChannelIds: [],
         channelTypeConversionsEnabled: false,
         channelTypeConversionGuildIds: [],
         channelTypeConversionChannelIds: [],
@@ -2913,6 +2917,8 @@ function guidanceService(options: {
         skippedLines: 2,
       }
     },
+    listThreads: unexpected,
+    searchThreads: unexpected,
     listActiveThreads: unexpected,
     listArchivedThreads: unexpected,
     async listChannels(guildId) {
