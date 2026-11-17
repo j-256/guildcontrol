@@ -413,6 +413,8 @@ test("configuration strictly parses the MCP tool surface and risk-separated tool
     mcpReadResponseMaxBytes: 1_048_576,
     permissionOverwriteChannelIds: [],
     permissionOverwritesEnabled: false,
+    channelMoveSyncChangesEnabled: false,
+    channelMoveSyncCategoryIds: [],
     permissionSyncChannelIds: [],
     permissionSyncsEnabled: false,
     protectedUserCount: 0,
@@ -1972,6 +1974,8 @@ test("configuration and policy require an exact administration guild and protect
     mcpReadResponseMaxBytes: 1_048_576,
     permissionOverwriteChannelIds: [],
     permissionOverwritesEnabled: false,
+    channelMoveSyncChangesEnabled: false,
+    channelMoveSyncCategoryIds: [],
     permissionSyncChannelIds: [],
     permissionSyncsEnabled: false,
     protectedUserCount: 1,
@@ -6046,6 +6050,8 @@ test("scope policy enforces guild, read channel, and deletion channel allowlists
     mcpReadResponseMaxBytes: 1_048_576,
     permissionOverwriteChannelIds: [],
     permissionOverwritesEnabled: false,
+    channelMoveSyncChangesEnabled: false,
+    channelMoveSyncCategoryIds: [],
     permissionSyncChannelIds: [],
     permissionSyncsEnabled: false,
     protectedUserCount: 0,
@@ -7357,4 +7363,25 @@ test("self Stage authority is independently scoped without granting other-member
   assert.equal(write.describe().stageSelfAuditEnabled, true)
   assert.equal(write.describe().stageSelfChangesEnabled, true)
   for (const invalid of ["0", "01", "18446744073709551616"]) assert.throws(() => loadConnectorConfig({ ...base, capabilities: { memberVoiceAudit: true, stageSelfAudit: true }, scopes: { memberVoiceGuildIds: [invalid], memberVoiceChannelIds: [CHANNEL_ID] } }))
+})
+
+test("combined channel move sync intersects ordering sync and exact destination authority", () => {
+  const base = { token: TOKEN, capabilities: { channelOrderingAudit: true, channelOrderingChanges: true, permissionSyncs: true }, readScope: { guildIds: [GUILD_ID], channelIds: [CHANNEL_ID, OTHER_CHANNEL_ID, USER_ID] }, scopes: { channelOrderingGuildIds: [GUILD_ID], permissionSyncChannelIds: [CHANNEL_ID], channelMoveSyncCategoryIds: [OTHER_CHANNEL_ID] } }
+  assert.equal(loadConnectorConfig(base).allowChannelMoveSyncChanges, false)
+  const enabled = loadConnectorConfig({ ...base, capabilities: { ...base.capabilities, channelMoveSyncChanges: true } })
+  const policy = new ScopePolicy(enabled)
+  const child = channel()
+  const destination = channel({ id: OTHER_CHANNEL_ID, type: 4, parent_id: null })
+  assert.equal(policy.assertChannelMoveSyncAllowed(child, destination), GUILD_ID)
+  assert.throws(() => new ScopePolicy(loadConnectorConfig(base)).assertChannelMoveSyncAllowed(child, destination), PolicyError)
+  for (const removed of ["channelOrderingAudit", "channelOrderingChanges", "permissionSyncs"] as const) assert.throws(() => loadConnectorConfig({ ...base, capabilities: { ...base.capabilities, [removed]: false, channelMoveSyncChanges: true } }))
+  assert.throws(() => loadConnectorConfig({ ...base, capabilities: { ...base.capabilities, channelMoveSyncChanges: true }, scopes: { ...base.scopes, channelMoveSyncCategoryIds: [] } }), /channelMoveSyncCategoryIds/u)
+  assert.throws(() => policy.assertChannelMoveSyncAllowed(channel({ id: OTHER_CHANNEL_ID }), destination), PolicyError)
+  assert.throws(() => policy.assertChannelMoveSyncAllowed(child, channel({ id: USER_ID, type: 4 })), PolicyError)
+  assert.throws(() => policy.assertChannelMoveSyncAllowed(child, channel({ id: OTHER_CHANNEL_ID, type: 0 })), PolicyError)
+  assert.throws(() => policy.assertChannelMoveSyncAllowed(child, channel({ id: OTHER_CHANNEL_ID, type: 4, guild_id: OTHER_GUILD_ID })), PolicyError)
+  assert.equal(policy.describe().channelMoveSyncChangesEnabled, true)
+  assert.deepEqual(policy.describe().channelMoveSyncCategoryIds, [OTHER_CHANNEL_ID])
+  for (const invalid of ["0", "01", "18446744073709551616"]) assert.throws(() => loadConnectorConfig({ ...base, scopes: { ...base.scopes, channelMoveSyncCategoryIds: [invalid] } }))
+  assert.throws(() => loadConnectorConfig({ ...base, readScope: { ...base.readScope, channelIds: [CHANNEL_ID] } }), /subset/u)
 })

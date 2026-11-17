@@ -135,6 +135,7 @@ const REFERENCE_GROUPS = Object.freeze([
     titles: [
       "Reviewed channel permission overwrites",
       "Reviewed parent-category permission synchronization",
+      "Reviewed channel move and destination permission sync",
       "Permission explanations",
       "Privacy-safe guild audit logs",
       "Reviewed exact-channel metadata changes",

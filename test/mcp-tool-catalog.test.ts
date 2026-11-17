@@ -989,6 +989,18 @@ test("self Stage readiness separates conditional action grants from other-member
   }
 })
 
+test("combined channel move sync readiness exposes intersected write scopes and complete Gateway proof", () => {
+  for (const name of ["plan_channel_move_sync", "execute_channel_move_sync"] as const) {
+    assert.equal(MCP_TOOL_CATALOG[name].toolset, "channel-move-sync")
+    const requirements = mcpToolStaticRequirements(name, "channel-move-sync")
+    for (const path of ["$.capabilities.channelMoveSyncChanges", "$.capabilities.channelOrderingAudit", "$.capabilities.channelOrderingChanges", "$.capabilities.permissionSyncs", "$.scopes.channelOrderingGuildIds", "$.scopes.permissionSyncChannelIds", "$.scopes.channelMoveSyncCategoryIds", "$.scopes.protectedUserIds", "$.gateway.enabled"]) assert.ok(requirements.configuration.policyPaths.includes(path), path)
+    assert.deepEqual([...requirements.discord.permissions].sort(), ["VIEW_CHANNEL", "MANAGE_CHANNELS", "MANAGE_ROLES"].sort())
+    assert.ok(requirements.discord.intents.some(row => row.name === "GUILDS" && row.status === "required"))
+    assert.equal(requirements.discord.hierarchy, "not-applicable")
+    assert.ok(requirements.discord.conditions.some(row => row.case === "voice-or-stage-child-local-effective-authority" && row.permissions.includes("CONNECT")))
+  }
+})
+
 test("self Stage readiness separates scoped reads and conditional self permissions from other-member authority", () => {
   for (const name of ["get_current_stage_state", "plan_current_stage_state_change", "execute_current_stage_state_change"] as const) {
     assert.equal(MCP_TOOL_CATALOG[name].toolset, "stage-self")
@@ -1010,4 +1022,16 @@ test("self Stage readiness separates scoped reads and conditional self permissio
     }
   }
   assert.equal(MCP_TOOL_CATALOG.plan_current_stage_state_change.workflow, MCP_TOOL_CATALOG.execute_current_stage_state_change.workflow)
+})
+
+test("combined move sync access contracts keep review read-only and signed execution destructive without granting authority", () => {
+  const plan = mcpToolAccessEntry("plan_channel_move_sync")
+  const execute = mcpToolAccessEntry("execute_channel_move_sync")
+  assert.equal(plan.toolset, "channel-move-sync")
+  assert.equal(execute.toolset, "channel-move-sync")
+  const document = createMcpToolAccessDocument("execute_channel_move_sync")
+  assert.equal(document.authorityGranted, false)
+  assert.equal(document.discordContacted, false)
+  assert.deepEqual(createMcpToolAccessManifest().workflows["channel-move-sync"], { execute: ["execute_channel_move_sync"], plan: ["plan_channel_move_sync"], verify: [] })
+  assert.equal(MCP_TOOL_CATALOG.plan_channel_move_sync.workflow, MCP_TOOL_CATALOG.execute_channel_move_sync.workflow)
 })

@@ -327,6 +327,9 @@ const MCP_TOOLSET_REQUIREMENTS = Object.freeze({
     intents: [intent("GUILDS", "required")],
     permissionMode: "conditional",
   }),
+  "channel-move-sync": channel([
+    "$.capabilities.channelMoveSyncChanges", "$.capabilities.channelOrderingAudit", "$.capabilities.channelOrderingChanges", "$.capabilities.permissionSyncs", "$.scopes.channelOrderingGuildIds", "$.scopes.permissionSyncChannelIds", "$.scopes.channelMoveSyncCategoryIds", "$.scopes.protectedUserIds", GATEWAY_ENABLED,
+  ], ["VIEW_CHANNEL", "MANAGE_CHANNELS", "MANAGE_ROLES"], { hierarchy: "not-applicable", intents: [intent("GUILDS", "required")], conditions: [condition("source-destination-and-prospective-child-authority", ["VIEW_CHANNEL", "MANAGE_CHANNELS", "MANAGE_ROLES"]), condition("voice-or-stage-child-local-effective-authority", ["CONNECT"])] }),
   "channel-ordering": guild([
     "$.capabilities.channelOrderingAudit",
     "$.capabilities.channelOrderingChanges",

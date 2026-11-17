@@ -1,3 +1,11 @@
+import {
+  captureChannelMoveSyncData,
+  captureChannelMoveSyncRequestOptions,
+  canonicalChannelMoveSyncId,
+  canonicalChannelMoveSyncOverwrites,
+  CHANNEL_MOVE_SYNC_LIMITS,
+  type ChannelMoveSyncOverwrite,
+} from "./channel-move-sync.js"
 import { setTimeout as wait } from "node:timers/promises"
 import { randomBytes } from "node:crypto"
 import { types as utilTypes } from "node:util"
@@ -1739,6 +1747,11 @@ export type ModifyGuildMemberVoiceInput =
   | { deaf: boolean }
   | { mute: boolean }
 
+export interface ModifyChannelMoveSyncInput {
+  parentId: string
+  permissionOverwrites: readonly ChannelMoveSyncOverwrite[]
+}
+
 export interface SetCurrentStageStateInput extends StageSelfSelection {
   channelId: string
 }
@@ -1912,6 +1925,9 @@ const DIRECT_STATIC_EMBED_SNAPSHOT_LIMITS = Object.freeze({
 })
 
 const NUMERIC_PROVIDER_CODE_OPERATIONS: ReadonlySet<DiscordRestOperation> = new Set([
+  "get_channel_for_move_sync",
+  "get_guild_channels_for_move_sync",
+  "modify_channel_move_sync",
   "get_current_stage_voice_state",
   "set_current_stage_state",
   "get_stage_participant_voice_state",
@@ -1936,6 +1952,9 @@ const NUMERIC_PROVIDER_CODE_OPERATIONS: ReadonlySet<DiscordRestOperation> = new 
 ])
 
 const CONTENT_SENSITIVE_REST_OPERATIONS: ReadonlySet<DiscordRestOperation> = new Set([
+  "get_channel_for_move_sync",
+  "get_guild_channels_for_move_sync",
+  "modify_channel_move_sync",
   "get_current_stage_voice_state",
   "set_current_stage_state",
   "get_stage_participant_voice_state",
@@ -4961,6 +4980,47 @@ function capturedStageParticipantSuppressionInput(value: unknown): SetStageParti
     return { channelId: record.channelId as string, suppressed: record.suppressed }
   } catch {
     throw new RangeError("Discord Stage participant input requires exact channel and suppression data")
+  }
+}
+
+function capturedChannelMoveSyncInput(value: unknown): ModifyChannelMoveSyncInput {
+  try {
+    const captured = captureChannelMoveSyncData(value)
+    if (!captured || typeof captured !== "object" || Array.isArray(captured)) throw new RangeError()
+    const record = captured as Record<string, unknown>
+    if (Object.keys(record).length !== 2 || !hasOnlyKeys(record, ["parentId", "permissionOverwrites"])) throw new RangeError()
+    return {
+      parentId: canonicalChannelMoveSyncId(record.parentId),
+      permissionOverwrites: canonicalChannelMoveSyncOverwrites(record.permissionOverwrites),
+    }
+  } catch {
+    throw new RangeError("Discord channel move-sync requires an exact parent and complete overwrite policy")
+  }
+}
+
+function assertChannelMoveSyncAuditReason(value: unknown): asserts value is string {
+  try {
+    if (typeof value !== "string") throw new RangeError()
+    encodeDiscordAuditReason(value)
+  } catch {
+    throw new RangeError("Discord channel move-sync audit reason must be valid bounded text")
+  }
+}
+
+function assertChannelMoveSyncNotAborted(options: Readonly<RequestOptions>): void {
+  if (options.signal && NATIVE_CREATION_SIGNAL_ABORTED.call(options.signal)) {
+    throw new DiscordTransportError("Discord channel move-sync request was cancelled", "cancelled")
+  }
+}
+
+function capturedChannelMoveSyncResponse(value: unknown, inventory: boolean): unknown {
+  try {
+    const captured = captureChannelMoveSyncData(value)
+    const record = (item: unknown) => item !== null && typeof item === "object" && !Array.isArray(item)
+    if (inventory ? !Array.isArray(captured) || !captured.every(record) : !record(captured)) throw new RangeError()
+    return captured
+  } catch {
+    throw new DiscordTransportError("Discord channel move-sync response evidence is unavailable", "discord-client-error")
   }
 }
 
@@ -11719,6 +11779,75 @@ export class DiscordClient {
           : {}),
       },
     })
+  }
+
+  async getChannelForMoveSync(
+    channelId: string,
+    options: RequestOptions = {},
+  ): Promise<unknown> {
+    const capturedChannelId = canonicalChannelMoveSyncId(channelId)
+    const capturedOptions = captureChannelMoveSyncRequestOptions(options)
+    assertChannelMoveSyncNotAborted(capturedOptions)
+    const response = await this.#request<unknown>(
+      "get_channel_for_move_sync", `/channels/${capturedChannelId}`, {
+        ...capturedOptions,
+        automaticRateLimitRetry: false,
+        diagnosticRoute: "/channels/{channel.id}",
+        expectedSuccessStatus: 200,
+        maxResponseBytes: CHANNEL_MOVE_SYNC_LIMITS.responseBytes,
+        suppressFailureCause: true,
+      },
+    )
+    assertChannelMoveSyncNotAborted(capturedOptions)
+    return capturedChannelMoveSyncResponse(response, false)
+  }
+
+  async getGuildChannelsForMoveSync(
+    guildId: string,
+    options: RequestOptions = {},
+  ): Promise<unknown> {
+    const capturedGuildId = canonicalChannelMoveSyncId(guildId)
+    const capturedOptions = captureChannelMoveSyncRequestOptions(options)
+    assertChannelMoveSyncNotAborted(capturedOptions)
+    const response = await this.#request<unknown>(
+      "get_guild_channels_for_move_sync", `/guilds/${capturedGuildId}/channels`, {
+        ...capturedOptions,
+        automaticRateLimitRetry: false,
+        diagnosticRoute: "/guilds/{guild.id}/channels",
+        expectedSuccessStatus: 200,
+        maxResponseBytes: CHANNEL_MOVE_SYNC_LIMITS.inventoryBytes,
+        suppressFailureCause: true,
+      },
+    )
+    assertChannelMoveSyncNotAborted(capturedOptions)
+    return capturedChannelMoveSyncResponse(response, true)
+  }
+
+  async modifyChannelMoveSync(
+    channelId: string,
+    input: ModifyChannelMoveSyncInput,
+    auditReason: string,
+    options: RequestOptions = {},
+  ): Promise<unknown> {
+    const capturedInput = capturedChannelMoveSyncInput(input)
+    const capturedChannelId = canonicalChannelMoveSyncId(channelId)
+    assertChannelMoveSyncAuditReason(auditReason)
+    const capturedOptions = captureChannelMoveSyncRequestOptions(options)
+    assertChannelMoveSyncNotAborted(capturedOptions)
+    const response = await this.#request<unknown>(
+      "modify_channel_move_sync", `/channels/${capturedChannelId}`, {
+        ...capturedOptions,
+        auditReason,
+        automaticRateLimitRetry: false,
+        body: { parent_id: capturedInput.parentId, permission_overwrites: capturedInput.permissionOverwrites },
+        diagnosticRoute: "/channels/{channel.id}",
+        expectedSuccessStatus: 200,
+        maxResponseBytes: CHANNEL_MOVE_SYNC_LIMITS.responseBytes,
+        suppressFailureCause: true,
+      },
+    )
+    assertChannelMoveSyncNotAborted(capturedOptions)
+    return capturedChannelMoveSyncResponse(response, false)
   }
 
   modifyGuildChannelPositions(

@@ -634,3 +634,16 @@ test("Stage migration separates reviewed other-member and pinned-bot self author
   assert.match(self.instruction, /no moderation horizon/u)
   assert.match(self.instruction, /always-PATCH.*unclaimed/u)
 })
+
+test("channel move sync migration exposes one captured-policy route without claiming native bulk or placement equivalence", async () => {
+  for (const [source, name] of [["cappyeo@0.34.1", "channels_modify"], ["orygn@2.0.0", "update_channel"], ["qungtai@0.2.0", "discord_bulk_update_guild_channels"]]) {
+    const plan = await createMigrationPlan(source!, { checkCatalog: checkDiscordCatalog })
+    const mapping = plan.mappings.find(row => row.sourceTools.includes(name!))!
+    assert.ok(mapping.targetTools.includes("plan_channel_move_sync"))
+    assert.ok(mapping.targetTools.includes("execute_channel_move_sync"))
+    assert.match(mapping.instruction, /captured complete destination policy/u)
+    assert.match(mapping.instruction, /raw positions.*unchanged/u)
+    assert.match(mapping.instruction, /native bulk.*unclaimed/u)
+    assert.doesNotMatch(mapping.instruction, /move first, inspect intermediate state/u)
+  }
+})

@@ -2010,6 +2010,8 @@ function guidanceService(options: {
     planBulkMemberRoleChange: unexpected,
     planMemberNicknameChange: unexpected,
     planMemberVerificationChange: unexpected,
+    planChannelMoveSync: unexpected,
+    executeChannelMoveSync: unexpected,
     getCurrentStageState: unexpected,
     planCurrentStageStateChange: unexpected,
     executeCurrentStageStateChange: unexpected,
@@ -2491,6 +2493,8 @@ function guidanceService(options: {
         onboardingGuildIds: [],
         permissionOverwriteChannelIds: [],
         permissionOverwritesEnabled: false,
+        channelMoveSyncChangesEnabled: false,
+        channelMoveSyncCategoryIds: [],
         permissionSyncChannelIds: [],
         permissionSyncsEnabled: false,
         protectedUserCount: 0,
@@ -8870,5 +8874,20 @@ test("self Stage prompt preserves omitted false null and compound fixed-time sel
   for (const selection of [{}, { userId: USER_ID, suppressed: "true" }, { suppressed: "False" }, { suppressed: "null" }, { requestToSpeakTimestamp: "2030-02-31T00:00:00Z" }, { requestToSpeakTimestamp: "now" }, { suppressed: "true", sessionId: "private session" }]) {
     await assert.rejects(client.getPrompt({ name: "review_current_stage_state_change", arguments: { ...base, ...selection } }))
   }
+  assert.deepEqual(calls, before)
+})
+
+test("channel move sync prompt binds every acknowledgement and stops after complete policy review", async context => {
+  const { calls, client } = await connectedFixture(context)
+  const before = structuredClone(calls)
+  const input = { guildId: GUILD_ID, channelId: CHANNEL_ID, destinationCategoryId: SECOND_CHANNEL_ID, acknowledgeReparenting: "true", acknowledgeOverwriteReplacement: "true", acknowledgeFutureParentPropagation: "true", acknowledgeConcurrentPermissionChangesStopped: "true", auditReason: "Reviewed category move and permission copy", operationKey: OPERATION_KEY }
+  const text = promptText(await client.getPrompt({ name: "review_channel_move_sync", arguments: input }))
+  assert.deepEqual(JSON.parse(text.split("\n")[1] ?? ""), { ...input, acknowledgeReparenting: true, acknowledgeOverwriteReplacement: true, acknowledgeFutureParentPropagation: true, acknowledgeConcurrentPermissionChangesStopped: true })
+  assert.match(text, /Call only plan_channel_move_sync/u)
+  assert.match(text, /Do not call execute_channel_move_sync/u)
+  assert.match(text, /empty destination policy removes/u)
+  assert.match(text, /structural-only/u)
+  assert.match(text, /raw positions.*unchanged/u)
+  for (const selected of [{ acknowledgeReparenting: "false" }, { acknowledgeOverwriteReplacement: "false" }, { acknowledgeFutureParentPropagation: "false" }, { acknowledgeConcurrentPermissionChangesStopped: "false" }, { destinationCategoryId: "01" }, { lock_permissions: "true" }, { position: "1" }, { permission_overwrites: "[]" }, { action: "move" }]) await assert.rejects(client.getPrompt({ name: "review_channel_move_sync", arguments: { ...input, ...selected } }))
   assert.deepEqual(calls, before)
 })

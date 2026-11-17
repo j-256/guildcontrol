@@ -676,3 +676,8 @@ test("portable profiles select self Stage reads without portable or ambient writ
   assert.throws(() => profile({ capabilities: { stageSelfChanges: true } }), /outside portable profiles/u)
   await assert.rejects(activateProfile("support-bot", { directory, environment: { [ALIAS]: TOKEN, GUILDCONTROL_STAGE_SELF_CHANGES: "true" } }), /undeclared environment variables/u)
 })
+
+test("portable profiles cannot carry combined channel move sync authority or destinations", () => {
+  assert.throws(() => profile({ capabilities: { channelMoveSyncChanges: true } }), /outside portable profiles/u)
+  assert.throws(() => profile({ scopes: { channelMoveSyncCategoryIds: [CHANNEL_ID] } }), /outside portable profiles/u)
+})

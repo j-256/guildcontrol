@@ -2915,3 +2915,20 @@ test("self Stage coordination requires exact shared voice targets and a matching
   }), WriteCoordinationQuarantinedError)
   assert.equal((await claimFiles(bad.directory)).length, selected.length)
 })
+
+test("combined channel move sync coordination validates distinct category union and strict receipt outcomes", async context => {
+  const selected = [writeGuildCollectionTarget("channels", GUILD_ID), writeResourceTarget("channel", CHANNEL_ID), writeResourceTarget("channel", OTHER_CHANNEL_ID)]
+  const target = await fixture(context)
+  assert.equal(await target.coordinator.run(intent(selected, { kind: "channel-move-sync" }), async () => {
+    await target.operationStore.reserve(receipt("pending", { kind: "channel-move-sync" }))
+    await target.operationStore.finish(receipt("completed", { kind: "channel-move-sync" }))
+    return "done"
+  }), "done")
+  for (const targets of [selected.slice(1), [...selected, selected[1]!], [...selected, writeResourceTarget("member", MESSAGE_ID)], [writeGuildCollectionTarget("roles", GUILD_ID), ...selected.slice(1)], [selected[0]!, writeResourceTarget("channel", "0200"), selected[2]!]]) await assert.rejects(target.coordinator.run(intent(targets, { kind: "channel-move-sync", operationKey: OTHER_OPERATION_KEY }), async () => assert.fail("Invalid move sync claim topology must refuse")), WriteCoordinationStateError)
+  const bad = await fixture(context)
+  await assert.rejects(bad.coordinator.run(intent(selected, { kind: "channel-move-sync" }), async () => {
+    await bad.operationStore.reserve(receipt("pending", { kind: "channel-move-sync" }))
+    await bad.operationStore.finish({ ...receipt("completed", { kind: "channel-move-sync" }), resourceId: MESSAGE_ID })
+  }), WriteCoordinationQuarantinedError)
+  assert.equal((await claimFiles(bad.directory)).length, selected.length)
+})

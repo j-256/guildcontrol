@@ -1,4 +1,4 @@
-import { STAGE_PARTICIPANT_LIMITS, captureStageParticipantValue } from "./stage-participant.js"
+import { captureStageParticipantValue } from "./stage-participant.js"
 import { normalizeExactIsoTimestamp } from "./exact-iso-timestamp.js"
 import {
   chmod,
@@ -601,6 +601,24 @@ export interface MemberVerificationActivity {
   timestamp: string
   userId: string
   verification: "drift" | "match" | null
+}
+
+export interface ChannelMoveSyncActivity {
+  kind: "channel-move-sync"
+  action: "move-and-sync"
+  guildId: string
+  channelId: string
+  sourceCategoryId: string | null
+  destinationCategoryId: string
+  overwriteChangeCount: number
+  id: string
+  operationKeyHash: string
+  planDigest: string
+  schemaVersion: number
+  status: "pending" | "failed" | "uncertain" | "completed"
+  timestamp: string
+  error: string | null
+  verification: "match" | null
 }
 
 export interface StageSelfActivity {
@@ -1936,6 +1954,7 @@ export type ActivityEntry =
   | MemberRoleActivity
   | MemberVerificationActivity
   | MemberVoiceActivity
+  | ChannelMoveSyncActivity
   | StageSelfActivity
   | StageParticipantActivity
   | MessagePinActivity
@@ -3165,6 +3184,30 @@ function parseMemberVerificationActivity(
     userId: record.userId,
     verification: record.verification as "drift" | "match" | null,
   }
+}
+
+const CHANNEL_MOVE_SYNC_ACTIVITY_KEYS = new Set(["kind", "action", "guildId", "channelId", "sourceCategoryId", "destinationCategoryId", "overwriteChangeCount", "id", "operationKeyHash", "planDigest", "schemaVersion", "status", "timestamp", "error", "verification"])
+const CHANNEL_MOVE_SYNC_ACTIVITY_SELECTORS = Object.freeze(["sourceCategoryId", "destinationCategoryId", "overwriteChangeCount"] as const)
+const CONTENT_FREE_ACTIVITY_SELECTOR_DEPTH = 16
+function parseChannelMoveSyncActivity(value: unknown): ChannelMoveSyncActivity | undefined {
+  try {
+    const record = captureStageParticipantValue(value) as Record<string, unknown>
+    if (!record || typeof record !== "object" || Array.isArray(record) || Object.keys(record).length !== CHANNEL_MOVE_SYNC_ACTIVITY_KEYS.size
+      || Object.keys(record).some(key => !CHANNEL_MOVE_SYNC_ACTIVITY_KEYS.has(key))
+      || record.kind !== "channel-move-sync" || record.action !== "move-and-sync"
+      || [record.guildId, record.channelId, record.destinationCategoryId, ...(record.sourceCategoryId === null ? [] : [record.sourceCategoryId])].some(id => typeof id !== "string" || !/^[1-9][0-9]{0,19}$/u.test(id) || BigInt(id) > DISCORD_SNOWFLAKE_MAX)
+      || record.channelId === record.destinationCategoryId || record.channelId === record.sourceCategoryId
+      || !Number.isSafeInteger(record.overwriteChangeCount) || (record.overwriteChangeCount as number) < 0 || (record.overwriteChangeCount as number) > CONNECTOR_LIMITS.permissionSyncChangedTargets
+      || typeof record.id !== "string" || !CONTENT_FREE_IDENTIFIER_PATTERN.test(record.id)
+      || typeof record.operationKeyHash !== "string" || !OPERATION_KEY_HASH_PATTERN.test(record.operationKeyHash)
+      || typeof record.planDigest !== "string" || !REVIEWED_PLAN_DIGEST_PATTERN.test(record.planDigest)
+      || record.schemaVersion !== SCHEMA_VERSION
+      || !["pending", "failed", "uncertain", "completed"].includes(record.status as string)
+      || typeof record.timestamp !== "string" || normalizeExactIsoTimestamp(record.timestamp) !== record.timestamp
+      || (record.status === "pending" || record.status === "completed" ? record.error !== null : typeof record.error !== "string" || !CONTENT_FREE_ERROR_PATTERN.test(record.error))
+      || (record.status === "completed" ? record.verification !== "match" : record.verification !== null)) return undefined
+    return record as unknown as ChannelMoveSyncActivity
+  } catch { return undefined }
 }
 
 const STAGE_SELF_ACTIVITY_KEYS = new Set(["kind", "action", "guildId", "channelId", "userId", "requestedSelfSuppressed", "requestTimestampAction", "requestTimestampHash", "id", "operationKeyHash", "planDigest", "schemaVersion", "status", "timestamp", "error", "verification"])
@@ -7510,31 +7553,39 @@ function parseWebhookAvatarActivity(value: object): WebhookCreationActivity | We
   return parsed ? { ...parsed, avatarAction: record.avatarAction as "set" | "clear" } : undefined
 }
 
-function stageVoiceActivitySelection(value: unknown, selector: "requestedSuppressed" | typeof STAGE_SELF_ACTIVITY_SELECTORS[number]): "selected" | "none" | "invalid" {
+function activityOwnFieldSelection(value: unknown, selector: "requestedSuppressed" | typeof STAGE_SELF_ACTIVITY_SELECTORS[number] | typeof CHANNEL_MOVE_SYNC_ACTIVITY_SELECTORS[number]): "selected" | "none" | "invalid" {
   if (!value || typeof value !== "object") return "none"
   if (utilTypes.isProxy(value)) return "invalid"
   const own = Object.getOwnPropertyDescriptor(value, selector)
   let prototype = Object.getPrototypeOf(value)
   let depth = 0
   while (prototype !== null) {
-    if (++depth > STAGE_PARTICIPANT_LIMITS.depth || utilTypes.isProxy(prototype) || Object.getOwnPropertyDescriptor(prototype, selector)) return "invalid"
+    if (++depth > CONTENT_FREE_ACTIVITY_SELECTOR_DEPTH || utilTypes.isProxy(prototype) || Object.getOwnPropertyDescriptor(prototype, selector)) return "invalid"
     prototype = Object.getPrototypeOf(prototype)
   }
   return own ? "selected" : "none"
 }
 
 function stageSelfActivitySelection(value: unknown): "selected" | "none" | "invalid" {
-  const selected = STAGE_SELF_ACTIVITY_SELECTORS.map(selector => stageVoiceActivitySelection(value, selector))
+  const selected = STAGE_SELF_ACTIVITY_SELECTORS.map(selector => activityOwnFieldSelection(value, selector))
+  return selected.includes("invalid") ? "invalid" : selected.includes("selected") ? "selected" : "none"
+}
+
+function channelMoveSyncActivitySelection(value: unknown): "selected" | "none" | "invalid" {
+  const selected = CHANNEL_MOVE_SYNC_ACTIVITY_SELECTORS.map(selector => activityOwnFieldSelection(value, selector))
   return selected.includes("invalid") ? "invalid" : selected.includes("selected") ? "selected" : "none"
 }
 
 function parseActivityEntry(value: unknown): ActivityEntry | undefined {
   if (value && typeof value === "object") {
     if (utilTypes.isProxy(value)) return undefined
-    const stageSelection = stageVoiceActivitySelection(value, "requestedSuppressed")
+    const moveSyncSelection = channelMoveSyncActivitySelection(value)
+    if (moveSyncSelection === "invalid") return undefined
+    const stageSelection = activityOwnFieldSelection(value, "requestedSuppressed")
     const selfSelection = stageSelfActivitySelection(value)
     if (stageSelection === "invalid" || selfSelection === "invalid") return undefined
     const kind = Object.getOwnPropertyDescriptor(value, "kind")
+    if (moveSyncSelection === "selected" || kind && "value" in kind && kind.value === "channel-move-sync") return parseChannelMoveSyncActivity(value)
     if (selfSelection === "selected" || kind && "value" in kind && kind.value === "stage-self-change") return parseStageSelfActivity(value)
     if (stageSelection === "selected" || kind && "value" in kind && kind.value === "stage-participant-change") return parseStageParticipantActivity(value)
     if (Object.hasOwn(value, "requestedTimeoutUntil")) {
@@ -7624,7 +7675,7 @@ export class JsonlActivityLog implements ActivityStore {
 
   async append(entry: ActivityEntry): Promise<void> {
     const normalized = parseActivityEntry(entry) || (
-      !utilTypes.isProxy(entry) && !Object.hasOwn(entry, "avatarAction") && !Object.hasOwn(entry, "initialOverwriteMode") && !Object.hasOwn(entry, "scheduledEventId") && !Object.hasOwn(entry, "requestedTimeoutUntil") && stageVoiceActivitySelection(entry, "requestedSuppressed") === "none" && stageSelfActivitySelection(entry) === "none" && entry.kind === "member-verification-change"
+      !utilTypes.isProxy(entry) && !Object.hasOwn(entry, "avatarAction") && !Object.hasOwn(entry, "initialOverwriteMode") && !Object.hasOwn(entry, "scheduledEventId") && !Object.hasOwn(entry, "requestedTimeoutUntil") && activityOwnFieldSelection(entry, "requestedSuppressed") === "none" && stageSelfActivitySelection(entry) === "none" && channelMoveSyncActivitySelection(entry) === "none" && entry.kind === "member-verification-change"
         ? parseMemberVerificationActivity({
             desiredBypassesVerification: entry.desiredBypassesVerification,
             error: entry.error,

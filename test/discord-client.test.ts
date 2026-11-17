@@ -14191,3 +14191,221 @@ test("Discord current Stage transport refuses altered native signal prototypes a
   assert.equal(calls, 0)
   assert.equal(callbacks, 0)
 }))
+
+async function withMoveSyncOfflineTraffic(run: () => Promise<void>): Promise<void> {
+  const original = globalThis.fetch
+  let calls = 0
+  globalThis.fetch = async () => { calls++; throw new Error("Unexpected global fetch in move-sync test") }
+  try { await run() } finally { globalThis.fetch = original; assert.equal(calls, 0) }
+}
+
+function moveSyncClient(
+  fetchImplementation: NonNullable<ConstructorParameters<typeof DiscordClient>[0]["fetchImplementation"]>,
+  options: Partial<ConstructorParameters<typeof DiscordClient>[0]> = {},
+): DiscordClient {
+  return new DiscordClient({ maxRetries: 0, ...options, apiBaseUrl: "https://channel-move-sync.invalid/api/v10", token: TOKEN,
+    fetchImplementation: async (input, init) => {
+      assert.equal(new URL(String(input)).hostname, "channel-move-sync.invalid")
+      assert.equal(init?.redirect, "error")
+      return fetchImplementation(input, init)
+    } })
+}
+
+function moveSyncResponse(): Record<string, unknown> {
+  return { id: "200", guild_id: "100", type: 0, parent_id: "300", position: 7, name: "private move channel", topic: "private move topic",
+    permission_overwrites: [{ id: "400", type: 0, allow: "1024", deny: "2048" }], future: { private: "private move remainder" } }
+}
+
+test("Discord move-sync transport uses bounded exact reads and only combined parent policy PATCH with documented reason", () => withMoveSyncOfflineTraffic(async () => {
+  const requests: Array<{ path: string; method: string | undefined; body: unknown; reason: string | null }> = []
+  const observations: RecordedObservation[] = []
+  const reason = "private move review café / category"
+  const client = moveSyncClient(async (url, init) => {
+    const path = new URL(String(url)).pathname
+    requests.push({ path, method: init?.method, body: init?.body ? JSON.parse(String(init.body)) : null, reason: new Headers(init?.headers).get("X-Audit-Log-Reason") })
+    return jsonResponse(path.endsWith("/channels") ? [moveSyncResponse()] : moveSyncResponse())
+  }, { observer: recordingObserver(observations) })
+  assert.deepEqual(await client.getChannelForMoveSync("200"), moveSyncResponse())
+  assert.deepEqual(await client.getGuildChannelsForMoveSync("100"), [moveSyncResponse()])
+  const rows = [{ id: "400", type: 0 as const, allow: "1024", deny: "2048" }, { id: "500", type: 1 as const, allow: "0", deny: "0" }]
+  assert.deepEqual(await client.modifyChannelMoveSync("200", { parentId: "300", permissionOverwrites: rows }, reason), moveSyncResponse())
+  await client.modifyChannelMoveSync("200", { parentId: "300", permissionOverwrites: [] }, reason)
+  assert.deepEqual(requests, [
+    { path: "/api/v10/channels/200", method: "GET", body: null, reason: null },
+    { path: "/api/v10/guilds/100/channels", method: "GET", body: null, reason: null },
+    { path: "/api/v10/channels/200", method: "PATCH", body: { parent_id: "300", permission_overwrites: rows }, reason: encodeURIComponent(reason) },
+    { path: "/api/v10/channels/200", method: "PATCH", body: { parent_id: "300", permission_overwrites: [] }, reason: encodeURIComponent(reason) },
+  ])
+  assert.deepEqual(observations.map(row => row.operation), ["get_channel_for_move_sync", "get_guild_channels_for_move_sync", "modify_channel_move_sync", "modify_channel_move_sync"])
+  assert.doesNotMatch(JSON.stringify(observations), /private move|\/100|\/200|\/300|test-discord-token/u)
+}))
+
+test("Discord move-sync transport requires complete canonical unique known channel permission rows within the local hundred-row bound", () => withMoveSyncOfflineTraffic(async () => {
+  let calls = 0
+  let callbacks = 0
+  const client = moveSyncClient(async () => { calls++; return jsonResponse(moveSyncResponse()) })
+  const rows = Array.from({ length: 101 }, (_, index) => ({ id: String(1_000 + index), type: 0 as const, allow: "0", deny: "0" }))
+  await client.modifyChannelMoveSync("200", { parentId: "300", permissionOverwrites: rows.slice(0, 100) }, "Reviewed")
+  assert.equal(calls, 1)
+  await assert.rejects(client.modifyChannelMoveSync("200", { parentId: "300", permissionOverwrites: rows }, "Reviewed"))
+  const row = { id: "400", type: 0, allow: "0", deny: "0" }
+  const sparse: unknown[] = Array(1)
+  const getter = Object.defineProperty({ ...row }, "allow", { enumerable: true, get() { callbacks++; return "0" } })
+  const indexGetter = Object.defineProperty(Array(1), "0", { enumerable: true, get() { callbacks++; return row } })
+  const extra = Object.assign([row], { extra: false })
+  const rowProxy = new Proxy(row, { getPrototypeOf() { callbacks++; return Object.prototype }, ownKeys() { callbacks++; return [] } })
+  for (const invalid of [null, sparse, indexGetter, extra, [getter], [rowProxy], [row, { ...row }], [row, { ...row, type: 1 }],
+    [{ ...row, id: "0400" }], [{ ...row, id: "0" }], [{ ...row, id: "18446744073709551616" }], [{ ...row, type: 2 }],
+    [{ ...row, type: "0" }], [{ ...row, allow: "00" }], [{ ...row, allow: "-1" }], [{ ...row, allow: "+1" }], [{ ...row, allow: " 0" }],
+    [{ ...row, allow: 0 }], [{ ...row, allow: null }], [{ ...row, deny: undefined }], [{ ...row, allow: "8" }],
+    [{ ...row, allow: "9223372036854775808" }], [{ ...row, allow: "1024", deny: "1024" }], [{ ...row, allow: "0", extra: false }],
+    [{ id: "400", type: 0, allow: "0" }]]) {
+    await assert.rejects(client.modifyChannelMoveSync("200", { parentId: "300", permissionOverwrites: invalid } as never, "Reviewed"))
+  }
+  assert.equal(calls, 1)
+  assert.equal(callbacks, 0)
+}))
+
+test("Discord move-sync transport captures exact closed input and native options before callbacks and refuses additional selectors", () => withMoveSyncOfflineTraffic(async () => {
+  let calls = 0
+  let callbacks = 0
+  const client = moveSyncClient(async () => { calls++; return jsonResponse(moveSyncResponse()) })
+  const coercion = { toString() { callbacks++; return "200" } }
+  for (const id of ["0", "0200", "@me", "18446744073709551616", coercion]) {
+    await assert.rejects(client.getChannelForMoveSync(id as never))
+    await assert.rejects(client.getGuildChannelsForMoveSync(id as never))
+    await assert.rejects(client.modifyChannelMoveSync(id as never, { parentId: "300", permissionOverwrites: [] }, "Reviewed"))
+    await assert.rejects(client.modifyChannelMoveSync("200", { parentId: id, permissionOverwrites: [] } as never, "Reviewed"))
+  }
+  const getter = Object.defineProperty({ permissionOverwrites: [] }, "parentId", { enumerable: true, get() { callbacks++; return "300" } })
+  const proxy = new Proxy({}, { getPrototypeOf() { callbacks++; return Object.prototype }, ownKeys() { callbacks++; return [] } })
+  for (const input of [null, [], getter, proxy, Object.create({ parentId: "300", permissionOverwrites: [] }),
+    { parentId: null, permissionOverwrites: [] }, { parentId: "300" }, { parentId: "300", permissionOverwrites: undefined },
+    { parentId: "300", permissionOverwrites: [], lock_permissions: true }, { parentId: "300", permissionOverwrites: [], position: 0 },
+    { parentId: "300", permissionOverwrites: [], name: "private name" }, { parentId: "300", permissionOverwrites: [], toJSON() { callbacks++; return {} } }]) {
+    await assert.rejects(client.modifyChannelMoveSync("200", input as never, "Reviewed"))
+  }
+  for (const reason of [undefined, null, "", " ", "\ud800", "x".repeat(513), coercion]) {
+    await assert.rejects(client.modifyChannelMoveSync("200", { parentId: "300", permissionOverwrites: [] }, reason as never), error => {
+      assert.ok(error instanceof Error)
+      assert.equal("cause" in error, false)
+      return true
+    })
+  }
+  const optionGetter = Object.defineProperty({}, "signal", { enumerable: true, get() { callbacks++; return new AbortController().signal } })
+  const signal = new AbortController().signal
+  Object.defineProperty(signal, "aborted", { get() { callbacks++; return false } })
+  for (const options of [proxy, optionGetter, { signal }, { lockPermissions: true }, "private reason"]) {
+    await assert.rejects(client.getChannelForMoveSync("200", options as never))
+    await assert.rejects(client.getGuildChannelsForMoveSync("100", options as never))
+    await assert.rejects(client.modifyChannelMoveSync("200", { parentId: "300", permissionOverwrites: [] }, "Reviewed", options as never))
+  }
+  assert.equal(callbacks, 0)
+  assert.equal(calls, 0)
+  const row = { id: "400", type: 0 as const, allow: "1024", deny: "2048" }
+  const input = { parentId: "300", permissionOverwrites: [row] }
+  const captured = moveSyncClient(async (_url, init) => {
+    input.parentId = "301"
+    row.allow = "0"
+    input.permissionOverwrites.length = 0
+    assert.deepEqual(JSON.parse(String(init?.body)), { parent_id: "300", permission_overwrites: [{ id: "400", type: 0, allow: "1024", deny: "2048" }] })
+    return jsonResponse(moveSyncResponse())
+  })
+  await captured.modifyChannelMoveSync("200", input, "Reviewed")
+}))
+
+test("Discord move-sync transport enforces distinct UTF8 record and whole-inventory caps before JSON without per-row truncation", () => withMoveSyncOfflineTraffic(async () => {
+  const recordCap = 65_536
+  const inventoryCap = 8 * 1_024 * 1_024
+  const prefix = '{"future":"'
+  let text = prefix + "x".repeat(recordCap - prefix.length - 4) + 'é"}'
+  assert.equal(Buffer.byteLength(text), recordCap)
+  const client = moveSyncClient(async () => new Response(text, { status: 200 }))
+  assert.deepEqual(await client.getChannelForMoveSync("200"), JSON.parse(text))
+  assert.deepEqual(await client.modifyChannelMoveSync("200", { parentId: "300", permissionOverwrites: [] }, "Reviewed"), JSON.parse(text))
+  text += " "
+  await assert.rejects(client.getChannelForMoveSync("200"), /local response bound/u)
+  await assert.rejects(client.modifyChannelMoveSync("200", { parentId: "300", permissionOverwrites: [] }, "Reviewed"), /local response bound/u)
+  text = '[' + prefix + "x".repeat(inventoryCap - prefix.length - 6) + 'é"}]'
+  assert.equal(Buffer.byteLength(text), inventoryCap)
+  const inventory = await client.getGuildChannelsForMoveSync("100") as Array<Record<string, unknown>>
+  assert.equal(inventory.length, 1)
+  assert.ok(Buffer.byteLength(inventory[0]!.future as string) > recordCap)
+  text += " "
+  await assert.rejects(client.getGuildChannelsForMoveSync("100"), /local response bound/u)
+  text = "[]"
+  assert.deepEqual(await client.getGuildChannelsForMoveSync("100"), [])
+  for (const raw of [null, [], "private move raw", { future: "\ud800" }]) {
+    text = JSON.stringify(raw)
+    await assert.rejects(client.getChannelForMoveSync("200"))
+    await assert.rejects(client.modifyChannelMoveSync("200", { parentId: "300", permissionOverwrites: [] }, "Reviewed"))
+  }
+  for (const raw of [null, {}, [null], [[]], ["private move raw"], Array.from({ length: 1_001 }, () => ({}))]) {
+    text = JSON.stringify(raw)
+    await assert.rejects(client.getGuildChannelsForMoveSync("100"))
+  }
+  text = "{"
+  await assert.rejects(client.getChannelForMoveSync("200"))
+}))
+
+test("Discord move-sync transport requires state-bearing200 and never retries or leaks provider text or coercible codes", () => withMoveSyncOfflineTraffic(async () => {
+  for (const method of ["exact", "inventory", "mutation"] as const) for (const status of [201, 204, 302, 403, 408, 429, 503, "network", "body"] as const) {
+    for (const code of [50013, "50013", "private move code", -1, 1.5]) {
+      let calls = 0
+      const observations: RecordedObservation[] = []
+      const client = moveSyncClient(async () => {
+        calls++
+        if (status === "network") throw new Error("private move network")
+        if (status === 204) return new Response(null, { status })
+        const response = jsonResponse({ code, message: "private move provider", retry_after: 0.001 }, status === "body" ? 200 : status)
+        if (status === "body") Object.defineProperty(response, "text", { value: async () => { throw new Error("private move body") } })
+        return response
+      }, { maxRetries: 3, sleep: async () => assert.fail("No move-sync transport retry"), observer: recordingObserver(observations) })
+      const invocation = method === "exact" ? client.getChannelForMoveSync("200") : method === "inventory" ? client.getGuildChannelsForMoveSync("100") : client.modifyChannelMoveSync("200", { parentId: "300", permissionOverwrites: [] }, "private move reason")
+      await assert.rejects(invocation, error => {
+        assert.ok(error instanceof Error)
+        assert.equal("cause" in error, false)
+        assert.doesNotMatch(String(error) + JSON.stringify(error), /private move|\/100|\/200|\/300|test-discord-token/u)
+        if (error instanceof DiscordApiError) assert.equal(error.code, code === 50013 ? 50013 : undefined)
+        return true
+      })
+      assert.equal(calls, 1)
+      assert.doesNotMatch(JSON.stringify(observations), /private move|test-discord-token/u)
+    }
+  }
+}))
+
+test("Discord move-sync transport preserves original cancellation and refuses late read or mutation evidence", () => withMoveSyncOfflineTraffic(async () => {
+  for (const method of ["exact", "inventory", "mutation"] as const) {
+    const early = new AbortController()
+    early.abort(new Error("private move early reason"))
+    let calls = 0
+    let callbacks = 0
+    const client = moveSyncClient(async () => { calls++; return jsonResponse(method === "inventory" ? [moveSyncResponse()] : moveSyncResponse()) })
+    const invoke = (target: DiscordClient, options: { signal?: AbortSignal }) => method === "exact" ? target.getChannelForMoveSync("200", options) : method === "inventory" ? target.getGuildChannelsForMoveSync("100", options) : target.modifyChannelMoveSync("200", { parentId: "300", permissionOverwrites: [] }, "Reviewed", options)
+    await assert.rejects(invoke(client, { signal: early.signal }))
+    assert.equal(calls, 0)
+    const late = new AbortController()
+    const options: { signal?: AbortSignal } = { signal: late.signal }
+    const delayed = moveSyncClient(async () => {
+      calls++
+      const response = jsonResponse(method === "inventory" ? [moveSyncResponse()] : moveSyncResponse())
+      Object.defineProperty(response, "text", { value: async () => {
+        delete options.signal
+        Object.defineProperty(late.signal, "aborted", { get() { callbacks++; return false } })
+        Object.defineProperty(late.signal, "throwIfAborted", { value() { callbacks++ } })
+        late.abort(new Error("private move late reason"))
+        return JSON.stringify(method === "inventory" ? [moveSyncResponse()] : moveSyncResponse())
+      } })
+      return response
+    })
+    await assert.rejects(invoke(delayed, options), error => {
+      assert.ok(error instanceof Error)
+      assert.equal("cause" in error, false)
+      assert.doesNotMatch(String(error) + JSON.stringify(error), /private move/u)
+      return true
+    })
+    assert.equal(calls, 1)
+    assert.equal(callbacks, 0)
+  }
+}))

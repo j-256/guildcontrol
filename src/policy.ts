@@ -195,6 +195,8 @@ export interface PolicyDescription {
   onboardingGuildIds: string[]
   permissionOverwriteChannelIds: string[]
   permissionOverwritesEnabled: boolean
+  channelMoveSyncChangesEnabled: boolean
+  channelMoveSyncCategoryIds: string[]
   permissionSyncChannelIds: string[]
   permissionSyncsEnabled: boolean
   protectedUserCount: number
@@ -389,6 +391,8 @@ export class ScopePolicy {
   readonly #allowOnboardingAudit: boolean
   readonly #allowOnboardingChanges: boolean
   readonly #allowPermissionOverwrites: boolean
+  readonly #allowChannelMoveSyncChanges: boolean
+  readonly #channelMoveSyncCategoryIds: ReadonlySet<string>
   readonly #allowPermissionSyncs: boolean
   readonly #allowPinManagement: boolean
   readonly #allowPollAudit: boolean
@@ -668,6 +672,8 @@ export class ScopePolicy {
     | "allowOnboardingChanges"
     | "allowGuildScaffolds"
     | "allowPermissionOverwrites"
+    | "allowChannelMoveSyncChanges"
+    | "channelMoveSyncCategoryIds"
     | "allowPermissionSyncs"
     | "allowPinManagement"
     | "allowPollAudit"
@@ -925,6 +931,8 @@ export class ScopePolicy {
     this.#allowOnboardingAudit = config.allowOnboardingAudit ?? false
     this.#allowOnboardingChanges = config.allowOnboardingChanges ?? false
     this.#allowPermissionOverwrites = config.allowPermissionOverwrites ?? false
+    this.#allowChannelMoveSyncChanges = config.allowChannelMoveSyncChanges ?? false
+    this.#channelMoveSyncCategoryIds = config.channelMoveSyncCategoryIds ?? new Set()
     this.#allowPermissionSyncs = config.allowPermissionSyncs ?? false
     this.#allowPinManagement = config.allowPinManagement ?? false
     this.#allowPollAudit = config.allowPollAudit ?? false
@@ -1441,6 +1449,8 @@ export class ScopePolicy {
       permissionOverwriteChannelIds: [...this.#permissionOverwriteChannelIds].sort(),
       permissionOverwritesEnabled: this.#allowPermissionOverwrites
         && this.#permissionOverwriteChannelIds.size > 0,
+      channelMoveSyncChangesEnabled: this.#allowChannelMoveSyncChanges && this.#allowChannelOrderingAudit && this.#allowChannelOrderingChanges && this.#allowPermissionSyncs && this.#channelOrderingGuildIds.size > 0 && this.#permissionSyncChannelIds.size > 0 && this.#channelMoveSyncCategoryIds.size > 0,
+      channelMoveSyncCategoryIds: [...this.#channelMoveSyncCategoryIds].sort(),
       permissionSyncChannelIds: [...this.#permissionSyncChannelIds].sort(),
       permissionSyncsEnabled: this.#allowPermissionSyncs
         && this.#permissionSyncChannelIds.size > 0,
@@ -3475,6 +3485,15 @@ export class ScopePolicy {
     if (!this.#permissionOverwriteChannelIds.has(channel.id)) {
       throw new PolicyError(`Discord channel ${channel.id} is outside the permission-overwrite scope`)
     }
+    return guildId
+  }
+
+  assertChannelMoveSyncAllowed(channel: DiscordChannel, destination: DiscordChannel): string {
+    const guildId = this.assertChannelPermissionSyncAllowed(channel)
+    this.assertChannelOrderingChangeable(guildId)
+    if (!this.#allowChannelMoveSyncChanges) throw new PolicyError("Combined Discord channel move sync is disabled by connector configuration")
+    if (destination.type !== DISCORD_CHANNEL_TYPES.category || destination.id === channel.id || this.assertChannelReadable(destination) !== guildId) throw new PolicyError("Combined channel move sync requires a distinct same-guild readable category destination")
+    if (!this.#channelMoveSyncCategoryIds.has(destination.id)) throw new PolicyError("Discord category is outside the combined channel move sync destination scope")
     return guildId
   }
 

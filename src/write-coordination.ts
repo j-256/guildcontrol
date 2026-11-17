@@ -207,6 +207,8 @@ const GUILD_MEDIA_TARGETS = 5
 const GUILD_MEDIA_COLLECTIONS = ["guild-settings", "community", "roles", "members"] as const
 const ATTACHMENT_MESSAGE_TARGETS = 1
 const CHANNEL_CREATION_MAX_TARGETS = 2
+const CHANNEL_MOVE_SYNC_MIN_TARGETS = 3
+const CHANNEL_MOVE_SYNC_MAX_TARGETS = 4
 const STAGE_VOICE_TARGETS = 3
 const STAGE_INSTANCE_MAX_TARGETS = 2
 const WEBHOOK_CREATION_TARGETS = 2
@@ -282,6 +284,25 @@ function channelCreationReceiptEvidence(value: unknown, claim: WriteClaimRecord)
     || receipt.status === "completed" && (receipt.resourceId === null || receipt.error !== null || receipt.verification === null)
     || receipt.status === "failed" && receipt.resourceId !== null
     || (receipt.status === "failed" || receipt.status === "uncertain") && (receipt.error === null || receipt.verification !== null)) return "unreadable"
+  return receipt.status as OperationReceiptStatus
+}
+
+function channelMoveSyncReceiptEvidence(value: unknown, claim: WriteClaimRecord): ReceiptEvidence {
+  const receipt = ownStandardReceipt(value)
+  if (!receipt) return "unreadable"
+  const guild = claim.targets.find(target => target.kind === "guild-collection")
+  const channels = claim.targets.filter(target => target.kind === "channel")
+  const resourceMatches = receipt.resourceId === null || typeof receipt.resourceId === "string" && channels.some(target => target.kind === "channel" && target.id === receipt.resourceId)
+  if (receipt.kind !== "channel-move-sync" || receipt.schemaVersion !== STRICT_STANDARD_RECEIPT_SCHEMA_VERSION
+    || receipt.operationKeyHash !== claim.operationKeyHash || receipt.planDigest !== claim.planDigest
+    || guild?.kind !== "guild-collection" || guild.collection !== "channels" || receipt.guildId !== guild.guildId || !canonicalPositiveId(receipt.guildId)
+    || !resourceMatches || typeof receipt.activityId !== "string" || !CONTENT_FREE_IDENTIFIER_PATTERN.test(receipt.activityId)
+    || !validTimestamp(receipt.timestamp) || !["pending", "failed", "uncertain", "completed"].includes(receipt.status as string)
+    || !(receipt.error === null || typeof receipt.error === "string" && CONTENT_FREE_ERROR_PATTERN.test(receipt.error))
+    || (receipt.status === "completed" ? receipt.resourceId === null || receipt.error !== null || receipt.verification !== "match"
+      : receipt.status === "pending" ? receipt.resourceId !== null || receipt.error !== null || receipt.verification !== null
+      : receipt.status === "failed" ? receipt.resourceId !== null || receipt.error === null || receipt.verification !== null
+      : receipt.error === null || receipt.verification !== null)) return "unreadable"
   return receipt.status as OperationReceiptStatus
 }
 
@@ -543,6 +564,9 @@ function normalizeTargets(
   } else if (kind === "webhook-change") {
     maximum = WEBHOOK_CHANGE_MAX_TARGETS
     minimum = WEBHOOK_CHANGE_MIN_TARGETS
+  } else if (kind === "channel-move-sync") {
+    maximum = CHANNEL_MOVE_SYNC_MAX_TARGETS
+    minimum = CHANNEL_MOVE_SYNC_MIN_TARGETS
   } else if (kind === "stage-participant-change" || kind === "stage-self-change") {
     maximum = STAGE_VOICE_TARGETS
     minimum = STAGE_VOICE_TARGETS
@@ -593,6 +617,14 @@ function normalizeTargets(
     if (byDescriptor.size !== ATTACHMENT_MESSAGE_TARGETS || target?.kind !== "channel" || !canonicalPositiveId(target.id)) {
       throw new WriteCoordinationStateError("Discord attachment coordination requires one exact canonical channel target")
     }
+  }
+  if (kind === "channel-move-sync") {
+    const targets = [...byDescriptor.values()]
+    const channels = targets.filter(target => target.kind === "channel")
+    const guilds = targets.filter(target => target.kind === "guild-collection")
+    if (values.length !== byDescriptor.size || channels.length < CHANNEL_MOVE_SYNC_MIN_TARGETS - 1 || channels.length > CHANNEL_MOVE_SYNC_MAX_TARGETS - 1 || guilds.length !== 1
+      || targets.length !== channels.length + guilds.length || channels.some(target => target.kind !== "channel" || !canonicalPositiveId(target.id))
+      || guilds.some(target => target.kind !== "guild-collection" || target.collection !== "channels" || !canonicalPositiveId(target.guildId))) throw new WriteCoordinationStateError("Combined channel move sync requires one channels guild collection and distinct exact child/category targets")
   }
   if (kind === "stage-participant-change" || kind === "stage-self-change") {
     const targets = [...byDescriptor.values()]
@@ -1640,6 +1672,9 @@ export class FileWriteCoordinator implements WriteCoordinator {
             )
       if (record.kind === "attachment-message") {
         return receipt === undefined ? "missing" : attachmentMessageReceiptEvidence(receipt, record)
+      }
+      if (record.kind === "channel-move-sync") {
+        return receipt === undefined ? "missing" : channelMoveSyncReceiptEvidence(receipt, record)
       }
       if (record.kind === "stage-participant-change" || record.kind === "stage-self-change") {
         return receipt === undefined ? "missing" : stageVoiceReceiptEvidence(receipt, record)
