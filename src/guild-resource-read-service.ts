@@ -25,6 +25,20 @@ export const GUILD_RESOURCE_READ_LIMITS = Object.freeze({
   integerMinimum: -2_147_483_648,
 })
 
+export const GUILD_WIDGET_IMAGE_STYLES = Object.freeze(["shield", "banner1", "banner2", "banner3", "banner4"] as const)
+export type GuildWidgetImageStyle = typeof GUILD_WIDGET_IMAGE_STYLES[number]
+export interface GuildWidgetImageUrlResult {
+  application: { id: string; botId: string }
+  guildId: string
+  style: GuildWidgetImageStyle
+  url: string
+  widgetRequestMade: false
+  imageFetched: false
+  availability: "unverified"
+  schemaVersion: number
+  status: "ok"
+}
+
 export type ObservedGuildResourceField<T> = { state: "omitted" } | { state: "null" } | { state: "reported"; value: T }
 export type ObservedGuildResourceMedia = { state: "omitted" | "null" | "present" }
 export interface GuildResourceReadDiscriminant { state: "known" | "unknown"; code: number | null; name: string }
@@ -113,13 +127,13 @@ export interface GuildResourceReadServiceClient extends Pick<DiscordClient, "get
 }
 export interface GuildResourceReadServiceOptions {
   client: GuildResourceReadServiceClient
-  policy: Pick<ScopePolicy, "assertGuildProfileAuditable" | "assertStickerCatalogAuditable">
+  policy: Pick<ScopePolicy, "assertGuildProfileAuditable" | "assertStickerCatalogAuditable" | "assertGuildWidgetImageUrlAllowed">
   expectedApplicationId?: string
   expectedBotId?: string
 }
 export class GuildResourceReadEvidenceError extends Error {
   override name = "GuildResourceReadEvidenceError"
-  constructor() { super("Discord guild preview or sticker catalog evidence is invalid or unavailable") }
+  constructor() { super("Discord guild resource read evidence is invalid or unavailable") }
 }
 
 const SIGNAL_ABORTED = Object.getOwnPropertyDescriptor(AbortSignal.prototype, "aborted")!.get!
@@ -331,6 +345,27 @@ export class GuildResourceReadService {
     if (!applicationBot || canonicalId(required(applicationBot, "id")) !== botId || required(applicationBot, "bot") !== true || Object.hasOwn(applicationBot, "system") && applicationBot.system !== false) fail()
     return { id, botId }
   }
+  async #installedGuild(guildId: string, botId: string, ctx: Context, options: RequestOptions): Promise<void> {
+    const guild = await this.#read(() => this.#client.getGuild(guildId, options), ctx, options) as Data
+    if (!guild || canonicalId(required(guild, "id")) !== guildId) fail()
+    const member = await this.#read(() => this.#client.getGuildMember(guildId, botId, options), ctx, options) as Data
+    if (member && Object.hasOwn(member, "guild_id") && canonicalId(member.guild_id) !== guildId) fail()
+    const user = member && required(member, "user") as Data
+    if (!user || canonicalId(required(user, "id")) !== botId || required(user, "bot") !== true || Object.hasOwn(user, "system") && user.system !== false) fail()
+  }
+  async getGuildWidgetImageUrl(guildId: string, style: GuildWidgetImageStyle = "shield", options: RequestOptions = {}): Promise<GuildWidgetImageUrlResult> {
+    try {
+      guildId = canonicalId(guildId)
+      if (typeof style !== "string" || !GUILD_WIDGET_IMAGE_STYLES.includes(style)) fail()
+      const captured = optionsSnapshot(options)
+      canonicalId(this.#applicationId); canonicalId(this.#botId)
+      this.#policy.assertGuildWidgetImageUrlAllowed(guildId)
+      const ctx = context()
+      const application = await this.#identity(ctx, captured)
+      await this.#installedGuild(guildId, application.botId, ctx, captured)
+      return { application, guildId, style, url: `https://discord.com/api/guilds/${guildId}/widget.png?style=${style}`, widgetRequestMade: false, imageFetched: false, availability: "unverified", schemaVersion: SCHEMA_VERSION, status: "ok" }
+    } catch { throw new GuildResourceReadEvidenceError() }
+  }
   async getGuildPreview(guildId: string, options: RequestOptions = {}): Promise<GuildPreviewReadResult> {
     try {
       guildId = canonicalId(guildId)
@@ -340,12 +375,7 @@ export class GuildResourceReadService {
       if (!this.#client.getGuildPreview) fail()
       const ctx = context()
       const application = await this.#identity(ctx, captured)
-      const guild = await this.#read(() => this.#client.getGuild(guildId, captured), ctx, captured) as Data
-      if (!guild || canonicalId(required(guild, "id")) !== guildId) fail()
-      const member = await this.#read(() => this.#client.getGuildMember(guildId, application.botId, captured), ctx, captured) as Data
-      if (member && Object.hasOwn(member, "guild_id") && canonicalId(member.guild_id) !== guildId) fail()
-      const user = member && required(member, "user") as Data
-      if (!user || canonicalId(required(user, "id")) !== application.botId || required(user, "bot") !== true || Object.hasOwn(user, "system") && user.system !== false) fail()
+      await this.#installedGuild(guildId, application.botId, ctx, captured)
       const preview = previewProjection(await this.#read(() => this.#client.getGuildPreview!(guildId, captured), ctx, captured), guildId, ctx)
       const proof = evidence(ctx)
       return { application, guildId, preview, evidence: proof, privacy: PRIVACY, schemaVersion: SCHEMA_VERSION, status: proof.completeSupportedProjection ? "ok" : "partial" }

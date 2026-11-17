@@ -222,6 +222,8 @@ export interface PolicyDescription {
   scheduledEventGuildIds: string[]
   scheduledEventRootCount: number
   scheduledEventUserAuditEnabled: boolean
+  widgetImageUrlsEnabled: boolean
+  widgetImageGuildIds: string[]
   stickerCatalogAuditEnabled: boolean
   soundboardAuditEnabled: boolean
   soundboardChangesEnabled: boolean
@@ -418,6 +420,8 @@ export class ScopePolicy {
   readonly #allowScheduledEventAudit: boolean
   readonly #allowScheduledEventChanges: boolean
   readonly #allowScheduledEventUserAudit: boolean
+  readonly #allowWidgetImageUrls: boolean
+  readonly #widgetImageGuildIds: ReadonlySet<string>
   readonly #allowStickerCatalogAudit: boolean
   readonly #allowSoundboardAudit: boolean
   readonly #allowSoundboardChanges: boolean
@@ -678,6 +682,8 @@ export class ScopePolicy {
     | "allowScheduledEventAudit"
     | "allowScheduledEventChanges"
     | "allowScheduledEventUserAudit"
+    | "allowWidgetImageUrls"
+    | "widgetImageGuildIds"
     | "allowStickerCatalogAudit"
     | "allowSoundboardAudit"
     | "allowSoundboardChanges"
@@ -942,6 +948,8 @@ export class ScopePolicy {
     this.#allowScheduledEventAudit = config.allowScheduledEventAudit ?? false
     this.#allowScheduledEventChanges = config.allowScheduledEventChanges ?? false
     this.#allowScheduledEventUserAudit = config.allowScheduledEventUserAudit ?? false
+    this.#allowWidgetImageUrls = config.allowWidgetImageUrls ?? false
+    this.#widgetImageGuildIds = config.widgetImageGuildIds ?? new Set()
     this.#allowStickerCatalogAudit = config.allowStickerCatalogAudit ?? false
     this.#allowSoundboardAudit = config.allowSoundboardAudit ?? false
     this.#allowSoundboardChanges = config.allowSoundboardChanges ?? false
@@ -1469,6 +1477,8 @@ export class ScopePolicy {
       scheduledEventUserAuditEnabled: this.#allowScheduledEventAudit
         && this.#allowScheduledEventUserAudit
         && this.#scheduledEventGuildIds.size > 0,
+      widgetImageUrlsEnabled: this.#allowWidgetImageUrls && this.#widgetImageGuildIds.size > 0,
+      widgetImageGuildIds: [...this.#widgetImageGuildIds].sort(),
       stickerCatalogAuditEnabled: this.#allowStickerCatalogAudit,
       soundboardAuditEnabled: this.#allowSoundboardAudit
         && this.#soundboardGuildIds.size > 0,
@@ -1963,6 +1973,12 @@ export class ScopePolicy {
     if (!this.#allowGuildIncidentChanges) {
       throw new PolicyError("Discord guild incident-action changes are disabled by connector configuration")
     }
+  }
+
+  assertGuildWidgetImageUrlAllowed(guildId: string): void {
+    this.assertGuildAllowed(guildId)
+    if (!this.#allowWidgetImageUrls) throw new PolicyError("Discord widget image URL generation is disabled by connector configuration")
+    if (!this.#widgetImageGuildIds.has(guildId)) throw new PolicyError("Discord guild is outside the exact widget image URL scope")
   }
 
   assertGuildProfileAuditable(guildId: string): void {

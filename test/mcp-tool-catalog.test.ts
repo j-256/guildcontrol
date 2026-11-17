@@ -937,3 +937,13 @@ test("associated Stage setup reports independent scopes and creator-sensitive lo
     assert.ok(requirements.discord.conditions.some(row => row.case === "start-notification" && row.permissions.includes("MENTION_EVERYONE")))
   }
 })
+
+test("widget image URL setup keeps exact independent read authority without management permission", () => {
+  assert.equal(MCP_TOOL_CATALOG.get_guild_widget_image_url.toolset, "widget-images")
+  const requirement = mcpToolStaticRequirements("get_guild_widget_image_url", "widget-images")
+  assert.equal(requirement.targetScope, "guild")
+  assert.equal(requirement.authentication, "bot")
+  assert.deepEqual(requirement.configuration.policyPaths, ["$.capabilities.widgetImageUrls", "$.readScope.guildIds", "$.scopes.widgetImageGuildIds"])
+  assert.deepEqual(requirement.discord.permissions, [])
+  assert.deepEqual(requirement.discord.intents, [])
+})

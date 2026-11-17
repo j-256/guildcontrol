@@ -363,6 +363,7 @@ function guidanceService(options: {
     throw new Error("Unexpected service call")
   }
   const service: DiscordToolService = {
+    getGuildWidgetImageUrl: async () => { throw new Error("Unexpected widget image URL read") },
     getGuildPreview: unexpected,
     listStickerPacks: unexpected,
     getApplicationCommandDefinition: unexpected,
@@ -2416,6 +2417,8 @@ function guidanceService(options: {
         scheduledEventGuildIds: [],
         scheduledEventRootCount: 0,
         scheduledEventUserAuditEnabled: false,
+        widgetImageUrlsEnabled: false,
+        widgetImageGuildIds: [],
         stickerCatalogAuditEnabled: false,
         soundboardAuditEnabled: false,
         soundboardChangesEnabled: false,

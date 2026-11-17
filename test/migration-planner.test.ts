@@ -583,3 +583,21 @@ test("audited associated Stage migration states observed effects and separate au
     assert.match(mapping.instruction, /schema\/prose omission conflicts remain qualified/u)
   }
 })
+
+test("audited widget variants distinguish pure URL synthesis from settings and public JSON", async () => {
+  const cappyeo = await createMigrationPlan("cappyeo@0.34.1", { checkCatalog: checkDiscordCatalog })
+  const locator = cappyeo.mappings.find(row => row.sourceTools.includes("guild_get_widget_image_url"))!
+  assert.equal(locator.disposition, "review-required")
+  assert.deepEqual(locator.targetTools, ["get_guild_widget_image_url"])
+  assert.match(locator.instruction, /No widget or image request.*availability proof/u)
+  assert.match(locator.instruction, /shield as the default/u)
+  const json = cappyeo.mappings.find(row => row.sourceTools.includes("guild_get_widget"))!
+  assert.deepEqual(json.targetTools, [])
+  assert.match(json.instruction, /GET can generate an invite/u)
+  const orygn = await createMigrationPlan("orygn@2.0.0", { checkCatalog: checkDiscordCatalog })
+  const settings = orygn.mappings.find(row => row.sourceTools.includes("get_server_widget"))!
+  assert.equal(settings.disposition, "review-required")
+  assert.deepEqual(settings.targetTools, ["get_guild_widget_settings"])
+  assert.match(settings.instruction, /authenticated widget settings, not public widget JSON/u)
+  assert.match(settings.instruction, /equivalence remains uncertified/u)
+})

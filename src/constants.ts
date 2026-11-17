@@ -154,6 +154,7 @@ export const MCP_TOOLSET_NAMES = [
   "voice-moderation",
   "welcome-screen",
   "webhooks",
+  "widget-images",
   "widget-settings",
 ] as const
 
@@ -691,6 +692,7 @@ export const CONNECTOR_LIMITS = Object.freeze({
   threadGovernanceUserAllowlist: 100,
   threadPageDefault: 50,
   welcomeScreenGuildAllowlist: 100,
+  widgetImageGuildAllowlist: 100,
   widgetSettingsGuildAllowlist: 100,
 })
 

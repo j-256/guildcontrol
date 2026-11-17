@@ -27,7 +27,14 @@ function catalog() {
   }] }
 }
 
-async function fixture(context: test.TestContext, options: { previewEnabled?: boolean; catalogEnabled?: boolean; failure?: "identity" | "guild" | "member" | "preview403" | "preview404" | "catalog429" } = {}) {
+async function fixture(context: test.TestContext, options: {
+  previewEnabled?: boolean
+  catalogEnabled?: boolean
+  widgetImageEnabled?: boolean
+  widgetImageScoped?: boolean
+  widgetGuildReadable?: boolean
+  failure?: "identity" | "applicationBot" | "user" | "guild" | "member" | "memberBot" | "memberGuild" | "preview403" | "preview404" | "catalog429"
+} = {}) {
   const root = await realpath(await mkdtemp(join(tmpdir(), "guildcontrol-resource-reads-")))
   context.after(() => rm(root, { recursive: true, force: true }))
   let globalFetchCalls = 0
@@ -47,11 +54,11 @@ async function fixture(context: test.TestContext, options: { previewEnabled?: bo
       const response = (value: unknown, status = 200) => new Response(JSON.stringify(value), { status, headers: { "content-type": "application/json" } })
       if (path === "/applications/@me") {
         afterApplication?.()
-        return response({ id: options.failure === "identity" ? "1" : APP, bot: { id: BOT, bot: true, username: PRIVATE }, name: PRIVATE, description: PRIVATE })
+        return response({ id: options.failure === "identity" ? "1" : APP, bot: { id: options.failure === "applicationBot" ? "1" : BOT, bot: true, username: PRIVATE }, name: PRIVATE, description: PRIVATE })
       }
-      if (path === "/users/@me") return response({ id: BOT, bot: true, username: PRIVATE })
+      if (path === "/users/@me") return response({ id: options.failure === "user" ? "1" : BOT, bot: true, username: PRIVATE })
       if (path === `/guilds/${GUILD}`) return response({ id: options.failure === "guild" ? "1" : GUILD, name: PRIVATE, owner_id: "400000000000000001", features: [] })
-      if (path === `/guilds/${GUILD}/members/${BOT}`) return response({ user: { id: options.failure === "member" ? "1" : BOT, bot: true, username: PRIVATE }, roles: [] })
+      if (path === `/guilds/${GUILD}/members/${BOT}`) return response({ user: { id: options.failure === "member" ? "1" : BOT, bot: options.failure !== "memberBot", username: PRIVATE }, roles: [], ...(options.failure === "memberGuild" ? { guild_id: "1" } : {}) })
       if (path === `/guilds/${GUILD}/preview`) {
         if (options.failure === "preview403" || options.failure === "preview404") return response({ code: PRIVATE, message: PRIVATE }, options.failure === "preview403" ? 403 : 404)
         return response(bodies.preview)
@@ -63,9 +70,9 @@ async function fixture(context: test.TestContext, options: { previewEnabled?: bo
       throw new Error("Unexpected synthetic resource-read route")
     },
   })
-  const config = loadFixtureConfig({ token: TOKEN, identity: { applicationId: APP, botId: BOT }, readScope: { guildIds: [GUILD] },
-    capabilities: { guildProfileAudit: options.previewEnabled ?? true, stickerCatalogAudit: options.catalogEnabled ?? true },
-    scopes: { guildProfileGuildIds: [GUILD] }, storage: { auditFile: join(root, "activity.jsonl") } })
+  const config = loadFixtureConfig({ token: TOKEN, identity: { applicationId: APP, botId: BOT }, readScope: { guildIds: options.widgetGuildReadable === false ? ["100000000000000002"] : [GUILD] },
+    capabilities: { guildProfileAudit: options.previewEnabled ?? true, stickerCatalogAudit: options.catalogEnabled ?? true, widgetImageUrls: options.widgetImageEnabled ?? false },
+    scopes: { guildProfileGuildIds: options.widgetGuildReadable === false ? [] : [GUILD], widgetImageGuildIds: options.widgetImageScoped === false ? [] : [GUILD] }, storage: { auditFile: join(root, "activity.jsonl") } })
   const service = new ConnectorService({ config, client, activityStore: new JsonlActivityLog(config.auditFile) })
   return { root, calls, bodies, client, service, afterApplication(callback: () => void) { afterApplication = callback }, globalFetchCalls: () => globalFetchCalls }
 }
@@ -144,4 +151,100 @@ test("older injected clients remain usable and unavailable new methods fail befo
   await assert.rejects(f.service.getGuildPreview(GUILD), privateError)
   await assert.rejects(f.service.listStickerPacks(), privateError)
   assert.deepEqual(f.calls, [])
+})
+
+test("widget image locator actual facade formats all five fixed styles after fresh scoped proof without requesting images", async context => {
+  const f = await fixture(context, { widgetImageEnabled: true })
+  const authorityReads = ["/applications/@me", "/users/@me", `/guilds/${GUILD}`, `/guilds/${GUILD}/members/${BOT}`]
+  const styles = ["shield", "banner1", "banner2", "banner3", "banner4"] as const
+  for (const style of styles) {
+    const result = await f.service.getGuildWidgetImageUrl(GUILD, style)
+    assert.deepEqual(result, {
+      application: { id: APP, botId: BOT }, guildId: GUILD, style,
+      url: `https://discord.com/api/guilds/${GUILD}/widget.png?style=${style}`,
+      widgetRequestMade: false, imageFetched: false, availability: "unverified", schemaVersion: 1, status: "ok",
+    })
+    assert.deepEqual(f.calls.slice(-authorityReads.length), authorityReads)
+    assert.doesNotMatch(JSON.stringify(result), new RegExp(PRIVATE))
+  }
+  const defaultStyle = await f.service.getGuildWidgetImageUrl(GUILD)
+  const explicitDefault = await f.service.getGuildWidgetImageUrl(GUILD, undefined)
+  assert.equal(defaultStyle.style, "shield")
+  assert.equal(defaultStyle.url, `https://discord.com/api/guilds/${GUILD}/widget.png?style=shield`)
+  assert.deepEqual(explicitDefault, defaultStyle)
+  assert.equal(f.calls.length, authorityReads.length * (styles.length + 2))
+  assert.equal(f.calls.some(path => /widget|\.png|preview|sticker|roles|channels/u.test(path)), false)
+  assert.deepEqual(await readdir(f.root), [])
+  assert.equal(f.globalFetchCalls(), 0)
+})
+
+test("widget image locator actual facade requires its independent capability exact guild scope and readable guild", async context => {
+  const disabled = await fixture(context, { widgetImageEnabled: false })
+  await assert.rejects(disabled.service.getGuildWidgetImageUrl(GUILD), privateError)
+  assert.deepEqual(disabled.calls, [])
+  assert.deepEqual(await readdir(disabled.root), [])
+  assert.equal(disabled.globalFetchCalls(), 0)
+  await assert.rejects(fixture(context, { widgetImageEnabled: true, widgetImageScoped: false }), /widgetImageUrls requires exact/u)
+  await assert.rejects(fixture(context, { widgetImageEnabled: true, widgetGuildReadable: false, previewEnabled: false }), /widgetImageGuildIds.*readScope|widgetImageGuildIds.*guild/u)
+  const f = await fixture(context, { widgetImageEnabled: true })
+  await assert.rejects(f.service.getGuildWidgetImageUrl("100000000000000002"), privateError)
+  assert.deepEqual(f.calls, [])
+})
+
+test("widget image locator actual facade rejects malformed styles IDs and options before provider callbacks", async context => {
+  const f = await fixture(context, { widgetImageEnabled: true })
+  let callbacks = 0
+  const coercion = { toString() { callbacks++; return "shield" }, valueOf() { callbacks++; return 1 } }
+  const proxy = new Proxy({}, { getPrototypeOf() { callbacks++; return Object.prototype }, ownKeys() { callbacks++; return [] }, get() { callbacks++; return undefined } })
+  for (const style of [null, "", "Shield", "banner5", "shield&redirect=elsewhere", 1, coercion, proxy]) await assert.rejects(f.service.getGuildWidgetImageUrl(GUILD, style as never), privateError)
+  for (const id of ["0", `0${GUILD}`, "18446744073709551616", "1/other", coercion, proxy]) await assert.rejects(f.service.getGuildWidgetImageUrl(id as never), privateError)
+  const getter = Object.defineProperty({}, "signal", { enumerable: true, get() { callbacks++; return new AbortController().signal } })
+  const signal = new AbortController().signal
+  Object.setPrototypeOf(signal, new Proxy(AbortSignal.prototype, { getPrototypeOf() { callbacks++; return AbortSignal.prototype } }))
+  for (const options of [getter, proxy, { signal }, { unknown: true }]) await assert.rejects(f.service.getGuildWidgetImageUrl(GUILD, "shield", options as never), privateError)
+  assert.equal(callbacks, 0)
+  assert.deepEqual(f.calls, [])
+  assert.equal(f.globalFetchCalls(), 0)
+})
+
+test("widget image locator actual facade refuses contradictory identity guild and member anchors on every call", async context => {
+  for (const failure of ["identity", "applicationBot", "user", "guild", "member", "memberBot", "memberGuild"] as const) {
+    const f = await fixture(context, { widgetImageEnabled: true, failure })
+    await assert.rejects(f.service.getGuildWidgetImageUrl(GUILD), privateError)
+    assert.equal(f.calls.length > 0, true)
+    assert.equal(f.calls.some(path => /widget|\.png|preview|sticker/u.test(path)), false)
+    assert.deepEqual(await readdir(f.root), [])
+  }
+  const mutableOptions: { widgetImageEnabled: boolean; failure?: "guild" } = { widgetImageEnabled: true }
+  const f = await fixture(context, mutableOptions)
+  assert.equal((await f.service.getGuildWidgetImageUrl(GUILD)).status, "ok")
+  const readsBefore = f.calls.length
+  mutableOptions.failure = "guild"
+  await assert.rejects(f.service.getGuildWidgetImageUrl(GUILD), privateError)
+  assert.equal(f.calls.length > readsBefore, true)
+  assert.equal(f.calls.filter(path => path === "/applications/@me").length, 2)
+  assert.equal(f.calls.filter(path => path === `/guilds/${GUILD}`).length, 2)
+  assert.equal(f.globalFetchCalls(), 0)
+})
+
+test("widget image locator actual facade preserves original native cancellation without fetching or persisting", async context => {
+  const f = await fixture(context, { widgetImageEnabled: true })
+  const early = new AbortController()
+  early.abort(PRIVATE)
+  await assert.rejects(f.service.getGuildWidgetImageUrl(GUILD, "shield", { signal: early.signal }), privateError)
+  assert.deepEqual(f.calls, [])
+  const original = new AbortController()
+  const options = { signal: original.signal }
+  let callbacks = 0
+  f.afterApplication(() => {
+    options.signal = new AbortController().signal
+    Object.defineProperty(original.signal, "aborted", { get() { callbacks++; return false } })
+    Object.defineProperty(original.signal, "throwIfAborted", { value() { callbacks++ } })
+    original.abort(PRIVATE)
+  })
+  await assert.rejects(f.service.getGuildWidgetImageUrl(GUILD, "banner4", options), privateError)
+  assert.deepEqual(f.calls, ["/applications/@me"])
+  assert.equal(callbacks, 0)
+  assert.deepEqual(await readdir(f.root), [])
+  assert.equal(f.globalFetchCalls(), 0)
 })

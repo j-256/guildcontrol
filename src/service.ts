@@ -15,6 +15,8 @@ import { captureWebhookAvatarValue, captureWebhookAvatarRequestOptions } from ".
 import {
   GuildResourceReadService,
   type GuildPreviewReadResult,
+  type GuildWidgetImageStyle,
+  type GuildWidgetImageUrlResult,
   type StickerPackCatalogReadResult,
 } from "./guild-resource-read-service.js"
 import {
@@ -3457,6 +3459,10 @@ export class ConnectorService {
       guildId,
       options,
     )
+  }
+
+  async getGuildWidgetImageUrl(guildId: string, style?: GuildWidgetImageStyle, options: RequestOptions = {}): Promise<GuildWidgetImageUrlResult> {
+    return this.#guildResourceReadService.getGuildWidgetImageUrl(guildId, style, options)
   }
 
   async getGuildPreview(guildId: string, options: RequestOptions = {}): Promise<GuildPreviewReadResult> {

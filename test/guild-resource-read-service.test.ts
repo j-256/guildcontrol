@@ -1,6 +1,7 @@
 import assert from "node:assert/strict"
 import test from "node:test"
 import { DiscordClient } from "../src/discord-client.js"
+import { SCHEMA_VERSION } from "../src/constants.js"
 
 async function backend() {
   const module = await import("../src/guild-resource-read-service.js").catch(() => null)
@@ -39,7 +40,7 @@ async function fixture() {
     getGuildPreview: async () => { calls.push("preview"); return state.preview },
     listStickerPacks: async () => { calls.push("packs"); return state.catalog },
   }
-  const policy = { assertGuildProfileAuditable: (_id: string) => {}, assertStickerCatalogAuditable: () => {} }
+  const policy = { assertGuildProfileAuditable: (_id: string) => {}, assertStickerCatalogAuditable: () => {}, assertGuildWidgetImageUrlAllowed: (_id: string) => {} }
   function service(options: Partial<import("../src/guild-resource-read-service.js").GuildResourceReadServiceOptions> = {}) {
     return new module.GuildResourceReadService({ client, policy, expectedApplicationId: APP, expectedBotId: BOT, ...options })
   }
@@ -441,5 +442,102 @@ test("captured outer options cannot replace cancellation while the private signa
     assert.equal(f.calls.includes("user"), false)
     assert.equal(f.calls.includes("preview"), false)
     assert.equal(f.calls.includes("packs"), false)
+  }
+})
+
+
+test("widget locator returns every fixed style and default after only fresh installed identity reads", async () => {
+  const f = await fixture()
+  assert.deepEqual(f.module.GUILD_WIDGET_IMAGE_STYLES, ["shield", "banner1", "banner2", "banner3", "banner4"])
+  assert.equal(Object.isFrozen(f.module.GUILD_WIDGET_IMAGE_STYLES), true)
+  const service = f.service()
+  for (const style of [undefined, ...f.module.GUILD_WIDGET_IMAGE_STYLES]) {
+    f.calls.length = 0
+    const result = await service.getGuildWidgetImageUrl(GUILD, style)
+    assert.deepEqual(f.calls, ["application", "user", "guild", "member"])
+    assert.deepEqual(result, { application: { id: APP, botId: BOT }, guildId: GUILD, style: style ?? "shield", url: `https://discord.com/api/guilds/${GUILD}/widget.png?style=${style ?? "shield"}`, widgetRequestMade: false, imageFetched: false, availability: "unverified", schemaVersion: SCHEMA_VERSION, status: "ok" })
+    assert.doesNotMatch(JSON.stringify(result), /private-|username|avatar|enabled|instant_invite|presence/)
+  }
+})
+
+test("widget locator rejects invalid scalar intent and policy before any provider callback", async () => {
+  for (const field of ["guild", "style"] as const) {
+    for (const value of [null, "", "0", "0300", "../300", "banner5", {}, new String("shield")]) {
+      const f = await fixture()
+      let callbacks = 0
+      const coercible = Object.assign({}, { toString() { callbacks++; return "shield" } })
+      for (const bad of [value, coercible, new Proxy({}, { getPrototypeOf() { callbacks++; return Object.prototype } })]) {
+        await assert.rejects(f.service().getGuildWidgetImageUrl(field === "guild" ? bad as never : GUILD, field === "style" ? bad as never : undefined))
+        assert.equal(callbacks, 0)
+        assert.deepEqual(f.calls, [])
+      }
+    }
+  }
+  const f = await fixture()
+  f.policy.assertGuildWidgetImageUrlAllowed = () => { throw new Error("private-policy") }
+  await assert.rejects(f.service().getGuildWidgetImageUrl(GUILD), error => { assert.doesNotMatch(String(error), /private-policy/); assert.equal((error as Error).cause, undefined); return true })
+  assert.deepEqual(f.calls, [])
+})
+
+test("widget locator independently refuses changed pins and contradictory installed anchors", async () => {
+  for (const field of ["application", "user", "guild", "member"] as const) {
+    const f = await fixture()
+    const service = f.service()
+    await service.getGuildWidgetImageUrl(GUILD)
+    f.state[field] = field === "application" ? { id: "999", bot: { id: BOT, bot: true } } : field === "user" ? { id: "999", bot: true } : field === "guild" ? { id: "999" } : { user: { id: BOT, bot: true }, guild_id: "999" }
+    await assert.rejects(service.getGuildWidgetImageUrl(GUILD))
+    assert.equal(f.calls.filter(call => call === "application").length, 2)
+    assert.equal(f.calls.includes("preview"), false)
+    assert.equal(f.calls.includes("packs"), false)
+  }
+  const f = await fixture()
+  for (const pin of [undefined, "0", "0100"]) {
+    await assert.rejects(new f.module.GuildResourceReadService({ client: f.client, policy: f.policy, expectedBotId: BOT, ...(pin === undefined ? {} : { expectedApplicationId: pin }) }).getGuildWidgetImageUrl(GUILD))
+    assert.deepEqual(f.calls, [])
+  }
+})
+
+test("widget locator captures options and provider graphs without callback execution", async () => {
+  for (const mode of ["options-getter", "options-proxy", "signal-override", "member-getter", "member-proxy", "member-inherited", "guild-inherited", "member-noncanonical"] as const) {
+    const f = await fixture()
+    let callbacks = 0
+    const signal = new AbortController().signal
+    let options: import("../src/types.js").RequestOptions = { signal }
+    if (mode === "options-getter") options = Object.defineProperty({}, "signal", { enumerable: true, get() { callbacks++; return signal } })
+    if (mode === "options-proxy") options = new Proxy(options, { getPrototypeOf() { callbacks++; return Object.prototype } })
+    if (mode === "signal-override") Object.defineProperty(signal, "aborted", { get() { callbacks++; return false } })
+    if (mode === "member-getter") f.state.member = { get user() { callbacks++; return { id: BOT, bot: true } } }
+    if (mode === "member-proxy") f.state.member = new Proxy({}, { ownKeys() { callbacks++; return [] } })
+    if (mode === "member-inherited") f.state.member = Object.create({ user: { id: BOT, bot: true } })
+    if (mode === "guild-inherited") f.state.guild = Object.create({ id: GUILD })
+    if (mode === "member-noncanonical") f.state.member = { user: { id: "0200", bot: true } }
+    await assert.rejects(f.service().getGuildWidgetImageUrl(GUILD, undefined, options))
+    assert.equal(callbacks, 0, mode)
+    if (mode.startsWith("options-") || mode === "signal-override") assert.deepEqual(f.calls, [])
+  }
+})
+
+test("widget locator privately pins cancellation before provider awaits and sanitizes failures", async () => {
+  for (const mode of ["pre-abort", "captured-options", "last-read-abort", "provider-error"] as const) {
+    const f = await fixture()
+    const controller = new AbortController()
+    const options = { signal: controller.signal }
+    if (mode === "pre-abort") controller.abort()
+    if (mode === "captured-options") f.client.getCurrentApplication = async (captured?: import("../src/types.js").RequestOptions) => {
+      assert.ok(captured?.signal)
+      assert.notEqual(captured.signal, controller.signal)
+      assert.equal(Reflect.set(captured, "signal", new AbortController().signal), false)
+      options.signal = new AbortController().signal
+      controller.abort()
+      return f.state.application as never
+    }
+    if (mode === "last-read-abort") f.client.getGuildMember = async () => { controller.abort(); return f.state.member as never }
+    let callbacks = 0
+    if (mode === "provider-error") f.client.getGuild = async () => { throw new Proxy(new Error("private-provider"), { getPrototypeOf() { callbacks++; return Error.prototype } }) }
+    await assert.rejects(f.service().getGuildWidgetImageUrl(GUILD, "banner4", options), error => { assert.doesNotMatch(String(error) + JSON.stringify(error), /private-provider/); assert.equal((error as Error).cause, undefined); return true })
+    assert.equal(callbacks, 0)
+    assert.equal(f.calls.includes("preview"), false)
+    assert.equal(f.calls.includes("packs"), false)
+    if (mode === "pre-abort" || mode === "captured-options") assert.deepEqual(f.calls, [])
   }
 })

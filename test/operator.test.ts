@@ -363,6 +363,8 @@ function status(
       scheduledEventGuildIds: [],
       scheduledEventRootCount: 0,
       scheduledEventUserAuditEnabled: false,
+      widgetImageUrlsEnabled: false,
+      widgetImageGuildIds: [],
       stickerCatalogAuditEnabled: false,
       soundboardAuditEnabled: false,
       soundboardChangesEnabled: false,
@@ -527,6 +529,7 @@ function toolService(
     throw new Error("Unexpected smoke service call")
   }
   return {
+    getGuildWidgetImageUrl: async () => { throw new Error("Unexpected widget image URL read") },
     getGuildPreview: async () => { throw new Error("Synthetic preview fixture is not selected") },
     listStickerPacks: async () => { throw new Error("Synthetic catalog fixture is not selected") },
     getGuildBotProfile: unexpected,

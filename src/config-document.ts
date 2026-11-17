@@ -301,6 +301,7 @@ export const CONFIG_CAPABILITY_NAMES = Object.freeze([
   "webhookMessageDeletions",
   "webhookMessageDelivery",
   "widgetPublicExposure",
+  "widgetImageUrls",
   "widgetSettingsAudit",
   "widgetSettingsChanges",
 ] as const)
@@ -406,6 +407,7 @@ export const CONFIG_SCOPE_NAMES = Object.freeze([
   "webhookChannelIds",
   "webhookGuildIds",
   "webhookMessageChannelIds",
+  "widgetImageGuildIds",
   "widgetSettingsGuildIds",
 ] as const)
 
@@ -501,6 +503,7 @@ const GUILD_SCOPE_NAMES = Object.freeze([
   "threadGuildIds",
   "webhookGuildIds",
   "welcomeScreenGuildIds",
+  "widgetImageGuildIds",
   "widgetSettingsGuildIds",
 ] satisfies readonly ConnectorConfigScopeName[])
 
@@ -798,6 +801,7 @@ function capabilityDescription(documentKey: string): string {
     return APPLICATION_ROLE_CONNECTION_METADATA_CHANGES_CAPABILITY_DESCRIPTION
   }
   if (documentKey === "webhookAvatars") return "Allow separately reviewed static local-image default avatar set or clear for exact Incoming webhook administration"
+  if (documentKey === "widgetImageUrls") return "Allow exact installed-guild widget image URL synthesis without requesting images or verifying availability"
   if (documentKey === "stickerCatalogAudit") return "Allow a bounded read of the standard sticker-pack catalog without purchase, download or sending authority"
   if (documentKey === "guildMediaChanges") return "Allow separately reviewed server icon, banner, invite splash and discovery splash changes in exact guild media scope"
   if (documentKey === "guildBotProfileAudit") return "Allow exact-guild inspection of the pinned bot member avatar/banner override metadata"
