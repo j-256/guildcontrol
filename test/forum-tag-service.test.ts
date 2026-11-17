@@ -4,6 +4,7 @@ import test from "node:test"
 import type { ActivityEntry, ActivityStore } from "../src/activity-log.js"
 import type {
   DiscordForumTagState,
+  DiscordGuildEmojiEligibility,
   ModifyForumTagInput,
 } from "../src/discord-client.js"
 import {
@@ -33,6 +34,7 @@ const FORUM_ID = "300000000000000001"
 const BOT_ID = "400000000000000001"
 const OWNER_ID = "400000000000000002"
 const BOT_ROLE_ID = "500000000000000001"
+const RESTRICTED_ROLE_ID = "500000000000000002"
 const SUPPORT_TAG_ID = "600000000000000001"
 const STAFF_TAG_ID = "600000000000000002"
 const CREATED_TAG_ID = "600000000000000003"
@@ -118,6 +120,7 @@ class MemoryOperationStore implements OperationStore {
 interface FixtureState {
   activityFailureAt: number | null
   botMember: DiscordGuildMember
+  emojis: DiscordGuildEmojiEligibility[]
   forum: DiscordForumTagState
   mutationError: unknown
   preflightError: unknown
@@ -135,6 +138,7 @@ function fixture(options: { permissions?: bigint; state?: Partial<FixtureState> 
       roles: [BOT_ROLE_ID],
       user: { bot: true, id: BOT_ID, username: "connector" },
     },
+    emojis: [{ id: CUSTOM_EMOJI_ID, available: true, managed: false, roleIds: [] }],
     forum: forum(),
     mutationError: undefined,
     preflightError: undefined,
@@ -143,6 +147,7 @@ function fixture(options: { permissions?: bigint; state?: Partial<FixtureState> 
     roles: [
       role(GUILD_ID, 0n, 0),
       role(BOT_ROLE_ID, permissions, 10),
+      role(RESTRICTED_ROLE_ID, 0n, 1),
     ],
     ...options.state,
   }
@@ -171,6 +176,11 @@ function fixture(options: { permissions?: bigint; state?: Partial<FixtureState> 
   }
   const operationStore = new MemoryOperationStore(events)
   const client: ForumTagServiceClient = {
+    async listGuildEmojiEligibility(guildId) {
+      assert.equal(guildId, GUILD_ID)
+      events.push("discord:emoji-eligibility")
+      return structuredClone(state.emojis)
+    },
     async getGuild(guildId) {
       return { id: guildId, name: "Private Guild", owner_id: OWNER_ID }
     },
@@ -697,4 +707,146 @@ test("forum-tag planning requires MANAGE_CHANNELS", async () => {
     ForumTagEvidenceError,
   )
   assert.equal(target.patches.length, 0)
+})
+
+
+function customEmojiRequest(action: "create" | "update-metadata" = "create"): ForumTagChangeRequest {
+  return {
+    action,
+    auditReason: AUDIT_REASON,
+    channelId: FORUM_ID,
+    customEmojiId: CUSTOM_EMOJI_ID,
+    guildId: GUILD_ID,
+    name: "Custom selected",
+    operationKey: OPERATION_KEY,
+    ...(action === "update-metadata" ? { tagId: SUPPORT_TAG_ID } : {}),
+  } as ForumTagChangeRequest
+}
+
+test("forum-tag custom emoji requests accept exact IDs and reject Unicode presence conflicts", () => {
+  for (const action of ["create", "update-metadata"] as const) {
+    const normalized = normalizeForumTagChangeRequest(customEmojiRequest(action))
+    assert.equal(normalized.action, action)
+    assert.ok("customEmojiId" in normalized)
+    assert.equal(normalized.customEmojiId, CUSTOM_EMOJI_ID)
+    if (normalized.action === "update-metadata") assert.ok(normalized.requestedFields.includes("customEmojiId"))
+    for (const customEmojiId of [null, undefined, "", "not-an-id", "0"]) {
+      assert.throws(() => normalizeForumTagChangeRequest({ ...customEmojiRequest(action), customEmojiId } as never), /emoji|request is invalid/u)
+    }
+    for (const unicodeEmoji of [null, "✅", undefined]) {
+      assert.throws(() => normalizeForumTagChangeRequest({ ...customEmojiRequest(action), unicodeEmoji } as never), /emoji|request is invalid/u)
+    }
+  }
+})
+
+test("forum-tag custom emoji create and update use exact eligible IDs with full ordered tag readback", async () => {
+  for (const action of ["create", "update-metadata"] as const) {
+    const target = fixture({ state: { emojis: [{ id: CUSTOM_EMOJI_ID, available: true, managed: false, roleIds: [action === "create" ? BOT_ROLE_ID : GUILD_ID] }] } })
+    const change = customEmojiRequest(action)
+    const plan = await target.service.plan(APPLICATION_ID, BOT_ID, change)
+    assert.equal(plan.localLimits.customEmojiIntroduction, true)
+    assert.equal(plan.customEmojiEvidence?.selectedId, CUSTOM_EMOJI_ID)
+    const index = action === "create" ? 2 : 0
+    assert.deepEqual(plan.desiredTags[index]?.emoji, { emojiId: CUSTOM_EMOJI_ID, kind: "custom" })
+    const result = await target.service.execute(APPLICATION_ID, BOT_ID, change, plan.digest)
+    assert.equal(result.status, "completed")
+    assert.equal(result.readbackMatched, true)
+    assert.equal(result.responseMatched, true)
+    assert.equal(target.patches.length, 1)
+    assert.equal(target.patches[0]?.tags[index]?.emojiId, CUSTOM_EMOJI_ID)
+    assert.equal(target.patches[0]?.tags[index]?.emojiName, null)
+    assert.deepEqual(result.observed.tags[index]?.emoji, { emojiId: CUSTOM_EMOJI_ID, kind: "custom" })
+    assert.deepEqual(result.observed.tags.map(({ id }) => id), action === "create" ? [SUPPORT_TAG_ID, STAFF_TAG_ID, CREATED_TAG_ID] : [SUPPORT_TAG_ID, STAFF_TAG_ID])
+    assert.doesNotMatch(JSON.stringify([target.activities, target.operationStore.lastReceipt]), /Custom selected|CUSTOM|customEmoji|roleIds|Reviewed forum-tag|forum-tag-operation|inventoryDigest/u)
+  }
+})
+
+test("forum-tag custom emoji selection rejects foreign, unavailable, managed, restricted, and incomplete eligibility", async () => {
+  const invalidInventories: unknown[] = [
+    null,
+    {},
+    [null],
+    [],
+    [{ id: CUSTOM_EMOJI_ID, available: false, managed: false, roleIds: [] }],
+    [{ id: CUSTOM_EMOJI_ID, available: true, managed: true, roleIds: [] }],
+    [{ id: CUSTOM_EMOJI_ID, available: true, managed: false, roleIds: [RESTRICTED_ROLE_ID] }],
+    [{ id: CUSTOM_EMOJI_ID, available: true, managed: false, roleIds: [OWNER_ID] }],
+    [{ id: CUSTOM_EMOJI_ID, managed: false, roleIds: [] }],
+    [{ id: CUSTOM_EMOJI_ID, available: true, managed: false, roleIds: [BOT_ROLE_ID, BOT_ROLE_ID] }],
+    [{ id: CUSTOM_EMOJI_ID, available: true, managed: false, roleIds: ["invalid"] }],
+    [{ id: CUSTOM_EMOJI_ID, available: true, managed: false, roleIds: [] }, { id: CUSTOM_EMOJI_ID, available: true, managed: false, roleIds: [] }],
+    Array.from({ length: 1_001 }, (_, index) => ({ id: String(BigInt(CUSTOM_EMOJI_ID) + BigInt(index)), available: true, managed: false, roleIds: [] })),
+  ]
+  for (const emojis of invalidInventories) {
+    const target = fixture({ state: { emojis: emojis as DiscordGuildEmojiEligibility[] } })
+    await assert.rejects(() => target.service.plan(APPLICATION_ID, BOT_ID, customEmojiRequest()), /emoji|eligibility/u)
+    assert.equal(target.patches.length, 0)
+    assert.equal(target.operationStore.receipts.size, 0)
+  }
+})
+
+test("forum-tag custom emoji eligibility freshness binds the complete minimized inventory", async () => {
+  const otherId = "700000000000000002"
+  const target = fixture({ state: { emojis: [
+    { id: CUSTOM_EMOJI_ID, available: true, managed: false, roleIds: [BOT_ROLE_ID, GUILD_ID] },
+    { id: otherId, available: true, managed: false, roleIds: [] },
+  ] } })
+  const change = customEmojiRequest()
+  const first = await target.service.plan(APPLICATION_ID, BOT_ID, change)
+  target.state.emojis.reverse()
+  target.state.emojis.find(({ id }) => id === CUSTOM_EMOJI_ID)!.roleIds.reverse()
+  const reordered = await target.service.plan(APPLICATION_ID, BOT_ID, change)
+  assert.equal(reordered.digest, first.digest)
+  target.state.emojis.find(({ id }) => id === otherId)!.available = false
+  await assert.rejects(() => target.service.execute(APPLICATION_ID, BOT_ID, change, first.digest), ForumTagPlanChangedError)
+  assert.equal(target.patches.length, 0)
+  assert.equal(target.operationStore.receipts.size, 0)
+})
+
+test("forum-tag custom emoji eligibility revocation prevents dispatch", async () => {
+  for (const field of ["available", "managed", "roles"] as const) {
+    const target = fixture()
+    const change = customEmojiRequest()
+    const plan = await target.service.plan(APPLICATION_ID, BOT_ID, change)
+    if (field === "available") target.state.emojis[0]!.available = false
+    if (field === "managed") target.state.emojis[0]!.managed = true
+    if (field === "roles") target.state.emojis[0]!.roleIds = [RESTRICTED_ROLE_ID]
+    await assert.rejects(() => target.service.execute(APPLICATION_ID, BOT_ID, change, plan.digest))
+    assert.equal(target.patches.length, 0)
+    assert.equal(target.operationStore.receipts.size, 0)
+  }
+})
+
+test("forum-tag Unicode clearing avoids custom eligibility reads and custom outcomes reject drift", async () => {
+  const clearing = fixture()
+  const clear = request({ action: "update-metadata", tagId: STAFF_TAG_ID, unicodeEmoji: null })
+  const plan = await clearing.service.plan(APPLICATION_ID, BOT_ID, clear)
+  const result = await clearing.service.execute(APPLICATION_ID, BOT_ID, clear, plan.digest)
+  assert.deepEqual(result.observed.tags[1]?.emoji, { kind: "none" })
+  assert.equal(clearing.events.includes("discord:emoji-eligibility"), false)
+  for (const drift of ["responseDrift", "readbackDrift"] as const) {
+    const target = fixture({ state: { [drift]: true } })
+    const change = customEmojiRequest()
+    const plan = await target.service.plan(APPLICATION_ID, BOT_ID, change)
+    await assert.rejects(() => target.service.execute(APPLICATION_ID, BOT_ID, change, plan.digest),
+      (error: unknown) => error instanceof ForumTagExecutionError && (error.result as { status: string }).status === "uncertain")
+    assert.equal(target.patches.length, 1)
+  }
+})
+
+
+test("forum-tag custom emoji semantic no-op remains record-free after eligibility proof", async () => {
+  const target = fixture()
+  const change: ForumTagChangeRequest = {
+    ...customEmojiRequest(), action: "create", name: "Staff", moderated: true,
+  }
+  const plan = await target.service.plan(APPLICATION_ID, BOT_ID, change)
+  const result = await target.service.execute(APPLICATION_ID, BOT_ID, change, plan.digest)
+  assert.equal(plan.status, "already-current")
+  assert.equal(result.status, "already-current")
+  assert.equal(result.tagId, STAFF_TAG_ID)
+  assert.ok(target.events.includes("discord:emoji-eligibility"))
+  assert.equal(target.patches.length, 0)
+  assert.equal(target.activities.length, 0)
+  assert.equal(target.operationStore.receipts.size, 0)
 })
