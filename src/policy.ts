@@ -227,6 +227,8 @@ export interface PolicyDescription {
   threadCreationEnabled: boolean
   threadAuditEnabled: boolean
   threadChangesEnabled: boolean
+  threadMemberDirectoryEnabled: boolean
+  threadMemberDirectoryIds: string[]
   threadRetirementEnabled: boolean
   threadRetirementIds: string[]
   threadGuildIds: string[]
@@ -399,6 +401,8 @@ export class ScopePolicy {
   readonly #allowThreadCreation: boolean
   readonly #allowThreadAudit: boolean
   readonly #allowThreadChanges: boolean
+  readonly #allowThreadMemberDirectory: boolean
+  readonly #threadMemberDirectoryIds: ReadonlySet<string>
   readonly #allowThreadRetirement: boolean
   readonly #allowWelcomeScreenAudit: boolean
   readonly #allowWelcomeScreenChanges: boolean
@@ -640,6 +644,7 @@ export class ScopePolicy {
     | "allowThreadAudit"
     | "allowThreadChanges"
     | "allowThreadRetirement"
+    | "allowThreadMemberDirectory"
     | "allowRoleNotifications"
     | "allowBroadcastNotifications"
     | "allowWelcomeScreenAudit"
@@ -753,6 +758,7 @@ export class ScopePolicy {
     | "threadGuildIds"
     | "threadIds"
     | "threadRetirementIds"
+    | "threadMemberDirectoryIds"
     | "roleNotificationGuildIds"
     | "roleNotificationChannelIds"
     | "roleNotificationRoleIds"
@@ -884,6 +890,8 @@ export class ScopePolicy {
     this.#allowThreadAudit = config.allowThreadAudit ?? false
     this.#allowThreadChanges = config.allowThreadChanges ?? false
     this.#allowThreadRetirement = config.allowThreadRetirement ?? false
+    this.#allowThreadMemberDirectory = config.allowThreadMemberDirectory ?? false
+    this.#threadMemberDirectoryIds = config.threadMemberDirectoryIds ?? new Set()
     this.#allowRoleNotifications = config.allowRoleNotifications ?? false
     this.#allowBroadcastNotifications = config.allowBroadcastNotifications ?? false
     this.#allowWelcomeScreenAudit = config.allowWelcomeScreenAudit ?? false
@@ -1420,6 +1428,8 @@ export class ScopePolicy {
       threadRetirementEnabled: this.#allowThreadAudit && this.#allowThreadRetirement
         && this.#threadGuildIds.size > 0 && this.#threadIds.size > 0 && this.#threadRetirementIds.size > 0,
       threadRetirementIds: [...this.#threadRetirementIds].sort(),
+      threadMemberDirectoryEnabled: this.#allowThreadAudit && this.#allowThreadMemberDirectory && this.#threadMemberDirectoryIds.size > 0 && this.#threadGuildIds.size > 0,
+      threadMemberDirectoryIds: [...this.#threadMemberDirectoryIds].sort(),
       roleNotificationGuildIds: [...this.#roleNotificationGuildIds].sort(),
       roleNotificationChannelIds: [...this.#roleNotificationChannelIds].sort(),
       roleNotificationRoleIds: [...this.#roleNotificationRoleIds].sort(),
@@ -3324,6 +3334,12 @@ export class ScopePolicy {
     if (!this.#threadMemberUserIds.has(userId)) {
       throw new PolicyError(`Discord user ${userId} is outside the thread-membership scope`)
     }
+  }
+
+  assertThreadMemberDirectoryAllowed(guildId: string, threadId: string): void {
+    this.assertThreadAuditable(guildId, threadId)
+    if (!this.#allowThreadMemberDirectory) throw new PolicyError("Discord thread member directory is disabled")
+    if (!this.#threadMemberDirectoryIds.has(threadId)) throw new PolicyError("Discord thread member directory target is outside the exact discovery scope")
   }
 
   assertThreadRetirementAllowed(thread: DiscordChannel): string {

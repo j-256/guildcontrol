@@ -163,6 +163,13 @@ const channel = (
 })
 
 const MCP_TOOLSET_REQUIREMENTS = Object.freeze({
+  "thread-member-directory": channel([
+    "$.capabilities.threadAudit", "$.capabilities.threadMemberDirectory", "$.scopes.threadGuildIds", "$.scopes.threadIds", "$.scopes.threadMemberDirectoryIds",
+  ], ["VIEW_CHANNEL"], {
+    conditions: [condition("private-thread-without-connector-membership", ["MANAGE_THREADS"])],
+    intents: [intent("GUILD_MEMBERS", "required")],
+    permissionMode: "conditional",
+  }),
   "broadcast-messages": channel([
     "$.capabilities.roleNotifications", "$.capabilities.broadcastNotifications",
     "$.scopes.roleNotificationGuildIds", "$.scopes.roleNotificationChannelIds", "$.scopes.roleNotificationRoleIds",

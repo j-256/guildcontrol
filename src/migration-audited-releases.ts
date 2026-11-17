@@ -1,5 +1,8 @@
 import type { MigrationGroupDefinition, MigrationSourceDefinition } from "./migration-manifests.js"
 
+const THREAD_MEMBER_DIRECTORY_INSTRUCTION = "Enable separate exact threadMemberDirectory discovery authority within audited readable thread scope and require usable application GUILD_MEMBERS capability. Call list_thread_members for one bounded exact-ID page, retain its afterUserId cursor explicitly, and inspect non-atomic coverage. Discord v10 member expansion is received and immediately discarded. Raw profiles, source display labels, fuzzy lookup, and complete snapshot semantics are not imported."
+const THREAD_MEMBER_DIRECTORY_TRUST_CHANGE = "Member enumeration becomes a separately opted-in exact-scope finite page with fresh inherited access checks, strict minimized projection, no directory persistence, and explicit incomplete-snapshot coverage. Discovered IDs grant no write authority."
+
 const CAPPYEO_GROUPS = Object.freeze([
   {
     disposition: "review-required",
@@ -282,14 +285,14 @@ const CAPPYEO_GROUPS = Object.freeze([
     trustChange: "No complete target equivalent is offered; manual adjacent operations do not preserve the source authority or execution contract.",
   },
   {
-    disposition: "intentionally-excluded",
+    disposition: "review-required",
     id: "thread-member-enumeration",
-    instruction: "Exact caller-known membership inspection does not enumerate thread members. No thread membership directory is offered.",
+    instruction: THREAD_MEMBER_DIRECTORY_INSTRUCTION,
     outcome: "Thread member enumeration",
     recipes: [],
     sourceNames: ["threads_list_members"],
-    targetTools: [],
-    trustChange: "No complete target equivalent is offered; manual adjacent operations do not preserve the source authority or execution contract.",
+    targetTools: ["list_thread_members"],
+    trustChange: THREAD_MEMBER_DIRECTORY_TRUST_CHANGE,
   },
   {
     disposition: "review-required",
@@ -367,12 +370,22 @@ const ORYGN_GROUPS = Object.freeze([
   {
     disposition: "intentionally-excluded",
     id: "enumeration-subscriptions-and-fuzzy-resolution",
-    instruction: "Exact membership and voice lookups do not enumerate occupants. Configured Gateway policy is not runtime subscription administration, and host-side name ranking is not the source fuzzy cross-resource resolver.",
-    outcome: "Occupant directories, runtime subscriptions, and fuzzy resolution",
+    instruction: "Exact voice lookups do not enumerate occupants. Configured Gateway policy is not runtime subscription administration, and host-side name ranking is not the source fuzzy cross-resource resolver.",
+    outcome: "Voice occupant directories, runtime subscriptions, and fuzzy resolution",
     recipes: [],
-    sourceNames: ["find", "list_event_subscriptions", "list_thread_members", "list_voice_members", "subscribe_events", "unsubscribe_events"],
+    sourceNames: ["find", "list_event_subscriptions", "list_voice_members", "subscribe_events", "unsubscribe_events"],
     targetTools: [],
     trustChange: "No complete target equivalent is offered; manual adjacent operations do not preserve the source authority or execution contract.",
+  },
+  {
+    disposition: "review-required",
+    id: "thread-member-enumeration",
+    instruction: THREAD_MEMBER_DIRECTORY_INSTRUCTION,
+    outcome: "Bounded exact thread-member discovery",
+    recipes: [],
+    sourceNames: ["list_thread_members"],
+    targetTools: ["list_thread_members"],
+    trustChange: THREAD_MEMBER_DIRECTORY_TRUST_CHANGE,
   },
   {
     disposition: "review-required",
@@ -1142,12 +1155,22 @@ const QUNGTAI_GROUPS = Object.freeze([
   {
     disposition: "intentionally-excluded",
     id: "enumeration-and-file-download",
-    instruction: "Exact caller-known membership checks do not enumerate a thread. Transient native attachment inspection persists no file and does not reproduce a named local download or its path receipt.",
-    outcome: "Thread member enumeration and persisted attachment download",
+    instruction: "Transient native attachment inspection persists no file and does not reproduce a named local download or its path receipt.",
+    outcome: "Persisted attachment download",
     recipes: [],
-    sourceNames: ["discord_download_attachment", "discord_list_thread_members"],
+    sourceNames: ["discord_download_attachment"],
     targetTools: [],
     trustChange: "No complete target equivalent is offered; manual adjacent operations do not preserve the source authority or execution contract.",
+  },
+  {
+    disposition: "review-required",
+    id: "thread-member-enumeration",
+    instruction: THREAD_MEMBER_DIRECTORY_INSTRUCTION,
+    outcome: "Bounded exact thread-member discovery",
+    recipes: [],
+    sourceNames: ["discord_list_thread_members"],
+    targetTools: ["list_thread_members"],
+    trustChange: THREAD_MEMBER_DIRECTORY_TRUST_CHANGE,
   },
   {
     disposition: "review-required",

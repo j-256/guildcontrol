@@ -10869,3 +10869,128 @@ test("Discord ordinary message transport retains user-only mention authority", (
   }
   assert.equal(requests, 0)
 })
+
+function directoryMemberPayload(userId: string, overrides: Record<string, unknown> = {}) {
+  return { id: "200", user_id: userId, join_timestamp: "2026-11-17T00:00:00.000Z", flags: 0, ...overrides }
+}
+
+test("Discord thread directory fixes paginated hydration and discards complete embedded profiles", async () => {
+  const requests: Array<{ method: string; url: string }> = []
+  const client = new DiscordClient({
+    apiBaseUrl: API_BASE_URL,
+    fetchImplementation: async (input, init) => {
+      requests.push({ method: String(init?.method), url: String(input) })
+      return jsonResponse([
+        directoryMemberPayload("9", { member: { nick: "private-nickname", roles: ["700"], user: { id: "9", username: "private-profile", avatar: "private-avatar" } } }),
+        directoryMemberPayload("10", { flags: 4, future_member_field: { private: "discard-me" } }),
+      ])
+    },
+    token: TOKEN,
+  })
+  const page = await client.listThreadMemberDirectory("200", { afterUserId: "8", limit: 2 })
+  assert.deepEqual(requests, [{ method: "GET", url: `${API_BASE_URL}/channels/200/thread-members?with_member=true&after=8&limit=2` }])
+  assert.deepEqual(page, {
+    members: [
+      { threadId: "200", userId: "9", joinedAt: "2026-11-17T00:00:00.000Z", flags: 0, unknownFieldCount: 0 },
+      { threadId: "200", userId: "10", joinedAt: "2026-11-17T00:00:00.000Z", flags: 4, unknownFieldCount: 1 },
+    ],
+    embeddedMembersDiscarded: 1,
+    nextAfterUserId: "10",
+    pagination: "page-observation-not-snapshot",
+  })
+  assert.doesNotMatch(JSON.stringify(page), /private|discard-me|avatar|nickname|username|700/u)
+})
+
+test("Discord thread directory defaults to bounded pages and retains a cursor on a short page", async () => {
+  const urls: string[] = []
+  let response: unknown = [directoryMemberPayload("9")]
+  const client = new DiscordClient({
+    apiBaseUrl: API_BASE_URL,
+    fetchImplementation: async (input) => { urls.push(String(input)); return jsonResponse(response) },
+    token: TOKEN,
+  })
+  const short = await client.listThreadMemberDirectory("200")
+  assert.equal(urls[0], `${API_BASE_URL}/channels/200/thread-members?with_member=true&limit=25`)
+  assert.equal(short.nextAfterUserId, "9")
+  assert.equal(short.embeddedMembersDiscarded, 0)
+  response = []
+  const empty = await client.listThreadMemberDirectory("200", { afterUserId: "9", limit: 100 })
+  assert.equal(empty.nextAfterUserId, null)
+  assert.deepEqual(empty.members, [])
+  assert.equal(empty.pagination, "page-observation-not-snapshot")
+})
+
+test("Discord thread directory rejects invalid bounds, cursors and query overrides before fetching", async () => {
+  let requests = 0
+  const client = new DiscordClient({
+    apiBaseUrl: API_BASE_URL,
+    fetchImplementation: async () => { requests += 1; return jsonResponse([]) },
+    token: TOKEN,
+  })
+  for (const threadId of ["0", "0200", "bad/thread", "18446744073709551616"]) {
+    await assert.rejects(async () => client.listThreadMemberDirectory(threadId), RangeError)
+  }
+  for (const options of [
+    null, [], { limit: 0 }, { limit: 101 }, { limit: 1.5 }, { limit: "25" },
+    { afterUserId: "0" }, { afterUserId: "08" }, { afterUserId: 8 }, { afterUserId: "18446744073709551616" },
+    { with_member: false }, { withMember: false }, { body: {} }, { maxResponseBytes: Number.MAX_SAFE_INTEGER },
+  ]) await assert.rejects(async () => client.listThreadMemberDirectory("200", options as never), RangeError)
+  assert.equal(requests, 0)
+})
+
+test("Discord thread directory rejects wrong or malformed REST row evidence and ordered-page violations", async () => {
+  const rows: unknown[] = [
+    null, {}, { members: [] }, [null], Array(1),
+    [directoryMemberPayload("9", { id: "201" })],
+    [directoryMemberPayload("9", { id: undefined })],
+    [directoryMemberPayload("9", { user_id: undefined })],
+    [directoryMemberPayload("0")], [directoryMemberPayload("09")],
+    [directoryMemberPayload("18446744073709551616")],
+    [directoryMemberPayload("9", { join_timestamp: undefined })],
+    [directoryMemberPayload("9", { join_timestamp: "not-a-time" })],
+    [directoryMemberPayload("9", { join_timestamp: "2026-11-17" })],
+    [directoryMemberPayload("9", { flags: undefined })],
+    [directoryMemberPayload("9", { flags: -1 })], [directoryMemberPayload("9", { flags: 0.5 })],
+    [directoryMemberPayload("9", { flags: Number.MAX_SAFE_INTEGER + 1 })],
+    [directoryMemberPayload("9", { member: null })],
+    [directoryMemberPayload("9", { member: [] })],
+    [directoryMemberPayload("9", { member: { user: { id: "10", username: "private" } } })],
+    [directoryMemberPayload("9", { member: { user: null } })],
+    [directoryMemberPayload("9", { member: {} })],
+    [directoryMemberPayload("9"), directoryMemberPayload("9")],
+    [directoryMemberPayload("10"), directoryMemberPayload("9")],
+    [directoryMemberPayload("8")],
+  ]
+  for (const response of rows) {
+    const client = new DiscordClient({ apiBaseUrl: API_BASE_URL, fetchImplementation: async () => jsonResponse(response), token: TOKEN })
+    await assert.rejects(async () => client.listThreadMemberDirectory("200", { afterUserId: "8", limit: 2 }), ThreadGovernanceEvidenceError)
+  }
+  const overflow = new DiscordClient({
+    apiBaseUrl: API_BASE_URL,
+    fetchImplementation: async () => jsonResponse([directoryMemberPayload("9"), directoryMemberPayload("10")]),
+    token: TOKEN,
+  })
+  await assert.rejects(async () => overflow.listThreadMemberDirectory("200", { limit: 1 }), ThreadGovernanceEvidenceError)
+})
+
+test("Discord thread directory bounds raw hydrated responses and sanitizes unavailable API failures", async () => {
+  const oversized = new DiscordClient({
+    apiBaseUrl: API_BASE_URL,
+    fetchImplementation: async () => jsonResponse([directoryMemberPayload("9", { member: { user: { id: "9", username: "private" }, private_profile: "x".repeat(1_048_576) } })]),
+    token: TOKEN,
+  })
+  await assert.rejects(async () => oversized.listThreadMemberDirectory("200"), /response bound/u)
+  for (const status of [403, 404]) {
+    const unavailable = new DiscordClient({
+      apiBaseUrl: API_BASE_URL,
+      fetchImplementation: async () => jsonResponse({ code: 50_001, message: "private-membership-names" }, status),
+      token: TOKEN,
+    })
+    await assert.rejects(async () => unavailable.listThreadMemberDirectory("200"), (error: unknown) => {
+      assert.ok(error instanceof DiscordApiError)
+      assert.equal(error.status, status)
+      assert.doesNotMatch(error.message, /private-membership-names/u)
+      return true
+    })
+  }
+})

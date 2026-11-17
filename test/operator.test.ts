@@ -442,6 +442,8 @@ function status(
       threadChangesEnabled: false,
       threadRetirementEnabled: false,
       threadRetirementIds: [],
+      threadMemberDirectoryEnabled: false,
+      threadMemberDirectoryIds: [],
       roleNotificationsEnabled: false,
       broadcastNotificationsEnabled: false,
       roleNotificationGuildIds: [],
@@ -509,6 +511,7 @@ function toolService(
   return {
     planBroadcastMessage: unexpected,
     executeBroadcastMessage: unexpected,
+    listThreadMembers: unexpected,
     messageNotificationAuthorization: unexpectedSync,
     addReaction: unexpected,
     addReactions: unexpected,

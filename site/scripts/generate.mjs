@@ -84,6 +84,7 @@ const REFERENCE_GROUPS = Object.freeze([
     titles: [
       "Reviewed thread creation",
       "Exact thread-state audit and reviewed governance",
+      "Bounded exact thread-member directory",
       "Reviewed message pins",
       "Reviewed deliberate role and everyone/here notifications",
       "Reviewed announcement crossposts",
