@@ -103,12 +103,12 @@ test("migration preserves unsupported executor, authority, and Discord resource 
   const targetCatalog = await checkDiscordCatalog()
   const unsupported = new Map([
     ["cappyeo@0.34.1", ["events_dm_reply", "events_message_context", "workflow_start", "mcp_pipeline", "guild_change_restore", "application_modify_current", "commands_bulk_overwrite_global", "commands_bulk_overwrite_guild", "commands_edit_command_permissions"]],
-    ["pasympa@2.4.0", ["discord_get_membership_screening", "discord_update_membership_screening", "discord_send_dm_embed", "discord_edit_dm_embed", "discord_delete_forum_post"]],
-    ["pasympa@2.6.2", ["discord_get_membership_screening", "discord_update_membership_screening", "discord_send_dm_embed", "discord_edit_dm_embed", "discord_delete_forum_post"]],
+    ["pasympa@2.4.0", ["discord_get_membership_screening", "discord_update_membership_screening", "discord_send_dm_embed", "discord_edit_dm_embed"]],
+    ["pasympa@2.6.2", ["discord_get_membership_screening", "discord_update_membership_screening", "discord_send_dm_embed", "discord_edit_dm_embed"]],
     ["pasympa@2.2.0", ["discord_get_membership_screening", "discord_update_membership_screening"]],
     ["oratorian@1.2.0", ["discord_delete_forum_post", "discord_edit_invite_target_users", "discord_list_invite_target_users"]],
-    ["orygn@2.0.0", ["execute_build_plan", "undo_change", "schedule_message", "delete_thread", "delete_forum_post"]],
-    ["orygn@2.2.2", ["execute_build_plan", "undo_change", "schedule_message", "delete_thread", "delete_forum_post"]],
+    ["orygn@2.0.0", ["execute_build_plan", "undo_change", "schedule_message"]],
+    ["orygn@2.2.2", ["execute_build_plan", "undo_change", "schedule_message"]],
     ["qungtai@0.2.0", ["discord_set_invite_target_users", "discord_create_guild_scheduled_event_exception", "discord_review_guild_join_request"]],
     ["pr5ias@1.1.1", ["discord_api"]],
     ["thestreamcode@0.2.0", ["discord_backup_restore_apply"]],
@@ -127,8 +127,29 @@ test("migration preserves unsupported executor, authority, and Discord resource 
     const plan = await createMigrationPlan(id as string, { checkCatalog: async () => targetCatalog })
     const mapping = plan.mappings.find((mapping) => mapping.sourceTools.includes(name as string))
     assert.ok(mapping)
-    assert.match(mapping.instruction, /retirement supports only exact direct guild/u)
-    assert.match(mapping.instruction, /thread or DM has no equivalent/u)
+    assert.match(mapping.instruction, /Direct retirement supports exact guild announcement/u)
+    assert.match(mapping.instruction, /follower-impact acknowledgement/u)
+    assert.match(mapping.instruction, /Archived threads and DMs have no target retirement route/u)
+  }
+})
+
+test("migration routes active thread retirement through separately scoped reviewed deletion", async () => {
+  const targetCatalog = await checkDiscordCatalog()
+  for (const [source, names] of [
+    ["orygn@2.0.0", ["delete_thread", "delete_forum_post"]],
+    ["pasympa@2.4.0", ["discord_delete_forum_post"]],
+  ] as const) {
+    const plan = await createMigrationPlan(source, { checkCatalog: async () => targetCatalog })
+    for (const name of names) {
+      const mapping = plan.mappings.find((entry) => entry.sourceTools.includes(name))
+      assert.ok(mapping)
+      assert.equal(mapping.disposition, "review-required")
+      assert.ok(mapping.targetTools.includes("plan_thread_change"))
+      assert.ok(mapping.targetTools.includes("execute_thread_change"))
+      assert.match(mapping.instruction, /threadRetirement/u)
+      assert.match(mapping.instruction, /Archived.*unsupported/u)
+      assert.match(mapping.trustChange, /non-retried/u)
+    }
   }
 })
 

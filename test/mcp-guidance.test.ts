@@ -2483,6 +2483,8 @@ function guidanceService(options: {
         threadCreationEnabled: false,
         threadAuditEnabled: false,
         threadChangesEnabled: false,
+        threadRetirementEnabled: false,
+        threadRetirementIds: [],
         threadGuildIds: [],
         threadIds: [],
         threadMemberUserIds: [],

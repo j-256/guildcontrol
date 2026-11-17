@@ -220,6 +220,8 @@ export interface PolicyDescription {
   threadCreationEnabled: boolean
   threadAuditEnabled: boolean
   threadChangesEnabled: boolean
+  threadRetirementEnabled: boolean
+  threadRetirementIds: string[]
   threadGuildIds: string[]
   threadIds: string[]
   threadMemberUserIds: string[]
@@ -383,6 +385,7 @@ export class ScopePolicy {
   readonly #allowThreadCreation: boolean
   readonly #allowThreadAudit: boolean
   readonly #allowThreadChanges: boolean
+  readonly #allowThreadRetirement: boolean
   readonly #allowWelcomeScreenAudit: boolean
   readonly #allowWelcomeScreenChanges: boolean
   readonly #allowWebhookAudit: boolean
@@ -497,6 +500,7 @@ export class ScopePolicy {
   readonly #threadReadMode: ConnectorConfig["threadReadMode"]
   readonly #threadGuildIds: ReadonlySet<string>
   readonly #threadIds: ReadonlySet<string>
+  readonly #threadRetirementIds: ReadonlySet<string>
   readonly #threadMemberUserIds: ReadonlySet<string>
   readonly #welcomeScreenGuildIds: ReadonlySet<string>
   readonly #webhookChannelIds: ReadonlySet<string>
@@ -621,6 +625,7 @@ export class ScopePolicy {
     | "allowThreadCreation"
     | "allowThreadAudit"
     | "allowThreadChanges"
+    | "allowThreadRetirement"
     | "allowWelcomeScreenAudit"
     | "allowWelcomeScreenChanges"
     | "allowWebhookAudit"
@@ -731,6 +736,7 @@ export class ScopePolicy {
     | "threadReadMode"
     | "threadGuildIds"
     | "threadIds"
+    | "threadRetirementIds"
     | "threadMemberUserIds"
     | "welcomeScreenGuildIds"
     | "webhookChannelIds"
@@ -856,6 +862,7 @@ export class ScopePolicy {
     this.#allowThreadCreation = config.allowThreadCreation ?? false
     this.#allowThreadAudit = config.allowThreadAudit ?? false
     this.#allowThreadChanges = config.allowThreadChanges ?? false
+    this.#allowThreadRetirement = config.allowThreadRetirement ?? false
     this.#allowWelcomeScreenAudit = config.allowWelcomeScreenAudit ?? false
     this.#allowWelcomeScreenChanges = config.allowWelcomeScreenChanges ?? false
     this.#allowWebhookAudit = config.allowWebhookAudit ?? false
@@ -979,6 +986,7 @@ export class ScopePolicy {
     this.#threadReadMode = config.threadReadMode ?? "inherit"
     this.#threadGuildIds = config.threadGuildIds ?? new Set()
     this.#threadIds = config.threadIds ?? new Set()
+    this.#threadRetirementIds = config.threadRetirementIds ?? new Set()
     this.#threadMemberUserIds = config.threadMemberUserIds ?? new Set()
     this.#welcomeScreenGuildIds = config.welcomeScreenGuildIds ?? new Set()
     this.#webhookChannelIds = config.webhookChannelIds ?? new Set()
@@ -1381,6 +1389,9 @@ export class ScopePolicy {
         && this.#threadIds.size > 0,
       threadGuildIds: [...this.#threadGuildIds].sort(),
       threadIds: [...this.#threadIds].sort(),
+      threadRetirementEnabled: this.#allowThreadAudit && this.#allowThreadRetirement
+        && this.#threadGuildIds.size > 0 && this.#threadIds.size > 0 && this.#threadRetirementIds.size > 0,
+      threadRetirementIds: [...this.#threadRetirementIds].sort(),
       threadMemberUserIds: [...this.#threadMemberUserIds].sort(),
       threadMessageWriteMode: this.#threadMessageWriteMode,
       threadParentIds: [...this.#threadParentIds].sort(),
@@ -3278,6 +3289,15 @@ export class ScopePolicy {
     if (!this.#threadMemberUserIds.has(userId)) {
       throw new PolicyError(`Discord user ${userId} is outside the thread-membership scope`)
     }
+  }
+
+  assertThreadRetirementAllowed(thread: DiscordChannel): string {
+    const guildId = this.assertChannelReadable(thread)
+    this.assertThreadAuditable(guildId, thread.id)
+    if (!THREAD_CHANNEL_TYPES.has(thread.type)) throw new PolicyError("Thread retirement requires an exact thread target")
+    if (!this.#allowThreadRetirement) throw new PolicyError("Discord thread retirement is disabled by connector configuration")
+    if (!this.#threadRetirementIds.has(thread.id)) throw new PolicyError("Discord thread is outside the exact retirement scope")
+    return guildId
   }
 
   assertThreadChangeAllowed(guildId: string, threadId: string): void {

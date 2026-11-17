@@ -159,6 +159,7 @@ export interface ConnectorConfig {
   allowThreadCreation: boolean
   allowThreadAudit: boolean
   allowThreadChanges: boolean
+  allowThreadRetirement: boolean
   allowWelcomeScreenAudit: boolean
   allowWelcomeScreenChanges: boolean
   allowWebhookAudit: boolean
@@ -276,6 +277,7 @@ export interface ConnectorConfig {
   threadReadMode: ConnectorConfigThreadScopeMode
   threadGuildIds: ReadonlySet<string>
   threadIds: ReadonlySet<string>
+  threadRetirementIds: ReadonlySet<string>
   threadMemberUserIds: ReadonlySet<string>
   welcomeScreenGuildIds: ReadonlySet<string>
   webhookChannelIds: ReadonlySet<string>
@@ -618,6 +620,10 @@ export function loadConnectorConfigDocument(
   const threadParentIds = configScope(document, "threadParentIds")
   const threadGuildIds = configScope(document, "threadGuildIds", CONNECTOR_LIMITS.threadGovernanceGuildAllowlist)
   const threadIds = configScope(document, "threadIds", CONNECTOR_LIMITS.threadGovernanceThreadAllowlist)
+  const threadRetirementIds = configScope(document, "threadRetirementIds", CONNECTOR_LIMITS.threadGovernanceThreadAllowlist)
+  for (const id of threadRetirementIds) {
+    if (!threadIds.has(id)) throw new ConfigurationError("Thread retirement scope must be a subset of the exact thread audit scope")
+  }
   const threadMemberUserIds = configScope(
     document,
     "threadMemberUserIds",
@@ -807,6 +813,7 @@ export function loadConnectorConfigDocument(
     [configPolicyPath("stageChannelIds"), stageChannelIds],
     [configPolicyPath("threadParentIds"), threadParentIds],
     [configPolicyPath("threadIds"), threadIds],
+    [configPolicyPath("threadRetirementIds"), threadRetirementIds],
     [configPolicyPath("webhookChannelIds"), webhookChannelIds],
     [configPolicyPath("webhookMessageChannelIds"), webhookMessageChannelIds],
   ] as const) {
@@ -1401,6 +1408,10 @@ export function loadConnectorConfigDocument(
   }
   const allowThreadAudit = configCapability(document, "threadAudit")
   const allowThreadChanges = configCapability(document, "threadChanges")
+  const allowThreadRetirement = configCapability(document, "threadRetirement")
+  if (allowThreadRetirement && !allowThreadAudit) {
+    throw new ConfigurationError("Thread retirement requires thread audit")
+  }
   if (allowThreadChanges && !allowThreadAudit) {
     throw new ConfigurationError(
       `${configPolicyPath("allowThreadChanges")} requires ${configPolicyPath("allowThreadAudit")}`,
@@ -1530,6 +1541,7 @@ export function loadConnectorConfigDocument(
     allowThreadCreation: configCapability(document, "threadCreation"),
     allowThreadAudit,
     allowThreadChanges,
+    allowThreadRetirement,
     allowWelcomeScreenAudit,
     allowWelcomeScreenChanges,
     allowWebhookAudit,
@@ -1717,6 +1729,7 @@ export function loadConnectorConfigDocument(
     threadReadMode: document.threads.reads,
     threadGuildIds,
     threadIds,
+    threadRetirementIds,
     threadMemberUserIds,
     welcomeScreenGuildIds,
     webhookChannelIds,

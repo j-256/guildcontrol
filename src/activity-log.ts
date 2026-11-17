@@ -1731,7 +1731,7 @@ export interface ChannelDeletionActivity {
   planDigest: string
   schemaVersion: number
   status: ChannelDeletionActivityStatus
-  targetKind: "category" | "forum" | "media" | "stage" | "text" | "voice"
+  targetKind: "announcement" | "category" | "forum" | "media" | "stage" | "text" | "voice"
   timestamp: string
   verification: "drift" | "match" | null
 }
@@ -4259,7 +4259,7 @@ function parseChannelDeletionActivity(
       Number.isSafeInteger(observedRevision)
       && (observedRevision as number) > (record.baselineRevision as number)
     ))
-    || !["category", "forum", "media", "stage", "text", "voice"]
+    || !["announcement", "category", "forum", "media", "stage", "text", "voice"]
       .includes(String(record.targetKind))
     || typeof record.operationKeyHash !== "string"
     || !OPERATION_KEY_HASH_PATTERN.test(record.operationKeyHash)

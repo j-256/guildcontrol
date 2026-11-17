@@ -2610,7 +2610,7 @@ test("JSONL activity log keeps channel-deletion evidence content-free", async (c
     "private-webhook-id",
   ]
 
-  await store.append(channelDeletion("1", "pending"))
+  await store.append({ ...channelDeletion("1", "pending"), targetKind: "announcement" })
   await store.append({
     ...channelDeletion("2", "completed-with-drift"),
     auditReason: privateValues[0],
@@ -2622,7 +2622,7 @@ test("JSONL activity log keeps channel-deletion evidence content-free", async (c
   await appendFile(
     file,
     [
-      { ...channelDeletion("3", "completed"), targetKind: "announcement" },
+      { ...channelDeletion("3", "completed"), targetKind: "thread" },
       { ...channelDeletion("4", "completed"), observedRevision: 4 },
       { ...channelDeletion("5", "pending"), dependencyCount: -1 },
       { ...channelDeletion("6", "completed"), verification: "drift" },

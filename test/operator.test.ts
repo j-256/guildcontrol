@@ -440,6 +440,8 @@ function status(
       threadCreationEnabled: false,
       threadAuditEnabled: false,
       threadChangesEnabled: false,
+      threadRetirementEnabled: false,
+      threadRetirementIds: [],
       threadGuildIds: [],
       threadIds: [],
       threadMemberUserIds: [],

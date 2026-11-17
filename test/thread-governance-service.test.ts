@@ -116,6 +116,8 @@ function request(
 function policy(options: {
   allowAudit?: boolean
   allowChanges?: boolean
+  allowRetirement?: boolean
+  retirementIds?: readonly string[]
   protectedUsers?: readonly string[]
   threadIds?: readonly string[]
   userIds?: readonly string[]
@@ -130,6 +132,8 @@ function policy(options: {
     allowInteractions: false,
     allowThreadAudit: options.allowAudit ?? true,
     allowThreadChanges: options.allowChanges ?? true,
+    allowThreadRetirement: options.allowRetirement ?? false,
+    threadRetirementIds: new Set(options.retirementIds ?? []),
     deleteChannelIds: new Set(),
     interactionChannelIds: new Set(),
     interactionMaxWritesPerMinute: 10,
@@ -176,6 +180,7 @@ class MemoryOperationStore implements OperationStore {
 
 interface FixtureState {
   activityFailureAt: number | null
+  pendingActivityEffect: (() => void) | null
   botMember: DiscordGuildMember
   guildName: string
   membership: Set<string>
@@ -185,6 +190,9 @@ interface FixtureState {
   ownerId: string
   parent: DiscordChannel
   readbackError: unknown
+  deleted: boolean
+  deleteResponse: DiscordChannel | null
+  deletionHasEffect: boolean
   responseOverride: DiscordThreadStateSummary | null
   roles: DiscordRole[]
   selfMembershipWriteEffect: boolean
@@ -210,6 +218,7 @@ function fixture(options: {
     | DISCORD_PERMISSIONS.SEND_MESSAGES_IN_THREADS
   const state: FixtureState = {
     activityFailureAt: null,
+    pendingActivityEffect: null,
     botMember: {
       roles: [BOT_ROLE_ID],
       user: { bot: true, id: BOT_ID, username: "connector" },
@@ -228,6 +237,9 @@ function fixture(options: {
       type: DISCORD_CHANNEL_TYPES.text,
     },
     readbackError: undefined,
+    deleted: false,
+    deleteResponse: null,
+    deletionHasEffect: true,
     responseOverride: null,
     roles: [
       role(GUILD_ID, everyonePermissions, 0),
@@ -259,6 +271,7 @@ function fixture(options: {
         throw new Error("activity unavailable")
       }
       activities.push(entry)
+      if (entry.status === "pending") state.pendingActivityEffect?.()
     },
     async list() {
       return { entries: activities, file: "/memory/activity.jsonl", skippedLines: 0 }
@@ -273,6 +286,15 @@ function fixture(options: {
       if (state.mutationGate) await state.mutationGate
       if (state.mutationError) throw state.mutationError
       state.membership.add(userId)
+    },
+    async deleteGuildChannel(threadId, auditReason) {
+      assert.equal(threadId, THREAD_ID)
+      assert.equal(auditReason, AUDIT_REASON)
+      mutations += 1
+      events.push("write:delete")
+      if (state.mutationError) throw state.mutationError
+      state.deleted = state.deletionHasEffect
+      return state.deleteResponse ?? { id: THREAD_ID, guild_id: GUILD_ID, parent_id: PARENT_ID, type: state.thread.type, owner_id: OWNER_ID }
     },
     async getChannel() {
       events.push("read:parent")
@@ -306,6 +328,7 @@ function fixture(options: {
       if (mutations > 0) {
         readbacks += 1
         if (state.readbackError) throw state.readbackError
+        if (state.deleted) throw discordError(404, 10003)
       }
       return state.thread
     },
@@ -416,7 +439,7 @@ test("forum post tags are canonical, parent-bound, and changed through one revie
   const result = await target.service.execute(APPLICATION_ID, BOT_ID, change, plan.digest)
   assert.equal(result.status, "completed")
   assert.deepEqual(target.inputs, [{ appliedTagIds: [TAG_A_ID, TAG_B_ID] }])
-  assert.deepEqual(result.observedThread.appliedTagIds, [TAG_A_ID, TAG_B_ID])
+  assert.deepEqual(result.observedThread?.appliedTagIds, [TAG_A_ID, TAG_B_ID])
   assert.doesNotMatch(JSON.stringify(target.activities), /first|second|"name"|"appliedTagIds"|"flags"/u)
 })
 
@@ -428,7 +451,7 @@ test("forum post pinning preserves high unrelated flag bits and unpin is a no-op
   const result = await target.service.execute(APPLICATION_ID, BOT_ID, change, plan.digest)
   assert.equal(result.status, "completed")
   assert.deepEqual(target.inputs, [{ flags: 2 ** 40 + 2 }])
-  assert.equal(result.observedThread.flags, 2 ** 40 + 2)
+  assert.equal(result.observedThread?.flags, 2 ** 40 + 2)
   const clear = forumPostFixture()
   const unpin = request({ action: "unpin", name: undefined })
   const noOp = await clear.service.plan(APPLICATION_ID, BOT_ID, unpin)
@@ -1118,4 +1141,140 @@ test("thread governance serializes concurrent changes to the same thread", async
   await first
   await assert.rejects(second, ThreadGovernancePlanChangedError)
   assert.equal(target.mutations, 1)
+})
+
+function retirementRequest(overrides: Record<string, unknown> = {}): ThreadChangeRequest {
+  return request({
+    action: "delete",
+    acknowledgeIrreversibleContentLoss: true,
+    acknowledgeNoRecoveryArtifact: true,
+    name: undefined,
+    ...overrides,
+  })
+}
+
+function retirementPolicy(options: { enabled?: boolean; ids?: readonly string[]; allowChanges?: boolean } = {}) {
+  return policy({
+    allowChanges: options.allowChanges ?? true,
+    allowRetirement: options.enabled ?? true,
+    retirementIds: options.ids ?? [THREAD_ID],
+  })
+}
+
+test("thread retirement requires both literal acknowledgements and rejects extra fields", () => {
+  assert.equal(normalizeThreadChangeRequest(retirementRequest()).action, "delete")
+  for (const override of [
+    { acknowledgeIrreversibleContentLoss: undefined },
+    { acknowledgeIrreversibleContentLoss: false },
+    { acknowledgeNoRecoveryArtifact: undefined },
+    { acknowledgeNoRecoveryArtifact: "true" },
+    { name: "unreviewed" },
+  ]) {
+    assert.throws(() => normalizeThreadChangeRequest(retirementRequest(override)), /retirement|acknowledg/u)
+  }
+})
+
+test("thread retirement verifies one exact delete and persists only content-free outcomes", async () => {
+  const target = fixture({ policy: retirementPolicy({ allowChanges: false }) })
+  const change = retirementRequest()
+  const plan = await target.service.plan(APPLICATION_ID, BOT_ID, change)
+  assert.deepEqual(plan.desired, { field: "exists", value: false })
+  assert.equal(plan.authorizationBasis, "manage-threads")
+  assert.equal(plan.writeRequired, true)
+  assert.match(plan.risks.join(" "), /irreversib|permanent/u)
+  assert.match(plan.warnings.join(" "), /recovery/u)
+  const result = await target.service.execute(APPLICATION_ID, BOT_ID, change, plan.digest)
+  assert.equal(result.status, "completed")
+  assert.equal(result.observedThread, null)
+  assert.equal(result.verification, "match")
+  assert.equal(target.mutations, 1)
+  assert.equal(target.readbacks, 1)
+  assert.ok(target.events.indexOf("operation:reserve") < target.events.indexOf("write:delete"))
+  assert.ok(target.events.indexOf("activity:pending") < target.events.indexOf("write:delete"))
+  assert.deepEqual(target.inputs, [])
+  assert.doesNotMatch(JSON.stringify([target.activities, target.operationStore.lastReceipt]), /private-thread|private-parent|Private Guild Name|Reviewed thread governance|acknowledge/u)
+  await assert.rejects(target.service.plan(APPLICATION_ID, BOT_ID, change), ThreadGovernanceOperationConflictError)
+})
+
+test("thread retirement requires distinct capability, exact scope, active state, and permissions", async () => {
+  for (const item of ["disabled", "scope", "archived", "permission", "visibility", "identity"] as const) {
+    const target = fixture({ policy: retirementPolicy({
+      enabled: item !== "disabled",
+      ids: item === "scope" ? [] : [THREAD_ID],
+    }) })
+    if (item === "archived") target.state.thread.archived = true
+    if (item === "permission") target.state.roles.find(({ id }) => id === BOT_ROLE_ID)!.permissions = "0"
+    if (item === "visibility") target.state.parent.permission_overwrites = [{ allow: "0", deny: DISCORD_PERMISSIONS.VIEW_CHANNEL.toString(), id: BOT_ID, type: 1 }]
+    if (item === "identity") target.state.botMember.user!.bot = false
+    await assert.rejects(target.service.plan(APPLICATION_ID, BOT_ID, retirementRequest()), /disabled|scope|active|MANAGE_THREADS|permission|member evidence/u)
+    assert.equal(target.mutations, 0)
+  }
+})
+
+test("thread retirement binds fresh parent, thread, permission, and acknowledgement evidence", async () => {
+  for (const item of ["parent", "thread", "permission", "acknowledgement"] as const) {
+    const target = fixture({ policy: retirementPolicy() })
+    const change = retirementRequest()
+    const plan = await target.service.plan(APPLICATION_ID, BOT_ID, change)
+    if (item === "parent") target.state.parent.name = "changed-parent"
+    if (item === "thread") target.state.thread.name = "changed-thread"
+    if (item === "permission") target.state.roles.find(({ id }) => id === BOT_ROLE_ID)!.permissions = "0"
+    const next = item === "acknowledgement" ? retirementRequest({ acknowledgeNoRecoveryArtifact: false }) : change
+    await assert.rejects(async () => target.service.execute(APPLICATION_ID, BOT_ID, next, plan.digest))
+    assert.equal(target.mutations, 0)
+  }
+})
+
+test("thread retirement rejects malformed delete response identity before absence can count", async () => {
+  for (const override of [{ id: USER_ID }, { guild_id: USER_ID }, { parent_id: USER_ID }, { owner_id: USER_ID }, { type: DISCORD_CHANNEL_TYPES.text }, { id: undefined }]) {
+    const target = fixture({ policy: retirementPolicy(), state: { deleteResponse: {
+      id: THREAD_ID, guild_id: GUILD_ID, parent_id: PARENT_ID, owner_id: OWNER_ID, type: DISCORD_CHANNEL_TYPES.privateThread, ...override,
+    } as DiscordChannel } })
+    const change = retirementRequest()
+    const plan = await target.service.plan(APPLICATION_ID, BOT_ID, change)
+    await assert.rejects(target.service.execute(APPLICATION_ID, BOT_ID, change, plan.digest),
+      (error: unknown) => executionResult(error).status === "uncertain")
+    assert.equal(target.mutations, 1)
+    assert.equal(target.readbacks, 0)
+    assert.equal(target.operationStore.lastReceipt?.status, "uncertain")
+  }
+})
+
+test("thread retirement accepts only exact Unknown Channel absence and quarantines uncertain outcomes", async () => {
+  for (const readbackError of [discordError(403, 50001), discordError(404), discordError(404, 10007), new Error("network lost"), undefined]) {
+    const target = fixture({ policy: retirementPolicy(), state: { readbackError, deletionHasEffect: false } })
+    const change = retirementRequest()
+    const plan = await target.service.plan(APPLICATION_ID, BOT_ID, change)
+    await assert.rejects(target.service.execute(APPLICATION_ID, BOT_ID, change, plan.digest),
+      (error: unknown) => executionResult(error).status === "uncertain")
+    assert.equal(target.mutations, 1)
+    await assert.rejects(async () => target.service.plan(APPLICATION_ID, BOT_ID, retirementRequest({ operationKey: `${OPERATION_KEY}-next` })),
+      (error: unknown) => executionResult(error).status === "blocked-prior-uncertain")
+  }
+})
+
+test("thread retirement audit failure prevents dispatch and ambiguous write is never retried", async () => {
+  const blocked = fixture({ policy: retirementPolicy(), state: { activityFailureAt: 1 } })
+  const change = retirementRequest()
+  const blockedPlan = await blocked.service.plan(APPLICATION_ID, BOT_ID, change)
+  await assert.rejects(blocked.service.execute(APPLICATION_ID, BOT_ID, change, blockedPlan.digest),
+    (error: unknown) => executionResult(error).status === "blocked-audit-failed")
+  assert.equal(blocked.mutations, 0)
+  const uncertain = fixture({ policy: retirementPolicy(), state: { mutationError: new Error("connection lost") } })
+  const uncertainPlan = await uncertain.service.plan(APPLICATION_ID, BOT_ID, change)
+  await assert.rejects(uncertain.service.execute(APPLICATION_ID, BOT_ID, change, uncertainPlan.digest),
+    (error: unknown) => executionResult(error).status === "uncertain")
+  assert.equal(uncertain.mutations, 1)
+})
+
+
+test("thread retirement repeats fresh review after pending audit and refuses intervening changes", async () => {
+  const target = fixture({ policy: retirementPolicy() })
+  const change = retirementRequest()
+  const plan = await target.service.plan(APPLICATION_ID, BOT_ID, change)
+  target.state.pendingActivityEffect = () => { target.state.thread.name = "changed-before-delete" }
+  await assert.rejects(target.service.execute(APPLICATION_ID, BOT_ID, change, plan.digest),
+    (error: unknown) => executionResult(error).status === "failed")
+  assert.equal(target.mutations, 0)
+  assert.equal(target.operationStore.lastReceipt?.status, "failed")
 })

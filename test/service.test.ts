@@ -8762,7 +8762,7 @@ test("service pins identity through privacy-safe reviewed thread governance", as
   assert.equal(plan.action, "rename")
   assert.deepEqual(plan.desired, { field: "name", value: "reviewed-thread-name" })
   assert.equal(result.status, "completed")
-  assert.equal(result.observedThread.name, "reviewed-thread-name")
+  assert.equal(result.observedThread?.name, "reviewed-thread-name")
   assert.equal(calls.application, 1)
   assert.equal(calls.user, 1)
   assert.equal(membershipReads, 3)
@@ -8779,6 +8779,217 @@ test("service pins identity through privacy-safe reviewed thread governance", as
     calls.activityEntries.every((entry) => entry.kind === "thread-governance-change"),
     true,
   )
+})
+
+function threadRetirementFacadeFixture(options: {
+  disabled?: boolean
+  mismatchedDeleteResponse?: boolean
+  mutationError?: DiscordApiError
+} = {}) {
+  const operationStore = new MemoryOperationStore()
+  const botRoleId = "800000000000000022"
+  const intents: WriteCoordinationIntent[] = []
+  const events: string[] = []
+  let deleted = false
+  let deleteWrites = 0
+  let absenceReads = 0
+  const target = serviceFixture({
+    client: {
+      async getChannel(channelId) {
+        assert.equal(channelId, CHANNEL_ID)
+        return channel({ name: "private-retirement-parent" })
+      },
+      async getGuild() {
+        return { ...guild(), owner_id: "700000000000000001" }
+      },
+      async getGuildMember(guildId, userId) {
+        assert.equal(guildId, GUILD_ID)
+        assert.equal(userId, BOT_ID)
+        return { roles: [botRoleId], user: bot() }
+      },
+      async getGuildRoles() {
+        return [
+          role(GUILD_ID, DISCORD_PERMISSIONS.VIEW_CHANNEL, "@everyone"),
+          {
+            ...role(botRoleId, DISCORD_PERMISSIONS.MANAGE_THREADS, "connector"),
+            managed: true,
+            position: 10,
+            tags: { bot_id: BOT_ID },
+          },
+        ]
+      },
+      async getThreadMember(threadId, userId) {
+        assert.equal(threadId, THREAD_ID)
+        assert.equal(userId, BOT_ID)
+        return {
+          flags: 0,
+          id: threadId,
+          join_timestamp: "2026-08-21T00:00:00.000Z",
+          user_id: userId,
+        }
+      },
+      async getThreadState(threadId) {
+        assert.ok([THREAD_ID, SECOND_THREAD_ID].includes(threadId))
+        if (deleted) {
+          absenceReads += 1
+          events.push("read:absence")
+          throw new DiscordApiError({
+            code: 10003,
+            message: "Discord request failed",
+            method: "GET",
+            route: "/channels/{channel.id}",
+            status: 404,
+          })
+        }
+        return {
+          archived: false,
+          autoArchiveDuration: 1_440,
+          guildId: GUILD_ID,
+          id: threadId,
+          invitable: true,
+          locked: false,
+          name: "private-retirement-thread",
+          ownerId: MEMBER_USER_ID,
+          parentId: CHANNEL_ID,
+          rateLimitPerUser: 0,
+          type: DISCORD_CHANNEL_TYPES.privateThread,
+          unknownFieldCount: 0,
+          unknownMetadataFieldCount: 0,
+        }
+      },
+      async deleteGuildChannel(threadId, auditReason) {
+        assert.equal(threadId, THREAD_ID)
+        assert.equal(auditReason, "Reviewed exact thread retirement")
+        deleteWrites += 1
+        events.push("write:delete")
+        if (options.mutationError) throw options.mutationError
+        deleted = true
+        return {
+          guild_id: GUILD_ID,
+          id: options.mismatchedDeleteResponse ? SECOND_THREAD_ID : THREAD_ID,
+          name: "private-retirement-thread",
+          owner_id: MEMBER_USER_ID,
+          parent_id: CHANNEL_ID,
+          type: DISCORD_CHANNEL_TYPES.privateThread,
+        }
+      },
+    },
+    configOverrides: {
+      capabilities: {
+        threadAudit: true,
+        threadChanges: false,
+        threadRetirement: !options.disabled,
+      },
+      readScope: {
+        channelIds: [CHANNEL_ID, THREAD_ID, SECOND_THREAD_ID],
+        guildIds: [GUILD_ID],
+      },
+      scopes: {
+        threadGuildIds: [GUILD_ID],
+        threadIds: [THREAD_ID, SECOND_THREAD_ID],
+        threadRetirementIds: [THREAD_ID],
+      },
+    },
+    operationStore,
+    threadGovernanceOptions: {
+      clock: () => new Date("2026-08-22T00:00:00.000Z"),
+      planKey: new Uint8Array(32).fill(19),
+      randomId: () => "activity-thread-retirement",
+    },
+    writeCoordinator: {
+      async run(intent, operation) {
+        intents.push(intent)
+        events.push("coordination:acquired")
+        return operation()
+      },
+    },
+  })
+  return {
+    ...target,
+    events,
+    intents,
+    operationStore,
+    get absenceReads() { return absenceReads },
+    get deleteWrites() { return deleteWrites },
+    request: {
+      acknowledgeIrreversibleContentLoss: true as const,
+      acknowledgeNoRecoveryArtifact: true as const,
+      action: "delete" as const,
+      auditReason: "Reviewed exact thread retirement",
+      guildId: GUILD_ID,
+      operationKey: "thread-retirement-attempt-0001",
+      threadId: THREAD_ID,
+    },
+  }
+}
+
+test("service pins identity and coordinates exact thread retirement independently of ordinary thread changes", async () => {
+  const target = threadRetirementFacadeFixture()
+  const plan = await target.service.planThreadChange(target.request)
+  const result = await target.service.executeThreadChange(target.request, plan.digest)
+
+  assert.equal(plan.applicationId, APPLICATION_ID)
+  assert.equal(plan.botId, BOT_ID)
+  assert.deepEqual(plan.desired, { field: "exists", value: false })
+  assert.equal(result.status, "completed")
+  assert.equal(result.verification, "match")
+  assert.equal(result.observedThread, null)
+  assert.equal(result.threadId, THREAD_ID)
+  assert.equal(target.calls.application, 1)
+  assert.equal(target.calls.user, 1)
+  assert.equal(target.deleteWrites, 1)
+  assert.equal(target.absenceReads, 1)
+  assert.deepEqual(target.events, ["coordination:acquired", "write:delete", "read:absence"])
+  assert.deepEqual(target.intents, [{
+    kind: "thread-governance-change",
+    operationKeyHash: operationKeyHash(target.request.operationKey),
+    planDigest: plan.digest,
+    targets: [
+      { id: THREAD_ID, kind: "channel" },
+      { collection: "channels", guildId: GUILD_ID, kind: "guild-collection" },
+    ],
+  }])
+  assert.equal(target.operationStore.receipt?.status, "completed")
+  assert.equal(target.operationStore.receipt?.resourceId, THREAD_ID)
+  assert.equal(target.calls.activityEntries.length, 2)
+  assert.equal(target.calls.activityEntries.every((entry) => entry.kind === "thread-governance-change" && entry.action === "delete"), true)
+  assert.doesNotMatch(
+    JSON.stringify([target.operationStore.receipt, target.calls.activityEntries]),
+    /private-retirement|Reviewed exact|thread-retirement-attempt|connector-bot|acknowledge/u,
+  )
+})
+
+test("service denies disabled or unlisted exact thread retirement before dispatch", async () => {
+  for (const disabled of [true, false]) {
+    const target = threadRetirementFacadeFixture({ disabled })
+    await assert.rejects(
+      target.service.planThreadChange({ ...target.request, threadId: disabled ? THREAD_ID : SECOND_THREAD_ID }),
+      /retirement is disabled|outside the exact retirement scope/u,
+    )
+    assert.equal(target.deleteWrites, 0)
+    assert.equal(target.calls.activityEntries.length, 0)
+    assert.equal(target.operationStore.receipt, undefined)
+  }
+})
+
+test("service thread retirement refuses mismatched deletion identity and never retries ambiguous writes", async () => {
+  for (const options of [
+    { mismatchedDeleteResponse: true },
+    { mutationError: new DiscordApiError({
+      code: 0,
+      message: "Discord request failed",
+      method: "DELETE",
+      route: "/channels/{channel.id}",
+      status: 429,
+    }) },
+  ]) {
+    const target = threadRetirementFacadeFixture(options)
+    const plan = await target.service.planThreadChange(target.request)
+    await assert.rejects(target.service.executeThreadChange(target.request, plan.digest), /did not complete/u)
+    assert.equal(target.deleteWrites, 1)
+    assert.equal(target.absenceReads, 0)
+    assert.equal(target.operationStore.receipt?.status, "uncertain")
+  }
 })
 
 test("service verifies identity before reviewed additive channel creation", async () => {

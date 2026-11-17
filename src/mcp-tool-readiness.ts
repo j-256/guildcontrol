@@ -666,6 +666,9 @@ const MCP_TOOLSET_REQUIREMENTS = Object.freeze({
   "thread-governance": channel([
     "$.capabilities.threadAudit",
     "$.capabilities.threadChanges",
+    "$.capabilities.threadRetirement",
+    "$.scopes.threadGuildIds",
+    "$.scopes.threadRetirementIds",
     "$.scopes.threadIds",
     "$.scopes.threadMemberUserIds",
   ], ["VIEW_CHANNEL"], {

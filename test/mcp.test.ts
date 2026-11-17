@@ -7554,6 +7554,7 @@ function channelDeletionPlan(
     widget: 0,
   }
   return {
+    ...(request.acknowledgeFollowerImpact ? { acknowledgeFollowerImpact: request.acknowledgeFollowerImpact } : {}),
     acknowledgeIrreversibleContentLoss: true,
     applicationId: APPLICATION_ID,
     auditReason: request.auditReason,
@@ -7652,13 +7653,13 @@ function channelDeletionPlan(
     status: writeRequired ? "planned" : "blocked",
     target: {
       id: request.channelId,
-      kind: "text",
+      kind: request.acknowledgeFollowerImpact ? "announcement" : "text",
       lastMessagePresent: true,
       name: "Private target channel",
       overwriteCount: 0,
       parentChannelId: PARENT_ID,
       rawPosition: 2,
-      type: DISCORD_CHANNEL_TYPES.text,
+      type: request.acknowledgeFollowerImpact ? DISCORD_CHANNEL_TYPES.announcement : DISCORD_CHANNEL_TYPES.text,
       unknownFieldCount: 0,
     },
     warnings: [
@@ -8273,7 +8274,9 @@ function threadGovernancePlan(
     unknownPermissionBits: "0",
     warnings: [],
   })
-  const desired: ThreadChangePlan["desired"] = request.action === "set-applied-tags"
+  const desired: ThreadChangePlan["desired"] = request.action === "delete"
+    ? { field: "exists", value: false }
+    : request.action === "set-applied-tags"
     ? { field: "appliedTagIds", value: [...request.appliedTagIds].sort() }
     : request.action === "pin" || request.action === "unpin"
       ? { field: "pinned", value: request.action === "pin" }
@@ -9580,6 +9583,8 @@ function fixturePolicy(): PolicyDescription {
     threadCreationEnabled: false,
     threadAuditEnabled: false,
     threadChangesEnabled: false,
+    threadRetirementEnabled: false,
+    threadRetirementIds: [],
     threadGuildIds: [],
     threadIds: [],
     threadMemberUserIds: [],
@@ -11337,7 +11342,7 @@ function serviceFixture(overrides: {
       const observedThread = { ...planned.thread }
       if (planned.desired.field === "pinned") {
         observedThread.flags = request.action === "pin" ? 2 : 0
-      } else if (planned.desired.field !== "membership") {
+      } else if (planned.desired.field !== "exists" && planned.desired.field !== "membership") {
         observedThread[planned.desired.field] = planned.desired.value as never
       }
       const targetedMembershipAction = request.action === "add-member"
@@ -11361,7 +11366,7 @@ function serviceFixture(overrides: {
               userId: membershipUserId,
             }
           : null,
-        observedThread,
+        observedThread: request.action === "delete" ? null : observedThread,
         operationKeyHash: OPERATION_KEY_HASH,
         planDigest,
         schemaVersion: 1,
@@ -38939,6 +38944,58 @@ test("MCP thread governance audits exact state and rejects mixed action shapes",
   assert.equal(calls.threadGovernancePlan, 2)
 })
 
+test("MCP thread retirement requires both acknowledgements and uses destructive signed review", async (context) => {
+  let confirmation = ""
+  const { client, calls } = await connectedFixture(context, {
+    elicitationHandler: async (request) => {
+      confirmation = request.params.message
+      return { action: "accept", content: { approve: true } }
+    },
+  })
+  const request = {
+    action: "delete", acknowledgeIrreversibleContentLoss: true, acknowledgeNoRecoveryArtifact: true,
+    auditReason: AUDIT_REASON, guildId: GUILD_ID, threadId: THREAD_ID,
+    operationKey: OPERATION_KEY, planDigest: DIGEST,
+  }
+  for (const changed of [
+    { acknowledgeIrreversibleContentLoss: undefined }, { acknowledgeNoRecoveryArtifact: undefined },
+    { acknowledgeNoRecoveryArtifact: false }, { action: "archive" }, { name: "extra-field" },
+  ]) {
+    const invalid = await client.callTool({ name: "plan_thread_change", arguments: { ...request, ...changed } })
+    assert.equal(invalid.isError, true)
+  }
+  const result = await client.callTool({ name: "execute_thread_change", arguments: request })
+  assert.equal(structuredContent(result).status, "completed")
+  assert.equal(structuredContent(result).observedThread, null)
+  for (const literal of ["IRREVERSIBLE", "acknowledgeIrreversibleContentLoss", "acknowledgeNoRecoveryArtifact", "exists"]) {
+    assert.ok(confirmation.includes(literal))
+  }
+  assert.equal(calls.threadGovernanceExecute, 1)
+})
+
+test("MCP thread retirement signed state rejects target or acknowledgement changes", async (context) => {
+  const fixture = await connectedModernStdioFixture(context)
+  const request = {
+    action: "delete", acknowledgeIrreversibleContentLoss: true, acknowledgeNoRecoveryArtifact: true,
+    auditReason: AUDIT_REASON, guildId: GUILD_ID, threadId: THREAD_ID,
+    operationKey: OPERATION_KEY, planDigest: DIGEST,
+  }
+  const initial = await fixture.client.request({
+    method: "tools/call", params: { name: "execute_thread_change", arguments: request },
+  }, withInputRequired(specTypeSchemas.CallToolResult), { allowInputRequired: true })
+  assert.equal(initial.resultType, "input_required")
+  for (const changed of [{ threadId: PARENT_ID }, { auditReason: "Changed intent" }]) {
+    const result = await fixture.client.request({
+      method: "tools/call", params: {
+        name: "execute_thread_change", arguments: { ...request, ...changed }, requestState: initial.requestState,
+        inputResponses: { confirm_thread_change: { action: "accept", content: { approve: true } } },
+      },
+    }, specTypeSchemas.CallToolResult)
+    assert.equal(structuredContent(result).status, "confirmation-invalid")
+  }
+  assert.equal(fixture.calls.threadGovernanceExecute, 0)
+})
+
 test("MCP forum post tags bind signed approval and reject mixed raw flags", async (context) => {
   let confirmation = ""
   const { calls, client } = await connectedFixture(context, {
@@ -40680,6 +40737,23 @@ test("MCP channel deletion binds signed approval to complete irreversible eviden
     JSON.stringify(serverMessages),
     new RegExp(CHANNEL_DELETION_OPERATION_KEY),
   )
+})
+
+test("MCP announcement retirement carries follower acknowledgement into confirmation and signed intent", async (context) => {
+  let confirmation = ""
+  const { client, calls } = await connectedFixture(context, {
+    elicitationHandler: async (request) => {
+      confirmation = request.params.message
+      return { action: "accept", content: { approve: true } }
+    },
+  })
+  const request = channelDeletionInput({ acknowledgeFollowerImpact: true })
+  const result = await client.callTool({ name: "execute_channel_deletion", arguments: { ...request, planDigest: DIGEST } })
+  assert.equal(structuredContent(result).status, "completed")
+  assert.ok(confirmation.includes("Follower-impact acknowledged: true"))
+  assert.equal(calls.channelDeletionExecute, 1)
+  const invalid = await client.callTool({ name: "plan_channel_deletion", arguments: { ...request, acknowledgeFollowerImpact: false } })
+  assert.equal(invalid.isError, true)
 })
 
 test("MCP channel deletion skips approval for blockers and stops on refusal or drift", async (context) => {
