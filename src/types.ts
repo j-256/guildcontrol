@@ -172,6 +172,7 @@ export interface DiscordChannel {
   default_forum_layout?: number
   default_reaction_emoji?: DiscordDefaultReaction | null
   default_sort_order?: number | null
+  default_tag_setting?: "match_all" | "match_some" | null
   default_thread_rate_limit_per_user?: number | null
   flags?: number
   guild_id?: string

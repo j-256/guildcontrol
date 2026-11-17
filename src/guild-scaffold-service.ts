@@ -482,6 +482,9 @@ export function normalizeGuildScaffoldRequest(
 
   const categoryKeys = new Set<string>()
   for (const channel of request.channels) {
+    if (Object.hasOwn(channel, "forumSettings")) {
+      throw new RangeError("Initial forumSettings are limited to standalone channel creation")
+    }
     assertSafeSymbol(channel.key, "Discord guild scaffold channel key")
     if (keys.has(channel.key)) {
       throw new RangeError("Discord guild scaffold resource keys must be globally unique")

@@ -286,6 +286,8 @@ export const DISCORD_REST_OPERATIONS = Object.freeze({
   create_guild_application_command: "POST",
   create_guild_emoji: "POST",
   create_forum_post: "POST",
+  create_forum_channel: "POST",
+  get_created_forum_channel: "GET",
   create_guild_role: "POST",
   create_guild_sticker: "POST",
   create_guild_template: "POST",

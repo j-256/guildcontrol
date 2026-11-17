@@ -1030,3 +1030,9 @@ test("returns already-current without reserving an operation", async () => {
   assert.equal(result.status, "already-current")
   assert.equal(operationStore.receipts.size, 0)
 })
+
+test("scaffold normalization rejects standalone initial forum settings", () => {
+  const request = scaffoldRequest()
+  Object.assign(request.channels[0]!, { forumSettings: { defaultSortOrder: "creation-date" } })
+  assert.throws(() => normalizeGuildScaffoldRequest(request), /standalone|forumSettings|unsupported/)
+})

@@ -12906,3 +12906,44 @@ test("service finite voice shutdown prevents admitted preflight work from openin
   await assert.rejects(() => target.service.listVoiceMembers(GUILD_ID, CHANNEL_ID))
   assert.equal(target.events.includes("collect"), false)
 })
+
+for (const kind of ["forum", "media"] as const) {
+  test(`service keeps identity and exact bounded readback for initial ${kind} settings`, async () => {
+    let created = 0
+    let inspected = 0
+    const raw = channel({ id: CREATED_CHANNEL_ID, name: "launches", type: kind === "forum" ? 15 : 16,
+      parent_id: null, topic: null, nsfw: false, rate_limit_per_user: 0,
+      default_auto_archive_duration: 1_440, default_sort_order: 1,
+    })
+    const { calls, service } = serviceFixture({
+      client: {
+        async createGuildChannel(guildId, input) {
+          assert.equal(guildId, GUILD_ID)
+          assert.equal(input.defaultSortOrder, 1)
+          created += 1
+          return raw
+        },
+        async getCreatedForumChannel(id) {
+          assert.equal(id, CREATED_CHANNEL_ID)
+          inspected += 1
+          return raw
+        },
+        async getChannel() { throw new Error("Generic readback must not be used") },
+        async getGuild() { return { ...guild(), owner_id: "700000000000000001", features: ["COMMUNITY"] } },
+        async getGuildChannels() { return [] },
+        async getGuildMember() { return { roles: [], user: bot() } },
+        async getGuildRoles() { return [role(GUILD_ID, DISCORD_PERMISSIONS.MANAGE_CHANNELS | DISCORD_PERMISSIONS.VIEW_CHANNEL, "@everyone")] },
+      },
+      configOverrides: { capabilities: { channelCreation: true }, readScope: { guildIds: [GUILD_ID] }, scopes: { channelCreationGuildIds: [GUILD_ID] } },
+      operationStore: new MemoryOperationStore(),
+    })
+    const request = { auditReason: "Reviewed initial settings", guildId: GUILD_ID, kind, name: "launches", operationKey: "forum-create-attempt-0001", forumSettings: { defaultSortOrder: "creation-date" as const } }
+    const plan = await service.planChannelCreation(request)
+    const result = await service.executeChannelCreation(request, plan.digest)
+    assert.equal(result.status, "completed")
+    assert.equal(created, 1)
+    assert.equal(inspected, 1)
+    assert.equal(calls.application, 1)
+    assert.equal(calls.user, 1)
+  })
+}

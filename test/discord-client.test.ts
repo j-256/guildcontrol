@@ -5315,6 +5315,125 @@ test("Discord client never retries a rate-limited channel creation", async () =>
   assert.equal(sleeps, 0)
 })
 
+test("Discord initial forum and media creation preserves exact tag-filter wire settings and assigned tag IDs", async () => {
+  for (const type of [15, 16]) {
+    let calls = 0
+    const defaultTagSetting = type === 15 ? "match_some" : "match_all"
+    const records: RecordedObservation[] = []
+    const response = { id: "201", guild_id: "100", type, flags: 16, available_tags: [
+      { id: "501", name: "Reviewed tag", moderated: false, emoji_id: null, emoji_name: "📌" },
+    ], default_tag_setting: defaultTagSetting, default_reaction_emoji: null, default_sort_order: null }
+    const client = new DiscordClient({ token: TOKEN, observer: recordingObserver(records), fetchImplementation: async (input, init) => {
+      calls += 1
+      assert.equal(String(input), "https://discord.com/api/v10/guilds/100/channels")
+      assert.equal(init?.method, "POST")
+      const body = JSON.parse(init!.body as string)
+      assert.deepEqual(body, { name: "Reviewed forum", type, flags: 16, available_tags: [{ name: "Reviewed tag", moderated: false, emoji_id: null, emoji_name: "📌" }],
+        default_reaction_emoji: null, default_sort_order: null, default_tag_setting: defaultTagSetting, default_thread_rate_limit_per_user: 9,
+        ...(type === 15 ? { default_forum_layout: 2 } : {}) })
+      return jsonResponse(response)
+    } })
+    const actual = await client.createGuildChannel("100", { name: "Reviewed forum", type, flags: 16,
+      availableTags: [{ name: "Reviewed tag", moderated: false, emojiId: null, emojiName: "📌" }],
+      defaultReactionEmoji: null, defaultSortOrder: null, defaultTagSetting, defaultThreadRateLimitPerUser: 9,
+      ...(type === 15 ? { defaultForumLayout: 2 } : {}) }, "Reviewed initial settings")
+    assert.deepEqual(actual, response)
+    assert.equal(calls, 1)
+    assert.equal(records[0]!.operation, "create_forum_channel")
+  }
+})
+
+test("Discord initial forum tag search defaults reject invalid or incompatible fields before HTTP", () => {
+  let calls = 0
+  const client = new DiscordClient({ token: TOKEN, fetchImplementation: async () => { calls += 1; return jsonResponse({}) } })
+  for (const value of [0, "match-all", "invalid", null, undefined]) {
+    for (const type of [15, 16]) assert.throws(() => client.createGuildChannel("100", { name: "Reviewed", type, defaultTagSetting: value } as never, "Reviewed"), RangeError)
+  }
+  assert.throws(() => client.createGuildChannel("100", { name: "Reviewed", type: 0, defaultTagSetting: "match_all" }, "Reviewed"), RangeError)
+  assert.throws(() => client.createGuildChannel("100", { name: "Reviewed", type: 15, defaultTagSetting: "match_all", rawDefaultTagSetting: "match_some" } as never, "Reviewed"), RangeError)
+  assert.throws(() => client.createGuildChannel("100", { name: "Reviewed", type: 16, defaultTagSetting: "match_all", defaultForumLayout: 2 }, "Reviewed"), RangeError)
+  assert.throws(() => client.createGuildChannel("100", { name: "Reviewed", type: 15, defaultTagSetting: "match_all", availableTags: [
+    { id: "caller-tag-id", name: "Reviewed", moderated: false, emojiId: null, emojiName: null },
+  ] } as never, "Reviewed"), RangeError)
+  assert.equal(calls, 0)
+})
+
+test("Discord bounded created-forum reader preserves explicit null and missing settings without defaulting", async () => {
+  const bodies = [{ id: "201", guild_id: "100", type: 15, available_tags: [{ id: "501", name: "Tag", moderated: false, emoji_id: null, emoji_name: null }], default_tag_setting: null },
+    { id: "201", guild_id: "100", type: 16 }]
+  let calls = 0
+  const client = new DiscordClient({ token: TOKEN, fetchImplementation: async (input, init) => {
+    assert.equal(String(input), "https://discord.com/api/v10/channels/201")
+    assert.equal(init?.method, "GET")
+    return jsonResponse(bodies[calls++])
+  } })
+  assert.deepEqual(await client.getCreatedForumChannel("201"), bodies[0])
+  const missing = await client.getCreatedForumChannel("201")
+  assert.deepEqual(missing, bodies[1])
+  assert.equal(Object.hasOwn(missing, "default_tag_setting"), false)
+  for (const id of ["0", "01", "18446744073709551616", "invalid", undefined]) await assert.rejects(client.getCreatedForumChannel(id as string), RangeError)
+  assert.equal(calls, 2)
+})
+
+test("Discord bounded forum creation and reader reject overflow or malformed records", async () => {
+  assert.equal(DISCORD_LIMITS.forumChannelResponseBytes, 512 * 1_024)
+  for (const body of ["{", "null", "[]", '"private-response"']) {
+    const client = new DiscordClient({ token: TOKEN, fetchImplementation: async () => new Response(body, { status: 200 }) })
+    await assert.rejects(client.getCreatedForumChannel("201"), (error: unknown) => error instanceof ChannelMetadataEvidenceError && error.cause === undefined)
+  }
+  const client = new DiscordClient({ token: TOKEN, fetchImplementation: async () => new Response("x".repeat(DISCORD_LIMITS.forumChannelResponseBytes + 1), { status: 200 }) })
+  await assert.rejects(client.getCreatedForumChannel("201"), /exceeded its local response bound/u)
+  for (const type of [15, 16]) await assert.rejects(client.createGuildChannel("100", { name: "Reviewed", type }, "Reviewed"), /exceeded its local response bound/u)
+})
+
+test("Discord initial forum creation and bounded reader forward cancellation without private causes", async () => {
+  let calls = 0
+  const controller = new AbortController()
+  controller.abort(new Error("private forum cancellation reason"))
+  const client = new DiscordClient({ token: TOKEN, fetchImplementation: async (_input, init) => {
+    calls += 1
+    assert.equal(init?.signal?.aborted, true)
+    init?.signal?.throwIfAborted()
+    return jsonResponse({})
+  } })
+  for (const request of [
+    client.getCreatedForumChannel("201", { signal: controller.signal }),
+    client.createGuildChannel("100", { name: "Reviewed", type: 15 }, "Reviewed", { signal: controller.signal }),
+  ]) await assert.rejects(request, (error: unknown) => {
+    assert.ok(error instanceof Error)
+    assert.equal(error.name, "DiscordTransportError")
+    assert.equal("operationalCategory" in error ? error.operationalCategory : undefined, "cancelled")
+    assert.equal(error.cause, undefined)
+    assert.equal(error.message.includes("private forum cancellation reason"), false)
+    return true
+  })
+  assert.equal(calls, 2)
+})
+
+test("Discord forum creation and bounded reader redact private failures and never retry mutations", async () => {
+  const privateText = "private initial forum settings"
+  const id = "100000000000000001"
+  for (const operation of ["create-forum", "create-media", "read"] as const) {
+    for (const status of [403, 408, 429, null]) {
+      let calls = 0
+      const client = new DiscordClient({ token: TOKEN, maxRetries: operation === "read" ? 0 : 3,
+        sleep: async () => assert.fail("No mutation retry"), fetchImplementation: async () => {
+          calls += 1
+          if (status === null) throw new Error(`${privateText} ${id}`)
+          return jsonResponse({ message: `${privateText} ${id}`, retry_after: 0.001 }, status)
+        } })
+      await assert.rejects(operation === "read" ? client.getCreatedForumChannel(id) : client.createGuildChannel(id, { name: "Reviewed", type: operation === "create-forum" ? 15 : 16 }, privateText), (error: unknown) => {
+        assert.ok(error instanceof Error)
+        assert.equal(error.cause, undefined)
+        assert.match(error.message, operation === "read" ? /\/channels\/\{channel.id\}/u : /\/guilds\/\{guild.id\}\/channels/u)
+        for (const value of [privateText, id, TOKEN]) assert.equal(error.message.includes(value), false)
+        return true
+      })
+      assert.equal(calls, 1)
+    }
+  }
+})
+
 test("Discord client sends one complete atomically cloneable forum body", async () => {
   let body: unknown = null
   const topic = "f".repeat(1_024)

@@ -1,6 +1,16 @@
 import { randomUUID } from "node:crypto"
 
 import {
+  channelForumCreationInput,
+  channelForumCreationMatches,
+  ChannelForumCreationEvidenceError,
+  normalizeChannelForumCreationSettings,
+  observeChannelForumCreationSettings,
+  type ChannelForumCreationSettings,
+  type ObservedChannelForumCreationSettings,
+} from "./channel-forum-creation.js"
+
+import {
   channelVoiceCreationEvidence,
   channelVoiceCreationInput,
   normalizeChannelVoiceCreationSettings,
@@ -19,6 +29,7 @@ import {
   DISCORD_VIDEO_QUALITY_MODES,
   DISCORD_LIMITS,
   DISCORD_SNOWFLAKE_PATTERN,
+  DISCORD_SNOWFLAKE_MAX,
   SCHEMA_VERSION,
   STANDALONE_CHANNEL_CREATION_KINDS,
   type ChannelCreationKind,
@@ -49,6 +60,7 @@ import {
   evaluateBotChannelPermissions,
   evaluateGuildMemberPermissions,
   hasGuildPermission,
+  unknownDiscordPermissionBits,
   type BotChannelPermissionResult,
   type GuildMemberPermissionResult,
 } from "./permissions.js"
@@ -106,9 +118,10 @@ export interface ChannelCreationRequest {
   rateLimitPerUser?: number
   topic?: string
   voiceSettings?: ChannelVoiceCreationSettings
+  forumSettings?: ChannelForumCreationSettings
 }
 
-export type GuildScaffoldChannelCreationRequest = Omit<ChannelCreationRequest, "voiceSettings"> & {
+export type GuildScaffoldChannelCreationRequest = Omit<ChannelCreationRequest, "voiceSettings" | "forumSettings"> & {
   kind: ChannelCreationKind
 }
 
@@ -125,6 +138,7 @@ export interface NormalizedChannelCreationRequest {
   rateLimitPerUser: number | null
   topic: string | null
   voiceSettings?: ChannelVoiceCreationSettings
+  forumSettings?: ChannelForumCreationSettings
 }
 
 export interface ObservedCreatedChannel {
@@ -137,6 +151,7 @@ export interface ObservedCreatedChannel {
   topic: string | null
   type: number
   voiceSettings?: ChannelVoiceCreationSettings
+  forumSettings?: ObservedChannelForumCreationSettings
 }
 
 export interface ChannelCreationPlan {
@@ -175,9 +190,11 @@ export interface ChannelCreationPlan {
     rateLimitPerUser: number | null
     topic: string | null
     voiceSettings?: ChannelVoiceCreationSettings
+    forumSettings?: ChannelForumCreationSettings
     type: number
   }
   voiceSettingsEvidence?: ReturnType<typeof channelVoiceCreationEvidence>
+  forumEmojiEvidence?: ForumCreationEmojiEvidence
   visibleInventory: {
     guildChannels: number
     guildLimit: number
@@ -211,7 +228,7 @@ export interface ChannelAdministrationServiceOptions {
     | "getGuildMember"
     | "getGuildRoles"
     | "listGuildVoiceRegions"
-  >
+  > & Partial<Pick<DiscordClient, "listGuildEmojiEligibility" | "getCreatedForumChannel">>
   clock?: () => Date
   operationStore: OperationStore
   planKey?: Uint8Array
@@ -231,6 +248,59 @@ interface ChannelCreationState {
   parentPermissions: BotChannelPermissionResult | null
   roles: DiscordRole[]
   voiceSettingsEvidence: ReturnType<typeof channelVoiceCreationEvidence> | null
+  forumEmojiEvidence: ForumCreationEmojiEvidence | null
+}
+
+interface ForumCreationEmojiEvidence {
+  inventoryCount: number
+  inventoryDigest: string
+  selectedIds: string[]
+}
+interface ReservedForumCreationProof {
+  receipt: Readonly<OperationReceipt>
+  requestDigest: string
+  botId: string
+}
+
+function pendingForumReceiptMatches(actual: OperationReceipt | undefined, expected: Readonly<OperationReceipt>): boolean {
+  return !!actual && expected.kind === "channel-creation" && expected.status === "pending"
+    && expected.resourceId === null && expected.error === null && expected.verification === null
+    && expected.schemaVersion === 1 && Object.keys(actual).length === Object.keys(expected).length
+    && (Object.keys(expected) as Array<keyof OperationReceipt>).every((key) => Object.hasOwn(actual, key) && actual[key] === expected[key])
+}
+
+function canonicalForumSnowflake(value: unknown): value is string {
+  return typeof value === "string" && /^[1-9][0-9]{0,19}$/u.test(value)
+    && BigInt(value) <= DISCORD_SNOWFLAKE_MAX
+}
+
+function assertForumBotMember(member: DiscordGuildMember, botId: string): void {
+  if (!member || typeof member !== "object" || Array.isArray(member)
+    || !canonicalForumSnowflake(botId) || !member.user || member.user.id !== botId
+    || member.user.bot !== true || member.user.system === true
+    || !Array.isArray(member.roles) || member.roles.length > DISCORD_LIMITS.guildRoles
+    || Array.from(member.roles).some((roleId) => !canonicalForumSnowflake(roleId))
+    || new Set(member.roles).size !== member.roles.length) {
+    throw new ChannelCreationStateError("Initial forum/media settings require exact complete connector bot membership")
+  }
+}
+
+function assertForumRoleInventory(roles: readonly DiscordRole[], guildId: string, memberRoleIds: readonly string[]): void {
+  if (!Array.isArray(roles) || roles.length < 1 || roles.length > DISCORD_LIMITS.guildRoles) {
+    throw new ChannelCreationStateError("Initial forum/media settings require a complete bounded role inventory")
+  }
+  const ids = new Set<string>()
+  for (const role of Array.from(roles)) {
+    if (!role || typeof role !== "object" || Array.isArray(role) || !canonicalForumSnowflake(role.id)
+      || ids.has(role.id) || typeof role.permissions !== "string" || !/^(0|[1-9][0-9]*)$/u.test(role.permissions)
+      || !Number.isSafeInteger(role.position) || role.position < 0 || typeof role.managed !== "boolean") {
+      throw new ChannelCreationStateError("Initial forum/media settings received invalid role inventory evidence")
+    }
+    ids.add(role.id)
+  }
+  if (!ids.has(guildId) || memberRoleIds.some((id) => !ids.has(id))) {
+    throw new ChannelCreationStateError("Initial forum/media settings lack complete known member role references")
+  }
 }
 
 class ChannelCreationStateError extends Error {
@@ -303,6 +373,14 @@ export function normalizeChannelCreationRequest(
   if (voiceSettings && request.kind !== "voice" && request.kind !== "stage") {
     throw new RangeError("Only standalone voice and Stage creation accept voice settings")
   }
+  let forumSettings: ChannelForumCreationSettings | undefined
+  if (Object.hasOwn(request, "forumSettings")) {
+    if (request.kind !== "forum" && request.kind !== "media") throw new RangeError("Only standalone forum/media creation accepts forum settings")
+    forumSettings = normalizeChannelForumCreationSettings(request.forumSettings, request.kind)
+    if (!canonicalForumSnowflake(request.guildId) || request.parentId !== undefined && !canonicalForumSnowflake(request.parentId)) {
+      throw new RangeError("Initial forum/media creation requires canonical exact guild and parent IDs")
+    }
+  }
 
   if (request.kind === "category") {
     if (
@@ -373,6 +451,7 @@ export function normalizeChannelCreationRequest(
   return {
     auditReason: request.auditReason,
     ...(voiceSettings ? { voiceSettings } : {}),
+    ...(forumSettings ? { forumSettings } : {}),
     defaultAutoArchiveDuration: voice ? null : defaultAutoArchiveDuration,
     guildId: request.guildId,
     kind: request.kind,
@@ -530,7 +609,7 @@ function voiceSettingsMatch(
   ))
 }
 
-function observedChannel(channel: DiscordChannel): ObservedCreatedChannel {
+function observedChannel(channel: DiscordChannel, includeForum = false): ObservedCreatedChannel {
   const category = channel.type === DISCORD_CHANNEL_TYPES.category
   const defaultAutoArchiveDuration = channel.default_auto_archive_duration ?? null
   const nsfw = channel.nsfw ?? false
@@ -575,6 +654,8 @@ function observedChannel(channel: DiscordChannel): ObservedCreatedChannel {
   }
   const voiceSettings = observedVoiceSettings(channel)
   return {
+    ...(includeForum && (channel.type === DISCORD_CHANNEL_TYPES.forum || channel.type === DISCORD_CHANNEL_TYPES.media)
+      ? { forumSettings: observeChannelForumCreationSettings(channel, channel.type === DISCORD_CHANNEL_TYPES.forum ? "forum" : "media") } : {}),
     ...(voiceSettings ? { voiceSettings } : {}),
     defaultAutoArchiveDuration: category
       ? null
@@ -595,7 +676,7 @@ export function channelMatchesRequest(
   channel: DiscordChannel,
   request: NormalizedChannelCreationRequest,
 ): boolean {
-  const observed = observedChannel(channel)
+  const observed = observedChannel(channel, !!request.forumSettings)
   return observed.type === CHANNEL_TYPE_BY_KIND[request.kind]
     && observed.parentId === request.parentId
     && observed.name === request.name
@@ -604,6 +685,7 @@ export function channelMatchesRequest(
     && observed.rateLimitPerUser === request.rateLimitPerUser
     && observed.defaultAutoArchiveDuration === request.defaultAutoArchiveDuration
     && voiceSettingsMatch(observed.voiceSettings, request.voiceSettings)
+    && (!request.forumSettings || !!observed.forumSettings && channelForumCreationMatches(observed.forumSettings, request.forumSettings))
 }
 
 function observedMatchesRequest(
@@ -618,6 +700,7 @@ function observedMatchesRequest(
     && observed.rateLimitPerUser === request.rateLimitPerUser
     && observed.defaultAutoArchiveDuration === request.defaultAutoArchiveDuration
     && voiceSettingsMatch(observed.voiceSettings, request.voiceSettings)
+    && (!request.forumSettings || !!observed.forumSettings && channelForumCreationMatches(observed.forumSettings, request.forumSettings))
 }
 
 function relevantRoleSnapshot(
@@ -648,7 +731,7 @@ function overwriteSnapshot(channel: DiscordChannel | null) {
     ))
 }
 
-function candidateSnapshot(channels: readonly DiscordChannel[]) {
+function candidateSnapshot(channels: readonly DiscordChannel[], includeForum = false) {
   return channels
     .map((channel) => ({
       defaultAutoArchiveDuration: channel.default_auto_archive_duration ?? null,
@@ -659,6 +742,8 @@ function candidateSnapshot(channels: readonly DiscordChannel[]) {
       rateLimitPerUser: channel.rate_limit_per_user ?? 0,
       topic: channel.topic ?? null,
       type: channel.type,
+      ...(includeForum && (channel.type === DISCORD_CHANNEL_TYPES.forum || channel.type === DISCORD_CHANNEL_TYPES.media)
+        ? { forumSettings: observeChannelForumCreationSettings(channel, channel.type === DISCORD_CHANNEL_TYPES.forum ? "forum" : "media") } : {}),
     }))
     .sort((left, right) => left.id.localeCompare(right.id))
 }
@@ -704,9 +789,12 @@ function safeErrorCode(error: unknown): string {
   if (error instanceof DiscordApiError) {
     return `DiscordApiError.${error.status}.${error.code ?? "unknown"}`
   }
-  const name = error instanceof Error ? error.name : "UnknownError"
-  const normalized = name.replace(/[^A-Za-z0-9._:-]/g, "").slice(0, 128)
-  return normalized || "UnknownError"
+  if (error instanceof ChannelCreationStateError) return "ChannelCreationStateError"
+  if (error instanceof ChannelCreationResponseIdentityError) return "ChannelCreationResponseIdentityError"
+  if (error instanceof ChannelCreationPlanChangedError) return "ChannelCreationPlanChangedError"
+  if (error instanceof ChannelForumCreationEvidenceError) return "ChannelForumCreationEvidenceError"
+  if (error instanceof DOMException && error.name === "AbortError") return "AbortError"
+  return "UnexpectedError"
 }
 
 function receiptView(receipt: OperationReceipt) {
@@ -729,6 +817,7 @@ function createInput(
   if (request.kind === "category") return { name: request.name, type }
   return {
     ...(request.voiceSettings ? channelVoiceCreationInput(request.voiceSettings) : {}),
+    ...(request.forumSettings ? channelForumCreationInput(request.forumSettings, request.kind as "forum" | "media") : {}),
     ...(request.defaultAutoArchiveDuration === null
       ? {}
       : { defaultAutoArchiveDuration: request.defaultAutoArchiveDuration }),
@@ -746,6 +835,11 @@ function assertCreatedStructure(
   request: NormalizedChannelCreationRequest,
   expectedId?: string,
 ): void {
+  if (request.forumSettings && (!channel || typeof channel !== "object" || Array.isArray(channel)
+    || !canonicalForumSnowflake(channel.id) || !canonicalForumSnowflake(channel.guild_id)
+    || channel.parent_id !== undefined && channel.parent_id !== null && !canonicalForumSnowflake(channel.parent_id))) {
+    throw new ChannelCreationResponseIdentityError("Initial forum/media creation returned incomplete canonical channel identity")
+  }
   if (
     typeof channel.id !== "string"
     || !DISCORD_SNOWFLAKE_PATTERN.test(channel.id)
@@ -831,12 +925,60 @@ export class ChannelAdministrationService {
     this.#randomId = options.randomId || randomUUID
   }
 
+  #forumRequestDigest(botId: string, request: NormalizedChannelCreationRequest): string {
+    const { operationKey: _rawKey, ...intent } = request
+    return reviewedPlanDigest(this.#planKey, { domain: "guildcontrol-initial-forum-request.v1", botId, request: intent })
+  }
+
+  async #forumEmojiEvidence(
+    request: NormalizedChannelCreationRequest,
+    member: DiscordGuildMember,
+    roles: readonly DiscordRole[],
+    options: RequestOptions,
+  ): Promise<ForumCreationEmojiEvidence | null> {
+    const selectedIds = [...new Set([
+      request.forumSettings?.defaultReactionEmoji?.emojiId,
+      ...(request.forumSettings?.availableTags ?? []).map((tag) => tag.emoji?.emojiId),
+    ].filter((id): id is string => typeof id === "string"))].sort()
+    if (!selectedIds.length) return null
+    if (!this.#client.listGuildEmojiEligibility) throw new ChannelCreationStateError("Initial custom emoji eligibility inspection is unavailable")
+    const raw = await this.#client.listGuildEmojiEligibility(request.guildId, options)
+    if (!Array.isArray(raw) || raw.length > DISCORD_LIMITS.guildEmojis) throw new ChannelCreationStateError("Initial forum emoji inventory is incomplete")
+    const knownRoles = new Set(roles.map((role) => role.id))
+    const seen = new Set<string>()
+    const positive = (value: unknown): value is string => typeof value === "string" && DISCORD_SNOWFLAKE_PATTERN.test(value) && BigInt(value) > 0n && BigInt(value) <= DISCORD_SNOWFLAKE_MAX
+    const inventory = Array.from(raw).map((emoji) => {
+      if (!emoji || typeof emoji !== "object" || Array.isArray(emoji)
+        || Reflect.ownKeys(emoji).length !== 4 || !["id", "available", "managed", "roleIds"].every((key) => Object.hasOwn(emoji, key))
+        || !positive(emoji.id) || seen.has(emoji.id) || typeof emoji.available !== "boolean" || typeof emoji.managed !== "boolean"
+        || !Array.isArray(emoji.roleIds) || emoji.roleIds.length > DISCORD_LIMITS.guildRoles
+        || Array.from(emoji.roleIds).some((id) => !positive(id) || !knownRoles.has(id))
+        || new Set(emoji.roleIds).size !== emoji.roleIds.length) {
+        throw new ChannelCreationStateError("Initial forum emoji inventory has invalid eligibility evidence")
+      }
+      seen.add(emoji.id)
+      return { id: emoji.id, available: emoji.available, managed: emoji.managed, roleIds: [...emoji.roleIds].sort() }
+    }).sort((left, right) => left.id.localeCompare(right.id))
+    if (selectedIds.some((id) => {
+      const emoji = inventory.find((item) => item.id === id)
+      return !emoji || !emoji.available || emoji.roleIds.length > 0
+        && !emoji.roleIds.some((roleId) => roleId === request.guildId || member.roles.includes(roleId))
+    })) throw new ChannelCreationStateError("Selected initial forum emoji is unavailable to the verified bot in this guild")
+    return { inventoryCount: inventory.length, selectedIds, inventoryDigest: reviewedPlanDigest(this.#planKey, {
+      domain: "guildcontrol-initial-forum-emoji-inventory.v1", guildId: request.guildId, inventory,
+    }) }
+  }
+
   async #state(
     botId: string,
     request: NormalizedChannelCreationRequest,
     authority: ChannelCreationAuthority,
     options: RequestOptions,
+    reserved?: ReservedForumCreationProof,
   ): Promise<ChannelCreationState> {
+    if (request.forumSettings) options.signal?.throwIfAborted()
+    if (request.forumSettings && !canonicalForumSnowflake(botId)) throw new RangeError("Initial forum/media creation requires the canonical verified bot ID")
+    if (authority === "guild-scaffold" && request.forumSettings) throw new RangeError("Guild scaffold creation cannot use forum settings")
     if (authority === "guild-scaffold") {
       this.#policy.assertGuildScaffoldAllowed(request.guildId)
     } else {
@@ -846,7 +988,14 @@ export class ChannelAdministrationService {
       "channel-creation",
       request.operationKeyHash,
     )
-    if (existingReceipt) {
+    if (reserved) {
+      if (!request.forumSettings || authority !== "direct" || reserved.botId !== botId
+        || reserved.receipt.guildId !== request.guildId || reserved.receipt.operationKeyHash !== request.operationKeyHash
+        || reserved.requestDigest !== this.#forumRequestDigest(botId, request)
+        || !pendingForumReceiptMatches(existingReceipt, reserved.receipt)) {
+        throw new ChannelCreationStateError("Forum creation final review lacks its exact matching pending reservation")
+      }
+    } else if (existingReceipt) {
       throw new ChannelCreationOperationConflictError(receiptView(existingReceipt))
     }
 
@@ -868,17 +1017,25 @@ export class ChannelAdministrationService {
       )
     }
     exactMember(botMember, botId)
+    if (request.forumSettings) {
+      assertForumBotMember(botMember, botId)
+      assertForumRoleInventory(roles, request.guildId, botMember.roles)
+    }
     const requiredFeature = request.kind === "announcement"
       ? "NEWS"
-      : request.kind === "stage" ? "COMMUNITY" : null
+      : request.kind === "stage" || request.kind === "forum" && request.forumSettings ? "COMMUNITY" : null
     if (guild.features !== undefined && (
       !Array.isArray(guild.features)
       || guild.features.length > DISCORD_LIMITS.guildFeatures
-      || guild.features.some((feature) => typeof feature !== "string"
+      || Array.from(guild.features).some((feature) => typeof feature !== "string"
+        || feature.length > DISCORD_LIMITS.guildFeatureCharacters
         || !/^[A-Z][A-Z0-9_]*$/u.test(feature))
       || new Set(guild.features).size !== guild.features.length
     )) {
       throw new ChannelCreationStateError("Discord returned invalid guild feature evidence")
+    }
+    if (request.forumSettings && !Array.isArray(guild.features)) {
+      throw new ChannelCreationStateError("Forum/media creation settings require complete guild feature evidence")
     }
     if (requiredFeature !== null && !guild.features?.includes(requiredFeature)) {
       throw new ChannelCreationStateError(`Discord guild lacks the ${requiredFeature} feature required for this channel type`)
@@ -912,6 +1069,12 @@ export class ChannelAdministrationService {
       )
     }
     assertCompleteGuildPermissions(botPermissions)
+    if (request.forumSettings && unknownDiscordPermissionBits(BigInt(botPermissions.effectivePermissions)) !== 0n) {
+      throw new ChannelCreationStateError("Initial forum/media settings cannot use unknown guild permission authority")
+    }
+    const forumEmojiEvidence = request.forumSettings
+      ? await this.#forumEmojiEvidence(request, botMember, roles, options)
+      : null
 
     let parent: DiscordChannel | null = null
     let parentPermissions: BotChannelPermissionResult | null = null
@@ -991,6 +1154,7 @@ export class ChannelAdministrationService {
       parentPermissions,
       roles,
       voiceSettingsEvidence,
+      forumEmojiEvidence,
     }
   }
 
@@ -999,8 +1163,9 @@ export class ChannelAdministrationService {
     request: NormalizedChannelCreationRequest,
     authority: ChannelCreationAuthority,
     options: RequestOptions,
+    reserved?: ReservedForumCreationProof,
   ): Promise<ChannelCreationPlan> {
-    const state = await this.#state(botId, request, authority, options)
+    const state = await this.#state(botId, request, authority, options, reserved)
     const action = state.exactChannel ? "none" : "create"
     const digest = reviewedPlanDigest(this.#planKey, {
       action,
@@ -1010,7 +1175,8 @@ export class ChannelAdministrationService {
         userId: state.botMember.user?.id ?? null,
       },
       botPermissions: state.botPermissions.effectivePermissions,
-      candidates: candidateSnapshot(state.candidates),
+      candidates: candidateSnapshot(state.candidates, !!request.forumSettings),
+      forumEmojiEvidence: state.forumEmojiEvidence,
       guild: {
         features: state.guild.features ? [...state.guild.features].sort() : null,
         id: state.guild.id,
@@ -1033,7 +1199,7 @@ export class ChannelAdministrationService {
       voiceSettingsEvidence: state.voiceSettingsEvidence,
     })
     const existingChannel = state.exactChannel
-      ? observedChannel(state.exactChannel)
+      ? observedChannel(state.exactChannel, !!request.forumSettings)
       : null
     return {
       action,
@@ -1071,8 +1237,10 @@ export class ChannelAdministrationService {
       schemaVersion: SCHEMA_VERSION,
       status: action === "create" ? "planned" : "already-current",
       ...(state.voiceSettingsEvidence ? { voiceSettingsEvidence: state.voiceSettingsEvidence } : {}),
+      ...(state.forumEmojiEvidence ? { forumEmojiEvidence: state.forumEmojiEvidence } : {}),
       target: {
         ...(request.voiceSettings ? { voiceSettings: request.voiceSettings } : {}),
+        ...(request.forumSettings ? { forumSettings: request.forumSettings } : {}),
         defaultAutoArchiveDuration: request.defaultAutoArchiveDuration,
         kind: request.kind,
         name: request.name,
@@ -1096,6 +1264,8 @@ export class ChannelAdministrationService {
         "Same-target serialization is process-local; do not run multiple connector processes with overlapping channel-creation scope",
         "The operation key is one-shot and cannot be retried after reservation, including after an uncertain outcome",
         "This workflow never edits permission overwrites and never deletes or rolls back a channel",
+        ...(request.forumSettings && request.kind === "media" ? ["Initial media settings are documented in developer prose; universal media creation eligibility is unverified and the retained OpenAPI omits type 16"] : []),
+        ...(request.forumSettings?.requireTag ? ["Requiring an initial unmoderated tag is conservative local posting policy"] : []),
       ],
     }
   }
@@ -1120,6 +1290,7 @@ export class ChannelAdministrationService {
     options: RequestOptions = {},
   ): Promise<ChannelCreationPlan> {
     assertGuildScaffoldAuthority(authority)
+    if (Object.hasOwn(request, "forumSettings")) throw new RangeError("Guild scaffold creation cannot use forum settings")
     assertScaffoldCreationKind(request.kind)
     return this.#planNormalized(
       botId,
@@ -1169,6 +1340,7 @@ export class ChannelAdministrationService {
     options: RequestOptions = {},
   ): Promise<ChannelCreationResult> {
     assertGuildScaffoldAuthority(authority)
+    if (Object.hasOwn(request, "forumSettings")) throw new RangeError("Guild scaffold creation cannot use forum settings")
     assertScaffoldCreationKind(request.kind)
     const normalized = normalizeChannelCreationRequest(request)
     if (!REVIEWED_PLAN_DIGEST_PATTERN.test(expectedDigest)) {
@@ -1210,6 +1382,7 @@ export class ChannelAdministrationService {
       if (
         error instanceof ChannelCreationStateError
         || error instanceof ChannelCreationResponseIdentityError
+        || error instanceof ChannelForumCreationEvidenceError
         || (error instanceof DiscordApiError && error.status === 404)
       ) {
         throw new ChannelCreationPlanChangedError(expectedDigest, STATE_UNAVAILABLE)
@@ -1239,6 +1412,10 @@ export class ChannelAdministrationService {
       request: normalized,
       status: "pending",
       timestamp: this.#clock().toISOString(),
+    })
+    const reserved: ReservedForumCreationProof = Object.freeze({
+      receipt: Object.freeze({ ...pendingReceipt }), botId,
+      requestDigest: this.#forumRequestDigest(botId, normalized),
     })
     const reservation = await this.#operationStore.reserve(pendingReceipt)
     if (!reservation.created) {
@@ -1287,30 +1464,52 @@ export class ChannelAdministrationService {
     let channelId: string | null = null
     let observed: ObservedCreatedChannel | null = null
     let responseMatched = false
+    let mutationStarted = false
+    let mutationReturned = false
     try {
+      if (normalized.forumSettings) {
+        const fresh = await this.#planNormalized(botId, normalized, authority, options, reserved)
+        if (fresh.digest !== expectedDigest || fresh.action !== "create") throw new ChannelCreationPlanChangedError(expectedDigest, fresh.digest)
+        if (!pendingForumReceiptMatches(await this.#operationStore.get("channel-creation", normalized.operationKeyHash), reserved.receipt)) {
+          throw new ChannelCreationStateError("Initial forum creation reservation changed during final review")
+        }
+        options.signal?.throwIfAborted()
+      }
+      mutationStarted = true
       const created = await this.#client.createGuildChannel(
         normalized.guildId,
         createInput(normalized),
         normalized.auditReason,
         options,
       )
-      if (
-        created
-        && typeof created.id === "string"
-        && DISCORD_SNOWFLAKE_PATTERN.test(created.id)
-      ) channelId = created.id
-      assertCreatedStructure(created, normalized)
-      responseMatched = observedMatchesRequest(observedChannel(created), normalized)
-      const readback = await this.#client.getChannel(created.id, options)
+      mutationReturned = true
+      if (normalized.forumSettings) {
+        assertCreatedStructure(created, normalized)
+        channelId = created.id
+      } else {
+        if (created && typeof created.id === "string" && DISCORD_SNOWFLAKE_PATTERN.test(created.id)) channelId = created.id
+        assertCreatedStructure(created, normalized)
+      }
+      const responseObserved = observedChannel(created, !!normalized.forumSettings)
+      responseMatched = observedMatchesRequest(responseObserved, normalized)
+      if (normalized.forumSettings && !responseMatched) throw new ChannelCreationResponseIdentityError("Initial forum creation response did not match reviewed settings")
+      const readback = normalized.forumSettings && this.#client.getCreatedForumChannel
+        ? await this.#client.getCreatedForumChannel(created.id, options)
+        : await this.#client.getChannel(created.id, options)
       assertCreatedStructure(readback, normalized, created.id)
-      observed = observedChannel(readback)
+      observed = observedChannel(readback, !!normalized.forumSettings)
+      if (normalized.forumSettings && (!observedMatchesRequest(observed, normalized)
+        || JSON.stringify(observed.forumSettings) !== JSON.stringify(responseObserved.forumSettings))) {
+        throw new ChannelCreationResponseIdentityError("Initial forum settings response and independent readback did not agree")
+      }
     } catch (error) {
-      const status = channelId === null
+      const knownRefusal = channelId === null
         && error instanceof DiscordApiError
         && error.status >= 400
         && error.status < 500
-        ? "failed"
-        : "uncertain"
+      const status = normalized.forumSettings
+        ? !mutationStarted || !mutationReturned && knownRefusal && error.status !== 408 && error.status !== 429 ? "failed" : "uncertain"
+        : knownRefusal ? "failed" : "uncertain"
       const errorCode = safeErrorCode(error)
       let operationRecordError: string | null = null
       try {

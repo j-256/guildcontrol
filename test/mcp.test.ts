@@ -6518,6 +6518,12 @@ function channelPlan(
 ) {
   const category = request.kind === "category"
   const observed = {
+    ...(request.forumSettings ? { forumSettings: {
+      ...request.forumSettings,
+      availableTags: (request.forumSettings.availableTags ?? []).map((tag, index) => ({
+        id: String(BigInt(CHANNEL_ID) + BigInt(index) + 1n), name: tag.name, moderated: tag.moderated, emoji: tag.emoji ?? null,
+      })),
+    } } : {}),
     ...(request.voiceSettings ? { voiceSettings: request.voiceSettings } : {}),
     defaultAutoArchiveDuration: category
       ? null
@@ -6556,6 +6562,7 @@ function channelPlan(
     status: action === "none" ? "already-current" as const : "planned" as const,
     target: {
       defaultAutoArchiveDuration: observed.defaultAutoArchiveDuration,
+      ...(request.forumSettings ? { forumSettings: request.forumSettings } : {}),
       ...(request.voiceSettings ? { voiceSettings: request.voiceSettings } : {}),
       kind: request.kind,
       name: request.name,
@@ -12925,10 +12932,7 @@ function serviceFixture(overrides: {
         planDigest,
         overrides.channelCreationAction,
       )
-      const observed = planned.existingChannel || {
-        ...planned.target,
-        id: CHANNEL_ID,
-      }
+      const observed = planned.existingChannel ?? channelPlan(request, planDigest, "none").existingChannel!
       return {
         activityId: planned.action === "none" ? null : "activity-channel-create",
         channelId: observed.id,
@@ -34558,6 +34562,86 @@ test("MCP voice creation prompt preserves strict selected settings without execu
       operationKey: OPERATION_KEY, voiceSettingsJson: JSON.stringify({ userLimit: 3 }),
     },
   }))
+})
+
+for (const kind of ["forum", "media"] as const) {
+  test(`MCP ${kind} creation reviews initial tags and posting settings`, async (context) => {
+    let confirmation = ""
+    const { client, calls } = await connectedFixture(context, {
+      elicitationHandler: async (request) => {
+        confirmation = request.params.message
+        return { action: "accept", content: { approve: true } }
+      },
+    })
+    const forumSettings = {
+      availableTags: [{ name: "Release", moderated: false, emoji: { emojiId: null, emojiName: "🚀" } }],
+      defaultReactionEmoji: null, defaultSortOrder: "creation-date", defaultTagFilter: "match-some",
+      defaultThreadRateLimitPerUser: 30, requireTag: true,
+      ...(kind === "forum" ? { defaultForumLayout: "list" } : {}),
+    }
+    const request = { auditReason: AUDIT_REASON, guildId: GUILD_ID, kind, name: "launches", operationKey: OPERATION_KEY, forumSettings }
+    const result = await client.callTool({ name: "execute_channel_creation", arguments: request })
+    assert.equal(structuredContent(result).status, "completed")
+    assert.ok(confirmation.includes("Initial forum/media settings"))
+    assert.ok(confirmation.includes("Release"))
+    assert.ok(confirmation.includes("match-some"))
+    assert.equal(calls.channelCreationExecute, 1)
+    for (const changed of [
+      { kind: "text" }, { forumSettings: {} }, { forumSettings: { flags: 16 } },
+      { forumSettings: { availableTags: [{ id: CHANNEL_ID, name: "Release", moderated: false }] } },
+      { forumSettings: { requireTag: true } }, { forumSettings: { defaultReactionEmoji: { emojiId: null } } },
+      ...(kind === "media" ? [{ forumSettings: { defaultForumLayout: "list" } }] : []),
+    ]) {
+      const invalid = await client.callTool({ name: "plan_channel_creation", arguments: { ...request, ...changed } })
+      assert.equal(invalid.isError, true)
+    }
+    const prompt = await client.getPrompt({ name: "review_channel_creation", arguments: {
+      auditReason: AUDIT_REASON, guildId: GUILD_ID, kind, name: "launches", operationKey: OPERATION_KEY,
+      forumSettingsJson: JSON.stringify(forumSettings),
+    } })
+    assert.ok(JSON.stringify(prompt).includes("forumSettings"))
+    assert.ok(JSON.stringify(prompt).includes("custom emoji eligibility"))
+    assert.ok(JSON.stringify(prompt).includes("initial tag names"))
+    assert.equal(calls.channelCreationExecute, 1)
+  })
+}
+
+test("MCP initial media settings survive exact modern signed acceptance", async (context) => {
+  const fixture = await connectedModernStdioFixture(context)
+  const request = {
+    auditReason: AUDIT_REASON, guildId: GUILD_ID, kind: "media", name: "launches",
+    operationKey: OPERATION_KEY, planDigest: DIGEST,
+    forumSettings: { availableTags: [{ name: "Release", moderated: false }], defaultReactionEmoji: null, requireTag: false },
+  }
+  const initial = await fixture.client.request({ method: "tools/call", params: {
+    name: "execute_channel_creation", arguments: request,
+  } }, withInputRequired(specTypeSchemas.CallToolResult), { allowInputRequired: true })
+  assert.equal(initial.resultType, "input_required")
+  const result = await fixture.client.request({ method: "tools/call", params: {
+    name: "execute_channel_creation", arguments: request, requestState: initial.requestState,
+    inputResponses: { confirm_channel_creation: { action: "accept", content: { approve: true } } },
+  } }, specTypeSchemas.CallToolResult)
+  assert.equal(structuredContent(result).status, "completed")
+  assert.equal(fixture.calls.channelCreationExecute, 1)
+})
+
+test("MCP forum creation signed state rejects changed initial settings", async (context) => {
+  const fixture = await connectedModernStdioFixture(context)
+  const request = {
+    auditReason: AUDIT_REASON, guildId: GUILD_ID, kind: "forum", name: "launches",
+    operationKey: OPERATION_KEY, planDigest: DIGEST, forumSettings: { defaultSortOrder: "creation-date" },
+  }
+  const initial = await fixture.client.request({
+    method: "tools/call", params: { name: "execute_channel_creation", arguments: request },
+  }, withInputRequired(specTypeSchemas.CallToolResult), { allowInputRequired: true })
+  assert.equal(initial.resultType, "input_required")
+  const result = await fixture.client.request({ method: "tools/call", params: {
+    name: "execute_channel_creation", arguments: { ...request, forumSettings: { defaultSortOrder: "latest-activity" } },
+    requestState: initial.requestState,
+    inputResponses: { confirm_channel_creation: { action: "accept", content: { approve: true } } },
+  } }, specTypeSchemas.CallToolResult)
+  assert.equal(structuredContent(result).status, "confirmation-invalid")
+  assert.equal(fixture.calls.channelCreationExecute, 0)
 })
 
 test("MCP channel creation returns an already-current no-op without confirmation", async (context) => {
