@@ -20,6 +20,11 @@ import {
   EMBEDDED_INVITE_LIMITS,
   type EmbeddedInviteTransportTarget,
 } from "./embedded-invite.js"
+import {
+  captureInviteTargetAuditValue,
+  captureInviteTargetAuditRequestOptions,
+  INVITE_TARGET_AUDIT_LIMITS,
+} from "./invite-target-audit.js"
 import { exactIsoTimestampInstant } from "./exact-iso-timestamp.js"
 import {
   captureThreadDiscoveryData,
@@ -1984,6 +1989,8 @@ const DIRECT_STATIC_EMBED_SNAPSHOT_LIMITS = Object.freeze({
 })
 
 const NUMERIC_PROVIDER_CODE_OPERATIONS: ReadonlySet<DiscordRestOperation> = new Set([
+  "get_invite_target_users_for_audit",
+  "get_invite_target_users_job_status_for_audit",
   "get_current_application_for_invite",
   "get_invite_target_application",
   "get_invite_target_voice_state",
@@ -2033,6 +2040,8 @@ const NUMERIC_PROVIDER_CODE_OPERATIONS: ReadonlySet<DiscordRestOperation> = new 
 ])
 
 const CONTENT_SENSITIVE_REST_OPERATIONS: ReadonlySet<DiscordRestOperation> = new Set([
+  "get_invite_target_users_for_audit",
+  "get_invite_target_users_job_status_for_audit",
   "get_current_application_for_invite",
   "get_invite_target_application",
   "get_invite_target_voice_state",
@@ -5097,6 +5106,35 @@ function assertEventInviteNotAborted(options: Readonly<RequestOptions>): void {
 function assertStreamInviteNotAborted(options: Readonly<RequestOptions>): void {
   if (options.signal && NATIVE_CREATION_SIGNAL_ABORTED.call(options.signal)) {
     throw new DiscordTransportError("Discord stream-invite request was cancelled", "cancelled")
+  }
+}
+
+function assertInviteTargetAuditNotAborted(options: Readonly<RequestOptions>): void {
+  const signal = Object.getOwnPropertyDescriptor(options, "signal")?.value as AbortSignal | undefined
+  if (signal && NATIVE_CREATION_SIGNAL_ABORTED.call(signal)) {
+    throw new DiscordTransportError("Discord invite target-audit request was cancelled", "cancelled")
+  }
+}
+
+function capturedInviteTargetAuditCsv(value: unknown): string {
+  try {
+    if (typeof value !== "string") throw new RangeError()
+    const captured = captureInviteTargetAuditValue(value)
+    if (Buffer.byteLength(captured, "utf8") > INVITE_TARGET_AUDIT_LIMITS.csvBytes) throw new RangeError()
+    return captured
+  } catch {
+    throw new DiscordTransportError("Discord invite target-audit CSV evidence is unavailable", "discord-client-error")
+  }
+}
+
+function capturedInviteTargetAuditJob(value: unknown): unknown {
+  try {
+    const captured = captureInviteTargetAuditValue(value)
+    if (!captured || typeof captured !== "object" || Array.isArray(captured)
+      || Buffer.byteLength(JSON.stringify(captured), "utf8") > INVITE_TARGET_AUDIT_LIMITS.jobBytes) throw new RangeError()
+    return captured
+  } catch {
+    throw new DiscordTransportError("Discord invite target-audit job evidence is unavailable", "discord-client-error")
   }
 }
 
@@ -14801,6 +14839,59 @@ export class DiscordClient {
     )
     assertEventInviteNotAborted(captured)
     return capturedEventInviteResponse(response)
+  }
+
+  async getInviteTargetUsersForAudit(
+    code: string,
+    options: RequestOptions = {},
+  ): Promise<string> {
+    const encodedCode = encodedInviteCode(code, "Discord invite target-audit lookup")
+    const captured = captureInviteTargetAuditRequestOptions(options)
+    assertInviteTargetAuditNotAborted(captured)
+    // Unselected request controls must not inherit ambient prototype properties
+    const response = await this.#request<unknown>(
+      "get_invite_target_users_for_audit",
+      `/invites/${encodedCode}/target-users`,
+      Object.assign(Object.create(null) as RequestParameters, {
+        ...captured,
+        accept: "text/csv",
+        automaticRateLimitRetry: false,
+        diagnosticRoute: "/invites/{invite.code}/target-users",
+        expectedSuccessStatus: 200,
+        maxResponseBytes: INVITE_TARGET_AUDIT_LIMITS.csvBytes,
+        responseFormat: "text" as const,
+        suppressFailureCause: true,
+      }),
+    )
+    assertInviteTargetAuditNotAborted(captured)
+    const result = capturedInviteTargetAuditCsv(response)
+    assertInviteTargetAuditNotAborted(captured)
+    return result
+  }
+
+  async getInviteTargetUsersJobStatusForAudit(
+    code: string,
+    options: RequestOptions = {},
+  ): Promise<unknown> {
+    const encodedCode = encodedInviteCode(code, "Discord invite target-audit job lookup")
+    const captured = captureInviteTargetAuditRequestOptions(options)
+    assertInviteTargetAuditNotAborted(captured)
+    const response = await this.#request<unknown>(
+      "get_invite_target_users_job_status_for_audit",
+      `/invites/${encodedCode}/target-users/job-status`,
+      Object.assign(Object.create(null) as RequestParameters, {
+        ...captured,
+        automaticRateLimitRetry: false,
+        diagnosticRoute: "/invites/{invite.code}/target-users/job-status",
+        expectedSuccessStatus: 200,
+        maxResponseBytes: INVITE_TARGET_AUDIT_LIMITS.jobBytes,
+        suppressFailureCause: true,
+      }),
+    )
+    assertInviteTargetAuditNotAborted(captured)
+    const result = capturedInviteTargetAuditJob(response)
+    assertInviteTargetAuditNotAborted(captured)
+    return result
   }
 
   async getEventInviteTargetUsersJobStatus(

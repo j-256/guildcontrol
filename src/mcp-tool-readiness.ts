@@ -866,6 +866,7 @@ function exactRequirement(
   name: McpToolName,
   toolset: McpToolsetName,
 ): RequirementSource | undefined {
+  if (name === "list_invite_target_users" || name === "get_invite_target_users_job_status") return channel(["$.capabilities.inviteTargetAudit", "$.scopes.inviteTargetGuildIds"], [], { conditions: [condition("local-guild-inventory-resolution", ["MANAGE_GUILD"])], permissionMode: "conditional" })
   if (name === "get_current_stage_state") return channel(["$.capabilities.stageSelfAudit", "$.capabilities.memberVoiceAudit", "$.scopes.memberVoiceGuildIds", "$.scopes.memberVoiceChannelIds"], ["VIEW_CHANNEL", "CONNECT"])
   if (name === "plan_current_stage_state_change" || name === "execute_current_stage_state_change") return channel(["$.capabilities.stageSelfAudit", "$.capabilities.stageSelfChanges", "$.capabilities.memberVoiceAudit", "$.scopes.memberVoiceGuildIds", "$.scopes.memberVoiceChannelIds"], ["VIEW_CHANNEL", "CONNECT"], { conditions: [condition("selected-self-unsuppression", ["MUTE_MEMBERS"]), condition("selected-nonnull-request-time", ["REQUEST_TO_SPEAK"])], permissionMode: "conditional" })
   if (name === "get_stage_participant") return channel(["$.capabilities.stageParticipantAudit", "$.capabilities.memberVoiceAudit", "$.scopes.memberVoiceGuildIds", "$.scopes.memberVoiceChannelIds"], ["VIEW_CHANNEL", "CONNECT"])

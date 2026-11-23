@@ -245,6 +245,7 @@ export const CONFIG_CAPABILITY_NAMES = Object.freeze([
   "integrationDeletions",
   "interactions",
   "inviteAudit",
+  "inviteTargetAudit",
   "inviteCreation",
   "eventInviteCreation",
   "streamInviteCreation",
@@ -382,6 +383,7 @@ export const CONFIG_SCOPE_NAMES = Object.freeze([
   "inviteTargetApplicationIds",
   "inviteRoleIds",
   "inviteGuildIds",
+  "inviteTargetGuildIds",
   "mentionUserIds",
   "memberDirectoryGuildIds",
   "nicknameGuildIds",
@@ -509,6 +511,7 @@ const GUILD_SCOPE_NAMES = Object.freeze([
   "guildTemplateGuildIds",
   "integrationGuildIds",
   "inviteGuildIds",
+  "inviteTargetGuildIds",
   "eventInviteGuildIds",
   "memberDirectoryGuildIds",
   "memberRoleGuildIds",
@@ -860,6 +863,7 @@ function capabilityDescription(documentKey: string): string {
   if (documentKey === "bulkMemberRoleChanges") {
     return BULK_MEMBER_ROLE_CHANGES_CAPABILITY_DESCRIPTION
   }
+  if (documentKey === "inviteTargetAudit") return "Inspect complete bounded invite acceptance-user lists and processing-job observations through exact opaque guild/channel references"
   if (documentKey === "embeddedAppInviteCreation") return "Allow separately reviewed finite private-file embedded-application invitations with exact application scope and fresh eligibility evidence"
   if (documentKey === "streamInviteCreation") return "Allow separately reviewed finite private-file stream invitations to exact scoped subjects with fresh streaming evidence"
   if (documentKey === "eventInviteCreation") return "Allow separately reviewed finite private-file event invites with exact event scopes and public hosted-event visibility proof"
@@ -970,6 +974,7 @@ function scopeDescription(documentKey: string): string {
     return CHANNEL_METADATA_SCOPE_DESCRIPTION
   }
   if (documentKey === "eventInviteGuildIds") return "Exact canonical positive guild IDs for separately enabled reviewed event-associated invite creation"
+  if (documentKey === "inviteTargetGuildIds") return "Exact canonical positive guild IDs for separately enabled invite acceptance-user and job inspection inside ordinary read scope"
   if (documentKey === "inviteTargetApplicationIds") return "Exact canonical positive application IDs for separately enabled reviewed embedded-application invitations; distinct from connector identity"
   if (documentKey === "inviteStreamUserIds") return "Exact canonical positive stream-subject user IDs for separately enabled reviewed stream invitations; distinct from acceptance recipients"
   if (documentKey === "eventInviteIds") return "Exact canonical positive scheduled event IDs for separately enabled reviewed event-associated invite creation"
@@ -1066,6 +1071,7 @@ const componentLinkOriginSchema = z.string()
   }, "must be an exact canonical HTTPS origin without a path, query, fragment, credentials, or trailing slash")
 
 function scopeEntryMaximum(name: ConnectorConfigScopeName): number {
+  if (name === "inviteTargetGuildIds") return CONNECTOR_LIMITS.inviteTargetGuildAllowlist
   if (name === "inviteTargetApplicationIds") return CONNECTOR_LIMITS.inviteTargetApplicationAllowlist
   if (name === "inviteStreamUserIds") return CONNECTOR_LIMITS.inviteStreamUserAllowlist
   if (name === "eventInviteGuildIds" || name === "eventInviteIds") return CONNECTOR_LIMITS.eventInviteAllowlist

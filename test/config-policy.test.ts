@@ -359,6 +359,8 @@ test("configuration strictly parses the MCP tool surface and risk-separated tool
     interactionMinWriteIntervalMs: 500,
     interactionsEnabled: false,
     inviteAuditEnabled: false,
+    inviteTargetAuditEnabled: false,
+    inviteTargetGuildIds: [],
     inviteCapabilityRootCount: 0,
     inviteCreationChannelIds: [],
     inviteCreationEnabled: false,
@@ -1934,6 +1936,8 @@ test("configuration and policy require an exact administration guild and protect
     interactionMinWriteIntervalMs: 500,
     interactionsEnabled: false,
     inviteAuditEnabled: false,
+    inviteTargetAuditEnabled: false,
+    inviteTargetGuildIds: [],
     inviteCapabilityRootCount: 0,
     inviteCreationChannelIds: [],
     inviteCreationEnabled: false,
@@ -6024,6 +6028,8 @@ test("scope policy enforces guild, read channel, and deletion channel allowlists
     interactionMinWriteIntervalMs: 500,
     interactionsEnabled: false,
     inviteAuditEnabled: false,
+    inviteTargetAuditEnabled: false,
+    inviteTargetGuildIds: [],
     inviteCapabilityRootCount: 0,
     inviteCreationChannelIds: [],
     inviteCreationEnabled: false,
@@ -7594,4 +7600,38 @@ test("embedded application invite authority is separate from connector identity 
   ids.clear(); ids.add(OTHER_GUILD_ID)
   assert.doesNotThrow(() => copied.assertEmbeddedAppInviteCreationAllowed(GUILD_ID, CHANNEL_ID, APPLICATION_ID))
   assert.throws(() => copied.assertEmbeddedAppInviteCreationAllowed(GUILD_ID, CHANNEL_ID, OTHER_GUILD_ID), PolicyError)
+})
+
+test("invite target audit has independent exact guild and channel read authority without creation", () => {
+  const base = { token: TOKEN, readScope: { guildIds: [GUILD_ID], channelIds: [CHANNEL_ID] }, scopes: { inviteTargetGuildIds: [GUILD_ID] } }
+  const disabled = loadConnectorConfig(base)
+  assert.equal(disabled.allowInviteTargetAudit, false)
+  assert.throws(() => new ScopePolicy(disabled).assertInviteTargetAuditable(GUILD_ID, CHANNEL_ID), PolicyError)
+  const loaded = loadConnectorConfig({ ...base, capabilities: { inviteTargetAudit: true } })
+  const policy = new ScopePolicy(loaded)
+  assert.doesNotThrow(() => policy.assertInviteTargetAuditable(GUILD_ID, CHANNEL_ID))
+  assert.equal(policy.describe().inviteTargetAuditEnabled, true)
+  assert.deepEqual(policy.describe().inviteTargetGuildIds, [GUILD_ID])
+  assert.equal(policy.describe().inviteCreationEnabled, false)
+  assert.equal(policy.describe().inviteAuditEnabled, false)
+  assert.equal(policy.describe().inviteRoleAssignmentEnabled, false)
+  assert.deepEqual(loaded.inviteCapabilityRoots, [])
+  for (const [guild, channel] of [[OTHER_GUILD_ID, CHANNEL_ID], [GUILD_ID, OTHER_CHANNEL_ID], ["01", CHANNEL_ID]]) assert.throws(() => policy.assertInviteTargetAuditable(guild!, channel!), PolicyError)
+  for (const id of ["0", "01", "18446744073709551616"]) assert.throws(() => loadConnectorConfig({ ...base, scopes: { inviteTargetGuildIds: [id] } }))
+  assert.throws(() => loadConnectorConfig({ ...base, capabilities: { inviteTargetAudit: true }, scopes: { inviteTargetGuildIds: [] } }))
+  assert.throws(() => loadConnectorConfig({ ...base, readScope: { guildIds: [OTHER_GUILD_ID], channelIds: [CHANNEL_ID] } }), /subset/u)
+  const many = Array.from({ length: 101 }, (_, index) => (BigInt(GUILD_ID) + BigInt(index)).toString())
+  assert.throws(() => loadConnectorConfig({ ...base, scopes: { inviteTargetGuildIds: many } }))
+  let callbacks = 0
+  for (const ids of [new Set([GUILD_ID, "01"]), new Set(many), new Set([GUILD_ID, Symbol("invalid")]), new Set([GUILD_ID, { toString(): string { callbacks++; return GUILD_ID } }])]) {
+    const invalid = new ScopePolicy({ ...loaded, inviteTargetGuildIds: ids as ReadonlySet<string> })
+    assert.equal(invalid.describe().inviteTargetAuditEnabled, false)
+    assert.deepEqual(invalid.describe().inviteTargetGuildIds, [])
+    assert.throws(() => invalid.assertInviteTargetAuditable(GUILD_ID, CHANNEL_ID), PolicyError)
+  }
+  assert.equal(callbacks, 0)
+  const ids = new Set([GUILD_ID]), copied = new ScopePolicy({ ...loaded, inviteTargetGuildIds: ids })
+  ids.clear(); ids.add(OTHER_GUILD_ID)
+  assert.doesNotThrow(() => copied.assertInviteTargetAuditable(GUILD_ID, CHANNEL_ID))
+  assert.throws(() => copied.assertInviteTargetAuditable(OTHER_GUILD_ID, CHANNEL_ID), PolicyError)
 })

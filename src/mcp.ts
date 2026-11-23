@@ -581,6 +581,7 @@ import { encodeMessageAttachmentForMcp } from "./message-attachment-mcp.js"
 import { isMainModule } from "./entrypoint.js"
 import { z } from "./lazy-z.js"
 import { classifyInviteCreationSelection } from "./stream-invite.js"
+import { INVITE_TARGET_AUDIT_LIMITS, INVITE_TARGET_AUDIT_CURSOR_PATTERN } from "./invite-target-audit.js"
 import { normalizeSelectedInviteCreationRequest } from "./selected-invite-service.js"
 import {
   normalizeInviteCreationRequest,
@@ -1173,6 +1174,20 @@ const guildInviteListInputSchema = z.strictObject({
 const guildInviteInputSchema = z.strictObject({
   guildId: positiveSnowflakeSchema.describe("Exact separately allowlisted Discord guild ID"),
   inviteRef: inviteReferenceSchema,
+})
+const inviteTargetAuditInputFields = {
+  guildId: canonicalPositiveSnowflakeSchema.describe("Exact separately configured invite acceptance-audience guild"),
+  channelId: canonicalPositiveSnowflakeSchema.describe("Exact invite channel inside ordinary read scope"),
+  inviteRef: inviteReferenceSchema,
+}
+const inviteTargetAuditInputSchema = z.strictObject(inviteTargetAuditInputFields)
+const inviteTargetUsersCursorSchema = z.string().max(INVITE_TARGET_AUDIT_LIMITS.cursorCharacters).regex(INVITE_TARGET_AUDIT_CURSOR_PATTERN)
+const inviteTargetUsersListInputSchema = z.strictObject({
+  ...inviteTargetAuditInputFields,
+  limit: z.number().int().min(1).max(INVITE_TARGET_AUDIT_LIMITS.pageMaximum).optional(),
+  cursor: inviteTargetUsersCursorSchema.optional(),
+}).superRefine((input, context) => {
+  for (const field of ["limit", "cursor"] as const) if (Object.hasOwn(input, field) && input[field] === undefined) context.addIssue({ code: "custom", message: "Present list options cannot be undefined", path: [field] })
 })
 const guildVanityUrlInputSchema = z.strictObject({
   guildId: positiveSnowflakeSchema.describe("Exact separately allowlisted Discord invite-audit guild ID"),
@@ -6019,12 +6034,12 @@ const stageParticipantConfirmationRequestSchema = { properties: { approve: { des
 const stageParticipantRequestStateSchema = z.strictObject({ requestDigest: z.string().regex(OPERATION_KEY_HASH_PATTERN), operationKeyHash: z.string().regex(OPERATION_KEY_HASH_PATTERN), planDigest: z.string().regex(REVIEWED_PLAN_DIGEST_PATTERN) })
 
 const stageSelfAuditInputSchema = z.strictObject({ guildId: canonicalPositiveSnowflakeSchema, channelId: canonicalPositiveSnowflakeSchema })
-const stageSelfTimestampSchema = z.string().min(EXACT_ISO_TIMESTAMP_LIMITS.minimumCharacters).max(EXACT_ISO_TIMESTAMP_LIMITS.maximumCharacters).refine(value => { try { normalizeExactIsoTimestamp(value); return true } catch { return false } }, "A calendar-valid explicit-offset timestamp with at most nine fractional digits is required")
+const exactIsoTimestampSchema = z.string().min(EXACT_ISO_TIMESTAMP_LIMITS.minimumCharacters).max(EXACT_ISO_TIMESTAMP_LIMITS.maximumCharacters).refine(value => { try { normalizeExactIsoTimestamp(value); return true } catch { return false } }, "A calendar-valid explicit-offset timestamp with at most nine fractional digits is required")
 const stageSelfFields = {
   ...stageSelfAuditInputSchema.shape,
   action: z.literal("set-state"),
   suppressed: z.boolean().optional(),
-  requestToSpeakTimestamp: stageSelfTimestampSchema.nullable().optional(),
+  requestToSpeakTimestamp: exactIsoTimestampSchema.nullable().optional(),
   auditReason: auditReasonSchema.describe("Local review reason, never sent as an undocumented Discord audit header"),
   operationKey: oneShotOperationKeySchema,
 }
@@ -10916,6 +10931,60 @@ const inviteCreationExecutionResultSchema = z.strictObject({
   status: inviteCreationExecutionStatusSchema,
   verified: z.literal(true).optional(),
 }).superRefine(inviteCreationResultPurposeRules)
+const inviteTargetAuditResultFields = {
+  guildId: canonicalPositiveSnowflakeSchema,
+  channelId: canonicalPositiveSnowflakeSchema,
+  inviteRef: inviteReferenceSchema,
+  applicationId: canonicalPositiveSnowflakeSchema,
+  botId: canonicalPositiveSnowflakeSchema,
+  schemaVersion: z.literal(SCHEMA_VERSION),
+  status: z.literal("ok"),
+  access: z.strictObject({ complete: z.literal(true), manageGuild: z.literal(true), botIsGuildOwner: z.boolean(), botAdministrator: z.boolean(), basis: z.literal("local-guild-owner-or-manage-guild") }),
+  atomicSnapshotVerified: z.literal(false),
+}
+const inviteTargetUsersListResultSchema = z.strictObject({
+  ...inviteTargetAuditResultFields,
+  userIds: z.array(canonicalPositiveSnowflakeSchema).max(INVITE_TARGET_AUDIT_LIMITS.pageMaximum),
+  userCount: z.number().int().min(0).max(INVITE_TARGET_AUDIT_LIMITS.users),
+  emptyListMeaning: z.enum(["not-inferred", "not-applicable"]),
+  setDigest: z.string().regex(REVIEWED_PLAN_DIGEST_PATTERN),
+  page: z.strictObject({
+    requestedLimit: z.number().int().min(1).max(INVITE_TARGET_AUDIT_LIMITS.pageMaximum),
+    returned: z.number().int().min(0).max(INVITE_TARGET_AUDIT_LIMITS.pageMaximum),
+    total: z.number().int().min(0).max(INVITE_TARGET_AUDIT_LIMITS.users),
+    offset: z.number().int().min(0).max(INVITE_TARGET_AUDIT_LIMITS.users),
+    hasMore: z.boolean(),
+    nextCursor: inviteTargetUsersCursorSchema.nullable(),
+  }),
+  limits: z.strictObject({ aggregateUserIds: z.literal(INVITE_TARGET_AUDIT_LIMITS.users), csvBytes: z.literal(INVITE_TARGET_AUDIT_LIMITS.csvBytes), pageMaximum: z.literal(INVITE_TARGET_AUDIT_LIMITS.pageMaximum) }),
+  recipientEligibilityVerified: z.literal(false),
+}).superRefine((result, context) => {
+  const { page } = result
+  const more = page.offset + page.returned < result.userCount
+  if (result.userCount !== page.total || result.userIds.length !== page.returned || page.returned !== Math.min(page.requestedLimit, result.userCount - page.offset)
+    || page.offset + page.returned > result.userCount || more !== page.hasMore || more !== (page.nextCursor !== null)
+    || new Set(result.userIds).size !== result.userIds.length || result.userIds.some((id, index) => index > 0 && BigInt(result.userIds[index - 1]!) >= BigInt(id))
+    || result.emptyListMeaning !== (result.userCount === 0 ? "not-inferred" : "not-applicable")) context.addIssue({ code: "custom", message: "Invite audience page evidence is inconsistent" })
+})
+const INVITE_TARGET_JOB_COUNT_MAXIMUM = 0xffff_ffff
+const INVITE_TARGET_JOB_STATUS_NAMES = Object.freeze(["unspecified", "processing", "completed", "failed"] as const)
+const inviteTargetUsersJobResultSchema = z.strictObject({
+  ...inviteTargetAuditResultFields,
+  job: z.strictObject({
+    status: z.number().int().min(0).max(3),
+    statusName: z.enum(INVITE_TARGET_JOB_STATUS_NAMES),
+    totalUsers: z.number().int().min(0).max(INVITE_TARGET_JOB_COUNT_MAXIMUM),
+    processedUsers: z.number().int().min(0).max(INVITE_TARGET_JOB_COUNT_MAXIMUM),
+    createdAt: exactIsoTimestampSchema.nullable(),
+    completedAt: exactIsoTimestampSchema.nullable(),
+    errorPresent: z.boolean(),
+    unknownFieldCount: z.number().int().min(0).max(INVITE_TARGET_AUDIT_LIMITS.keys),
+  }),
+  jobAttributionVerified: z.literal(false),
+  currentRecipientSetVerified: z.literal(false),
+}).superRefine((result, context) => {
+  if (result.job.statusName !== INVITE_TARGET_JOB_STATUS_NAMES[result.job.status]) context.addIssue({ code: "custom", message: "Invite processing status name does not match the reported code" })
+})
 const inviteDeletionConflictReceiptSchema = z.strictObject({
   activityId: z.string().regex(CONTENT_FREE_IDENTIFIER_PATTERN),
   error: z.string().regex(CONTENT_FREE_ERROR_PATTERN).nullable(),
@@ -11426,6 +11495,8 @@ export interface DiscordToolService {
   getGuildAuditEntry: ConnectorService["getGuildAuditEntry"]
   getGuildBan: ConnectorService["getGuildBan"]
   getGuildInvite: ConnectorService["getGuildInvite"]
+  listInviteTargetUsers: ConnectorService["listInviteTargetUsers"]
+  getInviteTargetUsersJobStatus: ConnectorService["getInviteTargetUsersJobStatus"]
   getGuildVanityUrl: ConnectorService["getGuildVanityUrl"]
   getGuildOnboarding: ConnectorService["getGuildOnboarding"]
   getGuildWelcomeScreen: ConnectorService["getGuildWelcomeScreen"]
@@ -23448,6 +23519,43 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
           ? `Discord ban ${input.userId} exists in guild ${input.guildId}`
           : `Discord ban ${input.userId} was not found in guild ${input.guildId}`,
       )
+    }, secrets, observability),
+  ))
+
+  trackCanonicalTool("list_invite_target_users", () => server.registerTool(
+    "list_invite_target_users",
+    {
+      annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
+      description: "Inspect one page of a completely parsed bounded invite acceptance-user list through an exact guild/channel and opaque process-bound invite reference. Independent inviteTargetAudit scope and local complete guild-inventory owner/MANAGE_GUILD proof are required. Fresh bookend observations and stateless authenticated cursors withhold changed snapshots; they do not prove atomicity, empty-list bearer/deny-all meaning or recipient eligibility. Returns only canonical user IDs, counts and scope evidence, never code, URL, raw CSV, profiles or persistent records.",
+      inputSchema: inviteTargetUsersListInputSchema,
+      outputSchema: toolOutputSchema,
+      title: "Inspect exact invite acceptance users",
+    },
+    safeToolHandler("list_invite_target_users", async (input: z.infer<typeof inviteTargetUsersListInputSchema>, context) => {
+      const request = { guildId: input.guildId, channelId: input.channelId, inviteRef: input.inviteRef, ...(input.limit === undefined ? {} : { limit: input.limit }), ...(input.cursor === undefined ? {} : { cursor: input.cursor }) }
+      const parsed = inviteTargetUsersListResultSchema.safeParse(await service.listInviteTargetUsers(request, { signal: context.mcpReq.signal }))
+      if (!parsed.success) throw new Error("Discord invite audience inspection returned an invalid privacy-bounded result")
+      const result = parsed.data
+      if (result.guildId !== request.guildId || result.channelId !== request.channelId || result.inviteRef !== request.inviteRef || result.page.requestedLimit !== (request.limit ?? INVITE_TARGET_AUDIT_LIMITS.pageDefault) || (request.cursor === undefined && result.page.offset !== 0)) throw new Error("Discord invite audience inspection returned mismatched request evidence")
+      return toolResult(result, `Discord returned ${result.userIds.length} configured recipient IDs from an observed invite audience of ${result.userCount}; eligibility and atomicity remain unverified`)
+    }, secrets, observability),
+  ))
+
+  trackCanonicalTool("get_invite_target_users_job_status", () => server.registerTool(
+    "get_invite_target_users_job_status",
+    {
+      annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
+      description: "Inspect minimized processing-job observations for one exact guild/channel and opaque process-bound invite reference under independent inviteTargetAudit scope. Local guild-inventory resolution requires fresh owner/MANAGE_GUILD evidence; provider target-read permissions may be broader. Nullable reported timestamps/counts/status remain observations, with no job attribution or current-recipient-set proof. Raw job errors, unknown values, invite code, URL, profiles and persistent records are omitted. Performs no polling or mutation.",
+      inputSchema: inviteTargetAuditInputSchema,
+      outputSchema: toolOutputSchema,
+      title: "Inspect exact invite recipient-processing job",
+    },
+    safeToolHandler("get_invite_target_users_job_status", async (input: z.infer<typeof inviteTargetAuditInputSchema>, context) => {
+      const parsed = inviteTargetUsersJobResultSchema.safeParse(await service.getInviteTargetUsersJobStatus(input, { signal: context.mcpReq.signal }))
+      if (!parsed.success) throw new Error("Discord invite job inspection returned an invalid privacy-bounded result")
+      const result = parsed.data
+      if (result.guildId !== input.guildId || result.channelId !== input.channelId || result.inviteRef !== input.inviteRef) throw new Error("Discord invite job inspection returned mismatched request evidence")
+      return toolResult(result, `Discord reported invite recipient-processing status ${result.job.statusName}; job attribution and the current recipient set remain unverified`)
     }, secrets, observability),
   ))
 

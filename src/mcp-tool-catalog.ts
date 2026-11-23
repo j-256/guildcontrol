@@ -819,6 +819,10 @@ export const MCP_TOOL_CATALOG = Object.freeze({
     keywords: ["audit", "ban", "exact", "guild", "moderation", "user", "user ban"],
     toolset: "bans",
   },
+  get_invite_target_users_job_status: {
+    keywords: ["acceptance", "audit", "invite", "job", "processing", "recipient", "status", "target"],
+    toolset: "invites",
+  },
   get_guild_invite: {
     keywords: ["audit", "exact", "invite", "lookup", "reference"],
     toolset: "invites",
@@ -1087,6 +1091,10 @@ export const MCP_TOOL_CATALOG = Object.freeze({
   list_guild_bans: {
     keywords: ["audit", "ban", "cursor", "guild", "list", "moderation"],
     toolset: "bans",
+  },
+  list_invite_target_users: {
+    keywords: ["acceptance", "audience", "audit", "cursor", "invite", "list", "recipient", "target", "users"],
+    toolset: "invites",
   },
   list_guild_invites: {
     keywords: ["audit", "credential", "guild", "inventory", "invite", "list"],

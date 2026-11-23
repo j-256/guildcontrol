@@ -60,6 +60,10 @@ import { stableString } from "./normalize.js"
 import { classifyInviteCreationSelection, type StreamInviteSpecialTarget, type StreamInviteVoiceView, type StreamInviteBotAccessProof } from "./stream-invite.js"
 import type { EmbeddedInviteSpecialTarget, EmbeddedInviteApplicationView } from "./embedded-invite.js"
 import {
+  captureInviteTargetAuditRequestOptions, captureInviteTargetAuditValue, normalizeInviteTargetAuditRequest,
+  type InviteTargetAuditRequest,
+} from "./invite-target-audit.js"
+import {
   captureEventInviteValue,
   type EventInviteAssociation,
   type EventInviteEventView,
@@ -541,6 +545,53 @@ export interface InviteServiceClient extends Pick<
   | "listGuildInvites"
 > {}
 
+const INVITE_TARGET_AUDIT_NATIVE_ABORT = AbortSignal.prototype.throwIfAborted
+const INVITE_TARGET_AUDIT_IDENTITY_DOMAIN = "guildcontrol-invite-target-audit-identity.v1"
+
+type InviteTargetAuditReadShape = "guild" | "member" | "roles" | "channels" | "invites"
+const INVITE_TARGET_AUDIT_OWN_FIELDS = Object.freeze({
+  guild: Object.freeze(["id", "owner_id", "name"]),
+  member: Object.freeze(["user", "roles"]),
+  roles: Object.freeze(["id", "name", "managed", "position", "permissions"]),
+  channels: Object.freeze(["id", "guild_id", "type"]),
+  invites: Object.freeze(["type", "code", "guildId", "channelId", "createdAt", "expiresAt", "flags", "inviterUserId", "maxAge", "maxUses", "roleIds", "targetApplicationId", "targetType", "targetUserId", "temporary", "uses"]),
+})
+
+function requireInviteTargetAuditOwnFields(value: unknown, fields: readonly string[]): Record<string, unknown> {
+  if (!value || typeof value !== "object" || Array.isArray(value) || fields.some(field => !Object.hasOwn(value, field))) throw evidenceError("Discord invite target audit evidence is unavailable")
+  return value as Record<string, unknown>
+}
+
+function captureInviteTargetAuditRead<T>(value: T, shape: InviteTargetAuditReadShape): T {
+  const captured = captureInviteTargetAuditValue(value)
+  if (shape === "guild") requireInviteTargetAuditOwnFields(captured, INVITE_TARGET_AUDIT_OWN_FIELDS.guild)
+  else if (shape === "member") {
+    const member = requireInviteTargetAuditOwnFields(captured, INVITE_TARGET_AUDIT_OWN_FIELDS.member)
+    requireInviteTargetAuditOwnFields(member.user, ["id", "bot"])
+  } else {
+    if (!Array.isArray(captured)) throw evidenceError("Discord invite target audit evidence is unavailable")
+    for (const row of captured) {
+      const record = requireInviteTargetAuditOwnFields(row, INVITE_TARGET_AUDIT_OWN_FIELDS[shape])
+      if (shape === "channels" && DIRECT_GUILD_CHANNEL_TYPES.has(record.type as number)) requireInviteTargetAuditOwnFields(record, ["name"])
+    }
+  }
+  return captured
+}
+
+export interface InviteTargetAuditAccess {
+  complete: true
+  manageGuild: true
+  botIsGuildOwner: boolean
+  botAdministrator: boolean
+  basis: "local-guild-owner-or-manage-guild"
+}
+
+export interface InviteTargetAuditAuthority {
+  code: string
+  identityAnchor: string
+  access: InviteTargetAuditAccess
+}
+
 export interface InviteServiceOptions {
   activityStore: ActivityStore
   capabilityRoots?: readonly string[]
@@ -555,7 +606,7 @@ export interface InviteServiceOptions {
     | "assertGuildInviteCreatable"
     | "assertGuildInviteDeletable"
     | "assertInviteRoleAssignmentAllowed"
-  >
+  > & Partial<Pick<ScopePolicy, "assertInviteTargetAuditable">>
   privateFileSystem?: PrivateCapabilityFileSystem
   randomId?: () => string
   sleep?: (milliseconds: number, signal?: AbortSignal) => Promise<void>
@@ -3113,14 +3164,18 @@ export class InviteService {
   async #state(
     botId: string,
     guildId: string,
-    mode: "audit" | "delete",
+    mode: "audit" | "delete" | "target-audit",
     options: RequestOptions,
     operationKeyHashValue?: string,
+    targetAuditChannelId?: string,
   ): Promise<InviteState> {
     assertPositiveSnowflake(botId, "Discord connector bot ID")
     assertPositiveSnowflake(guildId, "Discord invite-audit guild ID")
     if (mode === "delete") {
       this.#policy.assertGuildInviteDeletable(guildId)
+    } else if (mode === "target-audit") {
+      if (typeof this.#policy.assertInviteTargetAuditable !== "function" || targetAuditChannelId === undefined) throw evidenceError("Discord invite target audit is unavailable")
+      this.#policy.assertInviteTargetAuditable(guildId, targetAuditChannelId)
     } else {
       this.#policy.assertGuildInviteAuditable(guildId)
     }
@@ -3133,13 +3188,22 @@ export class InviteService {
         throw new InviteDeletionOperationConflictError(receiptView(receipt))
       }
     }
-    const [rawGuild, rawBotMember, rawRoles, rawChannels, rawInvites] = await Promise.all([
-      this.#client.getGuild(guildId, options),
-      this.#client.getGuildMember(guildId, botId, options),
-      this.#client.getGuildRoles(guildId, options),
-      this.#client.getGuildChannels(guildId, options),
-      this.#client.listGuildInvites(guildId, options),
-    ])
+    const capturedRead = async <T>(operation: () => Promise<T>, shape: InviteTargetAuditReadShape): Promise<T> => captureInviteTargetAuditRead(await operation(), shape)
+    const [rawGuild, rawBotMember, rawRoles, rawChannels, rawInvites] = mode === "target-audit"
+      ? await Promise.all([
+          capturedRead(() => this.#client.getGuild(guildId, options), "guild"),
+          capturedRead(() => this.#client.getGuildMember(guildId, botId, options), "member"),
+          capturedRead(() => this.#client.getGuildRoles(guildId, options), "roles"),
+          capturedRead(() => this.#client.getGuildChannels(guildId, options), "channels"),
+          capturedRead(() => this.#client.listGuildInvites(guildId, options), "invites"),
+        ])
+      : await Promise.all([
+          this.#client.getGuild(guildId, options),
+          this.#client.getGuildMember(guildId, botId, options),
+          this.#client.getGuildRoles(guildId, options),
+          this.#client.getGuildChannels(guildId, options),
+          this.#client.listGuildInvites(guildId, options),
+        ])
     const guild = exactGuild(rawGuild, guildId)
     const botMember = exactBotMember(rawBotMember, guildId, botId)
     const roles = exactRoles(rawRoles, guildId)
@@ -3198,6 +3262,46 @@ export class InviteService {
       rawByReference,
       roles,
     }
+  }
+
+  async reviewInviteTargetAuditAuthority(
+    applicationId: string,
+    botId: string,
+    value: InviteTargetAuditRequest,
+    options: RequestOptions = {},
+  ): Promise<InviteTargetAuditAuthority> {
+    const request = normalizeInviteTargetAuditRequest(value)
+    const capturedOptions = captureInviteTargetAuditRequestOptions(options)
+    assertPositiveSnowflake(applicationId, "Discord connector application ID")
+    assertPositiveSnowflake(botId, "Discord connector bot ID")
+    const assertNotAborted = () => {
+      try { if (capturedOptions.signal) INVITE_TARGET_AUDIT_NATIVE_ABORT.call(capturedOptions.signal) } catch { throw evidenceError("Discord invite target audit request was cancelled") }
+    }
+    assertNotAborted()
+    const state = await this.#state(botId, request.guildId, "target-audit", capturedOptions, undefined, request.channelId)
+    const invite = state.rawByReference.get(request.inviteRef)
+    if (!invite || invite.channelId !== request.channelId) throw evidenceError("Discord invite target audit reference is unavailable")
+    if (typeof this.#policy.assertInviteTargetAuditable !== "function") throw evidenceError("Discord invite target audit is unavailable")
+    this.#policy.assertInviteTargetAuditable(request.guildId, request.channelId)
+    assertNotAborted()
+    return captureInviteTargetAuditValue({
+      code: invite.code,
+      identityAnchor: reviewedPlanDigest(this.#planKey, {
+        domain: INVITE_TARGET_AUDIT_IDENTITY_DOMAIN,
+        applicationId, botId, request,
+        invite: {
+          type: invite.type, code: invite.code, guildId: invite.guildId, channelId: invite.channelId,
+          createdAt: invite.createdAt, expiresAt: invite.expiresAt, inviterUserId: invite.inviterUserId,
+          maxAge: invite.maxAge, maxUses: invite.maxUses, temporary: invite.temporary, flags: invite.flags,
+          roleIds: [...invite.roleIds].sort(compareSnowflakes), targetType: invite.targetType,
+          targetUserId: invite.targetUserId, targetApplicationId: invite.targetApplicationId,
+        },
+      }),
+      access: {
+        complete: true, manageGuild: true, botIsGuildOwner: state.access.botIsGuildOwner,
+        botAdministrator: state.access.botAdministrator, basis: "local-guild-owner-or-manage-guild",
+      },
+    })
   }
 
   async list(

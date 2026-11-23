@@ -385,6 +385,8 @@ function status(
       interactionMinWriteIntervalMs: 500,
       interactionsEnabled: false,
       inviteAuditEnabled: false,
+      inviteTargetAuditEnabled: false,
+      inviteTargetGuildIds: [],
       inviteCapabilityRootCount: 0,
       inviteCreationChannelIds: [],
       inviteCreationEnabled: false,
@@ -549,6 +551,8 @@ function toolService(
     throw new Error("Unexpected smoke service call")
   }
   return {
+    listInviteTargetUsers: unexpected,
+    getInviteTargetUsersJobStatus: unexpected,
     getGuildWidgetImageUrl: async () => { throw new Error("Unexpected widget image URL read") },
     getGuildPreview: async () => { throw new Error("Synthetic preview fixture is not selected") },
     listStickerPacks: async () => { throw new Error("Synthetic catalog fixture is not selected") },

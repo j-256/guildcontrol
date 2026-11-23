@@ -611,6 +611,8 @@ import { captureEventInviteRequestOptions, captureEventInviteValue } from "./eve
 import { captureEmbeddedInviteRequestOptions, captureEmbeddedInviteValue } from "./embedded-invite.js"
 import { captureStreamInviteRequestOptions, captureStreamInviteValue, classifyInviteCreationSelection } from "./stream-invite.js"
 import { SelectedInviteService, normalizeSelectedInviteCreationRequest, type SelectedInviteCreationRequest } from "./selected-invite-service.js"
+import { InviteTargetAuditService, type InviteTargetUsersListResult, type InviteTargetUsersJobStatusResult } from "./invite-target-audit-service.js"
+import { normalizeInviteTargetAuditRequest, normalizeInviteTargetUsersListRequest, captureInviteTargetAuditRequestOptions, type InviteTargetAuditRequest, type InviteTargetUsersListRequest } from "./invite-target-audit.js"
 import type {
   InviteCreationPlan,
   InviteCreationRequest,
@@ -1167,6 +1169,8 @@ export interface DiscordServiceClient {
   getGuildWelcomeScreen: DiscordClient["getGuildWelcomeScreen"]
   getGuildWidgetSettings: DiscordClient["getGuildWidgetSettings"]
   getInvite: DiscordClient["getInvite"]
+  getInviteTargetUsersForAudit?: DiscordClient["getInviteTargetUsersForAudit"]
+  getInviteTargetUsersJobStatusForAudit?: DiscordClient["getInviteTargetUsersJobStatusForAudit"]
   getCurrentApplicationForInvite?: DiscordClient["getCurrentApplicationForInvite"]
   getInviteTargetApplication?: DiscordClient["getInviteTargetApplication"]
   getInviteTargetVoiceState?: DiscordClient["getInviteTargetVoiceState"]
@@ -1899,6 +1903,7 @@ export class ConnectorService {
   readonly #interactionService: InteractionService
   readonly #inviteService: InviteService
   readonly #selectedInviteService: SelectedInviteService
+  readonly #inviteTargetAuditService: InviteTargetAuditService
   readonly #onboardingService: OnboardingService
   readonly #messagePinService: MessagePinService
   readonly #messageCatchupService: MessageCatchupService
@@ -2418,6 +2423,14 @@ export class ConnectorService {
       planKey: invitePlanKey,
       ...(options.inviteOptions?.privateFileSystem === undefined ? {} : { privateFileSystem: options.inviteOptions.privateFileSystem }),
       ...(options.inviteOptions?.randomId === undefined ? {} : { randomId: options.inviteOptions.randomId }),
+      ...(options.config.expectedApplicationId === undefined ? {} : { expectedApplicationId: options.config.expectedApplicationId }),
+      ...(options.config.expectedBotId === undefined ? {} : { expectedBotId: options.config.expectedBotId }),
+    })
+    this.#inviteTargetAuditService = new InviteTargetAuditService({
+      client: this.#client,
+      authority: this.#inviteService,
+      policy: this.#policy,
+      cursorKey: invitePlanKey,
       ...(options.config.expectedApplicationId === undefined ? {} : { expectedApplicationId: options.config.expectedApplicationId }),
       ...(options.config.expectedBotId === undefined ? {} : { expectedBotId: options.config.expectedBotId }),
     })
@@ -3501,6 +3514,27 @@ export class ConnectorService {
       userId,
       options,
     )
+  }
+
+  async listInviteTargetUsers(request: InviteTargetUsersListRequest, options: RequestOptions = {}): Promise<InviteTargetUsersListResult> {
+    const captured = normalizeInviteTargetUsersListRequest(request)
+    const capturedOptions = captureInviteTargetAuditRequestOptions(options)
+    const applicationId = this.#config.expectedApplicationId ?? ""
+    const botId = this.#config.expectedBotId ?? ""
+    this.#policy.assertInviteTargetAuditable(captured.guildId, captured.channelId)
+    return this.#inviteTargetAuditService.list(applicationId, botId, {
+      guildId: captured.guildId, channelId: captured.channelId, inviteRef: captured.inviteRef,
+      limit: captured.limit, ...(captured.cursor === null ? {} : { cursor: captured.cursor }),
+    }, capturedOptions)
+  }
+
+  async getInviteTargetUsersJobStatus(request: InviteTargetAuditRequest, options: RequestOptions = {}): Promise<InviteTargetUsersJobStatusResult> {
+    const captured = normalizeInviteTargetAuditRequest(request)
+    const capturedOptions = captureInviteTargetAuditRequestOptions(options)
+    const applicationId = this.#config.expectedApplicationId ?? ""
+    const botId = this.#config.expectedBotId ?? ""
+    this.#policy.assertInviteTargetAuditable(captured.guildId, captured.channelId)
+    return this.#inviteTargetAuditService.getJobStatus(applicationId, botId, captured, capturedOptions)
   }
 
   async listGuildInvites(

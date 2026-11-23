@@ -291,6 +291,10 @@
           "type": "boolean",
           "description": "Enable invite audit policy"
         },
+        "inviteTargetAudit": {
+          "type": "boolean",
+          "description": "Inspect complete bounded invite acceptance-user lists and processing-job observations through exact opaque guild/channel references"
+        },
         "inviteCreation": {
           "type": "boolean",
           "description": "Enable reviewed finite invite creation with private-file capability delivery"
@@ -2162,6 +2166,24 @@
             ]
           },
           "description": "Exact Discord ID allowlist for invite guild ids; exact guilds groups may be referenced as @name"
+        },
+        "inviteTargetGuildIds": {
+          "minItems": 0,
+          "maxItems": 100,
+          "type": "array",
+          "items": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[0-9]{1,20}$"
+              },
+              {
+                "type": "string",
+                "pattern": "^@[a-z0-9](?:[a-z0-9._-]{0,62}[a-z0-9])?$"
+              }
+            ]
+          },
+          "description": "Exact canonical positive guild IDs for separately enabled invite acceptance-user and job inspection inside ordinary read scope; exact guilds groups may be referenced as @name"
         },
         "mentionUserIds": {
           "minItems": 0,
