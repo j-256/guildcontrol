@@ -109,7 +109,7 @@ test("migration preserves unsupported executor, authority, and Discord resource 
     ["oratorian@1.2.0", ["discord_delete_forum_post", "discord_edit_invite_target_users", "discord_list_invite_target_users"]],
     ["orygn@2.0.0", ["execute_build_plan", "undo_change", "schedule_message"]],
     ["orygn@2.2.2", ["execute_build_plan", "undo_change", "schedule_message"]],
-    ["qungtai@0.2.0", ["discord_set_invite_target_users", "discord_create_guild_scheduled_event_exception", "discord_review_guild_join_request"]],
+    ["qungtai@0.2.0", ["discord_create_guild_scheduled_event_exception", "discord_review_guild_join_request"]],
     ["pr5ias@1.1.1", ["discord_api"]],
     ["thestreamcode@0.2.0", ["discord_backup_restore_apply"]],
   ])
@@ -756,7 +756,7 @@ test("audited invite recipient inspection migrates raw codes and CSV to scoped o
   assert.equal(new Set(plan.mappings.flatMap(row => row.sourceTools)).size, plan.source.sourceToolCount)
 })
 
-test("audited native invite recipient deltas require reviewed opaque-reference writes without claiming CSV replacement", async () => {
+test("audited invite recipient deltas and complete replacement have separately qualified reviewed routes", async () => {
   const catalog = await checkDiscordCatalog()
   const plan = await createMigrationPlan("qungtai@0.2.0", { checkCatalog: async () => catalog })
   for (const source of ["discord_add_invite_target_user", "discord_delete_invite_target_user", "discord_bulk_add_invite_target_users", "discord_bulk_delete_invite_target_users"]) {
@@ -765,14 +765,15 @@ test("audited native invite recipient deltas require reviewed opaque-reference w
     const mapping = mappings[0]!
     assert.equal(mapping.disposition, "review-required")
     assert.deepEqual([...mapping.targetTools].sort(), ["execute_invite_target_change", "plan_invite_target_change"])
-    for (const expression of [/inviteTargetChanges/u, /inviteTargetChangeGuildIds/u, /inviteTargetChangeChannelIds/u, /inviteTargetUserIds/u, /actual/iu, /nonempty/iu, /1000/u, /10000/u, /persistent/iu, /204/u, /uncertain/iu, /CSV replacement.*unfinished/iu]) assert.match(mapping.instruction, expression)
+    for (const expression of [/inviteTargetChanges/u, /inviteTargetChangeGuildIds/u, /inviteTargetChangeChannelIds/u, /inviteTargetUserIds/u, /actual/iu, /nonempty/iu, /1000/u, /10000/u, /persistent/iu, /204/u, /uncertain/iu, /empty\/bearer/iu]) assert.match(mapping.instruction, expression)
     assert.equal(mapping.targetTools.includes("list_invite_target_users"), false)
   }
   const replacement = plan.mappings.find(row => row.sourceTools.includes("discord_set_invite_target_users"))
   assert.ok(replacement)
-  assert.equal(replacement.disposition, "intentionally-excluded")
-  assert.deepEqual(replacement.targetTools, [])
-  assert.match(replacement.instruction, /CSV replacement.*unfinished/iu)
+  assert.equal(replacement.disposition, "review-required")
+  assert.deepEqual([...replacement.targetTools].sort(), ["execute_invite_target_change", "plan_invite_target_change"])
+  assert.deepEqual(replacement.sourceTools, ["discord_set_invite_target_users"])
+  for (const expression of [/action replace/iu, /10000/u, /20000/u, /262144/u, /nonempty/iu, /symmetr|addition.*removal/iu, /persistent/iu, /asynchron/iu, /attribution/iu, /204/u, /uncertain/iu, /empty\/bearer.*unfinished/iu]) assert.match(replacement.instruction, expression)
   const allSources = plan.mappings.flatMap(row => row.sourceTools)
   assert.equal(allSources.length, plan.source.sourceToolCount)
   assert.equal(new Set(allSources).size, plan.source.sourceToolCount)

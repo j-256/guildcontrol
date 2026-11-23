@@ -640,7 +640,7 @@ export const MCP_TOOL_CATALOG = Object.freeze({
     workflow: "guild-departure",
   },
   execute_invite_target_change: {
-    keywords: ["acceptance", "add", "audience", "bulk", "execute", "invite", "recipient", "remove", "target", "users"],
+    keywords: ["acceptance", "add", "audience", "bulk", "csv", "csv replacement", "execute", "invite", "recipient", "remove", "replace", "replacement", "target", "users"],
     toolset: "invites",
     workflow: "invite-target-change",
   },
@@ -1426,7 +1426,7 @@ export const MCP_TOOL_CATALOG = Object.freeze({
     workflow: "invite-deletion",
   },
   plan_invite_target_change: {
-    keywords: ["acceptance", "add", "audience", "bulk", "invite", "plan", "recipient", "remove", "target", "users"],
+    keywords: ["acceptance", "add", "audience", "bulk", "csv", "csv replacement", "invite", "plan", "recipient", "remove", "replace", "replacement", "target", "users"],
     toolset: "invites",
     workflow: "invite-target-change",
   },

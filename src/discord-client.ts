@@ -32,6 +32,7 @@ import {
   normalizeInviteTargetChangeTransportInput,
   type InviteTargetChangeTransportInput,
 } from "./invite-target-change.js"
+import { encodeInviteTargetReplacementCsv } from "./invite-target-replacement.js"
 import { encodeDiscordAuditReason } from "./write-input.js"
 export { encodeDiscordAuditReason } from "./write-input.js"
 import { exactIsoTimestampInstant } from "./exact-iso-timestamp.js"
@@ -1998,6 +1999,7 @@ const DIRECT_STATIC_EMBED_SNAPSHOT_LIMITS = Object.freeze({
 })
 
 const NUMERIC_PROVIDER_CODE_OPERATIONS: ReadonlySet<DiscordRestOperation> = new Set([
+  "replace_invite_target_users_for_management",
   "list_guild_invites_for_target_change",
   "add_invite_target_user_for_management",
   "remove_invite_target_user_for_management",
@@ -2054,6 +2056,7 @@ const NUMERIC_PROVIDER_CODE_OPERATIONS: ReadonlySet<DiscordRestOperation> = new 
 ])
 
 const CONTENT_SENSITIVE_REST_OPERATIONS: ReadonlySet<DiscordRestOperation> = new Set([
+  "replace_invite_target_users_for_management",
   "list_guild_invites_for_target_change",
   "add_invite_target_user_for_management",
   "remove_invite_target_user_for_management",
@@ -14907,6 +14910,34 @@ export class DiscordClient {
         automaticRateLimitRetry: false,
         ...(single ? {} : { body: { user_ids: [...selected.userIds] } }),
         diagnosticRoute: single ? "/invites/{invite.code}/target-users/{user.id}" : selected.action === "add" ? "/invites/{invite.code}/target-users/bulk-add" : "/invites/{invite.code}/target-users/bulk-delete",
+        expectedSuccessStatus: 204,
+        maxResponseBytes: INVITE_TARGET_CHANGE_TRANSPORT_LIMITS.acknowledgementBytes,
+        requireEmptySuccessBody: true,
+        suppressFailureCause: true,
+      }),
+    )
+    assertInviteTargetChangeNotAborted(captured)
+  }
+
+  async replaceInviteTargetUsersForManagement(
+    code: string,
+    userIds: readonly string[],
+    options: RequestOptions = {},
+  ): Promise<void> {
+    const encodedCode = encodedInviteCode(code, "Discord invite target-replacement request")
+    const csv = encodeInviteTargetReplacementCsv(userIds)
+    const captured = captureInviteTargetChangeRequestOptions(options)
+    assertInviteTargetChangeNotAborted(captured)
+    const multipartBody = new FormData()
+    multipartBody.set("target_users_file", new Blob([csv], { type: "text/csv" }), "target-users.csv")
+    await this.#request<void>(
+      "replace_invite_target_users_for_management",
+      `/invites/${encodedCode}/target-users`,
+      Object.assign(Object.create(null) as RequestParameters, {
+        ...captured,
+        multipartBody,
+        automaticRateLimitRetry: false,
+        diagnosticRoute: "/invites/{invite.code}/target-users",
         expectedSuccessStatus: 204,
         maxResponseBytes: INVITE_TARGET_CHANGE_TRANSPORT_LIMITS.acknowledgementBytes,
         requireEmptySuccessBody: true,

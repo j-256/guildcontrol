@@ -612,7 +612,8 @@ import { captureEmbeddedInviteRequestOptions, captureEmbeddedInviteValue } from 
 import { captureStreamInviteRequestOptions, captureStreamInviteValue, classifyInviteCreationSelection } from "./stream-invite.js"
 import { SelectedInviteService, normalizeSelectedInviteCreationRequest, type SelectedInviteCreationRequest } from "./selected-invite-service.js"
 import { InviteTargetChangeService, InviteTargetChangePlanChangedError, type InviteTargetChangePlan, type InviteTargetChangeResult } from "./invite-target-change-service.js"
-import { normalizeInviteTargetChangeRequest, captureInviteTargetChangeRequestOptions, type InviteTargetChangeRequest } from "./invite-target-change.js"
+import { captureInviteTargetChangeRequestOptions } from "./invite-target-change.js"
+import { normalizeInviteTargetManagementRequest, type InviteTargetManagementRequest } from "./invite-target-replacement.js"
 import { InviteTargetAuditService, type InviteTargetUsersListResult, type InviteTargetUsersJobStatusResult } from "./invite-target-audit-service.js"
 import { normalizeInviteTargetAuditRequest, normalizeInviteTargetUsersListRequest, captureInviteTargetAuditRequestOptions, type InviteTargetAuditRequest, type InviteTargetUsersListRequest } from "./invite-target-audit.js"
 import type {
@@ -1173,6 +1174,7 @@ export interface DiscordServiceClient {
   getInvite: DiscordClient["getInvite"]
   listGuildInvitesForTargetChange?: DiscordClient["listGuildInvitesForTargetChange"]
   changeInviteTargetUsersForManagement?: DiscordClient["changeInviteTargetUsersForManagement"]
+  replaceInviteTargetUsersForManagement?: DiscordClient["replaceInviteTargetUsersForManagement"]
   getInviteTargetUsersForAudit?: DiscordClient["getInviteTargetUsersForAudit"]
   getInviteTargetUsersJobStatusForAudit?: DiscordClient["getInviteTargetUsersJobStatusForAudit"]
   getCurrentApplicationForInvite?: DiscordClient["getCurrentApplicationForInvite"]
@@ -1503,7 +1505,7 @@ export interface ConnectorServiceOptions {
   >
   inviteOptions?: Pick<
     InviteServiceOptions,
-    "clock" | "planKey" | "privateFileSystem" | "randomId"
+    "clock" | "planKey" | "privateFileSystem" | "randomId" | "sleep"
   >
   onboardingOptions?: Pick<OnboardingServiceOptions, "clock" | "planKey" | "randomId">
   messagePinOptions?: Pick<
@@ -1855,8 +1857,8 @@ function capturedSelectedInviteCreationRequest(request: InviteCreationRequest, s
   throw new RangeError("Discord selected invite purpose is invalid")
 }
 
-function capturedInviteTargetChangeRequest(value: InviteTargetChangeRequest): InviteTargetChangeRequest {
-  const request = normalizeInviteTargetChangeRequest(value)
+function capturedInviteTargetManagementRequest(value: InviteTargetManagementRequest): InviteTargetManagementRequest {
+  const request = normalizeInviteTargetManagementRequest(value)
   return Object.freeze({ guildId: request.guildId, channelId: request.channelId, inviteRef: request.inviteRef, action: request.action, userIds: request.userIds, auditReason: request.auditReason, operationKey: request.operationKey,
     ...(request.acknowledgePersistentGrants === undefined ? {} : { acknowledgePersistentGrants: request.acknowledgePersistentGrants }) })
 }
@@ -2454,6 +2456,7 @@ export class ConnectorService {
       planKey: invitePlanKey,
       ...(options.inviteOptions?.clock === undefined ? {} : { clock: options.inviteOptions.clock }),
       ...(options.inviteOptions?.randomId === undefined ? {} : { randomId: options.inviteOptions.randomId }),
+      ...(options.inviteOptions?.sleep === undefined ? {} : { sleep: options.inviteOptions.sleep }),
       ...(options.config.expectedApplicationId === undefined ? {} : { expectedApplicationId: options.config.expectedApplicationId }),
       ...(options.config.expectedBotId === undefined ? {} : { expectedBotId: options.config.expectedBotId }),
     })
@@ -3539,15 +3542,15 @@ export class ConnectorService {
     )
   }
 
-  async planInviteTargetChange(value: InviteTargetChangeRequest, options: RequestOptions = {}): Promise<InviteTargetChangePlan> {
-    const request = capturedInviteTargetChangeRequest(value), capturedOptions = captureInviteTargetChangeRequestOptions(options)
+  async planInviteTargetChange(value: InviteTargetManagementRequest, options: RequestOptions = {}): Promise<InviteTargetChangePlan> {
+    const request = capturedInviteTargetManagementRequest(value), capturedOptions = captureInviteTargetChangeRequestOptions(options)
     const applicationId = this.#config.expectedApplicationId ?? "", botId = this.#config.expectedBotId ?? ""
     this.#policy.assertInviteTargetChangeAllowed(request.guildId, request.channelId)
     return this.#inviteTargetChangeService.plan(applicationId, botId, request, capturedOptions)
   }
 
-  async executeInviteTargetChange(value: InviteTargetChangeRequest, planDigest: string, options: RequestOptions = {}): Promise<InviteTargetChangeResult> {
-    const request = capturedInviteTargetChangeRequest(value), capturedOptions = captureInviteTargetChangeRequestOptions(options)
+  async executeInviteTargetChange(value: InviteTargetManagementRequest, planDigest: string, options: RequestOptions = {}): Promise<InviteTargetChangeResult> {
+    const request = capturedInviteTargetManagementRequest(value), capturedOptions = captureInviteTargetChangeRequestOptions(options)
     const applicationId = this.#config.expectedApplicationId ?? "", botId = this.#config.expectedBotId ?? ""
     if (typeof planDigest !== "string" || !REVIEWED_PLAN_DIGEST_PATTERN.test(planDigest)) throw new RangeError("Discord invite recipient plan digest is invalid")
     this.#policy.assertInviteTargetChangeAllowed(request.guildId, request.channelId)

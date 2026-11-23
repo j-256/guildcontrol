@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto"
+import { setTimeout as wait } from "node:timers/promises"
 import { isDeepStrictEqual, types as utilTypes } from "node:util"
 import type { ActivityEntry, ActivityStore } from "./activity-log.js"
 import { CONTENT_FREE_IDENTIFIER_PATTERN, DISCORD_INVITE_URL_PATTERN, INVITE_LIMITS, SCHEMA_VERSION } from "./constants.js"
@@ -6,7 +7,8 @@ import type { DiscordClient } from "./discord-client.js"
 import { DiscordApiError } from "./errors.js"
 import { exactIsoTimestampInstant } from "./exact-iso-timestamp.js"
 import { canonicalInviteTargetAuditId, inviteTargetUsersSetDigest, inviteTargetUsersView, projectInviteTargetUsersJob, snapshotInviteTargetUsers, type InviteTargetAuditRequest, type InviteTargetUsersJobView, type InviteTargetUsersSnapshot } from "./invite-target-audit.js"
-import { captureInviteTargetChangeRequestOptions, captureInviteTargetChangeValue, deriveInviteTargetChangeDelta, normalizeInviteTargetChangeAuthorityRequest, normalizeInviteTargetChangeRequest, type InviteTargetChangeAction, type InviteTargetChangeAuthorityRequest, type InviteTargetChangeDelta, type InviteTargetChangeRequest, type NormalizedInviteTargetChangeRequest } from "./invite-target-change.js"
+import { captureInviteTargetChangeRequestOptions, captureInviteTargetChangeValue, deriveInviteTargetChangeDelta, normalizeInviteTargetChangeAuthorityRequest, type InviteTargetChangeAuthorityRequest, type InviteTargetChangeDelta } from "./invite-target-change.js"
+import { captureInviteTargetManagementValue, captureInviteTargetReplacementValue, deriveInviteTargetReplacementDelta, normalizeInviteTargetManagementRequest, INVITE_TARGET_REPLACEMENT_LIMITS, type InviteTargetManagementAction, type InviteTargetManagementRequest, type NormalizedInviteTargetManagementRequest, type InviteTargetReplacementDelta } from "./invite-target-replacement.js"
 import { createInviteReference, type InviteRoleAssignmentReview, type InviteService, type InviteTargetChangeAccess, type InviteTargetChangeAuthorityReview, type InviteTargetChangeNativeView } from "./invite-service.js"
 import type { OperationReceipt, OperationStore } from "./operation-store.js"
 import type { ScopePolicy } from "./policy.js"
@@ -14,15 +16,17 @@ import { REVIEWED_PLAN_DIGEST_PATTERN, reviewedPlanDigest } from "./reviewed-pla
 import type { RequestOptions } from "./types.js"
 
 export type { InviteTargetChangeRequest, InviteTargetChangeAuthorityRequest, InviteTargetChangeAction } from "./invite-target-change.js"
+export type { InviteTargetManagementRequest, NormalizedInviteTargetManagementRequest, InviteTargetManagementAction, InviteTargetReplacementRequest } from "./invite-target-replacement.js"
 export interface InviteTargetChangeServiceClient extends Pick<DiscordClient, "getCurrentApplication" | "getCurrentUser"> {
   getInviteTargetUsersForAudit?: DiscordClient["getInviteTargetUsersForAudit"]
   getInviteTargetUsersJobStatusForAudit?: DiscordClient["getInviteTargetUsersJobStatusForAudit"]
   changeInviteTargetUsersForManagement?: DiscordClient["changeInviteTargetUsersForManagement"]
+  replaceInviteTargetUsersForManagement?: DiscordClient["replaceInviteTargetUsersForManagement"]
 }
 export interface InviteTargetChangeServiceOptions {
   client: InviteTargetChangeServiceClient
   authority: Pick<InviteService, "reviewInviteTargetChangeAuthority">
-  policy: Pick<ScopePolicy, "assertInviteTargetChangeAllowed" | "assertInviteTargetUsersChangeAllowed">
+  policy: Pick<ScopePolicy, "assertInviteTargetChangeAllowed" | "assertInviteTargetUsersChangeAllowed"> & Partial<Pick<ScopePolicy, "assertInviteTargetReplacementUsersChangeAllowed">>
   activityStore: ActivityStore
   operationStore: OperationStore
   expectedApplicationId?: string
@@ -30,9 +34,10 @@ export interface InviteTargetChangeServiceOptions {
   planKey: Uint8Array
   clock?: () => Date
   randomId?: () => string
+  sleep?: (milliseconds: number, signal?: AbortSignal) => Promise<void>
 }
 export interface InviteTargetChangePlan extends InviteTargetAuditRequest {
-  action: InviteTargetChangeAction
+  action: InviteTargetManagementAction
   applicationId: string
   botId: string
   invite: InviteTargetChangeNativeView
@@ -40,6 +45,8 @@ export interface InviteTargetChangePlan extends InviteTargetAuditRequest {
   roleAssignment: InviteRoleAssignmentReview
   requestedUserIds: readonly string[]
   changedUserIds: readonly string[]
+  addedUserIds?: readonly string[]
+  removedUserIds?: readonly string[]
   before: { userCount: number; setDigest: string }
   after: { userCount: number; setDigest: string }
   job: InviteTargetUsersJobView
@@ -59,16 +66,21 @@ export interface InviteTargetChangePlan extends InviteTargetAuditRequest {
   warnings: readonly string[]
 }
 export interface InviteTargetChangeResult extends InviteTargetAuditRequest {
-  action: InviteTargetChangeAction
+  action: InviteTargetManagementAction
   applicationId: string
   botId: string
   activityId: string | null
   changedUserIds: readonly string[]
+  addedUserIds?: readonly string[]
+  removedUserIds?: readonly string[]
   changedUserCount: number
   beforeUserCount: number
   afterUserCount: number
   observedUserCount: number
   observedSetDigest: string
+  verificationObservations?: number
+  verificationElapsedMs?: number
+  completedJobObserved?: true
   mutationAcknowledged: boolean
   readbackMatched: true
   atomicSnapshotVerified: false
@@ -98,12 +110,17 @@ export class InviteTargetChangeExecutionError extends Error {
   constructor(result: Record<string, unknown>) {
     super("Discord invite target change did not finish with complete outcome recording")
     this.name = "InviteTargetChangeExecutionError"
-    try { this.result = captureInviteTargetChangeValue(result) } catch { this.result = Object.freeze({ status: "uncertain", error: "InviteTargetChangeEvidenceUnavailable" }) }
+    try { this.result = captureInviteTargetManagementValue(result) } catch { this.result = Object.freeze({ status: "uncertain", error: "InviteTargetChangeEvidenceUnavailable" }) }
   }
 }
 const KIND = "invite-target-change"
 const PLAN_DOMAIN = "guildcontrol-invite-target-change-plan.v1"
 const REQUEST_DOMAIN = "guildcontrol-invite-target-change-request.v1"
+const REPLACEMENT_PLAN_DOMAIN = "guildcontrol-invite-target-replacement-plan.v1"
+const REPLACEMENT_REQUEST_DOMAIN = "guildcontrol-invite-target-replacement-request.v1"
+const SIGNAL_TIMEOUT = AbortSignal.timeout.bind(AbortSignal)
+const SIGNAL_ANY = AbortSignal.any.bind(AbortSignal)
+const ELAPSED_NOW = performance.now.bind(performance)
 const NATIVE_ABORT = AbortSignal.prototype.throwIfAborted
 const DATE_ISO = Date.prototype.toISOString
 const DATE_TIME = Date.prototype.getTime
@@ -118,23 +135,33 @@ function admit<T extends Error>(admitted: WeakSet<object>, error: T): T { WEAK_S
 const LIMITATIONS = Object.freeze({ atomicSnapshotVerified: false, externalConcurrencyExcluded: false, jobAttributionVerified: false, acceptanceDuringChangeExcluded: false, reviewReasonSentToDiscord: false } as const)
 const RISKS = Object.freeze(["One non-retried native recipient mutation; no rollback or automatic role removal", "External changes and invite acceptance can race the observed bookends"])
 const WARNINGS = Object.freeze(["Recipient removal does not revoke existing membership or roles", "Existing members may accept; role grants survive recipient removal, invite expiry and deletion", "Later role or overwrite edits can change authority", "Exact readback is an observed desired set, not atomicity, uninterrupted authority or job attribution"])
-function warnings(invite: InviteTargetChangeNativeView): readonly string[] { return invite.flags === 1 ? Object.freeze([...WARNINGS, "Discord reports a guest invite for a voice channel; guest membership/acceptance behavior remains unverified; persistent role grants are unsupported"]) : WARNINGS }
+function warnings(invite: InviteTargetChangeNativeView, replacement = false): readonly string[] {
+  const values = invite.flags === 1 ? Object.freeze([...WARNINGS, "Discord reports a guest invite for a voice channel; guest membership/acceptance behavior remains unverified; persistent role grants are unsupported"]) : WARNINGS
+  return replacement ? Object.freeze([...values, "Complete CSV replacement is asynchronous; restriction transitions remain unverified"]) : values
+}
 type Data = Record<string, unknown>
 type Authority = Readonly<InviteTargetChangeAuthorityReview>
 interface Observation { authority: Authority; users: InviteTargetUsersSnapshot; job: InviteTargetUsersJobView }
-interface Review { plan: InviteTargetChangePlan; observation: Observation; delta: InviteTargetChangeDelta }
-interface Ports {
+type Delta = InviteTargetChangeDelta | InviteTargetReplacementDelta
+interface Review { plan: InviteTargetChangePlan; observation: Observation; delta: Delta }
+interface VerificationProgress { observations: number; startedAt: number }
+interface CommonPorts {
   app: DiscordClient["getCurrentApplication"]
   user: DiscordClient["getCurrentUser"]
   csv: NonNullable<InviteTargetChangeServiceClient["getInviteTargetUsersForAudit"]>
   job: NonNullable<InviteTargetChangeServiceClient["getInviteTargetUsersJobStatusForAudit"]>
-  mutate: NonNullable<InviteTargetChangeServiceClient["changeInviteTargetUsersForManagement"]>
   authority: InviteService["reviewInviteTargetChangeAuthority"]
   get: OperationStore["get"]
   reserve: OperationStore["reserve"]
   finish: OperationStore["finish"]
   append: ActivityStore["append"]
 }
+type Ports = CommonPorts & (
+  | { kind: "native"; mutate: NonNullable<InviteTargetChangeServiceClient["changeInviteTargetUsersForManagement"]> }
+  | { kind: "replacement"; replace: NonNullable<InviteTargetChangeServiceClient["replaceInviteTargetUsersForManagement"]> }
+)
+function replacementDelta(delta: Delta): InviteTargetReplacementDelta { if (!("addedUserIds" in delta) || !("removedUserIds" in delta)) fail(); return delta }
+function deltaFields(request: NormalizedInviteTargetManagementRequest, delta: Delta): { addedUserIds?: readonly string[]; removedUserIds?: readonly string[] } { return request.action === "replace" ? { addedUserIds: replacementDelta(delta).addedUserIds, removedUserIds: replacementDelta(delta).removedUserIds } : {} }
 function fail(): never { throw new Error("Discord invite target change evidence is invalid or unavailable") }
 function record(value: unknown, keys?: readonly string[], required: readonly string[] = []): Data {
   if (!value || typeof value !== "object" || Array.isArray(value)) fail()
@@ -169,27 +196,37 @@ export class InviteTargetChangeService {
   readonly #bot: string | undefined
   readonly #clock: () => Date
   readonly #random: () => string
+  readonly #sleep: (milliseconds: number, signal?: AbortSignal) => Promise<void>
   constructor(options: InviteTargetChangeServiceOptions) {
     this.#options = { client: options.client, authority: options.authority, policy: options.policy, activityStore: options.activityStore, operationStore: options.operationStore }
     this.#key = keyCopy(options.planKey); this.#app = options.expectedApplicationId; this.#bot = options.expectedBotId
     this.#clock = options.clock ?? (() => new Date()); this.#random = options.randomId ?? randomUUID
+    this.#sleep = options.sleep ?? ((milliseconds, signal) => wait(milliseconds, undefined, signal ? { signal } : undefined))
   }
   #timestamp(): string { try { return DATE_ISO.call(this.#clock()) } catch { fail() } }
   #now(): bigint { try { const value = DATE_TIME.call(this.#clock()); if (!Number.isSafeInteger(value)) fail(); return BigInt(value) * 1_000_000n } catch { fail() } }
   #pins(app: string, bot: string): void { if (canonicalInviteTargetAuditId(app) !== this.#app || canonicalInviteTargetAuditId(bot) !== this.#bot) fail() }
-  #ports(): Ports {
+  #ports(replacement: boolean): Ports {
     try {
       const { client, authority, operationStore: store, activityStore: activity } = this.#options
-      const app = client.getCurrentApplication, user = client.getCurrentUser, csv = client.getInviteTargetUsersForAudit, job = client.getInviteTargetUsersJobStatusForAudit, mutate = client.changeInviteTargetUsersForManagement, review = authority.reviewInviteTargetChangeAuthority
-      if ([app, user, csv, job, mutate, review].some(port => typeof port !== "function")) fail()
-      return { app: app.bind(client), user: user.bind(client), csv: csv!.bind(client), job: job!.bind(client), mutate: mutate!.bind(client), authority: review.bind(authority), get: store.get.bind(store), reserve: store.reserve.bind(store), finish: store.finish.bind(store), append: activity.append.bind(activity) }
+      const app = client.getCurrentApplication, user = client.getCurrentUser, csv = client.getInviteTargetUsersForAudit, job = client.getInviteTargetUsersJobStatusForAudit, review = authority.reviewInviteTargetChangeAuthority
+      if ([app, user, csv, job, review].some(port => typeof port !== "function")) fail()
+      const common: CommonPorts = { app: app.bind(client), user: user.bind(client), csv: csv!.bind(client), job: job!.bind(client), authority: review.bind(authority), get: store.get.bind(store), reserve: store.reserve.bind(store), finish: store.finish.bind(store), append: activity.append.bind(activity) }
+      if (replacement) {
+        const replace = client.replaceInviteTargetUsersForManagement
+        if (typeof replace !== "function") fail()
+        return { ...common, kind: "replacement", replace: replace.bind(client) }
+      }
+      const mutate = client.changeInviteTargetUsersForManagement
+      if (typeof mutate !== "function") fail()
+      return { ...common, kind: "native", mutate: mutate.bind(client) }
     } catch { fail() }
   }
-  #context(request: NormalizedInviteTargetChangeRequest): InviteTargetChangeAuthorityRequest { return normalizeInviteTargetChangeAuthorityRequest({ guildId: request.guildId, channelId: request.channelId, inviteRef: request.inviteRef, ...(Object.hasOwn(request, "acknowledgePersistentGrants") ? { acknowledgePersistentGrants: request.acknowledgePersistentGrants } : {}) }) }
-  #digest(domain: string, value: unknown): string { return reviewedPlanDigest(this.#key, captureInviteTargetChangeValue({ domain, value })) }
-  #requestProof(app: string, bot: string, request: NormalizedInviteTargetChangeRequest): string { return this.#digest(REQUEST_DOMAIN, { app, bot, request }) }
+  #context(request: NormalizedInviteTargetManagementRequest): InviteTargetChangeAuthorityRequest { return normalizeInviteTargetChangeAuthorityRequest({ guildId: request.guildId, channelId: request.channelId, inviteRef: request.inviteRef, ...(Object.hasOwn(request, "acknowledgePersistentGrants") ? { acknowledgePersistentGrants: request.acknowledgePersistentGrants } : {}) }) }
+  #digest(domain: string, value: unknown, replacement = false): string { return reviewedPlanDigest(this.#key, replacement ? captureInviteTargetReplacementValue({ domain, value }) : captureInviteTargetChangeValue({ domain, value })) }
+  #requestProof(app: string, bot: string, request: NormalizedInviteTargetManagementRequest): string { return this.#digest(request.action === "replace" ? REPLACEMENT_REQUEST_DOMAIN : REQUEST_DOMAIN, { app, bot, request }, request.action === "replace") }
   async #read<T>(operation: () => Promise<T>, options: RequestOptions): Promise<T> { try { abort(options); const value = captureInviteTargetChangeValue(await operation()); abort(options); return value } catch { fail() } }
-  #native(value: unknown, request: NormalizedInviteTargetChangeRequest): InviteTargetChangeNativeView {
+  #native(value: unknown, request: NormalizedInviteTargetManagementRequest): InviteTargetChangeNativeView {
     const raw = record(value, ["type", "guildId", "channelId", "inviterUserId", "createdAt", "expiresAt", "maxAgeSeconds", "maxUses", "uses", "temporaryMembership", "flags", "roleIds", "target"])
     if (raw.type !== 0 || raw.guildId !== request.guildId || raw.channelId !== request.channelId || raw.inviterUserId !== null && canonicalInviteTargetAuditId(raw.inviterUserId) !== raw.inviterUserId || typeof raw.temporaryMembership !== "boolean") fail()
     const now = this.#now(), created = exactIsoTimestampInstant(raw.createdAt), expires = exactIsoTimestampInstant(raw.expiresAt)
@@ -199,7 +236,7 @@ export class InviteTargetChangeService {
     if (record(raw.target, ["kind"]).kind !== "ordinary") fail()
     return raw as unknown as InviteTargetChangeNativeView
   }
-  async #authority(app: string, bot: string, request: NormalizedInviteTargetChangeRequest, options: RequestOptions, ports: Ports): Promise<Authority> {
+  async #authority(app: string, bot: string, request: NormalizedInviteTargetManagementRequest, options: RequestOptions, ports: Ports): Promise<Authority> {
     this.#pins(app, bot); this.#options.policy.assertInviteTargetChangeAllowed(request.guildId, request.channelId)
     const application = record(await this.#read(() => ports.app(options), options), undefined, ["id", "bot"]), user = record(await this.#read(() => ports.user(options), options), undefined, ["id", "bot"]), appBot = record(application.bot, undefined, ["id"])
     if (application.id !== app || appBot.id !== bot || user.id !== bot || user.bot !== true || Object.hasOwn(appBot, "bot") && appBot.bot !== true || Object.hasOwn(appBot, "system") && appBot.system !== false || Object.hasOwn(user, "system") && user.system !== false) fail()
@@ -224,48 +261,82 @@ export class InviteTargetChangeService {
   #same(before: Authority, after: Authority): void {
     if (before.code !== after.code || before.identityDigest !== after.identityDigest || before.authorityDigest !== after.authorityDigest || !isDeepStrictEqual(immutable(before.invite), immutable(after.invite)) || !isDeepStrictEqual(before.access, after.access) || !isDeepStrictEqual(before.roleAssignment, after.roleAssignment) || after.invite.uses < before.invite.uses) fail()
   }
-  async #observe(app: string, bot: string, request: NormalizedInviteTargetChangeRequest, options: RequestOptions, ports: Ports): Promise<Observation> {
+  async #observe(app: string, bot: string, request: NormalizedInviteTargetManagementRequest, options: RequestOptions, ports: Ports, allowProcessing = false, previous?: Authority): Promise<Observation> {
     const before = await this.#authority(app, bot, request, options, ports)
+    if (previous) this.#same(previous, before)
     const [csv, rawJob] = await Promise.all([this.#read(() => ports.csv(before.code, options), options), this.#read(() => ports.job(before.code, options), options)])
     const users = snapshotInviteTargetUsers(csv), job = projectInviteTargetUsersJob(rawJob)
-    if (job.status === 1) fail()
+    if (!allowProcessing && job.status === 1) fail()
     const after = await this.#authority(app, bot, request, options, ports); this.#same(before, after)
     return Object.freeze({ authority: after, users, job })
   }
-  #planDigest(app: string, bot: string, request: NormalizedInviteTargetChangeRequest, observation: Observation, delta: InviteTargetChangeDelta): string {
-    return this.#digest(PLAN_DOMAIN, { app, bot, request, authority: observation.authority, before: { userCount: delta.beforeUserCount, setDigest: inviteTargetUsersSetDigest(this.#key, delta.before) }, after: { userCount: delta.afterUserCount, setDigest: inviteTargetUsersSetDigest(this.#key, delta.after) }, changedUserIds: delta.changedUserIds, writeRequired: !delta.noOp, noProcessingJobObserved: true, risks: RISKS, warnings: warnings(observation.authority.invite) })
+  #scopeDelta(request: NormalizedInviteTargetManagementRequest, delta: Delta): void {
+    if (request.action === "replace") {
+      const replacement = replacementDelta(delta)
+      if (typeof this.#options.policy.assertInviteTargetReplacementUsersChangeAllowed !== "function") fail()
+      this.#options.policy.assertInviteTargetReplacementUsersChangeAllowed(replacement.addedUserIds, replacement.removedUserIds)
+    } else this.#options.policy.assertInviteTargetUsersChangeAllowed(delta.changedUserIds)
   }
-  async #review(app: string, bot: string, request: NormalizedInviteTargetChangeRequest, options: RequestOptions, ports: Ports): Promise<Review> {
-    const observation = await this.#observe(app, bot, request, options, ports), delta = deriveInviteTargetChangeDelta(observation.users, { action: request.action, userIds: request.userIds })
-    if (!delta.noOp) this.#options.policy.assertInviteTargetUsersChangeAllowed(delta.changedUserIds)
+  #verificationFields(progress: VerificationProgress): { verificationObservations: number; verificationElapsedMs: number } {
+    const elapsed = Math.max(0, Math.floor(ELAPSED_NOW() - progress.startedAt))
+    if (!Number.isSafeInteger(elapsed)) fail()
+    return { verificationObservations: progress.observations, verificationElapsedMs: elapsed }
+  }
+  async #verifyReplacement(app: string, bot: string, request: NormalizedInviteTargetManagementRequest, authority: Authority, desiredDigest: string, options: RequestOptions, ports: Ports, progress: VerificationProgress): Promise<Observation> {
+    const deadline = SIGNAL_TIMEOUT(INVITE_TARGET_REPLACEMENT_LIMITS.verificationTimeoutMs)
+    const signals = options.signal ? [options.signal, deadline] : [deadline]
+    const verificationOptions = captureInviteTargetChangeRequestOptions({ signal: SIGNAL_ANY(signals) })
+    let previous = authority
+    for (let index = 0; index < INVITE_TARGET_REPLACEMENT_LIMITS.observations; index++) {
+      abort(verificationOptions)
+      progress.observations++
+      const observation = await this.#observe(app, bot, request, verificationOptions, ports, true, previous)
+      this.#same(previous, observation.authority)
+      previous = observation.authority
+      if (observation.job.status === 3) fail()
+      if (observation.job.status === 2 && inviteTargetUsersSetDigest(this.#key, observation.users) === desiredDigest) { abort(verificationOptions); return observation }
+      if (index + 1 < INVITE_TARGET_REPLACEMENT_LIMITS.observations) { await this.#sleep(INVITE_TARGET_REPLACEMENT_LIMITS.observationDelayMs, verificationOptions.signal); abort(verificationOptions) }
+    }
+    fail()
+  }
+  #planDigest(app: string, bot: string, request: NormalizedInviteTargetManagementRequest, observation: Observation, delta: Delta): string {
+    return this.#digest(request.action === "replace" ? REPLACEMENT_PLAN_DOMAIN : PLAN_DOMAIN, { app, bot, request, authority: observation.authority, before: { userCount: delta.beforeUserCount, setDigest: inviteTargetUsersSetDigest(this.#key, delta.before) }, after: { userCount: delta.afterUserCount, setDigest: inviteTargetUsersSetDigest(this.#key, delta.after) }, changedUserIds: delta.changedUserIds, ...deltaFields(request, delta), writeRequired: !delta.noOp, noProcessingJobObserved: true, risks: RISKS, warnings: warnings(observation.authority.invite, request.action === "replace") }, request.action === "replace")
+  }
+  async #review(app: string, bot: string, request: NormalizedInviteTargetManagementRequest, options: RequestOptions, ports: Ports): Promise<Review> {
+    const observation = await this.#observe(app, bot, request, options, ports), delta = request.action === "replace" ? deriveInviteTargetReplacementDelta(observation.users, request.userIds) : deriveInviteTargetChangeDelta(observation.users, { action: request.action, userIds: request.userIds })
+    if (!delta.noOp) this.#scopeDelta(request, delta)
     const digest = this.#planDigest(app, bot, request, observation, delta), authority = observation.authority
-    const plan: InviteTargetChangePlan = captureInviteTargetChangeValue({ guildId: request.guildId, channelId: request.channelId, inviteRef: request.inviteRef, action: request.action, applicationId: app, botId: bot, invite: authority.invite, access: authority.access, roleAssignment: authority.roleAssignment, requestedUserIds: delta.requestedUserIds, changedUserIds: delta.changedUserIds, before: { userCount: delta.beforeUserCount, setDigest: inviteTargetUsersSetDigest(this.#key, delta.before) }, after: { userCount: delta.afterUserCount, setDigest: inviteTargetUsersSetDigest(this.#key, delta.after) }, job: observation.job, auditReason: request.auditReason, operationKeyHash: request.operationKeyHash, createdAt: this.#timestamp(), digest, writeRequired: !delta.noOp, ...LIMITATIONS, schemaVersion: SCHEMA_VERSION, status: delta.noOp ? "already-current" : "planned", risks: RISKS, warnings: warnings(authority.invite) })
+    const plan: InviteTargetChangePlan = captureInviteTargetManagementValue({ guildId: request.guildId, channelId: request.channelId, inviteRef: request.inviteRef, action: request.action, applicationId: app, botId: bot, invite: authority.invite, access: authority.access, roleAssignment: authority.roleAssignment, requestedUserIds: delta.requestedUserIds, changedUserIds: delta.changedUserIds, ...deltaFields(request, delta), before: { userCount: delta.beforeUserCount, setDigest: inviteTargetUsersSetDigest(this.#key, delta.before) }, after: { userCount: delta.afterUserCount, setDigest: inviteTargetUsersSetDigest(this.#key, delta.after) }, job: observation.job, auditReason: request.auditReason, operationKeyHash: request.operationKeyHash, createdAt: this.#timestamp(), digest, writeRequired: !delta.noOp, ...LIMITATIONS, schemaVersion: SCHEMA_VERSION, status: delta.noOp ? "already-current" : "planned", risks: RISKS, warnings: warnings(authority.invite, request.action === "replace") })
     return Object.freeze({ plan, observation, delta })
   }
-  async #stored(request: NormalizedInviteTargetChangeRequest, ports: Ports): Promise<unknown> { const raw = await ports.get(KIND, request.operationKeyHash); return raw === undefined ? undefined : captureInviteTargetChangeValue(raw) }
-  async #owned(pending: OperationReceipt, proof: string, app: string, bot: string, request: NormalizedInviteTargetChangeRequest, ports: Ports): Promise<void> {
+  async #stored(request: NormalizedInviteTargetManagementRequest, ports: Ports): Promise<unknown> { const raw = await ports.get(KIND, request.operationKeyHash); return raw === undefined ? undefined : captureInviteTargetChangeValue(raw) }
+  async #owned(pending: OperationReceipt, proof: string, app: string, bot: string, request: NormalizedInviteTargetManagementRequest, ports: Ports): Promise<void> {
     const stored = await this.#stored(request, ports)
     if (!isDeepStrictEqual(stored, pending) || proof !== this.#requestProof(app, bot, request)) fail()
   }
-  #base(app: string, bot: string, request: NormalizedInviteTargetChangeRequest, digest: string): Data { return { guildId: request.guildId, channelId: request.channelId, inviteRef: request.inviteRef, action: request.action, applicationId: app, botId: bot, operationKeyHash: request.operationKeyHash, planDigest: digest, schemaVersion: SCHEMA_VERSION, ...LIMITATIONS } }
-  #receipt(activityId: string, request: NormalizedInviteTargetChangeRequest, digest: string, status: OperationReceipt["status"], acknowledged: boolean, error: string | null = null): OperationReceipt {
+  #base(app: string, bot: string, request: NormalizedInviteTargetManagementRequest, digest: string): Data { return { guildId: request.guildId, channelId: request.channelId, inviteRef: request.inviteRef, action: request.action, applicationId: app, botId: bot, operationKeyHash: request.operationKeyHash, planDigest: digest, schemaVersion: SCHEMA_VERSION, ...LIMITATIONS } }
+  #receipt(activityId: string, request: NormalizedInviteTargetManagementRequest, digest: string, status: OperationReceipt["status"], acknowledged: boolean, error: string | null = null): OperationReceipt {
     return captureInviteTargetChangeValue({ kind: KIND, activityId, guildId: request.guildId, operationKeyHash: request.operationKeyHash, planDigest: digest, schemaVersion: 1, timestamp: this.#timestamp(), status, error, verification: status === "completed" ? "match" : null, resourceId: acknowledged ? request.channelId : null })
   }
-  #entry(activityId: string, request: NormalizedInviteTargetChangeRequest, plan: InviteTargetChangePlan, status: "pending" | "completed" | "failed" | "uncertain", error: string | null = null): ActivityEntry {
-    return captureInviteTargetChangeValue({ kind: KIND, action: request.action, guildId: request.guildId, channelId: request.channelId, inviteRef: request.inviteRef, id: activityId, operationKeyHash: request.operationKeyHash, planDigest: plan.digest, beforeUserCount: plan.before.userCount, afterUserCount: plan.after.userCount, changedUserCount: plan.changedUserIds.length, beforeSetDigest: plan.before.setDigest, afterSetDigest: plan.after.setDigest, schemaVersion: SCHEMA_VERSION, timestamp: this.#timestamp(), status, error, verification: status === "completed" ? "match" : null })
+  #entry(activityId: string, request: NormalizedInviteTargetManagementRequest, plan: InviteTargetChangePlan, status: "pending" | "completed" | "failed" | "uncertain", error: string | null = null): ActivityEntry {
+    const base = { kind: KIND as typeof KIND, guildId: request.guildId, channelId: request.channelId, inviteRef: request.inviteRef, id: activityId, operationKeyHash: request.operationKeyHash, planDigest: plan.digest, beforeUserCount: plan.before.userCount, afterUserCount: plan.after.userCount, changedUserCount: plan.changedUserIds.length, beforeSetDigest: plan.before.setDigest, afterSetDigest: plan.after.setDigest, schemaVersion: SCHEMA_VERSION, timestamp: this.#timestamp(), status, error, verification: status === "completed" ? "match" as const : null }
+    return request.action === "replace"
+      ? captureInviteTargetManagementValue({ ...base, action: "replace" as const, addedUserCount: plan.addedUserIds!.length, removedUserCount: plan.removedUserIds!.length })
+      : captureInviteTargetManagementValue({ ...base, action: request.action })
   }
-  #result(app: string, bot: string, request: NormalizedInviteTargetChangeRequest, review: Review, activityId: string | null, observed: Observation, acknowledged: boolean): InviteTargetChangeResult {
-    return captureInviteTargetChangeValue({ ...this.#base(app, bot, request, review.plan.digest), activityId, changedUserIds: review.delta.changedUserIds, changedUserCount: review.delta.changedUserIds.length, beforeUserCount: review.delta.beforeUserCount, afterUserCount: review.delta.afterUserCount, observedUserCount: inviteTargetUsersView(observed.users).userCount, observedSetDigest: inviteTargetUsersSetDigest(this.#key, observed.users), mutationAcknowledged: acknowledged, readbackMatched: true, status: acknowledged ? "completed" : "already-current" }) as unknown as InviteTargetChangeResult
+  #result(app: string, bot: string, request: NormalizedInviteTargetManagementRequest, review: Review, activityId: string | null, observed: Observation, acknowledged: boolean): InviteTargetChangeResult {
+    return captureInviteTargetManagementValue({ ...this.#base(app, bot, request, review.plan.digest), activityId, changedUserIds: review.delta.changedUserIds, ...deltaFields(request, review.delta), changedUserCount: review.delta.changedUserIds.length, beforeUserCount: review.delta.beforeUserCount, afterUserCount: review.delta.afterUserCount, observedUserCount: inviteTargetUsersView(observed.users).userCount, observedSetDigest: inviteTargetUsersSetDigest(this.#key, observed.users), mutationAcknowledged: acknowledged, readbackMatched: true, status: acknowledged ? "completed" : "already-current" }) as unknown as InviteTargetChangeResult
   }
-  #prepare(app: string, bot: string, value: InviteTargetChangeRequest, supplied: RequestOptions): { request: NormalizedInviteTargetChangeRequest; options: Readonly<RequestOptions>; ports: Ports } {
-    const request = normalizeInviteTargetChangeRequest(value), options = captureInviteTargetChangeRequestOptions(supplied)
+  #prepare(app: string, bot: string, value: InviteTargetManagementRequest, supplied: RequestOptions): { request: NormalizedInviteTargetManagementRequest; options: Readonly<RequestOptions>; ports: Ports } {
+    const request = normalizeInviteTargetManagementRequest(value), options = captureInviteTargetChangeRequestOptions(supplied)
     this.#pins(app, bot); this.#options.policy.assertInviteTargetChangeAllowed(request.guildId, request.channelId)
-    return { request, options, ports: this.#ports() }
+    if (request.action === "replace" && typeof this.#options.policy.assertInviteTargetReplacementUsersChangeAllowed !== "function") fail()
+    return { request, options, ports: this.#ports(request.action === "replace") }
   }
-  async plan(app: string, bot: string, value: InviteTargetChangeRequest, supplied: RequestOptions = {}): Promise<InviteTargetChangePlan> {
+  async plan(app: string, bot: string, value: InviteTargetManagementRequest, supplied: RequestOptions = {}): Promise<InviteTargetChangePlan> {
     try { const { request, options, ports } = this.#prepare(app, bot, value, supplied); if (await this.#stored(request, ports) !== undefined) fail(); return (await this.#review(app, bot, request, options, ports)).plan } catch { fail() }
   }
-  async execute(app: string, bot: string, value: InviteTargetChangeRequest, digest: string, supplied: RequestOptions = {}): Promise<InviteTargetChangeResult> {
+  async execute(app: string, bot: string, value: InviteTargetManagementRequest, digest: string, supplied: RequestOptions = {}): Promise<InviteTargetChangeResult> {
     const admitted = new NATIVE_WEAK_SET<object>()
     try { return await this.#execute(app, bot, value, digest, supplied, admitted) }
     catch (error) {
@@ -273,7 +344,7 @@ export class InviteTargetChangeService {
       fail()
     }
   }
-  async #execute(app: string, bot: string, value: InviteTargetChangeRequest, digest: string, supplied: RequestOptions, admitted: WeakSet<object>): Promise<InviteTargetChangeResult> {
+  async #execute(app: string, bot: string, value: InviteTargetManagementRequest, digest: string, supplied: RequestOptions, admitted: WeakSet<object>): Promise<InviteTargetChangeResult> {
     const { request, options, ports } = this.#prepare(app, bot, value, supplied)
     if (digestValue(digest) === UNAVAILABLE) fail()
     const base = this.#base(app, bot, request, digest)
@@ -287,6 +358,7 @@ export class InviteTargetChangeService {
     const pending = this.#receipt(activityId, request, digest, "pending", false)
     let reserved = false, pendingRecorded = false, auditAttempted = false, dispatched = false, acknowledged = false, owned = false
     let observed: Observation | null = null
+    let verification: VerificationProgress | null = null
     try {
       abort(options)
       const reservation = record(captureInviteTargetChangeValue(await ports.reserve(pending)), ["created", "receipt"])
@@ -296,17 +368,27 @@ export class InviteTargetChangeService {
       await this.#owned(pending, proof, app, bot, request, ports)
       const fresh = await this.#review(app, bot, request, options, ports)
       if (fresh.plan.digest !== digest || fresh.delta.noOp) throw admit(admitted, new InviteTargetChangePlanChangedError(digest, fresh.plan.digest))
-      const input = captureInviteTargetChangeValue({ action: request.action, userIds: fresh.delta.changedUserIds })
+      const input = request.action === "replace" ? captureInviteTargetReplacementValue(request.userIds) : captureInviteTargetChangeValue({ action: request.action, userIds: fresh.delta.changedUserIds })
       await this.#owned(pending, proof, app, bot, request, ports)
-      this.#pins(app, bot); this.#options.policy.assertInviteTargetChangeAllowed(request.guildId, request.channelId); this.#options.policy.assertInviteTargetUsersChangeAllowed(fresh.delta.changedUserIds)
+      this.#pins(app, bot); this.#options.policy.assertInviteTargetChangeAllowed(request.guildId, request.channelId); this.#scopeDelta(request, fresh.delta)
       this.#native(fresh.observation.authority.invite, request)
       if (this.#planDigest(app, bot, request, fresh.observation, fresh.delta) !== digest || this.#requestProof(app, bot, request) !== proof) fail()
       abort(options)
       dispatched = true
-      const response: unknown = await ports.mutate(fresh.observation.authority.code, input, options)
+      let response: unknown
+      if (ports.kind === "replacement") {
+        if (request.action !== "replace") fail()
+        response = await ports.replace(fresh.observation.authority.code, input as readonly string[], options)
+      } else {
+        if (request.action === "replace") fail()
+        response = await ports.mutate(fresh.observation.authority.code, input as { action: "add" | "remove"; userIds: readonly string[] }, options)
+      }
       if (response !== undefined) fail()
       acknowledged = true; abort(options)
-      observed = await this.#observe(app, bot, request, options, ports)
+      if (request.action === "replace") {
+        verification = { observations: 0, startedAt: ELAPSED_NOW() }
+        observed = await this.#verifyReplacement(app, bot, request, fresh.observation.authority, original.plan.after.setDigest, options, ports, verification)
+      } else observed = await this.#observe(app, bot, request, options, ports)
       this.#same(fresh.observation.authority, observed.authority)
       if (inviteTargetUsersSetDigest(this.#key, observed.users) !== original.plan.after.setDigest) fail()
       abort(options)
@@ -320,9 +402,9 @@ export class InviteTargetChangeService {
       }
       if (!owned) status = "uncertain"
       if (pendingRecorded) { try { await ports.append(this.#entry(activityId, request, original.plan, status, errorCode)) } catch { activityRecordError = "ActivityRecordError" } }
-      throw admit(admitted, new InviteTargetChangeExecutionError({ ...base, activityId, status, error: errorCode, mutationAcknowledged: acknowledged, readbackMatched: false, operationRecordError, activityRecordError }))
+      throw admit(admitted, new InviteTargetChangeExecutionError({ ...base, activityId, status, error: errorCode, mutationAcknowledged: acknowledged, readbackMatched: false, ...(verification ? this.#verificationFields(verification) : {}), operationRecordError, activityRecordError }))
     }
-    const result = this.#result(app, bot, request, original, activityId, observed!, true)
+    const result = captureInviteTargetManagementValue({ ...this.#result(app, bot, request, original, activityId, observed!, true), ...(verification ? { ...this.#verificationFields(verification), completedJobObserved: true as const } : {}) })
     try { const terminal = this.#receipt(activityId, request, digest, "completed", true); await this.#owned(pending, proof, app, bot, request, ports); owned = true; await ports.finish(terminal) }
     catch {
       try { await ports.append(this.#entry(activityId, request, original.plan, "uncertain", "OperationRecordError")) } catch {}

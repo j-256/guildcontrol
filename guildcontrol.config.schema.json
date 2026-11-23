@@ -2227,7 +2227,7 @@
         },
         "inviteTargetUserIds": {
           "minItems": 0,
-          "maxItems": 10000,
+          "maxItems": 20000,
           "type": "array",
           "items": {
             "anyOf": [
@@ -2241,7 +2241,7 @@
               }
             ]
           },
-          "description": "Exact canonical positive user IDs allowed to change in existing-invite acceptance lists; exact users groups may be referenced as @name"
+          "description": "Exact canonical positive user IDs allowed to be added or removed by existing-invite recipient deltas or complete replacements; exact users groups may be referenced as @name"
         },
         "mentionUserIds": {
           "minItems": 0,

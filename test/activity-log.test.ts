@@ -6028,3 +6028,36 @@ test("invite recipient activity selectors and hostile kinds cannot fall through 
   assert.equal(callbacks, 0)
   assert.equal((await log.list()).entries.length, 0)
 })
+
+test("invite replacement activity preserves exact addition and removal arithmetic without recipient content", async context => {
+  const root = await mkdtemp(join(tmpdir(), "guildcontrol-invite-replacement-activity-"))
+  context.after(() => rm(root, { recursive: true, force: true }))
+  const path = join(root, "activity.jsonl"), log = new JsonlActivityLog(path)
+  const base = { kind: "invite-target-change", action: "replace", guildId: "100", channelId: "200", inviteRef: `iref_hmac_sha256_${"a".repeat(64)}`, id: "replacement-activity-1", operationKeyHash: `sha256:${"b".repeat(64)}`, planDigest: `hmac-sha256:${"c".repeat(64)}`, beforeUserCount: 3, afterUserCount: 2, addedUserCount: 1, removedUserCount: 2, changedUserCount: 3, beforeSetDigest: `hmac-sha256:${"d".repeat(64)}`, afterSetDigest: `hmac-sha256:${"e".repeat(64)}`, schemaVersion: 1, timestamp: "2026-11-23T00:00:00.000Z", status: "pending", error: null, verification: null }
+  await log.append(base as never)
+  await log.append({ ...base, beforeUserCount: 10_000, afterUserCount: 10_000, addedUserCount: 10_000, removedUserCount: 10_000, changedUserCount: 20_000, status: "completed", verification: "match" } as never)
+  for (const value of [
+    { ...base, changedUserCount: 1 }, { ...base, afterUserCount: 4 }, { ...base, addedUserCount: -1 },
+    { ...base, addedUserCount: 10_001 }, { ...base, removedUserCount: 4, addedUserCount: 3, changedUserCount: 7 },
+    { ...base, beforeSetDigest: base.afterSetDigest }, { ...base, addedUserIds: ["300"] }, { ...base, auditReason: "private-reason" },
+    { ...base, action: "add" }, Object.fromEntries(Object.entries(base).filter(([key]) => key !== "removedUserCount")),
+  ]) await assert.rejects(log.append(value as never), AuditLogError)
+  assert.equal((await log.list()).entries.length, 2)
+  assert.doesNotMatch(await readFile(path, "utf8"), /private-|UserIds|auditReason/u)
+})
+
+test("invite replacement count selectors cannot disappear through legacy activity fallback", async context => {
+  const root = await mkdtemp(join(tmpdir(), "guildcontrol-invite-replacement-selectors-"))
+  context.after(() => rm(root, { recursive: true, force: true }))
+  const log = new JsonlActivityLog(join(root, "activity.jsonl"))
+  let callbacks = 0
+  for (const fields of [{ addedUserCount: 1 }, { removedUserCount: 1 }, { addedUserCount: 1, removedUserCount: 1 }]) await assert.rejects(log.append({ ...memberVerification("1", "pending"), ...fields } as never), AuditLogError)
+  for (const selector of ["addedUserCount", "removedUserCount"]) {
+    const base = memberVerification("1", "pending")
+    const own = Object.defineProperty({ ...base }, selector, { enumerable: true, get() { callbacks++; return 1 } })
+    const inherited = Object.assign(Object.create(Object.defineProperty({}, selector, { enumerable: true, get() { callbacks++; return 1 } })), base)
+    for (const row of [own, inherited]) await assert.rejects(log.append(row), AuditLogError)
+  }
+  assert.equal(callbacks, 0)
+  assert.equal((await log.list()).entries.length, 0)
+})

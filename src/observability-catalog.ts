@@ -296,6 +296,7 @@ export type McpToolName = keyof typeof MCP_TOOL_RISK_CLASSES
 export type McpToolRiskClass = typeof MCP_TOOL_RISK_CLASSES[McpToolName]
 
 export const DISCORD_REST_OPERATIONS = Object.freeze({
+  replace_invite_target_users_for_management: "PUT",
   list_guild_invites_for_target_change: "GET",
   add_invite_target_user_for_management: "PUT",
   remove_invite_target_user_for_management: "DELETE",

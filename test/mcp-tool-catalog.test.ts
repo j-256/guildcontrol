@@ -1146,3 +1146,13 @@ test("invite recipient change discovery keeps independent write scopes and condi
     assert.ok(requirements.discord.intents.some(row => row.name === "GUILDS" && row.status === "conditional"))
   }
 })
+
+test("CSV replacement discovery returns the reviewed recipient workflow", () => {
+  const catalog = createDiscordToolDiscoveryCatalog([
+    trackedTool({ name: "plan_invite_target_change", title: "Review existing invite recipients" }),
+    trackedTool({ name: "execute_invite_target_change", title: "Apply reviewed invite recipients" }),
+    trackedTool({ name: "plan_invite_creation", title: "Create an invite" }),
+  ], "full")
+  const result = discoverDiscordTools({ detail: "compact", limit: 5, query: "csv replace" }, catalog)
+  assert.deepEqual(result.matches.map(value => value.name).sort(), ["execute_invite_target_change", "plan_invite_target_change"])
+})

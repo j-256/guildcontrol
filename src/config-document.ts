@@ -984,7 +984,7 @@ function scopeDescription(documentKey: string): string {
   if (documentKey === "eventInviteGuildIds") return "Exact canonical positive guild IDs for separately enabled reviewed event-associated invite creation"
   if (documentKey === "inviteTargetChangeGuildIds") return "Exact canonical positive guild IDs for separately reviewed existing-invite recipient changes"
   if (documentKey === "inviteTargetChangeChannelIds") return "Exact canonical positive channel IDs for separately reviewed existing-invite recipient changes"
-  if (documentKey === "inviteTargetUserIds") return "Exact canonical positive user IDs allowed to change in existing-invite acceptance lists"
+  if (documentKey === "inviteTargetUserIds") return "Exact canonical positive user IDs allowed to be added or removed by existing-invite recipient deltas or complete replacements"
   if (documentKey === "inviteTargetGuildIds") return "Exact canonical positive guild IDs for separately enabled invite acceptance-user and job inspection inside ordinary read scope"
   if (documentKey === "inviteTargetApplicationIds") return "Exact canonical positive application IDs for separately enabled reviewed embedded-application invitations; distinct from connector identity"
   if (documentKey === "inviteStreamUserIds") return "Exact canonical positive stream-subject user IDs for separately enabled reviewed stream invitations; distinct from acceptance recipients"
