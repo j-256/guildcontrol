@@ -4311,6 +4311,19 @@ function inviteTargetChangeFixtureResult(request: InviteTargetChangeRequest, noO
     operationKeyHash: plan.operationKeyHash, planDigest: plan.digest, schemaVersion: 1, status: noOp ? "already-current" : "completed" }
 }
 
+function inviteTargetReplacementFixtures(request: { guildId: string; channelId: string; inviteRef: string; action: "replace"; userIds: readonly string[]; auditReason: string; operationKey: string }, noOp = false) {
+  const native = { ...request, action: "add" as const, userIds: [USER_ID] }
+  const desired = [...request.userIds].sort((a, b) => BigInt(a) < BigInt(b) ? -1 : BigInt(a) > BigInt(b) ? 1 : 0)
+  const added = noOp ? [] : desired, removed = noOp ? [] : [OTHER_USER_ID]
+  const changed = [...added, ...removed].sort((a, b) => BigInt(a) < BigInt(b) ? -1 : BigInt(a) > BigInt(b) ? 1 : 0)
+  const plan = { ...inviteTargetChangeFixturePlan(native, noOp), action: "replace", requestedUserIds: desired, addedUserIds: added, removedUserIds: removed, changedUserIds: changed,
+    before: { userCount: noOp ? desired.length : 1, setDigest: `hmac-sha256:${"a".repeat(64)}` }, after: { userCount: desired.length, setDigest: `hmac-sha256:${(noOp ? "a" : "b").repeat(64)}` } }
+  const result = { ...inviteTargetChangeFixtureResult(native, noOp), action: "replace", addedUserIds: added, removedUserIds: removed, changedUserIds: changed, changedUserCount: changed.length,
+    beforeUserCount: noOp ? desired.length : 1, afterUserCount: desired.length, observedUserCount: desired.length,
+    ...(noOp ? {} : { verificationObservations: 2, verificationElapsedMs: 1000, completedJobObserved: true }) }
+  return { plan, result }
+}
+
 function fixtureStreamInvitePlan(request: InviteCreationRequest) {
   const specialTarget = request.specialTarget?.kind === "stream" ? request.specialTarget : undefined
   return specialTarget ? {
@@ -12497,12 +12510,12 @@ function serviceFixture(overrides: {
     },
     async planInviteTargetChange(request) {
       calls.inviteTargetChangePlan++
-      return overrides.inviteTargetChangePlan as unknown as InviteTargetChangePlan ?? inviteTargetChangeFixturePlan(request, overrides.inviteTargetChangeNoOp)
+      return overrides.inviteTargetChangePlan as unknown as InviteTargetChangePlan ?? (request.action === "replace" ? inviteTargetReplacementFixtures(request, overrides.inviteTargetChangeNoOp).plan as unknown as InviteTargetChangePlan : inviteTargetChangeFixturePlan(request, overrides.inviteTargetChangeNoOp))
     },
     async executeInviteTargetChange(request) {
       calls.inviteTargetChangeExecute++
       if (overrides.inviteTargetChangeError) throw overrides.inviteTargetChangeError
-      return overrides.inviteTargetChangeResult as unknown as InviteTargetChangeResult ?? inviteTargetChangeFixtureResult(request, overrides.inviteTargetChangeNoOp)
+      return overrides.inviteTargetChangeResult as unknown as InviteTargetChangeResult ?? (request.action === "replace" ? inviteTargetReplacementFixtures(request, overrides.inviteTargetChangeNoOp).result as unknown as InviteTargetChangeResult : inviteTargetChangeFixtureResult(request, overrides.inviteTargetChangeNoOp))
     },
     async listInviteTargetUsers(request) {
       calls.inviteTargetUsersList++
@@ -45950,5 +45963,107 @@ test("MCP invite recipient failures retain compact early and complete terminal r
     const result = await fixture.client.callTool({ name: "execute_invite_target_change", arguments: { ...request } })
     assert.equal(result.isError, true)
     assert.equal(((structuredContent(result).error as Record<string, unknown>).result as Record<string, unknown>).status, failure.status)
+  }
+})
+
+test("MCP invite replacement reviews complete added and removed users with bounded async observations", async context => {
+  const request = { guildId: GUILD_ID, channelId: CHANNEL_ID, inviteRef: INVITE_REF, action: "replace" as const, userIds: [USER_ID], auditReason: "Review complete recipient replacement", operationKey: "invite-target-replacement-mcp-0001" }
+  const { plan, result } = inviteTargetReplacementFixtures(request), messages: string[] = []
+  const fixture = await connectedFixture(context, { serviceOverrides: { inviteTargetChangePlan: plan, inviteTargetChangeResult: result }, elicitationHandler: async input => { messages.push(input.params.message); return { action: "accept", content: { approve: true } } } })
+  const preview = await fixture.client.callTool({ name: "plan_invite_target_change", arguments: request })
+  assert.equal(preview.isError, undefined)
+  assert.deepEqual(structuredContent(preview).addedUserIds, [USER_ID])
+  assert.deepEqual(structuredContent(preview).removedUserIds, [OTHER_USER_ID])
+  const response = await fixture.client.callTool({ name: "execute_invite_target_change", arguments: { ...request, planDigest: INVITE_TARGET_CHANGE_PLAN_DIGEST } })
+  assert.equal(response.isError, undefined)
+  const observed = structuredContent(response)
+  assert.equal(observed.status, "completed"); assert.equal(observed.changedUserCount, 2)
+  assert.equal(observed.verificationObservations, 2); assert.equal(observed.completedJobObserved, true)
+  assert.equal(observed.jobAttributionVerified, false)
+  assert.equal(fixture.calls.inviteTargetChangeExecute, 1)
+  for (const text of ["replace", "Added", "Removed", USER_ID, OTHER_USER_ID, "asynchronous", "unverified"]) assert.ok(messages[0]!.toLowerCase().includes(text.toLowerCase()), text)
+})
+
+test("MCP invite replacement accepts larger complete lists while native request limits remain independent", async context => {
+  const userIds = Array.from({ length: 1_001 }, (_, index) => String(index + 1))
+  const request = { guildId: GUILD_ID, channelId: CHANNEL_ID, inviteRef: INVITE_REF, action: "replace" as const, userIds, auditReason: "Review complete bounded replacement", operationKey: "invite-target-replacement-mcp-0002" }
+  const { plan, result } = inviteTargetReplacementFixtures(request)
+  const fixture = await connectedFixture(context, { serviceOverrides: { inviteTargetChangePlan: plan, inviteTargetChangeResult: result } })
+  const preview = await fixture.client.callTool({ name: "plan_invite_target_change", arguments: request })
+  assert.equal(preview.isError, undefined)
+  assert.equal((structuredContent(preview).requestedUserIds as string[]).length, 1_001)
+  for (const action of ["add", "remove"]) assert.equal((await fixture.client.callTool({ name: "plan_invite_target_change", arguments: { ...request, action } })).isError, true)
+  assert.equal(fixture.calls.inviteTargetChangePlan, 1)
+})
+
+test("MCP invite replacement no-op makes no asynchronous completion claim or elicitation", async context => {
+  const request = { guildId: GUILD_ID, channelId: CHANNEL_ID, inviteRef: INVITE_REF, action: "replace" as const, userIds: [USER_ID], auditReason: "Review unchanged complete set", operationKey: "invite-target-replacement-mcp-0003" }
+  const { plan, result } = inviteTargetReplacementFixtures(request, true)
+  let prompts = 0
+  const fixture = await connectedFixture(context, { serviceOverrides: { inviteTargetChangePlan: plan, inviteTargetChangeResult: result }, elicitationHandler: async () => { prompts++; return { action: "accept", content: { approve: true } } } })
+  const response = await fixture.client.callTool({ name: "execute_invite_target_change", arguments: request })
+  assert.equal(response.isError, undefined); assert.equal(structuredContent(response).status, "already-current")
+  assert.equal(Object.hasOwn(structuredContent(response), "completedJobObserved"), false)
+  assert.equal(prompts, 0)
+})
+
+test("MCP invite replacement refuses contradictory replacement differences and fabricated completion proof", async context => {
+  const request = { guildId: GUILD_ID, channelId: CHANNEL_ID, inviteRef: INVITE_REF, action: "replace" as const, userIds: [USER_ID], auditReason: "Review replacement evidence", operationKey: "invite-target-replacement-mcp-0004" }
+  const { plan, result } = inviteTargetReplacementFixtures(request)
+  for (const change of [{ addedUserIds: [] }, { removedUserIds: [USER_ID] }, { changedUserIds: [USER_ID] }, { after: { ...plan.after, userCount: 2 } }, { requestedUserIds: [OTHER_USER_ID] }, { code: PRIVATE_INVITE_CODE }]) {
+    const fixture = await connectedFixture(context, { serviceOverrides: { inviteTargetChangePlan: { ...plan, ...change } } })
+    const response = await fixture.client.callTool({ name: "plan_invite_target_change", arguments: request })
+    assert.equal(response.isError, true); assert.doesNotMatch(JSON.stringify(response), new RegExp(PRIVATE_INVITE_CODE))
+  }
+  for (const change of [{ verificationObservations: 0 }, { verificationObservations: 11 }, { completedJobObserved: false }, { verificationElapsedMs: -1 }, { removedUserIds: [USER_ID] }, { changedUserIds: [USER_ID] }, { code: PRIVATE_INVITE_CODE }]) {
+    const fixture = await connectedFixture(context, { serviceOverrides: { inviteTargetChangePlan: plan, inviteTargetChangeResult: { ...result, ...change } }, elicitationHandler: async () => ({ action: "accept", content: { approve: true } }) })
+    const response = await fixture.client.callTool({ name: "execute_invite_target_change", arguments: request })
+    assert.equal(response.isError, true); assert.doesNotMatch(JSON.stringify(response), new RegExp(PRIVATE_INVITE_CODE))
+  }
+})
+
+test("MCP invite replacement signed consent binds desired membership and the reviewed removal evidence", async context => {
+  const request = { guildId: GUILD_ID, channelId: CHANNEL_ID, inviteRef: INVITE_REF, action: "replace" as const, userIds: [USER_ID], auditReason: "Review signed replacement", operationKey: "invite-target-replacement-mcp-0005" }
+  const { plan, result } = inviteTargetReplacementFixtures(request)
+  const fixture = await connectedModernStdioFixture(context, { inviteTargetChangePlan: plan, inviteTargetChangeResult: result })
+  const initial = await fixture.client.request({ method: "tools/call", params: { name: "execute_invite_target_change", arguments: request } }, withInputRequired(specTypeSchemas.CallToolResult), { allowInputRequired: true })
+  assert.equal(initial.resultType, "input_required")
+  const inputResponses = { confirm_invite_target_change: { action: "accept", content: { approve: true } } }
+  for (const change of [{ userIds: [OTHER_USER_ID] }, { action: "add" }, { auditReason: "Different reason" }, { operationKey: "different-replacement-key" }]) {
+    const rejected = await fixture.client.request({ method: "tools/call", params: { name: "execute_invite_target_change", arguments: { ...request, ...change }, requestState: initial.requestState, inputResponses } }, specTypeSchemas.CallToolResult)
+    assert.equal(structuredContent(rejected).status, "confirmation-invalid")
+  }
+  assert.equal(fixture.calls.inviteTargetChangeExecute, 0)
+  const accepted = await fixture.client.request({ method: "tools/call", params: { name: "execute_invite_target_change", arguments: request, requestState: initial.requestState, inputResponses } }, specTypeSchemas.CallToolResult)
+  assert.equal(structuredContent(accepted).status, "completed")
+})
+
+test("MCP invite replacement withholds unreviewed removal identities in success and terminal errors", async context => {
+  const request = { guildId: GUILD_ID, channelId: CHANNEL_ID, inviteRef: INVITE_REF, action: "replace" as const, userIds: [USER_ID], auditReason: "Review exact removal evidence", operationKey: "invite-target-replacement-mcp-0006" }
+  const { plan, result } = inviteTargetReplacementFixtures(request)
+  const unreviewedUserId = "400000000000000099"
+  const altered = { ...result, changedUserIds: [USER_ID, unreviewedUserId], removedUserIds: [unreviewedUserId] }
+  for (const serviceOverrides of [{ inviteTargetChangePlan: plan, inviteTargetChangeResult: altered }, { inviteTargetChangePlan: plan, inviteTargetChangeError: new InviteTargetChangeExecutionError({ ...altered, status: "completed-audit-failed", activityRecordError: "ActivityRecordError" }) }]) {
+    const fixture = await connectedFixture(context, { serviceOverrides, elicitationHandler: async () => ({ action: "accept", content: { approve: true } }) })
+    const response = await fixture.client.callTool({ name: "execute_invite_target_change", arguments: request })
+    assert.equal(response.isError, true)
+    assert.doesNotMatch(JSON.stringify(response), new RegExp(unreviewedUserId))
+  }
+})
+
+test("MCP invite replacement uncertainty exposes paired observation diagnostics without completion proof", async context => {
+  const request = { guildId: GUILD_ID, channelId: CHANNEL_ID, inviteRef: INVITE_REF, action: "replace" as const, userIds: [USER_ID], auditReason: "Review async replacement uncertainty", operationKey: "invite-target-replacement-mcp-0007" }
+  const { plan, result } = inviteTargetReplacementFixtures(request)
+  const failure = { guildId: GUILD_ID, channelId: CHANNEL_ID, inviteRef: INVITE_REF, action: "replace", applicationId: APPLICATION_ID, botId: BOT_ID, operationKeyHash: result.operationKeyHash, planDigest: result.planDigest, schemaVersion: 1, atomicSnapshotVerified: false, externalConcurrencyExcluded: false, jobAttributionVerified: false, acceptanceDuringChangeExcluded: false, reviewReasonSentToDiscord: false, activityId: "replacement-uncertain-1", status: "uncertain", error: "InviteTargetChangeVerificationError", mutationAcknowledged: true, readbackMatched: false, verificationObservations: 10, verificationElapsedMs: 9000 }
+  for (const change of [{}, { completedJobObserved: true }, { verificationObservations: undefined }, { mutationAcknowledged: false }, { status: "failed" }]) {
+    const fixture = await connectedFixture(context, { serviceOverrides: { inviteTargetChangePlan: plan, inviteTargetChangeError: new InviteTargetChangeExecutionError({ ...failure, ...change }) }, elicitationHandler: async () => ({ action: "accept", content: { approve: true } }) })
+    const response = await fixture.client.callTool({ name: "execute_invite_target_change", arguments: request })
+    assert.equal(response.isError, true)
+    const projected = (structuredContent(response).error as Record<string, unknown>).result as Record<string, unknown> | undefined
+    if (Object.keys(change).length === 0) {
+      assert.equal(projected?.verificationObservations, 10)
+      assert.equal(projected?.verificationElapsedMs, 9000)
+      assert.equal(Object.hasOwn(projected!, "completedJobObserved"), false)
+    } else assert.deepEqual(projected, { status: "unavailable" })
   }
 })

@@ -16089,3 +16089,154 @@ test("Discord invite target-change transport ignores inherited internal controls
   })
   await assert.rejects(invokeTargetChange(oversized), /local response bound/u)
 }))
+
+test("Discord invite target-replacement transport emits one canonical bounded CSV multipart PUT", () => withInviteTargetChangeOfflineTraffic(async () => {
+  let calls = 0
+  let expectedCsv = "user_id\n400\n401\n"
+  let expectedPath = "/api/v10/invites/synthetic-target-change-capability/target-users"
+  const client = inviteTargetChangeClient(async (url, init) => {
+    calls++
+    assert.equal(init?.method, "PUT"); assert.equal(new URL(String(url)).pathname, expectedPath)
+    assert.ok(init?.body instanceof FormData)
+    assert.equal(new Headers(init.headers).get("Content-Type"), null)
+    const request = new Request(String(url), init)
+    assert.match(request.headers.get("Content-Type")!, /^multipart\/form-data; boundary=/u)
+    const parts = await request.formData()
+    assert.deepEqual([...parts.keys()], ["target_users_file"])
+    const part = parts.get("target_users_file") as File
+    assert.equal(part.name, "target-users.csv"); assert.equal(part.type, "text/csv")
+    assert.equal(await part.text(), expectedCsv)
+    return new Response(null, { status: 204 })
+  })
+  assert.equal(typeof client.replaceInviteTargetUsersForManagement, "function", "A typed complete recipient replacement API must exist")
+  assert.equal(await client.replaceInviteTargetUsersForManagement(TARGET_CHANGE_CODE, ["401", "400"]), undefined)
+  for (const count of [1001, 10000]) {
+    const ids = Array.from({ length: count }, (_, index) => count === 10000 ? String(18446744073709541616n + BigInt(index)) : String(index + 1))
+    expectedCsv = `user_id\n${ids.join("\n")}\n`
+    if (count === 10000) assert.equal(Buffer.byteLength(expectedCsv), 210008)
+    assert.equal(await client.replaceInviteTargetUsersForManagement(TARGET_CHANGE_CODE, [...ids].reverse()), undefined)
+  }
+  expectedPath = "/api/v10/invites/private%2Ftarget%3Fx%3D1%23part/target-users"
+  expectedCsv = "user_id\n18446744073709551615\n"
+  await client.replaceInviteTargetUsersForManagement("private/target?x=1#part", ["18446744073709551615"])
+  assert.equal(calls, 4)
+}))
+
+test("Discord invite target-replacement transport refuses hostile IDs codes and unselected options before HTTP", () => withInviteTargetChangeOfflineTraffic(async () => {
+  let calls = 0, callbacks = 0
+  const client = inviteTargetChangeClient(async () => { calls++; return new Response(null, { status: 204 }) })
+  const sparse = Array<string>(2); sparse[1] = "400"
+  const extra = Object.assign(["400"], { auditReason: "private-target-change-reason" })
+  const inherited = ["400"]; Object.setPrototypeOf(inherited, Object.create(Array.prototype))
+  const getter = ["400"]; Object.defineProperty(getter, "0", { enumerable: true, get() { callbacks++; return "400" } })
+  const ownHook = ["400"]; Object.defineProperty(ownHook, "toJSON", { value() { callbacks++; return ["400"] } })
+  for (const ids of [undefined, null, "400", {}, [], ["400", "400"], ["0"], ["01"], ["18446744073709551616"], ["\ud800"], [400], [{ toString() { callbacks++; return "400" } }], sparse, extra, inherited, getter, ownHook, new Proxy(["400"], { get() { callbacks++; return "400" }, ownKeys() { callbacks++; return [] } }), Array.from({ length: 10001 }, (_, index) => String(index + 1))]) {
+    await assert.rejects(client.replaceInviteTargetUsersForManagement(TARGET_CHANGE_CODE, ids as never))
+  }
+  for (const code of ["", ".", "..", "\ud800", "private\ncode", "x".repeat(257), { toString() { callbacks++; return TARGET_CHANGE_CODE } }]) await assert.rejects(client.replaceInviteTargetUsersForManagement(code as never, ["400"]))
+  for (const options of [{ auditReason: "private-target-change-reason" }, { body: {} }, { multipartBody: new FormData() }, { userIds: ["400"] }, { query: {} }, { authentication: "none" }, { automaticRateLimitRetry: true }, { expectedSuccessStatus: 200 }, { requireEmptySuccessBody: false }, Object.create({ signal: new AbortController().signal }), Object.defineProperty({}, "signal", { enumerable: true, get() { callbacks++; return undefined } }), new Proxy({}, { ownKeys() { callbacks++; return [] } })]) {
+    await assert.rejects(client.replaceInviteTargetUsersForManagement(TARGET_CHANGE_CODE, ["400"], options as never))
+  }
+  for (const prototype of [Object.prototype, Array.prototype]) {
+    const previous = Object.getOwnPropertyDescriptor(prototype, "toJSON")
+    try {
+      Object.defineProperty(prototype, "toJSON", { configurable: true, value() { callbacks++; return ["400"] } })
+      await assert.rejects(client.replaceInviteTargetUsersForManagement(TARGET_CHANGE_CODE, ["400"]))
+    } finally { if (previous) Object.defineProperty(prototype, "toJSON", previous); else Reflect.deleteProperty(prototype, "toJSON") }
+  }
+  assert.equal(calls, 0); assert.equal(callbacks, 0)
+}))
+
+test("Discord invite target-replacement transport requires exact empty204 with private numeric diagnostics and no retries", () => withInviteTargetChangeOfflineTraffic(async () => {
+  for (const status of [200, 201, 202, 400, 403, 404, 429, 503]) for (const code of [50013, "private-target-change-code", -1, Number.MAX_SAFE_INTEGER + 1]) {
+    let calls = 0
+    const observations: RecordedObservation[] = []
+    const client = inviteTargetChangeClient(async () => { calls++; return jsonResponse({ code, message: "private-target-change-provider", target_users_file: ["private-target-change-invalid-row"], retry_after: 0.001 }, status) }, recordingObserver(observations))
+    await assert.rejects(client.replaceInviteTargetUsersForManagement(TARGET_CHANGE_CODE, ["400"]), error => {
+      assert.ok(error instanceof Error); assert.equal(Object.hasOwn(error, "cause"), false)
+      if (status >= 400) {
+        assert.ok(error instanceof DiscordApiError)
+        assert.equal(error.code, code === 50013 ? 50013 : undefined)
+        assert.equal(error.route, "/invites/{invite.code}/target-users")
+      }
+      assert.doesNotMatch(String(error) + JSON.stringify(error) + JSON.stringify(observations), /private-target-change|synthetic-target-change/u)
+      return true
+    })
+    assert.equal(calls, 1)
+    assert.equal(observations.length, 1)
+    assert.equal(observations[0]!.operation, "replace_invite_target_users_for_management")
+    assert.equal(observations[0]!.retries, 0)
+  }
+  for (const body of [" ", "null", "{}", "[]", "private-target-change-body", "x".repeat(65537)]) {
+    let calls = 0
+    const client = inviteTargetChangeClient(async () => { calls++; const response = new Response(null, { status: 204 }); Object.defineProperty(response, "text", { value: async () => body }); return response })
+    await assert.rejects(client.replaceInviteTargetUsersForManagement(TARGET_CHANGE_CODE, ["400"]), error => { assert.ok(error instanceof Error); assert.equal(Object.hasOwn(error, "cause"), false); assert.doesNotMatch(String(error) + JSON.stringify(error), /private-target-change|synthetic-target-change/u); return true })
+    assert.equal(calls, 1)
+  }
+}))
+
+test("Discord invite target-replacement transport preserves captured CSV and native options across awaits", () => withInviteTargetChangeOfflineTraffic(async () => {
+  let release!: (response: Response) => void
+  const response = new Promise<Response>(resolve => { release = resolve })
+  const ids = ["401", "400"], original = new AbortController(), replacement = new AbortController()
+  replacement.abort("private-target-change-reason")
+  const options = { signal: original.signal }
+  let capturedBody: FormData | undefined, calls = 0
+  const client = inviteTargetChangeClient(async (_url, init) => { calls++; capturedBody = init?.body as FormData; return response })
+  const pending = client.replaceInviteTargetUsersForManagement(TARGET_CHANGE_CODE, ids, options)
+  ids.splice(0, 2, "999"); options.signal = replacement.signal
+  release(new Response(null, { status: 204 })); await pending
+  assert.equal(await (capturedBody!.get("target_users_file") as File).text(), "user_id\n400\n401\n")
+  assert.equal(calls, 1)
+}))
+
+test("Discord invite target-replacement transport rejects early late and forged native cancellation without callbacks", () => withInviteTargetChangeOfflineTraffic(async () => {
+  let callbacks = 0, calls = 0
+  const early = new AbortController(); early.abort(new Proxy({}, { get() { callbacks++; throw new Error("private-target-change-abort") } }))
+  const unused = inviteTargetChangeClient(async () => { calls++; return new Response(null, { status: 204 }) })
+  await assert.rejects(unused.replaceInviteTargetUsersForManagement(TARGET_CHANGE_CODE, ["400"], { signal: early.signal }))
+  for (const signal of [{ get aborted() { callbacks++; return false } }, new Proxy(new AbortController().signal, { get() { callbacks++; return false } })]) await assert.rejects(unused.replaceInviteTargetUsersForManagement(TARGET_CHANGE_CODE, ["400"], { signal: signal as never }))
+  assert.equal(calls, 0)
+  const flight = new AbortController()
+  const interrupted = inviteTargetChangeClient(async (_url, init) => {
+    assert.ok(init?.signal instanceof AbortSignal)
+    flight.abort(new Error("private-target-change-flight"))
+    assert.equal(init.signal.aborted, true)
+    throw init.signal.reason
+  })
+  await assert.rejects(interrupted.replaceInviteTargetUsersForManagement(TARGET_CHANGE_CODE, ["400"], { signal: flight.signal }), error => { assert.ok(error instanceof Error); assert.equal(Object.hasOwn(error, "cause"), false); assert.doesNotMatch(String(error) + JSON.stringify(error), /private-target-change/u); return true })
+  const late = new AbortController(), options: { signal?: AbortSignal } = { signal: late.signal }
+  const client = inviteTargetChangeClient(async () => {
+    calls++; const response = new Response(null, { status: 204 })
+    Object.defineProperty(response, "text", { value: async () => {
+      delete options.signal
+      Object.defineProperty(late.signal, "aborted", { get() { callbacks++; return false } })
+      Object.defineProperty(late.signal, "throwIfAborted", { value() { callbacks++ } })
+      late.abort(new Proxy({}, { get() { callbacks++; throw new Error("private-target-change-abort") } }))
+      return ""
+    } }); return response
+  })
+  await assert.rejects(client.replaceInviteTargetUsersForManagement(TARGET_CHANGE_CODE, ["400"], options), error => { assert.ok(error instanceof Error); assert.equal(Object.hasOwn(error, "cause"), false); assert.doesNotMatch(String(error) + JSON.stringify(error), /private-target-change/u); return true })
+  assert.equal(calls, 1); assert.equal(callbacks, 0)
+}))
+
+test("Discord invite target-replacement transport redacts network body and inherited request controls", () => withInviteTargetChangeOfflineTraffic(async () => {
+  for (const bodyFailure of [false, true]) {
+    let calls = 0
+    const client = inviteTargetChangeClient(async () => {
+      calls++; if (!bodyFailure) throw new Error("private-target-change-network")
+      const response = new Response(null, { status: 204 }); Object.defineProperty(response, "text", { value: async () => { throw new Error("private-target-change-body") } }); return response
+    })
+    await assert.rejects(client.replaceInviteTargetUsersForManagement(TARGET_CHANGE_CODE, ["400"]), error => { assert.ok(error instanceof Error); assert.equal(Object.hasOwn(error, "cause"), false); assert.doesNotMatch(String(error) + JSON.stringify(error), /private-target-change|synthetic-target-change/u); return true })
+    assert.equal(calls, 1)
+  }
+  let calls = 0, callbacks = 0
+  const client = inviteTargetChangeClient(async (_url, init) => { calls++; assert.equal(new Headers(init?.headers).get("Content-Type"), null); assert.deepEqual([...(init?.body as FormData).keys()], ["target_users_file"]); return new Response(null, { status: 204 }) })
+  const keys = ["auditReason", "authentication", "automaticRateLimitRetry", "responseFormat"] as const
+  const previous = new Map(keys.map(key => [key, Object.getOwnPropertyDescriptor(Object.prototype, key)]))
+  try {
+    for (const key of keys) Object.defineProperty(Object.prototype, key, { configurable: true, get() { callbacks++; return undefined } })
+    await client.replaceInviteTargetUsersForManagement(TARGET_CHANGE_CODE, ["400"])
+  } finally { for (const key of keys) { const original = previous.get(key); if (original) Object.defineProperty(Object.prototype, key, original); else Reflect.deleteProperty(Object.prototype, key) } }
+  assert.equal(calls, 1); assert.equal(callbacks, 0)
+}))

@@ -1,5 +1,6 @@
 #!/usr/bin/env node
-import { INVITE_TARGET_CHANGE_LIMITS, normalizeInviteTargetChangeRequest, captureInviteTargetChangeValue, type InviteTargetChangeRequest } from "./invite-target-change.js"
+import { INVITE_TARGET_CHANGE_LIMITS } from "./invite-target-change.js"
+import { INVITE_TARGET_REPLACEMENT_LIMITS, normalizeInviteTargetManagementRequest, captureInviteTargetManagementValue, type InviteTargetManagementRequest } from "./invite-target-replacement.js"
 import { InviteTargetChangeExecutionError, InviteTargetChangePlanChangedError, type InviteTargetChangePlan, type InviteTargetChangeResult } from "./invite-target-change-service.js"
 import { normalizeListThreadsRequest, normalizeSearchThreadsRequest, THREAD_DISCOVERY_LIMITS, THREAD_DISCOVERY_ENUMS, type ListThreadsRequest, type SearchThreadsRequest } from "./thread-discovery.js"
 import { normalizeChannelTypeConversionRequest, type ChannelTypeConversionRequest, type ChannelTypeConversionPlan } from "./channel-type-conversion-service.js"
@@ -6056,22 +6057,23 @@ const stageSelfRequestStateSchema = z.strictObject({ requestDigest: z.string().r
 
 const inviteTargetChangeFields = {
   ...inviteTargetAuditInputFields,
-  action: z.enum(["add", "remove"]),
-  userIds: z.array(canonicalPositiveSnowflakeSchema).min(1).max(INVITE_TARGET_CHANGE_LIMITS.requestUserIds),
+  action: z.enum(["add", "remove", "replace"]),
+  userIds: z.array(canonicalPositiveSnowflakeSchema).min(1).max(INVITE_TARGET_REPLACEMENT_LIMITS.desiredUserIds),
   acknowledgePersistentGrants: z.literal(true).optional(),
   auditReason: auditReasonSchema.describe("Local transient review reason, never sent as an undocumented audit header"),
   operationKey: oneShotOperationKeySchema,
 }
 const inviteTargetChangePlanInputSchema = z.strictObject(inviteTargetChangeFields).superRefine((input, context) => {
-  try { normalizeInviteTargetChangeRequest(input) } catch { context.addIssue({ code: "custom", message: "Existing invite recipient changes require closed canonical unique selectors" }) }
+  try { normalizeInviteTargetManagementRequest(input) } catch { context.addIssue({ code: "custom", message: "Existing invite recipient changes require closed canonical unique selectors" }) }
 })
 const inviteTargetChangeExecuteInputSchema = z.strictObject({ ...inviteTargetChangeFields, planDigest: z.string().regex(REVIEWED_PLAN_DIGEST_PATTERN).optional() }).superRefine((input, context) => {
   const { planDigest: ignored, ...request } = input; void ignored
-  try { normalizeInviteTargetChangeRequest(request) } catch { context.addIssue({ code: "custom", message: "Existing invite recipient changes require closed canonical unique selectors" }) }
+  try { normalizeInviteTargetManagementRequest(request) } catch { context.addIssue({ code: "custom", message: "Existing invite recipient changes require closed canonical unique selectors" }) }
 })
 const inviteTargetChangeConfirmationSchema = z.strictObject({ approve: z.boolean() })
 const inviteTargetChangeConfirmationRequestSchema = { properties: { approve: { description: "Set true only after reviewing exact acceptance-user differences, guild/channel/invite reference, preserved invite settings, persistent role grants and minimum new-member impact, displayed partial channel coverage, permissions, local reason, races, key hash and digest", title: "Approve existing invite recipient change", type: "boolean" as const } }, required: ["approve"], type: "object" as const }
-const inviteTargetChangeRequestStateSchema = z.strictObject({ requestDigest: z.string().regex(OPERATION_KEY_HASH_PATTERN), operationKeyHash: z.string().regex(OPERATION_KEY_HASH_PATTERN), planDigest: z.string().regex(REVIEWED_PLAN_DIGEST_PATTERN) })
+const inviteTargetReplacementReviewSchema = z.strictObject({ addedUserDigest: z.string().regex(OPERATION_KEY_HASH_PATTERN), removedUserDigest: z.string().regex(OPERATION_KEY_HASH_PATTERN), changedUserDigest: z.string().regex(OPERATION_KEY_HASH_PATTERN), beforeUserCount: z.number().int().min(1).max(INVITE_TARGET_CHANGE_LIMITS.aggregateUserIds), afterUserCount: z.number().int().min(1).max(INVITE_TARGET_CHANGE_LIMITS.aggregateUserIds), afterSetDigest: z.string().regex(REVIEWED_PLAN_DIGEST_PATTERN) })
+const inviteTargetChangeRequestStateSchema = z.strictObject({ requestDigest: z.string().regex(OPERATION_KEY_HASH_PATTERN), operationKeyHash: z.string().regex(OPERATION_KEY_HASH_PATTERN), planDigest: z.string().regex(REVIEWED_PLAN_DIGEST_PATTERN), replacementReview: inviteTargetReplacementReviewSchema.optional() })
 
 const threadDiscoveryBoundarySchema = snowflakeSchema.refine(
   value => BigInt(value) <= DISCORD_SNOWFLAKE_MAX && BigInt(value).toString() === value,
@@ -11008,7 +11010,21 @@ const inviteTargetUsersJobResultSchema = z.strictObject({
 }).superRefine((result, context) => {
   if (result.job.statusName !== INVITE_TARGET_JOB_STATUS_NAMES[result.job.status]) context.addIssue({ code: "custom", message: "Invite processing status name does not match the reported code" })
 })
-const inviteTargetChangeUserIdsSchema = z.array(canonicalPositiveSnowflakeSchema).max(INVITE_TARGET_CHANGE_LIMITS.requestUserIds).refine(ids => new Set(ids).size === ids.length && ids.every((id, index) => index === 0 || BigInt(ids[index - 1]!) < BigInt(id)), "Recipient IDs must be unique and in canonical numeric order")
+const inviteTargetManagementUserIdsSchema = z.array(canonicalPositiveSnowflakeSchema).max(INVITE_TARGET_REPLACEMENT_LIMITS.changedUserIds).refine(ids => new Set(ids).size === ids.length && ids.every((id, index) => index === 0 || BigInt(ids[index - 1]!) < BigInt(id)), "Recipient IDs must be unique and in canonical numeric order")
+const inviteTargetReplacementSideSchema = inviteTargetManagementUserIdsSchema.refine(ids => ids.length <= INVITE_TARGET_REPLACEMENT_LIMITS.desiredUserIds)
+interface InviteTargetDifferenceFields { action: string; changedUserIds: readonly string[]; beforeUserCount: number; afterUserCount: number; addedUserIds?: readonly string[] | undefined; removedUserIds?: readonly string[] | undefined }
+function validInviteTargetDifference(value: InviteTargetDifferenceFields): boolean {
+  const { action, changedUserIds: changed, addedUserIds: added, removedUserIds: removed } = value
+  if (action !== "replace") return added === undefined && removed === undefined && changed.length <= INVITE_TARGET_CHANGE_LIMITS.requestUserIds && value.afterUserCount - value.beforeUserCount === (action === "add" ? changed.length : -changed.length)
+  if (!added || !removed || added.length > value.afterUserCount || removed.length > value.beforeUserCount || value.afterUserCount - value.beforeUserCount !== added.length - removed.length) return false
+  const union = new Set([...added, ...removed])
+  return union.size === added.length + removed.length && changed.length === union.size && changed.every(id => union.has(id))
+}
+function validInviteTargetReplacementMembership(value: { action: string; addedUserIds?: readonly string[] | undefined; removedUserIds?: readonly string[] | undefined; afterUserCount: number }, desired: readonly string[]): boolean {
+  if (value.action !== "replace") return true
+  const users = new Set(desired)
+  return value.afterUserCount === desired.length && value.addedUserIds !== undefined && value.removedUserIds !== undefined && value.addedUserIds.every(id => users.has(id)) && value.removedUserIds.every(id => !users.has(id))
+}
 const inviteTargetChangeRoleIdsSchema = z.array(canonicalPositiveSnowflakeSchema).max(INVITE_LIMITS.roleIds).refine(ids => new Set(ids).size === ids.length && ids.every((id, index) => index === 0 || BigInt(ids[index - 1]!) < BigInt(id)), "Role IDs must be unique and in canonical numeric order")
 const inviteTargetChangePermissionNamesSchema = z.array(discordPermissionNameSchema).max(DISCORD_PERMISSION_NAMES.length)
 const inviteTargetChangeRoleReviewSchema = z.discriminatedUnion("kind", [
@@ -11032,7 +11048,7 @@ const inviteTargetChangeRoleReviewSchema = z.discriminatedUnion("kind", [
 const inviteTargetChangeLimitations = { atomicSnapshotVerified: z.literal(false), externalConcurrencyExcluded: z.literal(false), jobAttributionVerified: z.literal(false), acceptanceDuringChangeExcluded: z.literal(false), reviewReasonSentToDiscord: z.literal(false) }
 const inviteTargetChangeContextFields = {
   guildId: canonicalPositiveSnowflakeSchema, channelId: canonicalPositiveSnowflakeSchema, inviteRef: inviteReferenceSchema,
-  action: z.enum(["add", "remove"]), applicationId: canonicalPositiveSnowflakeSchema, botId: canonicalPositiveSnowflakeSchema,
+  action: z.enum(["add", "remove", "replace"]), applicationId: canonicalPositiveSnowflakeSchema, botId: canonicalPositiveSnowflakeSchema,
   operationKeyHash: z.string().regex(OPERATION_KEY_HASH_PATTERN), schemaVersion: z.literal(SCHEMA_VERSION), ...inviteTargetChangeLimitations,
 }
 const inviteTargetChangeCountSchema = z.number().int().min(1).max(INVITE_TARGET_CHANGE_LIMITS.aggregateUserIds)
@@ -11041,36 +11057,42 @@ const inviteTargetChangePlanSchema = z.strictObject({
   ...inviteTargetChangeContextFields,
   invite: z.strictObject({ type: z.literal(0), guildId: canonicalPositiveSnowflakeSchema, channelId: canonicalPositiveSnowflakeSchema, inviterUserId: canonicalPositiveSnowflakeSchema.nullable(), createdAt: exactIsoTimestampSchema, expiresAt: exactIsoTimestampSchema, maxAgeSeconds: z.number().int().min(1).max(INVITE_LIMITS.maxAgeSeconds), maxUses: z.number().int().min(1).max(INVITE_LIMITS.maxUses), uses: z.number().int().min(0).max(INVITE_LIMITS.maxUses), temporaryMembership: z.boolean(), flags: z.number().int().min(0).max(1), roleIds: inviteTargetChangeRoleIdsSchema, target: z.strictObject({ kind: z.literal("ordinary") }) }),
   access: inviteTargetAuditResultFields.access.extend({ manageRoles: z.boolean() }),
-  roleAssignment: inviteTargetChangeRoleReviewSchema, requestedUserIds: inviteTargetChangeUserIdsSchema.refine(ids => ids.length > 0), changedUserIds: inviteTargetChangeUserIdsSchema,
+  roleAssignment: inviteTargetChangeRoleReviewSchema, requestedUserIds: inviteTargetReplacementSideSchema.refine(ids => ids.length > 0), changedUserIds: inviteTargetManagementUserIdsSchema, addedUserIds: inviteTargetReplacementSideSchema.optional(), removedUserIds: inviteTargetReplacementSideSchema.optional(),
   before: inviteTargetChangeSetSchema, after: inviteTargetChangeSetSchema,
   job: inviteTargetUsersJobResultSchema.shape.job.refine(job => job.status !== 1 && job.statusName === INVITE_TARGET_JOB_STATUS_NAMES[job.status], "A reviewed change requires a non-processing job observation"),
   auditReason: auditReasonSchema, createdAt: exactIsoTimestampSchema, digest: z.string().regex(REVIEWED_PLAN_DIGEST_PATTERN), writeRequired: z.boolean(), status: z.enum(["planned", "already-current"]),
   risks: z.array(z.string().max(2048)).max(64), warnings: z.array(z.string().max(2048)).max(64),
 }).superRefine((plan, context) => {
   const count = plan.changedUserIds.length, roles = plan.roleAssignment
-  if (plan.invite.guildId !== plan.guildId || plan.invite.channelId !== plan.channelId || plan.invite.uses >= plan.invite.maxUses || plan.writeRequired !== (count > 0) || plan.status !== (count ? "planned" : "already-current") || plan.after.userCount - plan.before.userCount !== (plan.action === "add" ? count : -count) || (plan.before.setDigest === plan.after.setDigest) !== (count === 0) || plan.changedUserIds.some(id => !plan.requestedUserIds.includes(id)) || (roles.kind === "none" ? plan.invite.roleIds.length !== 0 : !plan.access.manageRoles || plan.invite.temporaryMembership || plan.invite.flags !== 0 || stableString(plan.invite.roleIds) !== stableString(roles.roleIds))) context.addIssue({ code: "custom", message: "Existing invite change plan evidence is inconsistent" })
+  if (plan.invite.guildId !== plan.guildId || plan.invite.channelId !== plan.channelId || plan.invite.uses >= plan.invite.maxUses || plan.writeRequired !== (count > 0) || plan.status !== (count ? "planned" : "already-current") || !validInviteTargetDifference({ ...plan, beforeUserCount: plan.before.userCount, afterUserCount: plan.after.userCount }) || !validInviteTargetReplacementMembership({ ...plan, afterUserCount: plan.after.userCount }, plan.requestedUserIds) || plan.action !== "replace" && plan.requestedUserIds.length > INVITE_TARGET_CHANGE_LIMITS.requestUserIds || (plan.before.setDigest === plan.after.setDigest) !== (count === 0) || plan.action !== "replace" && plan.changedUserIds.some(id => !plan.requestedUserIds.includes(id)) || (roles.kind === "none" ? plan.invite.roleIds.length !== 0 : !plan.access.manageRoles || plan.invite.temporaryMembership || plan.invite.flags !== 0 || stableString(plan.invite.roleIds) !== stableString(roles.roleIds))) context.addIssue({ code: "custom", message: "Existing invite change plan evidence is inconsistent" })
 })
 const inviteTargetChangeResultFields = {
-  ...inviteTargetChangeContextFields, planDigest: z.string().regex(REVIEWED_PLAN_DIGEST_PATTERN), activityId: z.string().regex(CONTENT_FREE_IDENTIFIER_PATTERN).nullable(), changedUserIds: inviteTargetChangeUserIdsSchema,
-  changedUserCount: z.number().int().min(0).max(INVITE_TARGET_CHANGE_LIMITS.requestUserIds), beforeUserCount: inviteTargetChangeCountSchema, afterUserCount: inviteTargetChangeCountSchema,
+  ...inviteTargetChangeContextFields, planDigest: z.string().regex(REVIEWED_PLAN_DIGEST_PATTERN), activityId: z.string().regex(CONTENT_FREE_IDENTIFIER_PATTERN).nullable(), changedUserIds: inviteTargetManagementUserIdsSchema,
+  addedUserIds: inviteTargetReplacementSideSchema.optional(), removedUserIds: inviteTargetReplacementSideSchema.optional(), verificationObservations: z.number().int().min(1).max(INVITE_TARGET_REPLACEMENT_LIMITS.observations).optional(), verificationElapsedMs: z.number().int().nonnegative().safe().optional(), completedJobObserved: z.literal(true).optional(),
+  changedUserCount: z.number().int().min(0).max(INVITE_TARGET_REPLACEMENT_LIMITS.changedUserIds), beforeUserCount: inviteTargetChangeCountSchema, afterUserCount: inviteTargetChangeCountSchema,
   observedUserCount: inviteTargetChangeCountSchema, observedSetDigest: z.string().regex(REVIEWED_PLAN_DIGEST_PATTERN), mutationAcknowledged: z.boolean(), readbackMatched: z.literal(true),
 }
 const inviteTargetChangeResultSchema = z.strictObject({ ...inviteTargetChangeResultFields, status: z.enum(["already-current", "completed"]) }).superRefine((result, context) => {
-  if (result.changedUserCount !== result.changedUserIds.length || result.observedUserCount !== result.afterUserCount || result.afterUserCount - result.beforeUserCount !== (result.action === "add" ? result.changedUserCount : -result.changedUserCount) || (result.status === "completed" ? result.activityId === null || !result.mutationAcknowledged || result.changedUserCount === 0 : result.activityId !== null || result.mutationAcknowledged || result.changedUserCount !== 0)) context.addIssue({ code: "custom", message: "Invite recipient readback evidence is inconsistent" })
+  const asyncFields = [result.verificationObservations, result.verificationElapsedMs, result.completedJobObserved]
+  const asyncValid = result.action === "replace" && result.status === "completed" ? asyncFields.every(value => value !== undefined) : asyncFields.every(value => value === undefined)
+  if (!asyncValid || result.changedUserCount !== result.changedUserIds.length || result.observedUserCount !== result.afterUserCount || !validInviteTargetDifference(result) || (result.status === "completed" ? result.activityId === null || !result.mutationAcknowledged || result.changedUserCount === 0 : result.activityId !== null || result.mutationAcknowledged || result.changedUserCount !== 0)) context.addIssue({ code: "custom", message: "Invite recipient readback evidence is inconsistent" })
 })
 const inviteTargetChangeFailureSchema = z.strictObject({
   ...inviteTargetChangeContextFields, planDigest: z.string().regex(REVIEWED_PLAN_DIGEST_PATTERN),
   status: z.enum(["blocked-operation-conflict", "failed", "uncertain", "completed-operation-record-failed", "completed-audit-failed"]),
   activityId: z.string().regex(CONTENT_FREE_IDENTIFIER_PATTERN).nullable().optional(), error: z.string().max(128).regex(/^(?:OperationKeyAlreadyReserved|InviteTargetChangeVerificationError|PendingActivityRecordError|InviteTargetChangeEvidenceUnavailable|DiscordApiError\.[1-5][0-9]{2}\.(?:[0-9]+|unknown))$/u).optional(),
-  changedUserIds: inviteTargetChangeUserIdsSchema.optional(), changedUserCount: z.number().int().min(0).max(INVITE_TARGET_CHANGE_LIMITS.requestUserIds).optional(), beforeUserCount: inviteTargetChangeCountSchema.optional(), afterUserCount: inviteTargetChangeCountSchema.optional(), observedUserCount: inviteTargetChangeCountSchema.optional(), observedSetDigest: z.string().regex(REVIEWED_PLAN_DIGEST_PATTERN).optional(), mutationAcknowledged: z.boolean().optional(), readbackMatched: z.boolean().optional(), operationRecordError: z.enum(["OperationRecordError", "ReservationOwnershipUnconfirmed"]).nullable().optional(), activityRecordError: z.literal("ActivityRecordError").nullable().optional(),
+  changedUserIds: inviteTargetManagementUserIdsSchema.optional(), changedUserCount: z.number().int().min(0).max(INVITE_TARGET_REPLACEMENT_LIMITS.changedUserIds).optional(), addedUserIds: inviteTargetReplacementSideSchema.optional(), removedUserIds: inviteTargetReplacementSideSchema.optional(), verificationObservations: z.number().int().min(0).max(INVITE_TARGET_REPLACEMENT_LIMITS.observations).optional(), verificationElapsedMs: z.number().int().nonnegative().safe().optional(), completedJobObserved: z.literal(true).optional(), beforeUserCount: inviteTargetChangeCountSchema.optional(), afterUserCount: inviteTargetChangeCountSchema.optional(), observedUserCount: inviteTargetChangeCountSchema.optional(), observedSetDigest: z.string().regex(REVIEWED_PLAN_DIGEST_PATTERN).optional(), mutationAcknowledged: z.boolean().optional(), readbackMatched: z.boolean().optional(), operationRecordError: z.enum(["OperationRecordError", "ReservationOwnershipUnconfirmed"]).nullable().optional(), activityRecordError: z.literal("ActivityRecordError").nullable().optional(),
  }).superRefine((result, context) => {
   const changedPair = result.changedUserIds !== undefined || result.changedUserCount !== undefined
   const counts = result.beforeUserCount !== undefined || result.afterUserCount !== undefined
   const observed = result.observedUserCount !== undefined || result.observedSetDigest !== undefined
   const complete = result.readbackMatched === true
   const terminalRecord = result.status === "completed-operation-record-failed" || result.status === "completed-audit-failed"
-  if (changedPair && (result.changedUserIds === undefined || result.changedUserCount === undefined || result.changedUserIds.length !== result.changedUserCount)
-    || counts && (result.beforeUserCount === undefined || result.afterUserCount === undefined || result.changedUserCount === undefined || result.afterUserCount - result.beforeUserCount !== (result.action === "add" ? result.changedUserCount : -result.changedUserCount))
+  const sides = result.addedUserIds !== undefined || result.removedUserIds !== undefined
+  const asyncFields = result.verificationObservations !== undefined || result.verificationElapsedMs !== undefined || result.completedJobObserved !== undefined
+  const asyncInvalid = asyncFields && (result.action !== "replace" || result.verificationObservations === undefined || result.verificationElapsedMs === undefined || result.mutationAcknowledged !== true || (complete ? result.completedJobObserved !== true || result.verificationObservations < 1 : result.completedJobObserved !== undefined || result.readbackMatched !== false || result.status !== "uncertain"))
+  if (asyncInvalid || result.action !== "replace" && (sides || result.changedUserCount !== undefined && result.changedUserCount > INVITE_TARGET_CHANGE_LIMITS.requestUserIds) || sides && (!changedPair || !counts) || complete && result.action === "replace" && !asyncFields || changedPair && (result.changedUserIds === undefined || result.changedUserCount === undefined || result.changedUserIds.length !== result.changedUserCount)
+    || counts && (result.beforeUserCount === undefined || result.afterUserCount === undefined || result.changedUserCount === undefined || !validInviteTargetDifference({ ...result, changedUserIds: result.changedUserIds ?? [], beforeUserCount: result.beforeUserCount, afterUserCount: result.afterUserCount }))
     || observed && (!complete || result.observedUserCount === undefined || result.observedSetDigest === undefined)
     || complete && (!changedPair || !counts || !observed || result.mutationAcknowledged !== true || result.activityId === undefined || result.activityId === null || result.changedUserCount === 0 || result.observedUserCount !== result.afterUserCount)
     || terminalRecord && !complete
@@ -13215,7 +13237,7 @@ function errorEnvelope(error: unknown, secrets: readonly (string | undefined)[])
     message = "Discord invite recipient change did not complete safely"
     const descriptor = Object.getOwnPropertyDescriptor(error, "result")
     let result: z.infer<typeof inviteTargetChangeFailureSchema> | undefined
-    try { const parsed = inviteTargetChangeFailureSchema.safeParse(captureInviteTargetChangeValue(descriptor && Object.hasOwn(descriptor, "value") ? descriptor.value : undefined)); if (parsed.success) result = parsed.data } catch {}
+    try { const parsed = inviteTargetChangeFailureSchema.safeParse(captureInviteTargetManagementValue(descriptor && Object.hasOwn(descriptor, "value") ? descriptor.value : undefined)); if (parsed.success) result = parsed.data } catch {}
     details.result = result ?? { status: "unavailable" }
     status = result?.status === "uncertain" ? "outcome-uncertain" : result?.status ?? "error"
   }
@@ -19938,46 +19960,61 @@ function channelMoveSyncConfirmationMessage(plan: ChannelMoveSyncPlan): string {
   ].join("\n")
 }
 
-function inviteTargetChangeRequest(input: z.infer<typeof inviteTargetChangePlanInputSchema>): InviteTargetChangeRequest {
+function inviteTargetChangeRequest(input: z.infer<typeof inviteTargetChangePlanInputSchema>): InviteTargetManagementRequest {
   return { guildId: input.guildId, channelId: input.channelId, inviteRef: input.inviteRef, action: input.action, userIds: input.userIds, auditReason: input.auditReason, operationKey: input.operationKey,
     ...(input.acknowledgePersistentGrants === undefined ? {} : { acknowledgePersistentGrants: input.acknowledgePersistentGrants }) }
 }
-function inviteTargetChangeRequestStatePayload(request: InviteTargetChangeRequest, planDigest: string) {
-  const normalized = normalizeInviteTargetChangeRequest(request)
-  return { requestDigest: `sha256:${createHash("sha256").update(stableString({ domain: INVITE_TARGET_CHANGE_REQUEST_STATE_DOMAIN, request: normalized })).digest("hex")}`, operationKeyHash: normalized.operationKeyHash, planDigest }
+type InviteTargetReplacementReview = z.infer<typeof inviteTargetReplacementReviewSchema>
+function inviteTargetReplacementIdsDigest(kind: string, ids: readonly string[]): string {
+  return `sha256:${createHash("sha256").update(stableString({ domain: "guildcontrol-invite-target-replacement-reviewed-users.v1", kind, ids })).digest("hex")}`
 }
-function validInviteTargetChangeRequestState(value: unknown, request: InviteTargetChangeRequest, digest: string): boolean {
+function inviteTargetReplacementReview(plan: InviteTargetChangePlan): InviteTargetReplacementReview | undefined {
+  if (plan.action !== "replace") return undefined
+  return { addedUserDigest: inviteTargetReplacementIdsDigest("added", plan.addedUserIds!), removedUserDigest: inviteTargetReplacementIdsDigest("removed", plan.removedUserIds!), changedUserDigest: inviteTargetReplacementIdsDigest("changed", plan.changedUserIds), beforeUserCount: plan.before.userCount, afterUserCount: plan.after.userCount, afterSetDigest: plan.after.setDigest }
+}
+function matchesInviteTargetReplacementReview(value: { action: string; addedUserIds?: readonly string[] | undefined; removedUserIds?: readonly string[] | undefined; changedUserIds?: readonly string[] | undefined; beforeUserCount?: number | undefined; afterUserCount?: number | undefined; observedSetDigest?: string | undefined }, review: InviteTargetReplacementReview | undefined): boolean {
+  if (value.action !== "replace") return review === undefined
+  if (!review || !value.addedUserIds || !value.removedUserIds || !value.changedUserIds) return false
+  return inviteTargetReplacementIdsDigest("added", value.addedUserIds) === review.addedUserDigest && inviteTargetReplacementIdsDigest("removed", value.removedUserIds) === review.removedUserDigest && inviteTargetReplacementIdsDigest("changed", value.changedUserIds) === review.changedUserDigest && value.beforeUserCount === review.beforeUserCount && value.afterUserCount === review.afterUserCount && (value.observedSetDigest === undefined || value.observedSetDigest === review.afterSetDigest)
+}
+function inviteTargetChangeRequestStatePayload(request: InviteTargetManagementRequest, planDigest: string, plan?: InviteTargetChangePlan) {
+  const normalized = normalizeInviteTargetManagementRequest(request), replacementReview = plan === undefined ? undefined : inviteTargetReplacementReview(plan)
+  return { requestDigest: `sha256:${createHash("sha256").update(stableString({ domain: INVITE_TARGET_CHANGE_REQUEST_STATE_DOMAIN, request: normalized })).digest("hex")}`, operationKeyHash: normalized.operationKeyHash, planDigest, ...(replacementReview === undefined ? {} : { replacementReview }) }
+}
+function validInviteTargetManagementRequestState(value: unknown, request: InviteTargetManagementRequest, digest: string): boolean {
   const parsed = inviteTargetChangeRequestStateSchema.safeParse(value)
-  return parsed.success && stableString(parsed.data) === stableString(inviteTargetChangeRequestStatePayload(request, digest))
+  if (!parsed.success) return false
+  const { replacementReview, ...base } = parsed.data
+  return stableString(base) === stableString(inviteTargetChangeRequestStatePayload(request, digest)) && (request.action === "replace" ? replacementReview !== undefined && replacementReview.afterUserCount === request.userIds.length : replacementReview === undefined)
 }
-function inviteTargetChangeConfirmationOutcome(request: InviteTargetChangeRequest, planDigest: string, status: string, reason: string) {
-  const normalized = normalizeInviteTargetChangeRequest(request)
+function inviteTargetChangeConfirmationOutcome(request: InviteTargetManagementRequest, planDigest: string, status: string, reason: string) {
+  const normalized = normalizeInviteTargetManagementRequest(request)
   return { action: normalized.action, guildId: normalized.guildId, channelId: normalized.channelId, inviteRef: normalized.inviteRef, operationKeyHash: normalized.operationKeyHash, planDigest, schemaVersion: SCHEMA_VERSION, status, reason }
 }
-function checkedInviteTargetChangePlan(value: unknown, request: InviteTargetChangeRequest): InviteTargetChangePlan {
+function checkedInviteTargetChangePlan(value: unknown, request: InviteTargetManagementRequest): InviteTargetChangePlan {
   try {
-    const parsed = inviteTargetChangePlanSchema.safeParse(captureInviteTargetChangeValue(value)), normalized = normalizeInviteTargetChangeRequest(request)
+    const parsed = inviteTargetChangePlanSchema.safeParse(captureInviteTargetManagementValue(value)), normalized = normalizeInviteTargetManagementRequest(request)
     if (!parsed.success) throw new Error()
     const plan = parsed.data
     if (plan.guildId !== request.guildId || plan.channelId !== request.channelId || plan.inviteRef !== request.inviteRef || plan.action !== request.action || plan.auditReason !== request.auditReason || plan.operationKeyHash !== normalized.operationKeyHash || stableString(plan.requestedUserIds) !== stableString(normalized.userIds) || plan.roleAssignment.kind === "grant" && request.acknowledgePersistentGrants !== true) throw new Error()
     return plan as InviteTargetChangePlan
   } catch { throw new Error("Discord invite recipient planning returned invalid privacy-bounded evidence") }
 }
-function checkedInviteTargetChangeResult(value: unknown, request: InviteTargetChangeRequest, digest: string): InviteTargetChangeResult {
+function checkedInviteTargetChangeResult(value: unknown, request: InviteTargetManagementRequest, digest: string, review?: InviteTargetReplacementReview): InviteTargetChangeResult {
   try {
-    const parsed = inviteTargetChangeResultSchema.safeParse(captureInviteTargetChangeValue(value)), normalized = normalizeInviteTargetChangeRequest(request)
+    const parsed = inviteTargetChangeResultSchema.safeParse(captureInviteTargetManagementValue(value)), normalized = normalizeInviteTargetManagementRequest(request)
     if (!parsed.success) throw new Error()
     const result = parsed.data
-    if (result.guildId !== request.guildId || result.channelId !== request.channelId || result.inviteRef !== request.inviteRef || result.action !== request.action || result.operationKeyHash !== normalized.operationKeyHash || result.planDigest !== digest || result.changedUserIds.some(id => !normalized.userIds.includes(id))) throw new Error()
+    if (result.guildId !== request.guildId || result.channelId !== request.channelId || result.inviteRef !== request.inviteRef || result.action !== request.action || result.operationKeyHash !== normalized.operationKeyHash || result.planDigest !== digest || (request.action === "replace" ? !validInviteTargetReplacementMembership(result, normalized.userIds) || !matchesInviteTargetReplacementReview(result, review) : result.changedUserIds.some(id => !normalized.userIds.includes(id)))) throw new Error()
     return result as InviteTargetChangeResult
   } catch { throw new Error("Discord invite recipient execution returned invalid privacy-bounded evidence") }
 }
-function checkedInviteTargetChangeFailure(value: unknown, request: InviteTargetChangeRequest, digest: string): z.infer<typeof inviteTargetChangeFailureSchema> | undefined {
+function checkedInviteTargetChangeFailure(value: unknown, request: InviteTargetManagementRequest, digest: string, review?: InviteTargetReplacementReview): z.infer<typeof inviteTargetChangeFailureSchema> | undefined {
   try {
-    const parsed = inviteTargetChangeFailureSchema.safeParse(captureInviteTargetChangeValue(value)), normalized = normalizeInviteTargetChangeRequest(request)
+    const parsed = inviteTargetChangeFailureSchema.safeParse(captureInviteTargetManagementValue(value)), normalized = normalizeInviteTargetManagementRequest(request)
     if (!parsed.success) return undefined
     const result = parsed.data
-    return result.guildId === request.guildId && result.channelId === request.channelId && result.inviteRef === request.inviteRef && result.action === request.action && result.operationKeyHash === normalized.operationKeyHash && result.planDigest === digest && (result.changedUserIds === undefined || result.changedUserIds.every(id => normalized.userIds.includes(id))) ? result : undefined
+    return result.guildId === request.guildId && result.channelId === request.channelId && result.inviteRef === request.inviteRef && result.action === request.action && result.operationKeyHash === normalized.operationKeyHash && result.planDigest === digest && (result.changedUserIds === undefined || (request.action === "replace" ? validInviteTargetReplacementMembership({ ...result, afterUserCount: result.afterUserCount! }, normalized.userIds) && matchesInviteTargetReplacementReview(result, review) : result.changedUserIds.every(id => normalized.userIds.includes(id)))) ? result : undefined
   } catch { return undefined }
 }
 function inviteTargetChangeConfirmationMessage(plan: InviteTargetChangePlan): string {
@@ -19985,6 +20022,7 @@ function inviteTargetChangeConfirmationMessage(plan: InviteTargetChangePlan): st
     "Approve this exact reviewed existing invite recipient change?",
     `Application ID: ${plan.applicationId}`, `Bot ID: ${plan.botId}`, `Guild ID: ${plan.guildId}`, `Channel ID: ${plan.channelId}`, `Opaque invite reference: ${plan.inviteRef}`,
     `Action: ${plan.action}`, `Requested user IDs: ${plan.requestedUserIds.join(", ")}`, `Actual changed user IDs: ${plan.changedUserIds.join(", ")}`,
+    ...(plan.action === "replace" ? [`Added user IDs: ${plan.addedUserIds!.join(", ") || "none"}`, `Removed user IDs: ${plan.removedUserIds!.join(", ") || "none"}`, "This replaces the complete recipient list through one asynchronous CSV upload. Restriction visibility during processing and partial/failure effects remain unverified, including for role-bearing invites. Bounded readback requires a completed job observation and the exact reviewed list with preserved role authority; the observed job is not attributable to this upload.", `Verification observations: at most ${INVITE_TARGET_REPLACEMENT_LIMITS.observations}; delay ${INVITE_TARGET_REPLACEMENT_LIMITS.observationDelayMs}ms; post-ack deadline ${INVITE_TARGET_REPLACEMENT_LIMITS.verificationTimeoutMs}ms`] : []),
     `Observed before count: ${plan.before.userCount}`, `Reviewed after count: ${plan.after.userCount}`, `Before set digest: ${plan.before.setDigest}`, `After set digest: ${plan.after.setDigest}`,
     `Invite lifetime seconds: ${plan.invite.maxAgeSeconds}`, `Invite use limit: ${plan.invite.maxUses}`, `Observed uses: ${plan.invite.uses}`, `Reported expiry: ${reviewLiteral(plan.invite.expiresAt)}`, `Temporary membership: ${plan.invite.temporaryMembership}`,
     ...(plan.invite.flags === 1 ? ["Discord reports a guest invite for a voice channel; guest membership and acceptance effects remain unverified, and persistent role grants are forbidden"] : []),
@@ -23703,7 +23741,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
 
   trackCanonicalTool("plan_invite_target_change", () => server.registerTool(
     "plan_invite_target_change",
-    { annotations: READ_ONLY_EXTERNAL_ANNOTATIONS, inputSchema: inviteTargetChangePlanInputSchema, outputSchema: toolOutputSchema, title: "Plan existing invite recipient change", description: "Review exact single/bulk additions or removals on one finite authenticated existing invite. Separate guild/channel/changed-user write scopes do not enable invite creation. Plans bind complete bounded recipient sets, preserved native metadata, fresh pinned identity and authority, non-processing job observations, actual differences, one-shot key and digest. Authenticated role grants retain separate role scope, MANAGE_ROLES, complete Gateway/hierarchy/subset/impact and persistent-grant review; unsupported topology is explicit partial coverage. No code, URL, raw CSV, file or caller role payload." },
+    { annotations: READ_ONLY_EXTERNAL_ANNOTATIONS, inputSchema: inviteTargetChangePlanInputSchema, outputSchema: toolOutputSchema, title: "Plan existing invite recipient change", description: "Review exact single/bulk additions, removals or nonempty complete recipient replacement on one finite authenticated existing invite. Separate guild/channel/changed-user write scopes do not enable invite creation. Plans bind complete bounded recipient sets, preserved native metadata, fresh pinned identity and authority, non-processing job observations, actual differences, one-shot key and digest. Authenticated role grants retain separate role scope, MANAGE_ROLES, complete Gateway/hierarchy/subset/impact and persistent-grant review; unsupported topology is explicit partial coverage. No code, URL, raw CSV, file or caller role payload." },
     safeToolHandler("plan_invite_target_change", async (input: z.infer<typeof inviteTargetChangePlanInputSchema>, context) => {
       const request = inviteTargetChangeRequest(input), result = checkedInviteTargetChangePlan(await service.planInviteTargetChange(request, { signal: context.mcpReq.signal }), request)
       return toolResult(result, result.writeRequired ? `Reviewed ${result.changedUserIds.length} exact invite recipient changes; inspect persistent grants, partial coverage and digest before execution` : "Observed invite recipients already satisfy this exact selection; no mutation or records are needed")
@@ -23711,27 +23749,27 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
   ))
   trackCanonicalTool("execute_invite_target_change", () => server.registerTool(
     "execute_invite_target_change",
-    { annotations: DESTRUCTIVE_ANNOTATIONS, inputSchema: inviteTargetChangeExecuteInputSchema, outputSchema: toolOutputSchema, title: "Execute reviewed existing invite recipient change", description: "Execute one exact reviewed single/bulk recipient delta with signed interactive consent, fresh matching keyed plan, independent exact write scope, preserved authenticated invite and role evidence, durable one-shot ownership and pending content-free audit. All role hierarchy/subset/Gateway/partial-impact and persistent-grant gates remain. One non-retried native request requires empty204 and complete independent recipient/native/role readback; uncertain outcomes quarantine intersecting invite/role writers. Removal never revokes membership or existing grants. No CSV replacement, empty transition, code output, retry or rollback." },
+    { annotations: DESTRUCTIVE_ANNOTATIONS, inputSchema: inviteTargetChangeExecuteInputSchema, outputSchema: toolOutputSchema, title: "Execute reviewed existing invite recipient change", description: "Execute one exact reviewed single/bulk recipient delta or nonempty complete CSV replacement with signed interactive consent, fresh matching keyed plan, independent exact write scope, preserved authenticated invite and role evidence, durable one-shot ownership and pending content-free audit. All role hierarchy/subset/Gateway/partial-impact and persistent-grant gates remain. One non-retried request requires empty204 and complete independent recipient/native/role readback; CSV replacement additionally needs a bounded completed-job observation without job attribution; uncertain outcomes quarantine intersecting invite/role writers. Removal never revokes membership or existing grants. No empty transition, code output, retry or rollback." },
     safeToolHandler("execute_invite_target_change", async (input: z.infer<typeof inviteTargetChangeExecuteInputSchema>, context) => {
       const request = inviteTargetChangeRequest(input)
       let digest = input.planDigest
       const state = context.mcpReq.requestState()
-      const execute = async (planDigest: string) => {
+      const execute = async (planDigest: string, review?: InviteTargetReplacementReview) => {
         let value: unknown
         try { value = await service.executeInviteTargetChange(request, planDigest, { signal: context.mcpReq.signal }) }
         catch (error) {
           if (error instanceof InviteTargetChangeExecutionError) {
             const descriptor = Object.getOwnPropertyDescriptor(error, "result")
-            const failure = checkedInviteTargetChangeFailure(descriptor && Object.hasOwn(descriptor, "value") ? descriptor.value : undefined, request, planDigest)
+            const failure = checkedInviteTargetChangeFailure(descriptor && Object.hasOwn(descriptor, "value") ? descriptor.value : undefined, request, planDigest, review)
             throw new InviteTargetChangeExecutionError(failure ?? { status: "unavailable" })
           }
           throw error
         }
-        return checkedInviteTargetChangeResult(value, request, planDigest)
+        return checkedInviteTargetChangeResult(value, request, planDigest, review)
       }
       if (state !== undefined) {
         const resolved = resolveSignedReviewedPlanDigest(state, digest); digest = resolved.planDigest
-        if (!resolved.matchesSignedState || !validInviteTargetChangeRequestState(state, request, digest)) {
+        if (!resolved.matchesSignedState || !validInviteTargetManagementRequestState(state, request, digest)) {
           const outcome = inviteTargetChangeConfirmationOutcome(request, digest, "confirmation-invalid", "Signed approval does not match exact recipient selection, guild/channel/invite, persistence acknowledgement, local reason, key or plan digest")
           return toolResult(outcome, outcome.reason, { isError: true })
         }
@@ -23745,7 +23783,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
           const outcome = inviteTargetChangeConfirmationOutcome(request, digest, "confirmation-invalid", "Explicit approval of the displayed recipient and persistent-role plan is required")
           return toolResult(outcome, outcome.reason, { isError: true })
         }
-        return toolResult(await execute(digest), "Invite recipient mutation acknowledged and exact desired-set readback observed; atomicity, role consumption and external races remain unverified")
+        return toolResult(await execute(digest, inviteTargetChangeRequestStateSchema.parse(state).replacementReview), "Invite recipient mutation acknowledged and exact desired-set readback observed; atomicity, role consumption and external races remain unverified")
       }
       if (context.mcpReq.inputResponses !== undefined) {
         digest = requireReviewedPlanDigest(digest, "Invite recipient confirmation responses require signed request state")
@@ -23758,8 +23796,8 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
         const outcome = { ...inviteTargetChangeConfirmationOutcome(request, digest, "plan-changed", "Fresh invite identity, authority, role impact or complete recipient set changed"), actualDigest: plan.digest }
         return toolResult(outcome, outcome.reason, { isError: true })
       }
-      if (!plan.writeRequired) return toolResult(await execute(digest), "Observed recipients already satisfy this selection; no mutation, confirmation or operation records were needed")
-      const signed = await requestStateCodec.mint(inviteTargetChangeRequestStatePayload(request, digest), context)
+      if (!plan.writeRequired) return toolResult(await execute(digest, inviteTargetReplacementReview(plan)), "Observed recipients already satisfy this selection; no mutation, confirmation or operation records were needed")
+      const signed = await requestStateCodec.mint(inviteTargetChangeRequestStatePayload(request, digest, plan), context)
       return inputRequired({ inputRequests: { [INVITE_TARGET_CHANGE_CONFIRMATION_KEY]: inputRequired.elicit({ message: inviteTargetChangeConfirmationMessage(plan), requestedSchema: inviteTargetChangeConfirmationRequestSchema }) }, requestState: signed })
     }, secrets, observability),
   ))

@@ -410,3 +410,173 @@ test("local review reasons reject Discord invite URLs beyond the selected known 
   for (const auditReason of ["Review https://discord.gg/unrelated-capability", "Review discord.com/invite/unrelated-capability", "Review DISCORDAPP.COM/invite/unrelated-capability"]) await assert.rejects(f.service.plan(APP, BOT, { ...f.request, auditReason }), error => { privateError(error); assert.doesNotMatch(String(error) + JSON.stringify(error), /unrelated-capability/u); return true })
   assert.deepEqual(f.changed, [])
 })
+
+test("native fixed-key plan digest is pinned before replacement lifecycle reuse", async () => {
+  const f = await fixture(), plan = await f.service.plan(APP, BOT, f.request)
+  assert.equal(plan.digest, "hmac-sha256:d09f35d4dd88fc53b462e5cab0fe06d694980efabd34ccc0f9ed0dab1961e8a1")
+})
+
+async function replacementFixture() {
+  const f = await fixture()
+  const state = { ...f.state, desired: ["2", "4"], observerJobs: [] as number[], observation: 0, replaced: [] as readonly string[][], sleeps: [] as number[], sleepHook: undefined as undefined | ((signal?: AbortSignal) => void), afterUpload: undefined as undefined | (() => void) }
+  f.state.users = ["1", "2", "3"]
+  const put: readonly string[][] = []
+  const client = { ...f.client, async replaceInviteTargetUsersForManagement(code: string, ids: readonly string[]) { f.calls.push("replace"); assert.equal(code, CODE); (put as string[][]).push([...ids]); f.state.users = [...ids]; state.afterUpload?.() } }
+  const policy = { ...f.policy, assertInviteTargetReplacementUsersChangeAllowed(added: readonly string[], removed: readonly string[]) { assert.deepEqual(added, ["4"]); assert.deepEqual(removed, ["1", "3"]) } }
+  const originalJob = client.getInviteTargetUsersJobStatusForAudit
+  client.getInviteTargetUsersJobStatusForAudit = async code => {
+    if (put.length && state.observerJobs.length) { const status = state.observerJobs[Math.min(state.observation++, state.observerJobs.length - 1)]!; return { status, total_users: 999, processed_users: 999, created_at: null, completed_at: null, error_message: status === 3 ? "private-job-error" : null } }
+    return originalJob(code)
+  }
+  const options = { ...f.options, client, policy, async sleep(ms: number, signal?: AbortSignal) { state.sleeps.push(ms); state.sleepHook?.(signal) } }
+  return { ...f, state, baseState: f.state, client, policy, options, put, request: { ...f.request, action: "replace" as const, userIds: ["4", "2"] }, service: new f.h.InviteTargetChangeService(options) }
+}
+
+test("replacement shares one-shot pending lifecycle and polls processing before exact completed readback", async () => {
+  const f = await replacementFixture(); f.state.observerJobs = [1, 0, 2]
+  const plan = await f.service.plan(APP, BOT, f.request)
+  assert.deepEqual(plan.addedUserIds, ["4"]); assert.deepEqual(plan.removedUserIds, ["1", "3"]); assert.deepEqual(plan.changedUserIds, ["1", "3", "4"])
+  const result = await f.service.execute(APP, BOT, f.request, plan.digest)
+  assert.equal(result.status, "completed"); assert.deepEqual(f.put, [["2", "4"]]); assert.deepEqual(f.changed, [])
+  assert.equal(result.verificationObservations, 3); assert.equal(result.completedJobObserved, true); assert.ok(typeof result.verificationElapsedMs === "number" && result.verificationElapsedMs >= 0)
+  assert.deepEqual(f.state.sleeps, [1000, 1000]); assert.equal(f.activity[0].addedUserCount, 1); assert.equal(f.activity[0].removedUserCount, 2)
+  assert.equal(f.calls.filter(call => call === "replace").length, 1)
+  assert.doesNotMatch(JSON.stringify([f.activity, f.finishes]), /userIds|changedUserIds|user_id|private-native-change-code|Review recipient/u)
+})
+
+test("replacement no-op has no upload reservation activity or invented completion observation", async () => {
+  const f = await replacementFixture(); f.baseState.users = ["2", "4"]
+  const plan = await f.service.plan(APP, BOT, f.request), result = await f.service.execute(APP, BOT, f.request, plan.digest)
+  assert.equal(result.status, "already-current"); assert.deepEqual(result.addedUserIds, []); assert.deepEqual(result.removedUserIds, [])
+  assert.equal(Object.hasOwn(result, "verificationObservations"), false); assert.equal(Object.hasOwn(result, "completedJobObserved"), false)
+  assert.deepEqual(f.put, []); assert.deepEqual(f.activity, []); assert.deepEqual(f.finishes, [])
+})
+
+test("replacement selection is fail-closed without its own port and never requires the native mutation", async () => {
+  const f = await replacementFixture(); delete (f.client as any).replaceInviteTargetUsersForManagement
+  await assert.rejects(f.service.plan(APP, BOT, f.request), privateError); assert.deepEqual(f.calls, [])
+  const g = await replacementFixture(); delete (g.client as any).changeInviteTargetUsersForManagement
+  g.state.observerJobs = [2]
+  const plan = await g.service.plan(APP, BOT, g.request)
+  assert.equal((await g.service.execute(APP, BOT, g.request, plan.digest)).status, "completed")
+})
+
+test("replacement failed processing wrong set exhausted observations and authority drift stay uncertain with one PUT", async () => {
+  for (const mode of ["failed", "processing", "wrong-set", "authority", "cancel", "lost-ack"] as const) {
+    const f = await replacementFixture(), plan = await f.service.plan(APP, BOT, f.request), controller = new AbortController()
+    f.state.observerJobs = mode === "failed" ? [3] : mode === "processing" ? [1] : [2]
+    f.state.afterUpload = () => {
+      if (mode === "wrong-set") f.baseState.users = ["1", "2", "3"]
+      if (mode === "authority") f.baseState.authority = "c"
+      if (mode === "cancel") controller.abort(new Proxy({}, { get() { throw new Error("private-abort") } }))
+      if (mode === "lost-ack") throw new Error("private-upload-error")
+    }
+    await assert.rejects(f.service.execute(APP, BOT, f.request, plan.digest, { signal: controller.signal }), error => { privateError(error); assert.ok(error instanceof f.h.InviteTargetChangeExecutionError); assert.equal(error.result.status, "uncertain"); return true })
+    assert.equal(f.put.length, 1); assert.deepEqual(f.changed, [])
+    if (mode === "processing" || mode === "wrong-set") assert.equal(f.state.sleeps.length, 9)
+    assert.equal(f.finishes.at(-1)?.status, "uncertain")
+  }
+})
+
+test("replacement observations reject a consumption decrease between attempts and before a later increase", async () => {
+  for (const mode of ["between", "within-next"] as const) {
+    const f = await replacementFixture(), original = f.authority.reviewInviteTargetChangeAuthority
+    let postRead = 0
+    f.authority.reviewInviteTargetChangeAuthority = async (app: string, bot: string, context: any) => {
+      if (mode === "within-next" && f.put.length) { postRead++; if (postRead === 3) f.baseState.uses = 4; if (postRead === 4) f.baseState.uses = 6 }
+      return original(app, bot, context)
+    }
+    const plan = await f.service.plan(APP, BOT, f.request)
+    f.state.observerJobs = [1, 2]; f.state.afterUpload = () => { f.baseState.uses = 5 }
+    if (mode === "between") f.state.sleepHook = () => { f.baseState.uses = 4 }
+    await assert.rejects(f.service.execute(APP, BOT, f.request, plan.digest), error => { assert.ok(error instanceof f.h.InviteTargetChangeExecutionError); assert.equal(error.result.status, "uncertain"); return true })
+    assert.equal(f.put.length, 1)
+  }
+})
+
+test("replacement executes all20000 symmetric changes and retains verified fields on terminal recording failure", async () => {
+  for (const failFinish of [false, true]) {
+    const f = await replacementFixture(), before = Array.from({ length: 10000 }, (_, i) => String(i + 1)), desired = Array.from({ length: 10000 }, (_, i) => String(i + 10001))
+    f.baseState.users = before; f.request.userIds = [...desired].reverse(); f.state.observerJobs = [2]
+    f.policy.assertInviteTargetReplacementUsersChangeAllowed = (added, removed) => { assert.deepEqual(added, desired); assert.deepEqual(removed, before) }
+    const plan = await f.service.plan(APP, BOT, f.request)
+    assert.equal(plan.changedUserIds.length, 20000); assert.equal(plan.addedUserIds?.length, 10000); assert.equal(plan.removedUserIds?.length, 10000)
+    f.baseState.failFinish = failFinish
+    if (failFinish) await assert.rejects(f.service.execute(APP, BOT, f.request, plan.digest), error => { assert.ok(error instanceof f.h.InviteTargetChangeExecutionError); assert.equal(error.result.status, "completed-operation-record-failed"); assert.equal((error.result.changedUserIds as string[]).length, 20000); assert.equal(error.result.completedJobObserved, true); return true })
+    else { const result = await f.service.execute(APP, BOT, f.request, plan.digest); assert.equal(result.changedUserCount, 20000); assert.equal(result.observedUserCount, 10000); assert.equal(result.verificationObservations, 1) }
+    assert.deepEqual(f.put, [desired]); assert.equal(f.activity[0].changedUserCount, 20000); assert.equal(f.activity[0].addedUserCount, 10000); assert.equal(f.activity[0].removedUserCount, 10000)
+    assert.doesNotMatch(JSON.stringify(f.activity), /userIds|changedUserIds|user_id|private-native-change-code/u)
+  }
+})
+
+test("replacement repeats own pending LAST and scope checks while captured caller and selected ports stay fixed", async () => {
+  for (const mode of ["pending-foreign", "last-foreign", "last-scope", "last-abort", "captured"] as const) {
+    const f = await replacementFixture(), plan = await f.service.plan(APP, BOT, f.request), controller = new AbortController()
+    f.state.observerJobs = [2]
+    if (mode === "pending-foreign") f.baseState.pendingHook = () => { f.baseState.stored = { ...f.baseState.stored, activityId: "foreign" } }
+    if (mode === "last-foreign" || mode === "last-scope" || mode === "last-abort") f.baseState.getHook = () => {
+      if (f.calls.filter(call => call === "get").length !== 4) return
+      if (mode === "last-foreign") f.baseState.stored = { ...f.baseState.stored, resourceId: CHANNEL }
+      if (mode === "last-scope") f.baseState.allowed = false
+      if (mode === "last-abort") controller.abort(new Proxy({}, { get() { throw new Error("private-late-abort") } }))
+    }
+    if (mode === "captured") {
+      f.options.planKey.fill(9); f.options.expectedApplicationId = "101"
+      f.baseState.identityHook = () => { f.request.userIds = ["99"]; f.client.replaceInviteTargetUsersForManagement = async () => { throw new Error("private-new-port") } }
+      assert.equal((await f.service.execute(APP, BOT, f.request, plan.digest)).status, "completed"); assert.deepEqual(f.put, [["2", "4"]])
+    } else {
+      await assert.rejects(f.service.execute(APP, BOT, f.request, plan.digest, { signal: controller.signal }), privateError); assert.deepEqual(f.put, [])
+      if (mode.includes("foreign")) assert.deepEqual(f.finishes, [])
+    }
+  }
+})
+
+test("replacement uncertain observer failures expose only paired measured diagnostics after acknowledgement", async () => {
+  for (const jobs of [[1], [3]]) {
+    const f = await replacementFixture(), plan = await f.service.plan(APP, BOT, f.request)
+    f.state.observerJobs = jobs
+    await assert.rejects(f.service.execute(APP, BOT, f.request, plan.digest), error => {
+      assert.ok(error instanceof f.h.InviteTargetChangeExecutionError); assert.equal(error.result.status, "uncertain"); assert.equal(error.result.mutationAcknowledged, true)
+      assert.equal(error.result.verificationObservations, jobs[0] === 1 ? 10 : 1)
+      assert.ok(typeof error.result.verificationElapsedMs === "number" && error.result.verificationElapsedMs >= 0)
+      assert.equal(Object.hasOwn(error.result, "completedJobObserved"), false); return true
+    })
+  }
+})
+
+test("replacement native verification deadline is composed after acknowledgement and cannot resend", async context => {
+  const f = await replacementFixture(), plan = await f.service.plan(APP, BOT, f.request), timeouts: number[] = []
+  const nativeTimeout = AbortSignal.timeout
+  const timeout = context.mock.method(AbortSignal, "timeout", (milliseconds: number) => { timeouts.push(milliseconds); return nativeTimeout(1) })
+  const url = new URL("../src/invite-target-change-service.ts", import.meta.url)
+  url.searchParams.set("verification-deadline-test", "1")
+  const isolated = await import(url.href)
+  timeout.mock.restore()
+  const service = new isolated.InviteTargetChangeService({ ...f.options, async sleep(milliseconds: number) { assert.equal(milliseconds, 1000); await new Promise(resolve => setTimeout(resolve, 10)) } })
+  f.state.observerJobs = [1]
+  await assert.rejects(service.execute(APP, BOT, f.request, plan.digest), (error: unknown) => { privateError(error); assert.ok(error instanceof isolated.InviteTargetChangeExecutionError); assert.equal((error as any).result.status, "uncertain"); assert.equal((error as any).result.mutationAcknowledged, true); return true })
+  assert.deepEqual(timeouts, [30000]); assert.equal(f.put.length, 1); assert.deepEqual(f.changed, [])
+})
+
+test("native execution never reads replacement-only port or policy callbacks", async () => {
+  const f = await fixture(); let callbacks = 0
+  Object.defineProperty(f.client, "replaceInviteTargetUsersForManagement", { get() { callbacks++; throw new Error("private-replacement-port") } })
+  Object.defineProperty(f.policy, "assertInviteTargetReplacementUsersChangeAllowed", { get() { callbacks++; throw new Error("private-replacement-policy") } })
+  const plan = await f.service.plan(APP, BOT, f.request)
+  assert.equal((await f.service.execute(APP, BOT, f.request, plan.digest)).status, "completed"); assert.equal(callbacks, 0)
+})
+
+test("replacement persistent-role review stays acknowledged and unchanged at every async observation", async () => {
+  for (const drift of [false, true]) {
+    const f = await replacementFixture(), original = await f.authority.reviewInviteTargetChangeAuthority(APP, BOT, { guildId: GUILD, channelId: CHANNEL, inviteRef: f.request.inviteRef })
+    const role = { kind: "grant", acknowledgePersistentGrants: true, roleIds: ["500"], persistence: "manual-removal-required", assignedRoles: [{ id: "500", name: "reviewed-role", highRiskPermissions: [], permissionNames: [], permissions: "0", position: 1 }], channelEvidence: { gatewayChannelCount: 1, httpChannelCount: 1, httpMode: "complete", layoutRevision: 1, layoutUpdatedAt: NOW, metadataCoverage: "complete", obfuscatedChannelCount: 0, trustedMetadataCount: 1 }, highRiskPermissionGains: [], impact: { coverage: { evaluatedChannelCount: 1, status: "complete", totalChannelCount: 1, unsupportedChannels: [] }, changedChannels: 0, channels: [], evaluatedChannels: 1, guildPermissions: { added: [], before: [], after: [] }, projection: "minimum-new-member" } }
+    f.authority.reviewInviteTargetChangeAuthority = async () => ({ ...original, invite: { ...original.invite, roleIds: ["500"] }, access: { ...original.access, manageRoles: true }, roleAssignment: role })
+    await assert.rejects(f.service.plan(APP, BOT, f.request), privateError)
+    const request = { ...f.request, acknowledgePersistentGrants: true as const }, plan = await f.service.plan(APP, BOT, request)
+    f.state.observerJobs = [1, 2]
+    if (drift) f.state.sleepHook = () => { role.assignedRoles[0]!.permissions = "1024" }
+    if (drift) await assert.rejects(f.service.execute(APP, BOT, request, plan.digest), error => { assert.ok(error instanceof f.h.InviteTargetChangeExecutionError); assert.equal(error.result.status, "uncertain"); return true })
+    else assert.equal((await f.service.execute(APP, BOT, request, plan.digest)).status, "completed")
+    assert.equal(f.put.length, 1); assert.doesNotMatch(JSON.stringify([f.activity, f.finishes]), /reviewed-role|assignedRoles|roleIds/u)
+  }
+})

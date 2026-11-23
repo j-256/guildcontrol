@@ -1,4 +1,5 @@
 import { captureInviteTargetAuditData } from "./invite-target-audit.js"
+import { normalizeInviteTargetReplacementUserIds } from "./invite-target-replacement.js"
 import type { ConnectorConfig } from "./config.js"
 import {
   CONNECTOR_LIMITS,
@@ -2004,6 +2005,19 @@ export class ScopePolicy {
     let captured: readonly string[]
     try { captured = captureInviteTargetAuditData(userIds) } catch { throw new PolicyError("Invite recipient changes require a bounded own user ID list") }
     if (!Array.isArray(captured) || captured.length < 1 || captured.length > CONNECTOR_LIMITS.inviteTargetChangeRequestUsers || new Set(captured).size !== captured.length || captured.some(id => !validInviteTargetChangePolicyId(id) || !this.#inviteTargetUserIds.has(id))) throw new PolicyError("Invite recipient changes are outside the exact changed-user scope")
+  }
+
+  assertInviteTargetReplacementUsersChangeAllowed(addedUserIds: readonly string[], removedUserIds: readonly string[]): void {
+    if (!this.#allowInviteTargetChanges || !this.#inviteTargetChangeScopeValid || this.#inviteTargetChangeGuildIds.size === 0 || this.#inviteTargetChangeChannelIds.size === 0) throw new PolicyError("Existing invite recipient changes are disabled or their exact scopes are invalid")
+    let added: readonly string[]
+    let removed: readonly string[]
+    try {
+      added = normalizeInviteTargetReplacementUserIds(addedUserIds)
+      removed = normalizeInviteTargetReplacementUserIds(removedUserIds)
+    } catch { throw new PolicyError("Invite replacement requires complete bounded own addition and removal lists") }
+    const addedSet = new Set(added)
+    if (added.length + removed.length < 1 || added.length + removed.length > CONNECTOR_LIMITS.inviteTargetReplacementChangedUsers
+      || removed.some(id => addedSet.has(id)) || [...added, ...removed].some(id => !this.#inviteTargetUserIds.has(id))) throw new PolicyError("Invite replacement is outside the exact changed-user scope")
   }
 
   assertInviteTargetAuditable(guildId: string, channelId: string): void {

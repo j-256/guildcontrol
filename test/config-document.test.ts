@@ -92,6 +92,18 @@ async function writeConfig(
   return file
 }
 
+test("full invite replacement scope survives bounded private configuration file ingestion", async context => {
+  const ids = Array.from({ length: 20_000 }, (_, index) => String(18_000_000_000_000_000_000n + BigInt(index)))
+  const base = document()
+  const value = { ...base, capabilities: { ...base.capabilities, inviteTargetChanges: true }, scopes: { ...base.scopes, inviteTargetChangeGuildIds: [GUILD_ID], inviteTargetChangeChannelIds: [CHANNEL_ID], inviteTargetUserIds: ids } }
+  assert.ok(Buffer.byteLength(JSON.stringify(value), "utf8") > 131_072)
+  const file = await writeConfig(context, value)
+  const loaded = loadConnectorConfig({ [CONFIG_FILE_ENVIRONMENT_VARIABLE]: file, [TOKEN_ALIAS]: TOKEN })
+  assert.equal(loaded.inviteTargetUserIds.size, 20_000)
+  assert.equal(loaded.inviteTargetUserIds.has(ids.at(-1)!), true)
+  assert.throws(() => parseConnectorConfigDocument({ ...value, scopes: { ...value.scopes, inviteTargetUserIds: [...ids, "1"] } }), ConfigDocumentError)
+})
+
 test("configuration document is strict, typed, canonical, and non-secret", () => {
   const valid = document({
     capabilities: {
