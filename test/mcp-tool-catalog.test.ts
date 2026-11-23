@@ -1119,3 +1119,17 @@ test("embedded invite readiness uses conditional exact application authority wit
     assert.ok(MCP_TOOL_CATALOG[name].keywords.includes("embedded"))
   }
 })
+
+test("invite acceptance audience discovery has independent read-only scope and local inventory permission", () => {
+  for (const name of ["list_invite_target_users", "get_invite_target_users_job_status"] as const) {
+    assert.equal(MCP_TOOL_CATALOG[name].toolset, "invites")
+    assert.ok(MCP_TOOL_CATALOG[name].keywords.includes("acceptance"))
+    const requirements = mcpToolStaticRequirements(name, "invites")
+    assert.ok(requirements.configuration.policyPaths.includes("$.capabilities.inviteTargetAudit"))
+    assert.ok(requirements.configuration.policyPaths.includes("$.scopes.inviteTargetGuildIds"))
+    assert.equal(requirements.configuration.policyPaths.includes("$.capabilities.inviteCreation"), false)
+    assert.equal(requirements.configuration.policyPaths.includes("$.storage.inviteCapabilityRoots"), false)
+    assert.ok(requirements.discord.conditions.some(row => row.case === "local-guild-inventory-resolution" && row.permissions.includes("MANAGE_GUILD")))
+    assert.equal(requirements.discord.intents.length, 0)
+  }
+})

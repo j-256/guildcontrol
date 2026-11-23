@@ -136,6 +136,7 @@ export interface ConnectorConfig {
   allowIntegrationDeletions: boolean
   allowInteractions: boolean
   allowInviteAudit: boolean
+  allowInviteTargetAudit: boolean
   allowInviteCreation: boolean
   allowEventInviteCreation: boolean
   allowStreamInviteCreation: boolean
@@ -272,6 +273,7 @@ export interface ConnectorConfig {
   inviteTargetApplicationIds: ReadonlySet<string>
   inviteRoleIds: ReadonlySet<string>
   inviteGuildIds: ReadonlySet<string>
+  inviteTargetGuildIds: ReadonlySet<string>
   mentionUserIds: ReadonlySet<string>
   userMentionMode: ConnectorConfigUserMentionMode
   memberDirectoryGuildIds: ReadonlySet<string>
@@ -831,6 +833,10 @@ export function loadConnectorConfigDocument(
   const webhookGuildIds = configScope(document, "webhookGuildIds")
   const webhookMessageChannelIds = configScope(document, "webhookMessageChannelIds")
   const inviteGuildIds = configScope(document, "inviteGuildIds")
+  const inviteTargetGuildIds = configScope(document, "inviteTargetGuildIds", CONNECTOR_LIMITS.inviteTargetGuildAllowlist)
+  for (const id of inviteTargetGuildIds) {
+    if (!/^[1-9][0-9]{0,19}$/u.test(id) || BigInt(id) > DISCORD_SNOWFLAKE_MAX) throw new ConfigurationError("Invite target audit guild scope requires canonical positive uint64 IDs")
+  }
   const onboardingGuildIds = configScope(document, "onboardingGuildIds")
 
   for (const [name, guildIds] of [
@@ -861,6 +867,7 @@ export function loadConnectorConfigDocument(
     [configPolicyPath("guildTemplateGuildIds"), guildTemplateGuildIds],
     [configPolicyPath("integrationGuildIds"), integrationGuildIds],
     [configPolicyPath("inviteGuildIds"), inviteGuildIds],
+    [configPolicyPath("inviteTargetGuildIds"), inviteTargetGuildIds],
     [configPolicyPath("eventInviteGuildIds"), eventInviteGuildIds],
     [configPolicyPath("onboardingGuildIds"), onboardingGuildIds],
     [configPolicyPath("memberDirectoryGuildIds"), memberDirectoryGuildIds],
@@ -1239,6 +1246,8 @@ export function loadConnectorConfigDocument(
     )
   }
   const allowInviteAudit = configCapability(document, "inviteAudit")
+  const allowInviteTargetAudit = configCapability(document, "inviteTargetAudit")
+  if (allowInviteTargetAudit && inviteTargetGuildIds.size === 0) throw new ConfigurationError("$.capabilities.inviteTargetAudit requires $.scopes.inviteTargetGuildIds")
   const allowInviteCreation = configCapability(document, "inviteCreation")
   const allowEventInviteCreation = configCapability(document, "eventInviteCreation")
   const allowEmbeddedAppInviteCreation = configCapability(document, "embeddedAppInviteCreation")
@@ -1683,6 +1692,7 @@ export function loadConnectorConfigDocument(
     allowForumTagChanges,
     allowInteractions: configCapability(document, "interactions"),
     allowInviteAudit,
+    allowInviteTargetAudit,
     allowInviteCreation,
     allowEventInviteCreation,
     allowStreamInviteCreation,
@@ -1859,6 +1869,7 @@ export function loadConnectorConfigDocument(
     inviteTargetApplicationIds,
     inviteRoleIds,
     inviteGuildIds,
+    inviteTargetGuildIds,
     mentionUserIds,
     userMentionMode: document.notifications.userMentions,
     memberDirectoryGuildIds,

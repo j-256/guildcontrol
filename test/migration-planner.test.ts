@@ -738,3 +738,20 @@ test("audited embedded application invitation selectors require fresh scoped eli
     assert.equal(plan.mappings.flatMap(row => row.sourceTools).length, plan.source.sourceToolCount)
   }
 })
+
+test("audited invite recipient inspection migrates raw codes and CSV to scoped opaque paged reads", async () => {
+  const catalog = await checkDiscordCatalog()
+  const plan = await createMigrationPlan("qungtai@0.2.0", { checkCatalog: async () => catalog })
+  for (const source of ["discord_list_invite_target_users", "discord_get_invite_target_users_job_status"]) {
+    const mapping = plan.mappings.find(row => row.sourceTools.includes(source))
+    assert.ok(mapping)
+    assert.equal(mapping.disposition, "review-required")
+    assert.ok(mapping.targetTools.includes("list_invite_target_users"))
+    assert.ok(mapping.targetTools.includes("get_invite_target_users_job_status"))
+    for (const expression of [/inviteTargetAudit/u, /inviteTargetGuildIds/u, /opaque/u, /CSV/u, /nullable/iu, /job attribution/iu]) assert.match(mapping.instruction, expression)
+  }
+  const writes = plan.mappings.find(row => row.sourceTools.includes("discord_add_invite_target_user"))
+  assert.ok(writes)
+  assert.equal(writes.targetTools.includes("list_invite_target_users"), false)
+  assert.equal(new Set(plan.mappings.flatMap(row => row.sourceTools)).size, plan.source.sourceToolCount)
+})

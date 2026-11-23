@@ -151,6 +151,8 @@ export interface PolicyDescription {
   interactionMinWriteIntervalMs: number
   interactionsEnabled: boolean
   inviteAuditEnabled: boolean
+  inviteTargetAuditEnabled: boolean
+  inviteTargetGuildIds: string[]
   inviteCapabilityRootCount: number
   inviteCreationChannelIds: string[]
   inviteCreationEnabled: boolean
@@ -387,6 +389,9 @@ export class ScopePolicy {
   readonly #allowDirectMessageEditing: boolean
   readonly #allowEmbedMessages: boolean
   readonly #allowInteractions: boolean
+  readonly #allowInviteTargetAudit: boolean
+  readonly #inviteTargetGuildIds: ReadonlySet<string>
+  readonly #inviteTargetScopeValid: boolean
   readonly #allowInviteAudit: boolean
   readonly #allowInviteCreation: boolean
   readonly #allowEmbeddedAppInviteCreation: boolean
@@ -685,6 +690,8 @@ export class ScopePolicy {
     | "allowIntegrationDeletions"
     | "allowForumTagAudit"
     | "allowForumTagChanges"
+    | "allowInviteTargetAudit"
+    | "inviteTargetGuildIds"
     | "allowInviteAudit"
     | "allowInviteCreation"
     | "allowEventInviteCreation"
@@ -958,6 +965,10 @@ export class ScopePolicy {
     this.#allowDirectMessageEditing = config.allowDirectMessageEditing ?? false
     this.#allowEmbedMessages = config.allowEmbedMessages ?? false
     this.#allowInteractions = config.allowInteractions
+    this.#allowInviteTargetAudit = config.allowInviteTargetAudit ?? false
+    this.#inviteTargetGuildIds = new Set(config.inviteTargetGuildIds ?? [])
+    this.#inviteTargetScopeValid = this.#inviteTargetGuildIds.size <= CONNECTOR_LIMITS.inviteTargetGuildAllowlist
+      && [...this.#inviteTargetGuildIds].every(id => typeof id === "string" && /^[1-9][0-9]{0,19}$/u.test(id) && BigInt(id) <= DISCORD_SNOWFLAKE_MAX)
     this.#allowInviteAudit = config.allowInviteAudit ?? false
     this.#allowInviteCreation = config.allowInviteCreation ?? false
     this.#allowEmbeddedAppInviteCreation = config.allowEmbeddedAppInviteCreation ?? false
@@ -1439,6 +1450,8 @@ export class ScopePolicy {
       interactionMaxWritesPerMinute: this.#interactionMaxWritesPerMinute,
       interactionMinWriteIntervalMs: this.#interactionMinWriteIntervalMs,
       interactionsEnabled: this.#allowInteractions && this.#interactionChannelIds.size > 0,
+      inviteTargetAuditEnabled: this.#inviteTargetScopeValid && this.#allowInviteTargetAudit && this.#inviteTargetGuildIds.size > 0,
+      inviteTargetGuildIds: this.#inviteTargetScopeValid ? [...this.#inviteTargetGuildIds].sort() : [],
       inviteAuditEnabled: this.#allowInviteAudit && this.#inviteGuildIds.size > 0,
       inviteCapabilityRootCount: this.#inviteCapabilityRoots.length,
       inviteCreationChannelIds: [...this.#inviteCreationChannelIds].sort(),
@@ -1953,6 +1966,16 @@ export class ScopePolicy {
     if (!this.#allowGuildPrunes) {
       throw new PolicyError("Discord guild prunes are disabled by connector configuration")
     }
+  }
+
+  assertInviteTargetAuditable(guildId: string, channelId: string): void {
+    for (const id of [guildId, channelId]) {
+      if (typeof id !== "string" || !/^[1-9][0-9]{0,19}$/u.test(id) || BigInt(id) > DISCORD_SNOWFLAKE_MAX) throw new PolicyError("Invite target inspection requires canonical positive uint64 IDs")
+    }
+    this.assertGuildAllowed(guildId)
+    if (!this.#inviteTargetScopeValid) throw new PolicyError("Discord invite target audit guild scope is invalid or exceeds its bound")
+    if (!this.#allowInviteTargetAudit) throw new PolicyError("Discord invite target audit is disabled by connector configuration")
+    if (!this.#inviteTargetGuildIds.has(guildId) || !this.channelIdReadable(channelId)) throw new PolicyError("Discord invite target inspection is outside the exact guild or channel read scope")
   }
 
   assertGuildInviteAuditable(guildId: string): void {

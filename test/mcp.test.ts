@@ -1,3 +1,5 @@
+import { INVITE_TARGET_AUDIT_LIMITS, decodeInviteTargetUsersCursor, encodeInviteTargetUsersCursor, inviteTargetUsersSetDigest, inviteTargetUsersView, snapshotInviteTargetUsers, type InviteTargetAuditRequest, type InviteTargetUsersListRequest } from "../src/invite-target-audit.js"
+import type { InviteTargetUsersListResult, InviteTargetUsersJobStatusResult } from "../src/invite-target-audit-service.js"
 import { normalizeListThreadsRequest, normalizeSearchThreadsRequest, parseThreadDiscoveryMetadataPage, parseThreadSearchResponse, projectThreadDiscoveryPage, projectThreadSearchPage, assertThreadDiscoveryContinuation } from "../src/thread-discovery.js"
 import { ThreadDiscoveryReadEvidenceError, type ListThreadDiscoveryRequest, type SearchThreadDiscoveryRequest, type ThreadDiscoveryListResult, type ThreadDiscoverySearchResult } from "../src/thread-discovery-service.js"
 import { normalizeChannelTypeConversionRequest, type ChannelTypeConversionPlan, type ChannelTypeConversionRequest } from "../src/channel-type-conversion-service.js"
@@ -4261,6 +4263,25 @@ function fixtureEventInvitePlan(request: InviteCreationRequest) {
       recipientEligibilityVerified: false as const,
     },
   } : {}
+}
+
+const INVITE_TARGET_AUDIT_FIXTURE_KEY = new Uint8Array(32).fill(9)
+function inviteTargetAuditFixtureContext(request: InviteTargetAuditRequest) {
+  return { ...request, applicationId: APPLICATION_ID, botId: BOT_ID, access: { complete: true as const, manageGuild: true as const, botIsGuildOwner: false, botAdministrator: false, basis: "local-guild-owner-or-manage-guild" as const }, schemaVersion: 1, status: "ok" as const }
+}
+function inviteTargetListFixture(request: InviteTargetUsersListRequest): InviteTargetUsersListResult {
+  const context = { guildId: request.guildId, channelId: request.channelId, inviteRef: request.inviteRef }
+  const snapshot = snapshotInviteTargetUsers("user_id\n400000000000000001\n400000000000000002\n400000000000000003\n")
+  const view = inviteTargetUsersView(snapshot), setDigest = inviteTargetUsersSetDigest(INVITE_TARGET_AUDIT_FIXTURE_KEY, snapshot)
+  const offset = request.cursor ? decodeInviteTargetUsersCursor(INVITE_TARGET_AUDIT_FIXTURE_KEY, request.cursor, context).offset : 0
+  const limit = request.limit ?? INVITE_TARGET_AUDIT_LIMITS.pageDefault
+  const userIds = view.userIds.slice(offset, offset + limit), hasMore = offset + userIds.length < view.userCount
+  return { ...inviteTargetAuditFixtureContext(context), userIds, userCount: view.userCount, emptyListMeaning: view.emptyListMeaning, setDigest,
+    page: { requestedLimit: limit, returned: userIds.length, total: view.userCount, offset, hasMore, nextCursor: hasMore ? encodeInviteTargetUsersCursor(INVITE_TARGET_AUDIT_FIXTURE_KEY, { ...context, version: 1, setDigest, offset: offset + userIds.length }) : null },
+    limits: { aggregateUserIds: 10000, csvBytes: 262144, pageMaximum: 1000 }, atomicSnapshotVerified: false, recipientEligibilityVerified: false }
+}
+function inviteTargetJobFixture(request: InviteTargetAuditRequest): InviteTargetUsersJobStatusResult {
+  return { ...inviteTargetAuditFixtureContext(request), job: { status: 3, statusName: "failed", totalUsers: 3, processedUsers: 2, createdAt: "2026-11-23T01:00:00.123456789Z", completedAt: null, errorPresent: true, unknownFieldCount: 0 }, atomicSnapshotVerified: false, jobAttributionVerified: false, currentRecipientSetVerified: false }
 }
 
 function fixtureStreamInvitePlan(request: InviteCreationRequest) {
@@ -9808,6 +9829,8 @@ function fixturePolicy(): PolicyDescription {
     interactionMinWriteIntervalMs: 500,
     interactionsEnabled: false,
     inviteAuditEnabled: false,
+    inviteTargetAuditEnabled: false,
+    inviteTargetGuildIds: [],
     inviteCapabilityRootCount: 0,
     inviteCreationChannelIds: [],
     inviteCreationEnabled: false,
@@ -10265,6 +10288,8 @@ function serviceFixture(overrides: {
   guildDepartureError?: Error
   guildDeparturePlanDigest?: string
   inviteDeletionError?: Error
+  inviteTargetListResult?: Record<string, unknown>
+  inviteTargetJobResult?: Record<string, unknown>
   inviteDeletionPlanDigest?: string
   inviteCreationError?: Error
   inviteCreationPlanDigest?: string
@@ -10601,6 +10626,8 @@ function serviceFixture(overrides: {
     inviteDeletionList: 0,
     inviteDeletionPlan: 0,
     inviteCreationExecute: 0,
+    inviteTargetUsersList: 0,
+    inviteTargetJobStatus: 0,
     inviteCreationPlan: 0,
     explain: 0,
     getRole: 0,
@@ -12430,6 +12457,14 @@ function serviceFixture(overrides: {
         status: "completed" as const,
         verified: true as const,
       }
+    },
+    async listInviteTargetUsers(request) {
+      calls.inviteTargetUsersList++
+      return overrides.inviteTargetListResult as unknown as InviteTargetUsersListResult ?? inviteTargetListFixture(request)
+    },
+    async getInviteTargetUsersJobStatus(request) {
+      calls.inviteTargetJobStatus++
+      return overrides.inviteTargetJobResult as unknown as InviteTargetUsersJobStatusResult ?? inviteTargetJobFixture(request)
     },
     async getGuildInvite(guildId, inviteRef) {
       calls.inviteDeletionGet += 1
@@ -16423,6 +16458,8 @@ test("MCP server advertises bounded tools with accurate write annotations", asyn
       "search_guild_members",
       "list_guild_bans",
       "get_guild_ban",
+      "list_invite_target_users",
+      "get_invite_target_users_job_status",
       "list_guild_invites",
       "get_guild_invite",
       "get_guild_vanity_url",
@@ -45672,4 +45709,90 @@ test("MCP embedded invitation results keep one exact purpose proof in success an
   const terminalResult = await terminal.client.callTool({ name: "execute_invite_creation", arguments: { ...request } })
   assert.equal(terminalResult.isError, true)
   assert.deepEqual((structuredContent(terminalResult).error as Record<string, unknown>).result, expected)
+})
+
+test("MCP invite target inspection pages exact recipients and reports minimized nullable job observations", async context => {
+  const { client, calls } = await connectedFixture(context)
+  const request = { guildId: GUILD_ID, channelId: CHANNEL_ID, inviteRef: INVITE_REF }
+  const first = await client.callTool({ name: "list_invite_target_users", arguments: { ...request, limit: 1 } })
+  assert.equal(first.isError, undefined)
+  assert.deepEqual(structuredContent(first).userIds, ["400000000000000001"])
+  assert.equal(structuredContent(first).userCount, 3)
+  const page = structuredContent(first).page as { nextCursor: string }
+  const second = await client.callTool({ name: "list_invite_target_users", arguments: { ...request, limit: 2, cursor: page.nextCursor } })
+  assert.equal(second.isError, undefined)
+  assert.deepEqual(structuredContent(second).userIds, ["400000000000000002", "400000000000000003"])
+  assert.equal((structuredContent(second).page as { hasMore: boolean }).hasMore, false)
+  const job = await client.callTool({ name: "get_invite_target_users_job_status", arguments: request })
+  assert.equal(job.isError, undefined)
+  assert.equal((structuredContent(job).job as { status: number }).status, 3)
+  assert.equal((structuredContent(job).job as { completedAt: unknown }).completedAt, null)
+  assert.equal(structuredContent(job).jobAttributionVerified, false)
+  assert.equal(structuredContent(job).currentRecipientSetVerified, false)
+  assert.equal(calls.inviteTargetUsersList, 2)
+  assert.equal(calls.inviteTargetJobStatus, 1)
+  assert.equal(calls.inviteCreationExecute, 0)
+  assert.equal(calls.inviteDeletionExecute, 0)
+  for (const tool of ["list_invite_target_users", "get_invite_target_users_job_status"]) for (const change of [{ code: PRIVATE_INVITE_CODE }, { inviteRef: PRIVATE_INVITE_CODE }, { guildId: "01" }, { channelId: "0" }]) {
+    const rejected = await client.callTool({ name: tool, arguments: { ...request, ...change } })
+    assert.equal(rejected.isError, true)
+    assert.doesNotMatch(JSON.stringify(rejected), new RegExp(PRIVATE_INVITE_CODE))
+  }
+  assert.equal(calls.inviteTargetUsersList, 2)
+  assert.equal(calls.inviteTargetJobStatus, 1)
+})
+
+test("MCP invite target inspection refuses raw capabilities errors and mismatched result scope", async context => {
+  const request = { guildId: GUILD_ID, channelId: CHANNEL_ID, inviteRef: INVITE_REF }
+  for (const [name, field, valid] of [
+    ["list_invite_target_users", "inviteTargetListResult", inviteTargetListFixture(request)],
+    ["get_invite_target_users_job_status", "inviteTargetJobResult", inviteTargetJobFixture(request)],
+  ] as const) {
+    for (const change of [{ code: PRIVATE_INVITE_CODE }, { csv: `user_id\n${USER_ID}\n` }, { error_message: PRIVATE_INVITE_CODE }, { guildId: "100000000000000002" }, { inviteRef: `iref_hmac_sha256_${"7".repeat(64)}` }, { atomicSnapshotVerified: true }]) {
+      const fixture = await connectedFixture(context, { serviceOverrides: { [field]: { ...valid, ...change } } })
+      const result = await fixture.client.callTool({ name, arguments: request })
+      assert.equal(result.isError, true)
+      assert.doesNotMatch(JSON.stringify(result), new RegExp(PRIVATE_INVITE_CODE))
+    }
+  }
+})
+
+
+test("MCP invite target inspection rejects inconsistent pagination and proof claims", async context => {
+  const request = { guildId: GUILD_ID, channelId: CHANNEL_ID, inviteRef: INVITE_REF }
+  const valid = inviteTargetListFixture({ ...request, limit: 1 })
+  const inconsistent = [
+    { ...valid, userIds: [], page: { ...valid.page, returned: 0 } },
+    { ...valid, page: { ...valid.page, offset: 1 } },
+    { ...valid, page: { ...valid.page, total: 2 } },
+    { ...valid, page: { ...valid.page, hasMore: false, nextCursor: null } },
+    { ...valid, userIds: [valid.userIds[0], valid.userIds[0]], page: { ...valid.page, returned: 2 } },
+    { ...valid, recipientEligibilityVerified: true },
+    { ...valid, emptyListMeaning: "not-inferred" },
+  ]
+  for (const result of inconsistent) {
+    const fixture = await connectedFixture(context, { serviceOverrides: { inviteTargetListResult: result } })
+    assert.equal((await fixture.client.callTool({ name: "list_invite_target_users", arguments: { ...request, limit: 1 } })).isError, true)
+  }
+})
+
+test("MCP invite target inspection preserves unspecified nullable job observations without upgrading proof", async context => {
+  const request = { guildId: GUILD_ID, channelId: CHANNEL_ID, inviteRef: INVITE_REF }
+  const valid = { ...inviteTargetJobFixture(request), job: { status: 0, statusName: "unspecified", totalUsers: 0, processedUsers: 1, createdAt: null, completedAt: null, errorPresent: false, unknownFieldCount: 0 } }
+  const fixture = await connectedFixture(context, { serviceOverrides: { inviteTargetJobResult: valid } })
+  const result = await fixture.client.callTool({ name: "get_invite_target_users_job_status", arguments: request })
+  assert.equal(result.isError, undefined)
+  assert.deepEqual(structuredContent(result).job, valid.job)
+  for (const change of [
+    { job: { ...valid.job, statusName: "completed" } },
+    { job: { ...valid.job, createdAt: "2026-02-30T00:00:00Z" } },
+    { job: { ...valid.job, error_message: PRIVATE_INVITE_CODE } },
+    { jobAttributionVerified: true },
+    { currentRecipientSetVerified: true },
+  ]) {
+    const rejected = await connectedFixture(context, { serviceOverrides: { inviteTargetJobResult: { ...valid, ...change } } })
+    const response = await rejected.client.callTool({ name: "get_invite_target_users_job_status", arguments: request })
+    assert.equal(response.isError, true)
+    assert.doesNotMatch(JSON.stringify(response), new RegExp(PRIVATE_INVITE_CODE))
+  }
 })

@@ -15682,3 +15682,197 @@ test("Discord special-invite transport never reads an inherited target discrimin
   assert.equal(calls, 0)
   assert.equal(callbacks, 0)
 }))
+
+const TARGET_AUDIT_CODE = "synthetic-target-audit-capability"
+const TARGET_AUDIT_JOB = { status: 3, total_users: 9000, processed_users: 1, created_at: null, completed_at: null, error_message: "private-target-audit-job-error", future: { value: "private-target-audit-unknown" } }
+type InviteTargetAuditTransportMethod = "csv" | "job"
+const TARGET_AUDIT_METHODS: readonly InviteTargetAuditTransportMethod[] = ["csv", "job"]
+function inviteTargetAuditClient(fetchImplementation: typeof fetch, observer?: ConstructorParameters<typeof DiscordClient>[0]["observer"]) {
+  return new DiscordClient({
+    token: "synthetic-target-audit-token", apiBaseUrl: "https://target-audit-client.invalid/api/v10",
+    fetchImplementation: async (input, options) => {
+      assert.equal(new URL(String(input)).hostname, "target-audit-client.invalid")
+      assert.equal(options?.method, "GET")
+      assert.equal(options?.redirect, "error")
+      assert.equal(options?.body, undefined)
+      assert.equal(new Headers(options?.headers).get("Authorization"), "Bot synthetic-target-audit-token")
+      assert.equal(new Headers(options?.headers).get("X-Audit-Log-Reason"), null)
+      return fetchImplementation(input, options)
+    },
+    maxRetries: 3,
+    sleep: async () => assert.fail("An invite target-audit read must never retry"),
+    ...(observer ? { observer } : {}),
+  })
+}
+function invokeInviteTargetAudit(client: DiscordClient, method: InviteTargetAuditTransportMethod, options: { signal?: AbortSignal } = {}) {
+  return method === "csv" ? client.getInviteTargetUsersForAudit(TARGET_AUDIT_CODE, options) : client.getInviteTargetUsersJobStatusForAudit(TARGET_AUDIT_CODE, options)
+}
+
+test("Discord invite target-audit transport preserves complete raw CSV and nullable job metadata without creation projections", () => withEventInviteOfflineTraffic(async () => {
+  const csv = `"user_id"\r\n${Array.from({ length: 2000 }, (_, index) => `"${100000 + index}"`).join("\r\n")}\r\n`
+  const calls: Array<{ method: string | undefined; path: string; query: string; accept: string | null }> = []
+  const client = inviteTargetAuditClient(async (input, options) => {
+    const url = new URL(String(input))
+    calls.push({ method: options?.method, path: url.pathname, query: url.search, accept: new Headers(options?.headers).get("Accept") })
+    return url.pathname.endsWith("job-status") ? jsonResponse(TARGET_AUDIT_JOB) : new Response(csv, { status: 200 })
+  })
+  assert.equal(typeof client.getInviteTargetUsersForAudit, "function", "The bounded raw recipient CSV audit API must exist")
+  assert.equal(typeof client.getInviteTargetUsersJobStatusForAudit, "function", "The bounded raw recipient job audit API must exist")
+  assert.ok(Buffer.byteLength(csv) > 4096)
+  assert.equal(await client.getInviteTargetUsersForAudit(TARGET_AUDIT_CODE), csv)
+  const job = await client.getInviteTargetUsersJobStatusForAudit(TARGET_AUDIT_CODE)
+  assert.deepEqual(job, TARGET_AUDIT_JOB)
+  assert.equal(Object.isFrozen(job), true)
+  assert.equal(Object.isFrozen((job as typeof TARGET_AUDIT_JOB).future), true)
+  assert.deepEqual(calls, [
+    { method: "GET", path: "/api/v10/invites/synthetic-target-audit-capability/target-users", query: "", accept: "text/csv" },
+    { method: "GET", path: "/api/v10/invites/synthetic-target-audit-capability/target-users/job-status", query: "", accept: "application/json" },
+  ])
+  const incomplete = await inviteTargetAuditClient(async () => jsonResponse({ future: null })).getInviteTargetUsersJobStatusForAudit(TARGET_AUDIT_CODE)
+  assert.deepEqual(incomplete, { future: null })
+  for (const key of ["status", "total_users", "processed_users", "created_at", "completed_at", "error_message"]) assert.equal(Object.hasOwn(incomplete as object, key), false)
+  assert.equal(await inviteTargetAuditClient(async () => new Response("user_id\n", { status: 200 })).getInviteTargetUsersForAudit(TARGET_AUDIT_CODE), "user_id\n")
+  assert.equal(await inviteTargetAuditClient(async () => new Response("\uFEFFuser_id\n", { status: 200 })).getInviteTargetUsersForAudit(TARGET_AUDIT_CODE), "user_id\n")
+}))
+
+test("Discord invite target-audit transport encodes one private path segment and refuses caller overrides before HTTP or callbacks", () => withEventInviteOfflineTraffic(async () => {
+  let callbacks = 0, calls = 0
+  const client = inviteTargetAuditClient(async input => {
+    calls++
+    const url = new URL(String(input))
+    assert.match(url.pathname, /^\/api\/v10\/invites\/private%2Ftarget%3Fx%3D1%23part\/target-users(?:\/job-status)?$/u)
+    assert.equal(url.search, ""); assert.equal(url.hash, "")
+    return url.pathname.endsWith("job-status") ? jsonResponse(TARGET_AUDIT_JOB) : new Response("user_id\n", { status: 200 })
+  })
+  await client.getInviteTargetUsersForAudit("private/target?x=1#part")
+  await client.getInviteTargetUsersJobStatusForAudit("private/target?x=1#part")
+  assert.equal(calls, 2)
+  calls = 0
+  for (const code of ["", ".", "..", "\ud800", "private\ncode", "x".repeat(257), { toString() { callbacks++; return TARGET_AUDIT_CODE } }]) {
+    await assert.rejects(client.getInviteTargetUsersForAudit(code as never))
+    await assert.rejects(client.getInviteTargetUsersJobStatusForAudit(code as never))
+  }
+  for (const method of TARGET_AUDIT_METHODS) for (const options of [
+    { auditReason: "private-target-audit-reason" }, { body: {} }, { query: {} }, { authentication: "none" }, { automaticRateLimitRetry: true }, { expectedSuccessStatus: 204 }, { responseFormat: "json" }, { maxResponseBytes: Infinity },
+    Object.create({ signal: new AbortController().signal }), Object.create({ auditReason: "private-target-audit-reason" }),
+    Object.defineProperty({}, "signal", { enumerable: true, get() { callbacks++; return new AbortController().signal } }),
+    new Proxy({}, { ownKeys() { callbacks++; return [] } }),
+  ]) await assert.rejects(invokeInviteTargetAudit(client, method, options as never))
+  assert.equal(callbacks, 0); assert.equal(calls, 0)
+}))
+
+test("Discord invite target-audit transport enforces exact200 private numeric diagnostics and no request retries", () => withEventInviteOfflineTraffic(async () => {
+  for (const method of TARGET_AUDIT_METHODS) {
+    for (const status of [201, 202, 204, 400, 408, 429, 503]) for (const code of [50013, "50013", -1, 1.5, Number.MAX_SAFE_INTEGER + 1, null]) {
+      let calls = 0
+      const observations: RecordedObservation[] = []
+      const client = inviteTargetAuditClient(async () => { calls++; return status === 204 ? new Response(null, { status }) : jsonResponse({ code, message: "private-target-audit-provider", retry_after: 0.001 }, status) }, recordingObserver(observations))
+      await assert.rejects(invokeInviteTargetAudit(client, method), error => {
+        assert.ok(error instanceof Error)
+        assert.equal(Object.hasOwn(error, "cause"), false)
+        if (error instanceof DiscordApiError) assert.equal(error.code, code === 50013 ? 50013 : undefined)
+        assert.doesNotMatch(String(error) + JSON.stringify(error) + JSON.stringify(observations), /private-target-audit|synthetic-target-audit-capability|synthetic-target-audit-token/u)
+        return true
+      })
+      assert.equal(calls, 1)
+    }
+    for (const bodyFailure of [false, true]) {
+      let calls = 0
+      const client = inviteTargetAuditClient(async () => {
+        calls++
+        if (!bodyFailure) throw new Error("private-target-audit-network")
+        const response = new Response(null, { status: 200 })
+        Object.defineProperty(response, "text", { value: async () => { throw new Error("private-target-audit-body") } })
+        return response
+      })
+      await assert.rejects(invokeInviteTargetAudit(client, method), error => {
+        assert.ok(error instanceof Error)
+        assert.equal(Object.hasOwn(error, "cause"), false)
+        assert.doesNotMatch(String(error) + JSON.stringify(error), /private-target-audit/u)
+        return true
+      })
+      assert.equal(calls, 1)
+    }
+  }
+}))
+
+test("Discord invite target-audit transport applies separate raw CSV and job bounds and rejects hostile decoded graphs", () => withEventInviteOfflineTraffic(async () => {
+  let csv = `é${"x".repeat(262144 - 2)}`
+  const client = inviteTargetAuditClient(async () => new Response(csv, { status: 200 }))
+  assert.equal(Buffer.byteLength(csv), 262144)
+  assert.equal(await client.getInviteTargetUsersForAudit(TARGET_AUDIT_CODE), csv)
+  csv += "x"
+  await assert.rejects(client.getInviteTargetUsersForAudit(TARGET_AUDIT_CODE), /local response bound/u)
+  const unpaired = inviteTargetAuditClient(async () => {
+    const response = new Response(null, { status: 200 })
+    Object.defineProperty(response, "text", { value: async () => "\ud800" })
+    return response
+  })
+  await assert.rejects(unpaired.getInviteTargetUsersForAudit(TARGET_AUDIT_CODE), error => { assert.ok(error instanceof Error); assert.equal(Object.hasOwn(error, "cause"), false); return true })
+  const base = JSON.stringify({ future: "" }), cap = 65536
+  let body = base.replace('"future":""', `"future":"${"x".repeat(cap - Buffer.byteLength(base) - 2)}é"`)
+  const jobs = inviteTargetAuditClient(async () => new Response(body, { status: 200 }))
+  assert.deepEqual(await jobs.getInviteTargetUsersJobStatusForAudit(TARGET_AUDIT_CODE), JSON.parse(body))
+  body = body.replace("é", "éx")
+  await assert.rejects(jobs.getInviteTargetUsersJobStatusForAudit(TARGET_AUDIT_CODE), /local response bound/u)
+  for (const raw of [null, [], "private-target-audit-body", { future: "\ud800" }, { future: Array(1001).fill(null) }, Object.fromEntries(Array.from({ length: 129 }, (_, index) => [String(index), null]))]) {
+    body = JSON.stringify(raw)
+    await assert.rejects(jobs.getInviteTargetUsersJobStatusForAudit(TARGET_AUDIT_CODE))
+  }
+  for (const raw of ["", "{malformed", '{"toJSON":"private-target-audit"}', '{"__proto__":{}}', '{"future":-0}']) { body = raw; await assert.rejects(jobs.getInviteTargetUsersJobStatusForAudit(TARGET_AUDIT_CODE)) }
+  let nested: unknown = null
+  for (let i = 0; i < 18; i++) nested = { nested }
+  body = JSON.stringify(nested)
+  await assert.rejects(jobs.getInviteTargetUsersJobStatusForAudit(TARGET_AUDIT_CODE))
+}))
+
+test("Discord invite target-audit transport honors private native abort before and after raw response acceptance", () => withEventInviteOfflineTraffic(async () => {
+  let callbacks = 0
+  for (const method of TARGET_AUDIT_METHODS) {
+    let calls = 0
+    const early = new AbortController(); early.abort(new Error("private-target-audit-abort"))
+    const client = inviteTargetAuditClient(async () => { calls++; return jsonResponse(TARGET_AUDIT_JOB) })
+    await assert.rejects(invokeInviteTargetAudit(client, method, { signal: early.signal }))
+    assert.equal(calls, 0)
+    const late = new AbortController(), options: { signal?: AbortSignal } = { signal: late.signal }
+    const delayed = inviteTargetAuditClient(async () => {
+      calls++
+      const response = new Response(null, { status: 200 })
+      Object.defineProperty(response, "text", { value: async () => {
+        delete options.signal
+        Object.defineProperty(late.signal, "aborted", { get() { callbacks++; return false } })
+        Object.defineProperty(late.signal, "throwIfAborted", { value() { callbacks++ } })
+        late.abort(new Error("private-target-audit-abort"))
+        return method === "csv" ? "user_id\n100000\n" : JSON.stringify(TARGET_AUDIT_JOB)
+      } })
+      return response
+    })
+    await assert.rejects(invokeInviteTargetAudit(delayed, method, options), error => { assert.ok(error instanceof Error); assert.equal(Object.hasOwn(error, "cause"), false); assert.doesNotMatch(String(error) + JSON.stringify(error), /private-target-audit/u); return true })
+    assert.equal(calls, 1)
+    const hostile = new AbortController().signal
+    Object.setPrototypeOf(hostile, new Proxy(AbortSignal.prototype, { getPrototypeOf() { callbacks++; return AbortSignal.prototype } }))
+    await assert.rejects(invokeInviteTargetAudit(client, method, { signal: hostile }))
+  }
+  assert.equal(callbacks, 0)
+}))
+
+test("Discord invite target-audit transport does not inherit unselected internal request controls", () => withEventInviteOfflineTraffic(async () => {
+  let callbacks = 0, calls = 0
+  const responses = [new Response("user_id\n", { status: 200 }), jsonResponse(TARGET_AUDIT_JOB)]
+  const client = inviteTargetAuditClient(async () => responses[calls++]!)
+  const keys = ["auditReason", "authentication", "automaticRateLimitRetry", "responseFormat"] as const
+  const previous = new Map(keys.map(key => [key, Object.getOwnPropertyDescriptor(Object.prototype, key)]))
+  try {
+    for (const key of keys) Object.defineProperty(Object.prototype, key, { configurable: true, get() { callbacks++; return undefined } })
+    assert.equal(await client.getInviteTargetUsersForAudit(TARGET_AUDIT_CODE), "user_id\n")
+    assert.deepEqual(await client.getInviteTargetUsersJobStatusForAudit(TARGET_AUDIT_CODE), TARGET_AUDIT_JOB)
+  } finally {
+    for (const key of keys) {
+      const original = previous.get(key)
+      if (original) Object.defineProperty(Object.prototype, key, original)
+      else Reflect.deleteProperty(Object.prototype, key)
+    }
+  }
+  assert.equal(callbacks, 0)
+  assert.equal(calls, 2)
+}))

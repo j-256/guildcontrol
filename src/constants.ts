@@ -647,6 +647,7 @@ export const CONNECTOR_LIMITS = Object.freeze({
   eventInviteAllowlist: 100,
   inviteStreamUserAllowlist: 100,
   inviteTargetApplicationAllowlist: 100,
+  inviteTargetGuildAllowlist: 100,
   channelTypeConversionAllowlist: 100,
   channelTypeConversionObservedThreads: 1_000,
   permissionSyncChangedTargets: 100,

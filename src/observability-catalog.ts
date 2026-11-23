@@ -121,6 +121,7 @@ export const MCP_TOOL_RISK_CLASSES = Object.freeze({
   get_guild_media: "discord-read",
   get_guild_ban: "discord-read",
   get_guild_invite: "discord-read",
+  get_invite_target_users_job_status: "discord-read",
   get_guild_onboarding: "discord-read",
   get_automod_rule: "discord-read",
   get_connector_status: "discord-read",
@@ -168,6 +169,7 @@ export const MCP_TOOL_RISK_CLASSES = Object.freeze({
   list_guild_audit_entries: "discord-read",
   list_guild_bans: "discord-read",
   list_guild_invites: "discord-read",
+  list_invite_target_users: "discord-read",
   list_guild_voice_regions: "discord-read",
   list_guild_members: "discord-read",
   list_guild_emojis: "discord-read",
@@ -292,6 +294,8 @@ export type McpToolName = keyof typeof MCP_TOOL_RISK_CLASSES
 export type McpToolRiskClass = typeof MCP_TOOL_RISK_CLASSES[McpToolName]
 
 export const DISCORD_REST_OPERATIONS = Object.freeze({
+  get_invite_target_users_for_audit: "GET",
+  get_invite_target_users_job_status_for_audit: "GET",
   get_current_application_for_invite: "GET",
   get_invite_target_application: "GET",
   get_invite_target_voice_state: "GET",
