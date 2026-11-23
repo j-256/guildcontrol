@@ -2950,3 +2950,33 @@ test("channel type conversion coordination retains claims for a foreign completi
   }), WriteCoordinationQuarantinedError)
   assert.equal((await claimFiles(bad.directory)).length, selected.length)
 })
+
+
+test("invite recipient coordination supports exact full role scope and rejects foreign topology", async context => {
+  const roles = Array.from({ length: 250 }, (_, index) => writeResourceTarget("role", String(400000000000000001n + BigInt(index))))
+  const selected = [writeResourceTarget("channel", CHANNEL_ID), writeGuildCollectionTarget("invites", GUILD_ID)]
+  const valid = await fixture(context)
+  assert.equal(await valid.coordinator.run(intent([...selected, ...roles], { kind: "invite-target-change" as OperationKind }), async () => "ok"), "ok")
+  assert.deepEqual(await claimFiles(valid.directory), [])
+  for (const targets of [[selected[0]!], [...selected, selected[0]!], [...selected, writeResourceTarget("member", MESSAGE_ID)], [...selected, ...roles, writeResourceTarget("role", "900000000000000001")], [selected[0]!, writeGuildCollectionTarget("roles", GUILD_ID)]]) {
+    const invalid = await fixture(context)
+    await assert.rejects(invalid.coordinator.run(intent(targets, { kind: "invite-target-change" as OperationKind }), async () => assert.fail("Invalid invite recipient topology must not run")), WriteCoordinationStateError)
+    assert.deepEqual(await claimFiles(invalid.directory), [])
+  }
+  const creation = await fixture(context)
+  assert.equal(await creation.coordinator.run(intent([...selected, ...roles, writeGuildCollectionTarget("scheduled-events", GUILD_ID)], { kind: "invite-creation" }), async () => "ok"), "ok")
+})
+
+test("pending invite recipient changes quarantine intersecting role and invite writers after restart", async context => {
+  const f = await fixture(context), disk = new FileOperationStore(join(f.root, "operations"))
+  const targets = [writeResourceTarget("channel", CHANNEL_ID), writeGuildCollectionTarget("invites", GUILD_ID), writeResourceTarget("role", MESSAGE_ID)]
+  const coordinator = new FileWriteCoordinator(f.directory, disk, { ownerPid: DEAD_PID, processAlive: () => false })
+  await assert.rejects(coordinator.run(intent(targets, { kind: "invite-target-change" as OperationKind }), async () => {
+    await disk.reserve(receipt("pending", { kind: "invite-target-change" as StandardGuildOperationKind }))
+    throw new Error("synthetic interrupted invite recipient change")
+  }))
+  assert.equal((await claimFiles(f.directory)).length, targets.length)
+  const restarted = new FileWriteCoordinator(f.directory, disk, { processAlive: () => false })
+  for (const intentValue of [intent([writeResourceTarget("role", MESSAGE_ID)], { kind: "role-configuration", operationKey: OTHER_OPERATION_KEY }), intent(targets.slice(0, 2), { kind: "invite-creation", operationKey: OTHER_OPERATION_KEY })]) await assert.rejects(restarted.run(intentValue, async () => assert.fail("Pending invite change must quarantine intersections")), WriteCoordinationQuarantinedError)
+  assert.equal((await claimFiles(f.directory)).length, targets.length)
+})

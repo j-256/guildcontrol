@@ -360,6 +360,10 @@ test("configuration strictly parses the MCP tool surface and risk-separated tool
     interactionsEnabled: false,
     inviteAuditEnabled: false,
     inviteTargetAuditEnabled: false,
+    inviteTargetChangesEnabled: false,
+    inviteTargetChangeGuildIds: [],
+    inviteTargetChangeChannelIds: [],
+    inviteTargetUserIds: [],
     inviteTargetGuildIds: [],
     inviteCapabilityRootCount: 0,
     inviteCreationChannelIds: [],
@@ -1937,6 +1941,10 @@ test("configuration and policy require an exact administration guild and protect
     interactionsEnabled: false,
     inviteAuditEnabled: false,
     inviteTargetAuditEnabled: false,
+    inviteTargetChangesEnabled: false,
+    inviteTargetChangeGuildIds: [],
+    inviteTargetChangeChannelIds: [],
+    inviteTargetUserIds: [],
     inviteTargetGuildIds: [],
     inviteCapabilityRootCount: 0,
     inviteCreationChannelIds: [],
@@ -6029,6 +6037,10 @@ test("scope policy enforces guild, read channel, and deletion channel allowlists
     interactionsEnabled: false,
     inviteAuditEnabled: false,
     inviteTargetAuditEnabled: false,
+    inviteTargetChangesEnabled: false,
+    inviteTargetChangeGuildIds: [],
+    inviteTargetChangeChannelIds: [],
+    inviteTargetUserIds: [],
     inviteTargetGuildIds: [],
     inviteCapabilityRootCount: 0,
     inviteCreationChannelIds: [],
@@ -7634,4 +7646,46 @@ test("invite target audit has independent exact guild and channel read authority
   ids.clear(); ids.add(OTHER_GUILD_ID)
   assert.doesNotThrow(() => copied.assertInviteTargetAuditable(GUILD_ID, CHANNEL_ID))
   assert.throws(() => copied.assertInviteTargetAuditable(OTHER_GUILD_ID, CHANNEL_ID), PolicyError)
+})
+
+
+test("existing invite recipient changes use independent exact location and changed-user scopes", () => {
+  const input = { token: TOKEN, readScope: { guildIds: [GUILD_ID], channelIds: [CHANNEL_ID] }, scopes: { inviteTargetChangeGuildIds: [GUILD_ID], inviteTargetChangeChannelIds: [CHANNEL_ID], inviteTargetUserIds: [USER_ID] } }
+  const disabled = loadConnectorConfig(input)
+  assert.equal(disabled.allowInviteTargetChanges, false)
+  assert.throws(() => new ScopePolicy(disabled).assertInviteTargetChangeAllowed(GUILD_ID, CHANNEL_ID), PolicyError)
+  const loaded = loadConnectorConfig({ ...input, capabilities: { inviteTargetChanges: true } }), policy = new ScopePolicy(loaded)
+  assert.doesNotThrow(() => policy.assertInviteTargetChangeAllowed(GUILD_ID, CHANNEL_ID))
+  assert.doesNotThrow(() => policy.assertInviteTargetUsersChangeAllowed([USER_ID]))
+  assert.equal(loaded.allowInviteCreation, false); assert.equal(loaded.allowInviteTargetAudit, false); assert.deepEqual(loaded.inviteCapabilityRoots, [])
+  assert.equal(policy.describe().inviteTargetChangesEnabled, true)
+  for (const [guild, channel] of [[OTHER_GUILD_ID, CHANNEL_ID], [GUILD_ID, OTHER_CHANNEL_ID], ["01", CHANNEL_ID]]) assert.throws(() => policy.assertInviteTargetChangeAllowed(guild!, channel!), PolicyError)
+  for (const ids of [[], [OTHER_USER_ID], [USER_ID, USER_ID], ["0"], ["01"], ["18446744073709551616"]]) assert.throws(() => policy.assertInviteTargetUsersChangeAllowed(ids), PolicyError)
+  for (const name of ["inviteTargetChangeGuildIds", "inviteTargetChangeChannelIds", "inviteTargetUserIds"]) {
+    assert.throws(() => loadConnectorConfig({ ...input, capabilities: { inviteTargetChanges: true }, scopes: { ...input.scopes, [name]: [] } }))
+    for (const id of ["0", "01", "18446744073709551616"]) assert.throws(() => loadConnectorConfig({ ...input, scopes: { ...input.scopes, [name]: [id] } }))
+  }
+  const users = new Set([USER_ID]), copy = new ScopePolicy({ ...loaded, inviteTargetUserIds: users })
+  users.clear(); users.add(OTHER_USER_ID)
+  assert.doesNotThrow(() => copy.assertInviteTargetUsersChangeAllowed([USER_ID]))
+  assert.throws(() => copy.assertInviteTargetUsersChangeAllowed([OTHER_USER_ID]), PolicyError)
+  let callbacks = 0
+  const invalid = new ScopePolicy({ ...loaded, inviteTargetUserIds: new Set([USER_ID, { toString(): string { callbacks++; return OTHER_USER_ID } }]) as ReadonlySet<string> })
+  assert.equal(invalid.describe().inviteTargetChangesEnabled, false)
+  assert.deepEqual(invalid.describe().inviteTargetUserIds, [])
+  assert.throws(() => invalid.assertInviteTargetChangeAllowed(GUILD_ID, CHANNEL_ID), PolicyError)
+  const hostile = Object.defineProperty([USER_ID], "0", { enumerable: true, get() { callbacks++; return USER_ID } })
+  assert.throws(() => policy.assertInviteTargetUsersChangeAllowed(hostile), PolicyError)
+  assert.equal(callbacks, 0)
+})
+
+test("existing invite persistent role review retains separate role scope and Gateway without requiring creation", () => {
+  const input = { token: TOKEN, identity: { applicationId: APPLICATION_ID, botId: BOT_ID }, gateway: { enabled: true }, readScope: { guildIds: [GUILD_ID], channelIds: [CHANNEL_ID] }, capabilities: { inviteTargetChanges: true, inviteRoleAssignment: true }, scopes: { inviteTargetChangeGuildIds: [GUILD_ID], inviteTargetChangeChannelIds: [CHANNEL_ID], inviteTargetUserIds: [USER_ID], inviteRoleIds: [ROLE_ID] } }
+  const loaded = loadConnectorConfig(input), policy = new ScopePolicy(loaded)
+  assert.equal(loaded.allowInviteCreation, false); assert.deepEqual(loaded.inviteCapabilityRoots, [])
+  assert.doesNotThrow(() => policy.assertInviteRoleAssignmentAllowed([ROLE_ID]))
+  assert.equal(policy.describe().inviteRoleAssignmentEnabled, true)
+  assert.throws(() => policy.assertInviteRoleAssignmentAllowed([OTHER_ROLE_ID]), PolicyError)
+  assert.throws(() => loadConnectorConfig({ ...input, gateway: { enabled: false } }), /gateway.enabled/u)
+  assert.throws(() => loadConnectorConfig({ ...input, capabilities: { inviteRoleAssignment: true } }), /inviteCreation|inviteTargetChanges/u)
 })

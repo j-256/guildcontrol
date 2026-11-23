@@ -1,3 +1,5 @@
+import { normalizeInviteTargetChangeRequest, type InviteTargetChangeRequest } from "../src/invite-target-change.js"
+import { InviteTargetChangeExecutionError, type InviteTargetChangePlan, type InviteTargetChangeResult } from "../src/invite-target-change-service.js"
 import { INVITE_TARGET_AUDIT_LIMITS, decodeInviteTargetUsersCursor, encodeInviteTargetUsersCursor, inviteTargetUsersSetDigest, inviteTargetUsersView, snapshotInviteTargetUsers, type InviteTargetAuditRequest, type InviteTargetUsersListRequest } from "../src/invite-target-audit.js"
 import type { InviteTargetUsersListResult, InviteTargetUsersJobStatusResult } from "../src/invite-target-audit-service.js"
 import { normalizeListThreadsRequest, normalizeSearchThreadsRequest, parseThreadDiscoveryMetadataPage, parseThreadSearchResponse, projectThreadDiscoveryPage, projectThreadSearchPage, assertThreadDiscoveryContinuation } from "../src/thread-discovery.js"
@@ -4282,6 +4284,31 @@ function inviteTargetListFixture(request: InviteTargetUsersListRequest): InviteT
 }
 function inviteTargetJobFixture(request: InviteTargetAuditRequest): InviteTargetUsersJobStatusResult {
   return { ...inviteTargetAuditFixtureContext(request), job: { status: 3, statusName: "failed", totalUsers: 3, processedUsers: 2, createdAt: "2026-11-23T01:00:00.123456789Z", completedAt: null, errorPresent: true, unknownFieldCount: 0 }, atomicSnapshotVerified: false, jobAttributionVerified: false, currentRecipientSetVerified: false }
+}
+
+const INVITE_TARGET_CHANGE_PLAN_DIGEST = `hmac-sha256:${"8".repeat(64)}`
+function inviteTargetChangeFixturePlan(request: InviteTargetChangeRequest, noOp = false): InviteTargetChangePlan {
+  const normalized = normalizeInviteTargetChangeRequest(request)
+  const changed = noOp ? [] : [...normalized.userIds], beforeCount = noOp || request.action === "add" ? 1 : changed.length + 1
+  const afterCount = beforeCount + (request.action === "add" ? changed.length : -changed.length)
+  return { guildId: request.guildId, channelId: request.channelId, inviteRef: request.inviteRef, action: request.action, applicationId: APPLICATION_ID, botId: BOT_ID,
+    invite: { type: 0, guildId: request.guildId, channelId: request.channelId, inviterUserId: BOT_ID, createdAt: "2026-11-23T00:00:00.000Z", expiresAt: "2026-11-23T01:00:00.000Z", maxAgeSeconds: 3600, maxUses: 10, uses: 1, temporaryMembership: false, flags: 0, roleIds: [], target: { kind: "ordinary" } },
+    access: { complete: true, manageGuild: true, manageRoles: false, botIsGuildOwner: false, botAdministrator: false, basis: "local-guild-owner-or-manage-guild" },
+    roleAssignment: { kind: "none" }, requestedUserIds: normalized.userIds, changedUserIds: changed,
+    before: { userCount: beforeCount, setDigest: `hmac-sha256:${"a".repeat(64)}` }, after: { userCount: afterCount, setDigest: `hmac-sha256:${(noOp ? "a" : "b").repeat(64)}` },
+    job: { status: 0, statusName: "unspecified", totalUsers: 0, processedUsers: 0, createdAt: null, completedAt: null, errorPresent: false, unknownFieldCount: 0 },
+    auditReason: request.auditReason, operationKeyHash: normalized.operationKeyHash, createdAt: "2026-11-23T00:00:01.000Z", digest: INVITE_TARGET_CHANGE_PLAN_DIGEST, writeRequired: !noOp,
+    atomicSnapshotVerified: false, externalConcurrencyExcluded: false, jobAttributionVerified: false, acceptanceDuringChangeExcluded: false, reviewReasonSentToDiscord: false, schemaVersion: 1, status: noOp ? "already-current" : "planned",
+    risks: ["One non-retried native mutation"], warnings: ["Recipient removal never revokes existing roles"],
+  }
+}
+function inviteTargetChangeFixtureResult(request: InviteTargetChangeRequest, noOp = false): InviteTargetChangeResult {
+  const plan = inviteTargetChangeFixturePlan(request, noOp)
+  return { guildId: request.guildId, channelId: request.channelId, inviteRef: request.inviteRef, action: request.action, applicationId: APPLICATION_ID, botId: BOT_ID,
+    activityId: noOp ? null : "invite-target-change-activity", changedUserIds: plan.changedUserIds, changedUserCount: plan.changedUserIds.length,
+    beforeUserCount: plan.before.userCount, afterUserCount: plan.after.userCount, observedUserCount: plan.after.userCount, observedSetDigest: plan.after.setDigest,
+    mutationAcknowledged: !noOp, readbackMatched: true, atomicSnapshotVerified: false, externalConcurrencyExcluded: false, jobAttributionVerified: false, acceptanceDuringChangeExcluded: false, reviewReasonSentToDiscord: false,
+    operationKeyHash: plan.operationKeyHash, planDigest: plan.digest, schemaVersion: 1, status: noOp ? "already-current" : "completed" }
 }
 
 function fixtureStreamInvitePlan(request: InviteCreationRequest) {
@@ -9830,6 +9857,10 @@ function fixturePolicy(): PolicyDescription {
     interactionsEnabled: false,
     inviteAuditEnabled: false,
     inviteTargetAuditEnabled: false,
+    inviteTargetChangesEnabled: false,
+    inviteTargetChangeGuildIds: [],
+    inviteTargetChangeChannelIds: [],
+    inviteTargetUserIds: [],
     inviteTargetGuildIds: [],
     inviteCapabilityRootCount: 0,
     inviteCreationChannelIds: [],
@@ -10288,6 +10319,10 @@ function serviceFixture(overrides: {
   guildDepartureError?: Error
   guildDeparturePlanDigest?: string
   inviteDeletionError?: Error
+  inviteTargetChangeError?: Error
+  inviteTargetChangePlan?: Record<string, unknown>
+  inviteTargetChangeResult?: Record<string, unknown>
+  inviteTargetChangeNoOp?: boolean
   inviteTargetListResult?: Record<string, unknown>
   inviteTargetJobResult?: Record<string, unknown>
   inviteDeletionPlanDigest?: string
@@ -10626,6 +10661,8 @@ function serviceFixture(overrides: {
     inviteDeletionList: 0,
     inviteDeletionPlan: 0,
     inviteCreationExecute: 0,
+    inviteTargetChangePlan: 0,
+    inviteTargetChangeExecute: 0,
     inviteTargetUsersList: 0,
     inviteTargetJobStatus: 0,
     inviteCreationPlan: 0,
@@ -12457,6 +12494,15 @@ function serviceFixture(overrides: {
         status: "completed" as const,
         verified: true as const,
       }
+    },
+    async planInviteTargetChange(request) {
+      calls.inviteTargetChangePlan++
+      return overrides.inviteTargetChangePlan as unknown as InviteTargetChangePlan ?? inviteTargetChangeFixturePlan(request, overrides.inviteTargetChangeNoOp)
+    },
+    async executeInviteTargetChange(request) {
+      calls.inviteTargetChangeExecute++
+      if (overrides.inviteTargetChangeError) throw overrides.inviteTargetChangeError
+      return overrides.inviteTargetChangeResult as unknown as InviteTargetChangeResult ?? inviteTargetChangeFixtureResult(request, overrides.inviteTargetChangeNoOp)
     },
     async listInviteTargetUsers(request) {
       calls.inviteTargetUsersList++
@@ -16458,6 +16504,8 @@ test("MCP server advertises bounded tools with accurate write annotations", asyn
       "search_guild_members",
       "list_guild_bans",
       "get_guild_ban",
+      "plan_invite_target_change",
+      "execute_invite_target_change",
       "list_invite_target_users",
       "get_invite_target_users_job_status",
       "list_guild_invites",
@@ -45794,5 +45842,113 @@ test("MCP invite target inspection preserves unspecified nullable job observatio
     const response = await rejected.client.callTool({ name: "get_invite_target_users_job_status", arguments: request })
     assert.equal(response.isError, true)
     assert.doesNotMatch(JSON.stringify(response), new RegExp(PRIVATE_INVITE_CODE))
+  }
+})
+
+
+test("MCP existing invite recipient changes require signed reviewed consent and return scoped observations", async context => {
+  const messages: string[] = []
+  const { client, calls } = await connectedFixture(context, { elicitationHandler: async request => { messages.push(request.params.message); return { action: "accept", content: { approve: true } } } })
+  const request = { guildId: GUILD_ID, channelId: CHANNEL_ID, inviteRef: INVITE_REF, action: "add", userIds: [USER_ID], auditReason: "Review exact recipient access", operationKey: "invite-target-mcp-operation-0001" }
+  const plan = await client.callTool({ name: "plan_invite_target_change", arguments: request })
+  assert.equal(plan.isError, undefined)
+  assert.equal(structuredContent(plan).writeRequired, true)
+  const result = await client.callTool({ name: "execute_invite_target_change", arguments: { ...request, planDigest: INVITE_TARGET_CHANGE_PLAN_DIGEST } })
+  assert.equal(result.isError, undefined)
+  assert.equal(structuredContent(result).status, "completed")
+  assert.equal(structuredContent(result).mutationAcknowledged, true)
+  assert.equal(structuredContent(result).externalConcurrencyExcluded, false)
+  assert.equal(calls.inviteTargetChangeExecute, 1); assert.equal(messages.length, 1)
+  for (const text of [GUILD_ID, CHANNEL_ID, USER_ID, "persistent", "partial", "membership", "atomic", INVITE_TARGET_CHANGE_PLAN_DIGEST]) assert.ok(messages[0]!.toLowerCase().includes(text.toLowerCase()), text)
+  assert.equal(calls.inviteCreationExecute, 0); assert.equal(calls.inviteDeletionExecute, 0)
+})
+
+test("MCP existing invite recipient changes refuse malformed selectors decline and stale review", async context => {
+  const request = { guildId: GUILD_ID, channelId: CHANNEL_ID, inviteRef: INVITE_REF, action: "remove", userIds: [USER_ID], auditReason: "Review recipient removal", operationKey: "invite-target-mcp-operation-0002" }
+  const fixture = await connectedFixture(context, { elicitationHandler: async () => ({ action: "decline" }) })
+  for (const change of [{ code: PRIVATE_INVITE_CODE }, { inviteRef: PRIVATE_INVITE_CODE }, { userIds: [] }, { userIds: ["01"] }, { userIds: [USER_ID, USER_ID] }, { acknowledgePersistentGrants: false }, { guildId: "01" }, { roleIds: [ROLE_ID] }]) assert.equal((await fixture.client.callTool({ name: "plan_invite_target_change", arguments: { ...request, ...change } })).isError, true)
+  assert.equal(fixture.calls.inviteTargetChangePlan, 0)
+  const declined = await fixture.client.callTool({ name: "execute_invite_target_change", arguments: request })
+  assert.equal(structuredContent(declined).status, "confirmation-declined")
+  assert.equal(fixture.calls.inviteTargetChangeExecute, 0)
+  const stale = await fixture.client.callTool({ name: "execute_invite_target_change", arguments: { ...request, planDigest: `hmac-sha256:${"7".repeat(64)}` } })
+  assert.equal(stale.isError, true); assert.equal(structuredContent(stale).status, "plan-changed")
+  assert.equal(fixture.calls.inviteTargetChangeExecute, 0)
+})
+
+test("MCP existing invite recipient no-op avoids confirmation and rejects raw result capabilities", async context => {
+  const request = { guildId: GUILD_ID, channelId: CHANNEL_ID, inviteRef: INVITE_REF, action: "add" as const, userIds: [USER_ID], auditReason: "Review exact recipient access", operationKey: "invite-target-mcp-operation-0003" }
+  let confirmations = 0
+  const noOp = await connectedFixture(context, { serviceOverrides: { inviteTargetChangeNoOp: true }, elicitationHandler: async () => { confirmations++; return { action: "accept", content: { approve: true } } } })
+  assert.equal(structuredContent(await noOp.client.callTool({ name: "execute_invite_target_change", arguments: request })).status, "already-current")
+  assert.equal(confirmations, 0)
+  for (const change of [{ code: PRIVATE_INVITE_CODE }, { roleAssignment: { kind: "none", raw: PRIVATE_INVITE_CODE } }, { atomicSnapshotVerified: true }, { changedUserIds: [USER_ID, USER_ID] }, { channelId: "200000000000000009" }]) {
+    const fixture = await connectedFixture(context, { serviceOverrides: { inviteTargetChangePlan: { ...inviteTargetChangeFixturePlan(request), ...change } } })
+    const result = await fixture.client.callTool({ name: "plan_invite_target_change", arguments: request })
+    assert.equal(result.isError, true); assert.doesNotMatch(JSON.stringify(result), new RegExp(PRIVATE_INVITE_CODE))
+  }
+  const badResult = await connectedFixture(context, { serviceOverrides: { inviteTargetChangeResult: { ...inviteTargetChangeFixtureResult(request), code: PRIVATE_INVITE_CODE } }, elicitationHandler: async () => ({ action: "accept", content: { approve: true } }) })
+  const rejected = await badResult.client.callTool({ name: "execute_invite_target_change", arguments: request })
+  assert.equal(rejected.isError, true); assert.doesNotMatch(JSON.stringify(rejected), new RegExp(PRIVATE_INVITE_CODE))
+})
+
+
+test("MCP existing invite recipient signed state binds every selector and persistent partial-role review", async context => {
+  const request: InviteTargetChangeRequest = { guildId: GUILD_ID, channelId: CHANNEL_ID, inviteRef: INVITE_REF, action: "add", userIds: [USER_ID, OTHER_USER_ID], auditReason: "Review persistent invite access", operationKey: "invite-target-mcp-signed-operation", acknowledgePersistentGrants: true }
+  const plan = inviteTargetChangeFixturePlan(request)
+  const grant = inviteCreationPlan({ guildId: GUILD_ID, channelId: CHANNEL_ID, acceptance: { kind: "bearer" }, acknowledgeBearerCapability: true, auditReason: request.auditReason, operationKey: INVITE_CREATION_OPERATION_KEY, maxAgeSeconds: 3600, maxUses: 1, outputFile: INVITE_CAPABILITY_OUTPUT_FILE, temporaryMembership: false, roleAssignment: { kind: "grant", roleIds: [ROLE_ID], acknowledgePersistentGrants: true } }).roleAssignment
+  assert.equal(grant.kind, "grant")
+  if (grant.kind !== "grant") throw new Error("Role grant fixture unavailable")
+  grant.impact.coverage = partialChannelCoverage(1)
+  grant.channelEvidence.gatewayChannelCount = 2; grant.channelEvidence.httpChannelCount = 2; grant.channelEvidence.trustedMetadataCount = 2
+  plan.roleAssignment = grant; plan.invite.roleIds = [ROLE_ID]; plan.access.manageRoles = true
+  const fixture = await connectedModernStdioFixture(context, { inviteTargetChangePlan: plan as unknown as Record<string, unknown> })
+  const initial = await fixture.client.request({ method: "tools/call", params: { name: "execute_invite_target_change", arguments: { ...request } } }, withInputRequired(specTypeSchemas.CallToolResult), { allowInputRequired: true })
+  assert.equal(initial.resultType, "input_required")
+  const displayed = JSON.stringify(initial)
+  for (const text of [ROLE_ID, "minimum-new-member", "partial", "unsupported", "survive", "MANAGE_ROLES"]) assert.match(displayed, new RegExp(text, "iu"))
+  assert.doesNotMatch(displayed, new RegExp(`${request.operationKey}|${PRIVATE_INVITE_CODE}|identityDigest|authorityDigest`))
+  const approve = { confirm_invite_target_change: { action: "accept", content: { approve: true } } }
+  const { acknowledgePersistentGrants: ignored, ...withoutAcknowledgement } = request; void ignored
+  for (const argumentsValue of [withoutAcknowledgement, { ...request, action: "remove" }, { ...request, userIds: [USER_ID] }, { ...request, userIds: [USER_ID, ROLE_ID] }, { ...request, guildId: USER_ID }, { ...request, channelId: PARENT_ID }, { ...request, inviteRef: `iref_hmac_sha256_${"7".repeat(64)}` }, { ...request, auditReason: "Changed local reason" }, { ...request, operationKey: "changed-invite-target-operation" }, { ...request, planDigest: DIFFERENT_DIGEST }]) {
+    const response = await fixture.client.request({ method: "tools/call", params: { name: "execute_invite_target_change", arguments: argumentsValue, requestState: initial.requestState, inputResponses: approve } }, specTypeSchemas.CallToolResult)
+    assert.equal(structuredContent(response).status, "confirmation-invalid")
+  }
+  const other = await fixture.client.request({ method: "tools/call", params: { name: "execute_current_stage_state_change", arguments: stageSelfInput() } }, withInputRequired(specTypeSchemas.CallToolResult), { allowInputRequired: true })
+  const cross = await fixture.client.request({ method: "tools/call", params: { name: "execute_invite_target_change", arguments: { ...request }, requestState: other.requestState, inputResponses: approve } }, specTypeSchemas.CallToolResult)
+  assert.equal(structuredContent(cross).status, "confirmation-invalid")
+  for (const inputResponses of [undefined, { confirm_invite_target_change: { action: "accept", content: { approve: false } } }]) {
+    const invalid = await fixture.client.request({ method: "tools/call", params: { name: "execute_invite_target_change", arguments: { ...request }, requestState: initial.requestState, ...(inputResponses === undefined ? {} : { inputResponses }) } }, specTypeSchemas.CallToolResult)
+    assert.equal(structuredContent(invalid).status, "confirmation-invalid")
+  }
+  const unsigned = await fixture.client.request({ method: "tools/call", params: { name: "execute_invite_target_change", arguments: { ...request, planDigest: INVITE_TARGET_CHANGE_PLAN_DIGEST }, inputResponses: approve } }, specTypeSchemas.CallToolResult)
+  assert.equal(structuredContent(unsigned).status, "confirmation-invalid")
+  assert.equal(fixture.calls.inviteTargetChangeExecute, 0)
+  const accepted = await fixture.client.request({ method: "tools/call", params: { name: "execute_invite_target_change", arguments: { ...request }, requestState: initial.requestState, inputResponses: approve } }, specTypeSchemas.CallToolResult)
+  assert.equal(structuredContent(accepted).status, "completed"); assert.equal(fixture.calls.inviteTargetChangeExecute, 1)
+})
+
+test("MCP existing invite recipient error details preserve fixed outcomes and refuse capability-shaped extras", async context => {
+  const request: InviteTargetChangeRequest = { guildId: GUILD_ID, channelId: CHANNEL_ID, inviteRef: INVITE_REF, action: "add", userIds: [USER_ID], auditReason: "Review recipient changes", operationKey: "invite-target-mcp-error-operation" }
+  const base = { ...inviteTargetChangeFixtureResult(request), status: "uncertain", operationRecordError: "ReservationOwnershipUnconfirmed" }
+  for (const [change, expected] of [[{}, "uncertain"], [{ code: PRIVATE_INVITE_CODE }, "unavailable"], [{ error: PRIVATE_INVITE_CODE }, "unavailable"], [{ roleIds: [ROLE_ID] }, "unavailable"], [{ guildId: OTHER_USER_ID }, "unavailable"], [{ changedUserIds: [OTHER_USER_ID] }, "unavailable"], [{ changedUserCount: 999 }, "unavailable"], [{ afterUserCount: base.beforeUserCount }, "unavailable"], [{ mutationAcknowledged: false }, "unavailable"]] as const) {
+    const fixture = await connectedFixture(context, { serviceOverrides: { inviteTargetChangeError: new InviteTargetChangeExecutionError({ ...base, ...change }) }, elicitationHandler: async () => ({ action: "accept", content: { approve: true } }) })
+    const result = await fixture.client.callTool({ name: "execute_invite_target_change", arguments: { ...request } })
+    assert.equal(result.isError, true)
+    assert.equal(((structuredContent(result).error as Record<string, unknown>).result as Record<string, unknown>).status, expected)
+    assert.doesNotMatch(JSON.stringify(result), new RegExp(PRIVATE_INVITE_CODE))
+  }
+})
+
+
+test("MCP invite recipient failures retain compact early and complete terminal record outcomes", async context => {
+  const request: InviteTargetChangeRequest = { guildId: GUILD_ID, channelId: CHANNEL_ID, inviteRef: INVITE_REF, action: "add", userIds: [USER_ID], auditReason: "Review recipient changes", operationKey: "invite-target-mcp-compact-operation" }
+  const full = inviteTargetChangeFixtureResult(request)
+  const compact = { guildId: full.guildId, channelId: full.channelId, inviteRef: full.inviteRef, action: full.action, applicationId: full.applicationId, botId: full.botId, operationKeyHash: full.operationKeyHash, planDigest: full.planDigest, schemaVersion: 1, atomicSnapshotVerified: false, externalConcurrencyExcluded: false, jobAttributionVerified: false, acceptanceDuringChangeExcluded: false, reviewReasonSentToDiscord: false }
+  for (const failure of [{ ...compact, status: "blocked-operation-conflict", error: "OperationKeyAlreadyReserved" }, { ...compact, activityId: "target-failure-1", status: "failed", error: "DiscordApiError.403.50013", mutationAcknowledged: false, readbackMatched: false }, { ...full, status: "completed-audit-failed", activityRecordError: "ActivityRecordError" }, { ...full, status: "completed-operation-record-failed", operationRecordError: "OperationRecordError" }]) {
+    const fixture = await connectedFixture(context, { serviceOverrides: { inviteTargetChangeError: new InviteTargetChangeExecutionError(failure) }, elicitationHandler: async () => ({ action: "accept", content: { approve: true } }) })
+    const result = await fixture.client.callTool({ name: "execute_invite_target_change", arguments: { ...request } })
+    assert.equal(result.isError, true)
+    assert.equal(((structuredContent(result).error as Record<string, unknown>).result as Record<string, unknown>).status, failure.status)
   }
 })

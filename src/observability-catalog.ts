@@ -82,6 +82,7 @@ export const MCP_TOOL_RISK_CLASSES = Object.freeze({
   execute_guild_widget_settings_change: "destructive-write",
   execute_guild_settings_change: "destructive-write",
   execute_guild_community_change: "destructive-write",
+  execute_invite_target_change: "administrative-write",
   execute_invite_creation: "administrative-write",
   execute_invite_deletion: "destructive-write",
   execute_onboarding_change: "destructive-write",
@@ -236,6 +237,7 @@ export const MCP_TOOL_RISK_CLASSES = Object.freeze({
   plan_guild_settings_change: "discord-read",
   plan_guild_community_change: "discord-read",
   audit_guild_community: "discord-read",
+  plan_invite_target_change: "discord-read",
   plan_invite_creation: "discord-read",
   plan_invite_deletion: "discord-read",
   plan_onboarding_change: "discord-read",
@@ -294,6 +296,11 @@ export type McpToolName = keyof typeof MCP_TOOL_RISK_CLASSES
 export type McpToolRiskClass = typeof MCP_TOOL_RISK_CLASSES[McpToolName]
 
 export const DISCORD_REST_OPERATIONS = Object.freeze({
+  list_guild_invites_for_target_change: "GET",
+  add_invite_target_user_for_management: "PUT",
+  remove_invite_target_user_for_management: "DELETE",
+  bulk_add_invite_target_users_for_management: "POST",
+  bulk_remove_invite_target_users_for_management: "POST",
   get_invite_target_users_for_audit: "GET",
   get_invite_target_users_job_status_for_audit: "GET",
   get_current_application_for_invite: "GET",

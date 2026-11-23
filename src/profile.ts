@@ -101,6 +101,7 @@ export function parseConnectorProfile(
     if (profile.readScope.guildMode !== "allowlist") {
       throw new ProfileError("Profiles require an exact guild read allowlist")
     }
+    if (profile.capabilities.inviteTargetChanges || ["inviteTargetChangeGuildIds", "inviteTargetChangeChannelIds", "inviteTargetUserIds"].some(name => Object.hasOwn(profile.scopes, name))) throw new ProfileError("Existing invite recipient write authority and scopes must remain outside portable profiles; use a private local configuration")
     if (profile.capabilities.embeddedAppInviteCreation || Object.hasOwn(profile.scopes, "inviteTargetApplicationIds")) throw new ProfileError("Embedded invite write authority and application scope must remain outside portable profiles; use a private local configuration")
     if (profile.capabilities.streamInviteCreation || Object.hasOwn(profile.scopes, "inviteStreamUserIds")) throw new ProfileError("Stream invite write authority and subject scope must remain outside portable profiles; use a private local configuration")
     if (profile.capabilities.eventInviteCreation || Object.hasOwn(profile.scopes, "eventInviteGuildIds") || Object.hasOwn(profile.scopes, "eventInviteIds")) throw new ProfileError("Event invite write authority and scopes must remain outside portable profiles; use a private local configuration")

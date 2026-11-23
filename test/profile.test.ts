@@ -748,3 +748,10 @@ test("portable invite target inspection keeps exact read authority without ambie
   assert.equal(disabled.config.allowInviteTargetAudit, false)
   assert.deepEqual([...disabled.config.inviteTargetGuildIds], [])
 })
+
+
+test("existing invite recipient write authority and even empty scopes stay outside portable profiles", () => {
+  assert.throws(() => profile({ capabilities: { inviteTargetChanges: true } }), /outside portable profiles/u)
+  assert.doesNotThrow(() => profile({ capabilities: { inviteTargetChanges: false } }))
+  for (const key of ["inviteTargetChangeGuildIds", "inviteTargetChangeChannelIds", "inviteTargetUserIds"]) for (const ids of [[], [GUILD_ID]]) assert.throws(() => profile({ capabilities: { inviteTargetChanges: false }, scopes: { [key]: ids } }), /outside portable profiles/u)
+})

@@ -6,6 +6,7 @@ import type {
   ActivityStore,
 } from "../src/activity-log.js"
 import {
+  DISCORD_CHANNEL_FLAGS,
   INVITE_CURSOR_PATTERN,
   INVITE_REFERENCE_PATTERN,
 } from "../src/constants.js"
@@ -24,6 +25,7 @@ import {
 } from "../src/errors.js"
 import {
   InviteService,
+  createInviteReference,
   normalizeInviteDeletionRequest,
   type InviteDeletionRequest,
   type InviteServiceOptions,
@@ -842,4 +844,187 @@ test("invite deletion blocks duplicate operation keys and pending-activity failu
     ),
   )
   assert.equal(auditFailure.events.some((entry) => entry.startsWith("write:")), false)
+})
+
+function targetChangeAuthorityFixture(grant = false) {
+  const key = new Uint8Array(32).fill(17), events: string[] = []
+  const state = {
+    allowed: true, roleAllowed: true, layoutComplete: true, obfuscated: false, revision: 1,
+    guild: { id: GUILD_ID, name: "private-guild", owner_id: OWNER_ID },
+    member: { user: { id: BOT_ID, bot: true, username: "private-bot" }, roles: [BOT_ROLE_ID] },
+    roles: [role(GUILD_ID, 0n, 0), role(BOT_ROLE_ID, DISCORD_PERMISSIONS.MANAGE_GUILD | DISCORD_PERMISSIONS.MANAGE_ROLES | DISCORD_PERMISSIONS.VIEW_CHANNEL | DISCORD_PERMISSIONS.SEND_MESSAGES, 10), role(GRANTED_ROLE_ID, DISCORD_PERMISSIONS.VIEW_CHANNEL | DISCORD_PERMISSIONS.SEND_MESSAGES, 5)],
+    channels: [{ ...channel(), position: 0, parent_id: null, permission_overwrites: [] }] as DiscordChannel[],
+    native: { type: 0, code: PRIVATE_CODE, guild: { id: GUILD_ID }, guild_id: GUILD_ID, channel: { id: CHANNEL_ID }, inviter: { id: INVITER_ID }, created_at: NOW, expires_at: "2026-08-21T01:00:00.000Z", max_age: 3600, max_uses: 100, uses: 3, temporary: false, flags: 0, roles: grant ? [{ id: GRANTED_ROLE_ID }] : [] } as Record<string, unknown>,
+    hook: undefined as undefined | ((shape: string, value: unknown) => unknown), onChannels: undefined as undefined | (() => void),
+  }
+  const read = <T>(shape: string, value: T): T => { events.push(shape); return (state.hook ? state.hook(shape, value) : value) as T }
+  const unexpected = async (): Promise<never> => { throw new Error("Unexpected legacy or mutation dependency") }
+  const client: InviteServiceOptions["client"] = {
+    createChannelInvite: unexpected, deleteInvite: unexpected, getGuildVanityUrl: unexpected, getInvite: unexpected, getInviteTargetUserIds: unexpected, getInviteTargetUsersJobStatus: unexpected, listGuildInvites: unexpected,
+    async getGuild() { return read("guild", state.guild) }, async getGuildMember() { return read("member", state.member) }, async getGuildRoles() { return read("roles", state.roles) }, async getGuildChannels() { state.onChannels?.(); return read("channels", state.channels) },
+    async listGuildInvitesForTargetChange() { return read("native", [state.native, { type: 0, code: OTHER_PRIVATE_CODE, guild: { id: GUILD_ID }, channel: { id: OTHER_CHANNEL_ID } }]) },
+  }
+  const options: InviteServiceOptions = {
+    client, clock: () => new Date(NOW), planKey: key,
+    policy: { assertGuildInviteAuditable() { throw new Error("No inspection capability") }, assertGuildInviteDeletable() { throw new Error("No deletion capability") }, assertGuildInviteCreatable() { throw new Error("No creation capability") }, assertInviteRoleAssignmentAllowed(ids) { events.push("role-policy"); assert.deepEqual(ids, (state.native.roles as Array<{ id: string }>).map(role => role.id)); if (!state.roleAllowed) throw new PolicyError("Roles disabled") }, assertInviteTargetChangeAllowed(guildId, channelId) { if (!state.allowed || guildId !== GUILD_ID || channelId !== CHANNEL_ID) throw new PolicyError("Outside target change scope") } },
+    activityStore: { append: unexpected, async list() { throw new Error("No activity reads") } }, operationStore: { get: unexpected, reserve: unexpected, finish: unexpected },
+    layoutSource: { layoutEnabled: true, getChannelLayout(guildId) { return { channels: state.channels.map(c => ({ channelId: c.id, parentChannelId: c.parent_id ?? null, position: c.position ?? 0, type: c.type, obfuscated: state.obfuscated })), complete: state.layoutComplete, guildId, reason: null, revision: state.revision, schemaVersion: 1, state: "ready", updatedAt: NOW } }, getChannelLayoutStatus() { throw new Error("Unused status") }, subscribeChannelLayouts() { return () => undefined } },
+  }
+  const service = new InviteService(options)
+  return { state, events, client, options, service, key }
+}
+
+async function targetChangeReview(f: ReturnType<typeof targetChangeAuthorityFixture>, ack = false) {
+  return f.service.reviewInviteTargetChangeAuthority(APPLICATION_ID, BOT_ID, { guildId: GUILD_ID, channelId: CHANNEL_ID, inviteRef: createInviteReference(f.key, GUILD_ID, PRIVATE_CODE), ...(ack ? { acknowledgePersistentGrants: true } : {}) })
+}
+
+test("existing invite target change authority uses genuine scope and strict native evidence without creation files or receipts", async () => {
+  const f = targetChangeAuthorityFixture()
+  f.state.roles[1]!.permissions = DISCORD_PERMISSIONS.MANAGE_GUILD.toString()
+  const review = await targetChangeReview(f)
+  assert.equal(review.code, PRIVATE_CODE); assert.equal(review.invite.uses, 3); assert.equal(review.invite.inviterUserId, INVITER_ID)
+  assert.equal(review.access.manageGuild, true); assert.equal(review.roleAssignment.kind, "none")
+  assert.match(review.identityDigest, /^hmac-sha256:/); assert.match(review.authorityDigest, /^hmac-sha256:/)
+  assert.equal(f.events.includes("role-policy"), false)
+  const initialIdentity = review.identityDigest, initialAuthority = review.authorityDigest
+  f.state.native.uses = 4
+  const later = await targetChangeReview(f)
+  assert.equal(later.identityDigest, initialIdentity); assert.equal(later.authorityDigest, initialAuthority)
+  f.state.native.max_uses = 99
+  assert.notEqual((await targetChangeReview(f)).identityDigest, initialIdentity)
+  f.state.roles[2]!.permissions = (DISCORD_PERMISSIONS.VIEW_CHANNEL).toString()
+  assert.notEqual((await targetChangeReview(f)).authorityDigest, initialAuthority)
+})
+
+test("existing invite role-bearing target change reuses persistent grant review and full security freshness", async () => {
+  const f = targetChangeAuthorityFixture(true), review = await targetChangeReview(f, true)
+  assert.equal(review.roleAssignment.kind, "grant"); assert.equal(review.access.manageRoles, true)
+  assert.equal(review.roleAssignment.impact.projection, "minimum-new-member")
+  assert.deepEqual(review.roleAssignment.roleIds, [GRANTED_ROLE_ID]); assert.equal(review.roleAssignment.impact.coverage.status, "complete")
+  const previous = review.authorityDigest
+  f.state.revision++
+  assert.notEqual((await targetChangeReview(f, true)).authorityDigest, previous)
+  f.state.channels.push({ id: OTHER_CHANNEL_ID, guild_id: GUILD_ID, type: 18, position: 1, parent_id: null })
+  const partial = await targetChangeReview(f, true)
+  assert.equal(partial.roleAssignment.kind, "grant")
+  assert.equal(partial.roleAssignment.impact.coverage.status, "partial")
+  assert.notEqual(partial.authorityDigest, previous)
+})
+
+test("existing invite role-bearing target changes preserve each compiler gate and do not need create permission", async () => {
+  for (const failure of ["ack", "role-policy", "manage-roles", "hierarchy", "managed", "administrator", "future-role-bit", "guild-subset", "hidden", "http-hidden", "layout", "gateway-drift", "temporary", "channel-subset"] as const) {
+    const f = targetChangeAuthorityFixture(true)
+    if (failure === "role-policy") f.state.roleAllowed = false
+    if (failure === "manage-roles") f.state.roles[1]!.permissions = DISCORD_PERMISSIONS.MANAGE_GUILD.toString()
+    if (failure === "hierarchy") f.state.roles[2]!.position = 10
+    if (failure === "managed") f.state.roles[2]!.managed = true
+    if (failure === "administrator") f.state.roles[2]!.permissions = DISCORD_PERMISSIONS.ADMINISTRATOR.toString()
+    if (failure === "future-role-bit") f.state.roles[2]!.permissions = (1n << 100n).toString()
+    if (failure === "guild-subset") f.state.roles[2]!.permissions = DISCORD_PERMISSIONS.BAN_MEMBERS.toString()
+    if (failure === "hidden") f.state.obfuscated = true
+    if (failure === "http-hidden") f.state.channels[0]!.flags = DISCORD_CHANNEL_FLAGS.channelObfuscated
+    if (failure === "layout") f.state.layoutComplete = false
+    if (failure === "gateway-drift") f.state.onChannels = () => { f.state.revision++ }
+    if (failure === "temporary") f.state.native.temporary = true
+    if (failure === "channel-subset") f.state.channels[0]!.permission_overwrites = [{ id: BOT_ID, type: 1, allow: "0", deny: DISCORD_PERMISSIONS.SEND_MESSAGES.toString() }]
+    await assert.rejects(targetChangeReview(f, failure !== "ack"), failure)
+  }
+  const f = targetChangeAuthorityFixture(true)
+  f.state.roles[1]!.permissions = (BigInt(f.state.roles[1]!.permissions) | (1n << 100n)).toString()
+  assert.equal((await targetChangeReview(f, true)).roleAssignment.kind, "grant")
+})
+
+test("existing target change authority refuses hostile source evidence and captures each result before sibling awaits", async () => {
+  for (const source of ["guild", "member", "roles", "channels", "native"] as const) {
+    const f = targetChangeAuthorityFixture(); let callbacks = 0
+    f.state.hook = (shape, value) => {
+      if (shape !== source) return value
+      return new Proxy(value as object, { ownKeys() { callbacks++; throw new Error(PRIVATE_CODE) } })
+    }
+    await assert.rejects(targetChangeReview(f), error => { assert.doesNotMatch(String(error), new RegExp(PRIVATE_CODE)); return true })
+    assert.equal(callbacks, 0)
+  }
+  const f = targetChangeAuthorityFixture()
+  let release!: () => void
+  const gate = new Promise<void>(resolve => { release = resolve })
+  f.client.getGuildRoles = async () => { await gate; return f.state.roles }
+  const pending = targetChangeReview(f)
+  await new Promise(resolve => setImmediate(resolve))
+  f.state.guild.owner_id = BOT_ID
+  release()
+  const reviewed = await pending
+  assert.equal(reviewed.access.botIsGuildOwner, false)
+})
+
+
+test("existing target change authority refuses malformed context missing ports policy and abort before any read", async () => {
+  const f = targetChangeAuthorityFixture(), request = { guildId: GUILD_ID, channelId: CHANNEL_ID, inviteRef: createInviteReference(f.key, GUILD_ID, PRIVATE_CODE) }
+  for (const input of [{ ...request, acknowledgePersistentGrants: false }, { ...request, inviteRef: PRIVATE_CODE }, { ...request, channelId: "0500" }, { ...request, roles: [] }]) await assert.rejects(f.service.reviewInviteTargetChangeAuthority(APPLICATION_ID, BOT_ID, input as never))
+  const abort = new AbortController(); abort.abort(new Proxy({}, { get() { throw new Error(PRIVATE_CODE) } }))
+  await assert.rejects(f.service.reviewInviteTargetChangeAuthority(APPLICATION_ID, BOT_ID, request, { signal: abort.signal }))
+  f.state.allowed = false
+  await assert.rejects(targetChangeReview(f)); assert.deepEqual(f.events, [])
+  f.state.allowed = true; delete f.client.listGuildInvitesForTargetChange
+  await assert.rejects(targetChangeReview(f)); assert.deepEqual(f.events, [])
+  delete f.options.policy.assertInviteTargetChangeAllowed
+  const noPolicy = new InviteService(f.options)
+  await assert.rejects(noPolicy.reviewInviteTargetChangeAuthority(APPLICATION_ID, BOT_ID, request)); assert.deepEqual(f.events, [])
+})
+
+test("existing target change role collection requires own channel security fields before Gateway reconciliation", async () => {
+  for (const field of ["position", "permission_overwrites"]) {
+    const f = targetChangeAuthorityFixture(true); let callbacks = 0
+    f.state.hook = (shape, value) => {
+      if (shape !== "channels") return value
+      return (value as DiscordChannel[]).map(row => { const copy = { ...row }; delete (copy as Record<string, unknown>)[field]; return copy })
+    }
+    Object.defineProperty(Object.prototype, field, { configurable: true, get() { callbacks++; return field === "position" ? 0 : [] } })
+    try { await assert.rejects(targetChangeReview(f, true)); assert.equal(callbacks, 0) }
+    finally { delete (Object.prototype as Record<string, unknown>)[field] }
+  }
+})
+
+
+test("existing target change authority admits the complete guild role bound and binds security beyond impact", async () => {
+  const f = targetChangeAuthorityFixture(true)
+  const ids = Array.from({ length: 248 }, (_, i) => String(800000000000000000n + BigInt(i)))
+  f.state.native.roles = ids.map(id => ({ id }))
+  f.state.roles = [f.state.roles[0]!, f.state.roles[1]!, ...ids.map(id => role(id, 0n, 1))]
+  const result = await targetChangeReview(f, true)
+  assert.equal(result.roleAssignment.kind, "grant")
+  assert.equal(result.roleAssignment.kind === "grant" ? result.roleAssignment.assignedRoles.length : 0, 248)
+  const digest = result.authorityDigest
+  f.state.channels[0]!.permission_overwrites = [{ id: BOT_ID, type: 1, allow: DISCORD_PERMISSIONS.SEND_MESSAGES.toString(), deny: "0" }]
+  const after = await targetChangeReview(f, true)
+  assert.equal(after.roleAssignment.kind === "grant" ? after.roleAssignment.impact.changedChannels : -1, 0)
+  assert.notEqual(after.authorityDigest, digest)
+})
+
+test("existing target change authority binds target absence but ignores incidental provider profile changes", async () => {
+  const f = targetChangeAuthorityFixture(), before = await targetChangeReview(f)
+  f.state.native.inviter = { id: INVITER_ID, username: "another-private-profile" }
+  assert.equal((await targetChangeReview(f)).identityDigest, before.identityDigest)
+  f.state.native.target_type = null
+  assert.notEqual((await targetChangeReview(f)).identityDigest, before.identityDigest)
+  f.state.native.roles = null
+  await assert.rejects(targetChangeReview(f))
+})
+
+
+test("existing guest target change proves a fresh voice host without narrowing ordinary invite channel types", async () => {
+  for (const type of [0, 5, 13, 15, 18]) {
+    const f = targetChangeAuthorityFixture(); f.state.channels[0]!.type = type; f.state.native.flags = 1
+    await assert.rejects(targetChangeReview(f), `guest host type ${type}`)
+  }
+  for (const reportedType of [undefined, 2]) {
+    const f = targetChangeAuthorityFixture(); f.state.channels[0]!.type = 2; f.state.native.flags = 1
+    f.state.native.channel = { id: CHANNEL_ID, ...(reportedType === undefined ? {} : { type: reportedType }) }
+    assert.equal((await targetChangeReview(f)).invite.flags, 1)
+  }
+  const contradictory = targetChangeAuthorityFixture(); contradictory.state.channels[0]!.type = 2; contradictory.state.native.flags = 1; contradictory.state.native.channel = { id: CHANNEL_ID, type: 0 }
+  await assert.rejects(targetChangeReview(contradictory))
+  for (const type of [0, 2, 5, 13, 15, 18]) {
+    const ordinary = targetChangeAuthorityFixture(); ordinary.state.channels[0]!.type = type
+    assert.equal((await targetChangeReview(ordinary)).invite.flags, 0)
+  }
 })

@@ -611,6 +611,8 @@ import { captureEventInviteRequestOptions, captureEventInviteValue } from "./eve
 import { captureEmbeddedInviteRequestOptions, captureEmbeddedInviteValue } from "./embedded-invite.js"
 import { captureStreamInviteRequestOptions, captureStreamInviteValue, classifyInviteCreationSelection } from "./stream-invite.js"
 import { SelectedInviteService, normalizeSelectedInviteCreationRequest, type SelectedInviteCreationRequest } from "./selected-invite-service.js"
+import { InviteTargetChangeService, InviteTargetChangePlanChangedError, type InviteTargetChangePlan, type InviteTargetChangeResult } from "./invite-target-change-service.js"
+import { normalizeInviteTargetChangeRequest, captureInviteTargetChangeRequestOptions, type InviteTargetChangeRequest } from "./invite-target-change.js"
 import { InviteTargetAuditService, type InviteTargetUsersListResult, type InviteTargetUsersJobStatusResult } from "./invite-target-audit-service.js"
 import { normalizeInviteTargetAuditRequest, normalizeInviteTargetUsersListRequest, captureInviteTargetAuditRequestOptions, type InviteTargetAuditRequest, type InviteTargetUsersListRequest } from "./invite-target-audit.js"
 import type {
@@ -1169,6 +1171,8 @@ export interface DiscordServiceClient {
   getGuildWelcomeScreen: DiscordClient["getGuildWelcomeScreen"]
   getGuildWidgetSettings: DiscordClient["getGuildWidgetSettings"]
   getInvite: DiscordClient["getInvite"]
+  listGuildInvitesForTargetChange?: DiscordClient["listGuildInvitesForTargetChange"]
+  changeInviteTargetUsersForManagement?: DiscordClient["changeInviteTargetUsersForManagement"]
   getInviteTargetUsersForAudit?: DiscordClient["getInviteTargetUsersForAudit"]
   getInviteTargetUsersJobStatusForAudit?: DiscordClient["getInviteTargetUsersJobStatusForAudit"]
   getCurrentApplicationForInvite?: DiscordClient["getCurrentApplicationForInvite"]
@@ -1851,6 +1855,12 @@ function capturedSelectedInviteCreationRequest(request: InviteCreationRequest, s
   throw new RangeError("Discord selected invite purpose is invalid")
 }
 
+function capturedInviteTargetChangeRequest(value: InviteTargetChangeRequest): InviteTargetChangeRequest {
+  const request = normalizeInviteTargetChangeRequest(value)
+  return Object.freeze({ guildId: request.guildId, channelId: request.channelId, inviteRef: request.inviteRef, action: request.action, userIds: request.userIds, auditReason: request.auditReason, operationKey: request.operationKey,
+    ...(request.acknowledgePersistentGrants === undefined ? {} : { acknowledgePersistentGrants: request.acknowledgePersistentGrants }) })
+}
+
 export class ConnectorService {
   readonly #administrationService: AdministrationService
   readonly #activityStore: ActivityStore
@@ -1904,6 +1914,7 @@ export class ConnectorService {
   readonly #inviteService: InviteService
   readonly #selectedInviteService: SelectedInviteService
   readonly #inviteTargetAuditService: InviteTargetAuditService
+  readonly #inviteTargetChangeService: InviteTargetChangeService
   readonly #onboardingService: OnboardingService
   readonly #messagePinService: MessagePinService
   readonly #messageCatchupService: MessageCatchupService
@@ -2431,6 +2442,18 @@ export class ConnectorService {
       authority: this.#inviteService,
       policy: this.#policy,
       cursorKey: invitePlanKey,
+      ...(options.config.expectedApplicationId === undefined ? {} : { expectedApplicationId: options.config.expectedApplicationId }),
+      ...(options.config.expectedBotId === undefined ? {} : { expectedBotId: options.config.expectedBotId }),
+    })
+    this.#inviteTargetChangeService = new InviteTargetChangeService({
+      activityStore: this.#activityStore,
+      operationStore,
+      client: this.#client,
+      authority: this.#inviteService,
+      policy: this.#policy,
+      planKey: invitePlanKey,
+      ...(options.inviteOptions?.clock === undefined ? {} : { clock: options.inviteOptions.clock }),
+      ...(options.inviteOptions?.randomId === undefined ? {} : { randomId: options.inviteOptions.randomId }),
       ...(options.config.expectedApplicationId === undefined ? {} : { expectedApplicationId: options.config.expectedApplicationId }),
       ...(options.config.expectedBotId === undefined ? {} : { expectedBotId: options.config.expectedBotId }),
     })
@@ -3514,6 +3537,27 @@ export class ConnectorService {
       userId,
       options,
     )
+  }
+
+  async planInviteTargetChange(value: InviteTargetChangeRequest, options: RequestOptions = {}): Promise<InviteTargetChangePlan> {
+    const request = capturedInviteTargetChangeRequest(value), capturedOptions = captureInviteTargetChangeRequestOptions(options)
+    const applicationId = this.#config.expectedApplicationId ?? "", botId = this.#config.expectedBotId ?? ""
+    this.#policy.assertInviteTargetChangeAllowed(request.guildId, request.channelId)
+    return this.#inviteTargetChangeService.plan(applicationId, botId, request, capturedOptions)
+  }
+
+  async executeInviteTargetChange(value: InviteTargetChangeRequest, planDigest: string, options: RequestOptions = {}): Promise<InviteTargetChangeResult> {
+    const request = capturedInviteTargetChangeRequest(value), capturedOptions = captureInviteTargetChangeRequestOptions(options)
+    const applicationId = this.#config.expectedApplicationId ?? "", botId = this.#config.expectedBotId ?? ""
+    if (typeof planDigest !== "string" || !REVIEWED_PLAN_DIGEST_PATTERN.test(planDigest)) throw new RangeError("Discord invite recipient plan digest is invalid")
+    this.#policy.assertInviteTargetChangeAllowed(request.guildId, request.channelId)
+    const plan = await this.#inviteTargetChangeService.plan(applicationId, botId, request, capturedOptions)
+    if (plan.digest !== planDigest) throw new InviteTargetChangePlanChangedError(planDigest, plan.digest)
+    if (!plan.writeRequired) return this.#inviteTargetChangeService.execute(applicationId, botId, request, planDigest, capturedOptions)
+    return this.#coordinateWrite("invite-target-change", request.operationKey, planDigest, [
+      writeResourceTarget("channel", request.channelId), writeGuildCollectionTarget("invites", request.guildId),
+      ...(plan.roleAssignment.kind === "grant" ? plan.roleAssignment.roleIds.map(roleId => writeResourceTarget("role", roleId)) : []),
+    ], () => this.#inviteTargetChangeService.execute(applicationId, botId, request, planDigest, capturedOptions))
   }
 
   async listInviteTargetUsers(request: InviteTargetUsersListRequest, options: RequestOptions = {}): Promise<InviteTargetUsersListResult> {

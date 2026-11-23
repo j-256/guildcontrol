@@ -363,6 +363,8 @@ function guidanceService(options: {
     throw new Error("Unexpected service call")
   }
   const service: DiscordToolService = {
+    planInviteTargetChange: unexpected,
+    executeInviteTargetChange: unexpected,
     listInviteTargetUsers: unexpected,
     getInviteTargetUsersJobStatus: unexpected,
     getGuildWidgetImageUrl: async () => { throw new Error("Unexpected widget image URL read") },
@@ -2452,6 +2454,10 @@ function guidanceService(options: {
         interactionsEnabled: false,
         inviteAuditEnabled: false,
         inviteTargetAuditEnabled: false,
+        inviteTargetChangesEnabled: false,
+        inviteTargetChangeGuildIds: [],
+        inviteTargetChangeChannelIds: [],
+        inviteTargetUserIds: [],
         inviteTargetGuildIds: [],
         inviteCapabilityRootCount: 0,
         inviteCreationChannelIds: [],

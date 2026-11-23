@@ -22,9 +22,18 @@ import {
 } from "./embedded-invite.js"
 import {
   captureInviteTargetAuditValue,
+  canonicalInviteTargetAuditId,
   captureInviteTargetAuditRequestOptions,
   INVITE_TARGET_AUDIT_LIMITS,
 } from "./invite-target-audit.js"
+import {
+  captureInviteTargetChangeValue,
+  captureInviteTargetChangeRequestOptions,
+  normalizeInviteTargetChangeTransportInput,
+  type InviteTargetChangeTransportInput,
+} from "./invite-target-change.js"
+import { encodeDiscordAuditReason } from "./write-input.js"
+export { encodeDiscordAuditReason } from "./write-input.js"
 import { exactIsoTimestampInstant } from "./exact-iso-timestamp.js"
 import {
   captureThreadDiscoveryData,
@@ -1989,6 +1998,11 @@ const DIRECT_STATIC_EMBED_SNAPSHOT_LIMITS = Object.freeze({
 })
 
 const NUMERIC_PROVIDER_CODE_OPERATIONS: ReadonlySet<DiscordRestOperation> = new Set([
+  "list_guild_invites_for_target_change",
+  "add_invite_target_user_for_management",
+  "remove_invite_target_user_for_management",
+  "bulk_add_invite_target_users_for_management",
+  "bulk_remove_invite_target_users_for_management",
   "get_invite_target_users_for_audit",
   "get_invite_target_users_job_status_for_audit",
   "get_current_application_for_invite",
@@ -2040,6 +2054,11 @@ const NUMERIC_PROVIDER_CODE_OPERATIONS: ReadonlySet<DiscordRestOperation> = new 
 ])
 
 const CONTENT_SENSITIVE_REST_OPERATIONS: ReadonlySet<DiscordRestOperation> = new Set([
+  "list_guild_invites_for_target_change",
+  "add_invite_target_user_for_management",
+  "remove_invite_target_user_for_management",
+  "bulk_add_invite_target_users_for_management",
+  "bulk_remove_invite_target_users_for_management",
   "get_invite_target_users_for_audit",
   "get_invite_target_users_job_status_for_audit",
   "get_current_application_for_invite",
@@ -5106,6 +5125,24 @@ function assertEventInviteNotAborted(options: Readonly<RequestOptions>): void {
 function assertStreamInviteNotAborted(options: Readonly<RequestOptions>): void {
   if (options.signal && NATIVE_CREATION_SIGNAL_ABORTED.call(options.signal)) {
     throw new DiscordTransportError("Discord stream-invite request was cancelled", "cancelled")
+  }
+}
+
+const INVITE_TARGET_CHANGE_TRANSPORT_LIMITS = Object.freeze({ inventoryInvites: 1_000, inventoryBytes: 8_388_608, acknowledgementBytes: 65_536 })
+function assertInviteTargetChangeNotAborted(options: Readonly<RequestOptions>): void {
+  const signal = Object.getOwnPropertyDescriptor(options, "signal")?.value as AbortSignal | undefined
+  if (signal && NATIVE_CREATION_SIGNAL_ABORTED.call(signal)) {
+    throw new DiscordTransportError("Discord invite target-change request was cancelled", "cancelled")
+  }
+}
+function capturedInviteTargetChangeInventory(value: unknown): unknown {
+  try {
+    const captured = captureInviteTargetChangeValue(value)
+    if (!Array.isArray(captured) || captured.length > INVITE_TARGET_CHANGE_TRANSPORT_LIMITS.inventoryInvites
+      || Buffer.byteLength(JSON.stringify(captured), "utf8") > INVITE_TARGET_CHANGE_TRANSPORT_LIMITS.inventoryBytes) throw new RangeError()
+    return captured
+  } catch {
+    throw new DiscordTransportError("Discord invite target-change inventory evidence is unavailable", "discord-client-error")
   }
 }
 
@@ -10198,24 +10235,6 @@ function assertModifyGuildScheduledEventInput(
   }
 }
 
-export function encodeDiscordAuditReason(auditReason: string): string {
-  if (!auditReason.trim()) {
-    throw new RangeError("Discord audit reason must not be blank")
-  }
-  let encoded: string
-  try {
-    encoded = encodeURIComponent(auditReason)
-  } catch (error) {
-    throw new RangeError("Discord audit reason contains invalid Unicode", { cause: error })
-  }
-  if (encoded.length > DISCORD_LIMITS.auditReasonEncodedCharacters) {
-    throw new RangeError(
-      `Discord audit reason must not exceed ${DISCORD_LIMITS.auditReasonEncodedCharacters} URL-encoded characters`,
-    )
-  }
-  return encoded
-}
-
 function assertAllowedMentions(allowedMentions: DiscordAllowedMentions): void {
   if (
     !allowedMentions
@@ -14839,6 +14858,62 @@ export class DiscordClient {
     )
     assertEventInviteNotAborted(captured)
     return capturedEventInviteResponse(response)
+  }
+
+  async listGuildInvitesForTargetChange(
+    guildId: string,
+    options: RequestOptions = {},
+  ): Promise<unknown> {
+    canonicalInviteTargetAuditId(guildId)
+    const captured = captureInviteTargetChangeRequestOptions(options)
+    assertInviteTargetChangeNotAborted(captured)
+    const response = await this.#request<unknown>(
+      "list_guild_invites_for_target_change",
+      `/guilds/${guildId}/invites`,
+      Object.assign(Object.create(null) as RequestParameters, {
+        ...captured,
+        automaticRateLimitRetry: false,
+        diagnosticRoute: "/guilds/{guild.id}/invites",
+        expectedSuccessStatus: 200,
+        maxResponseBytes: INVITE_TARGET_CHANGE_TRANSPORT_LIMITS.inventoryBytes,
+        suppressFailureCause: true,
+      }),
+    )
+    assertInviteTargetChangeNotAborted(captured)
+    const result = capturedInviteTargetChangeInventory(response)
+    assertInviteTargetChangeNotAborted(captured)
+    return result
+  }
+
+  async changeInviteTargetUsersForManagement(
+    code: string,
+    input: InviteTargetChangeTransportInput,
+    options: RequestOptions = {},
+  ): Promise<void> {
+    const encodedCode = encodedInviteCode(code, "Discord invite target-change request")
+    const selected = normalizeInviteTargetChangeTransportInput(input)
+    const captured = captureInviteTargetChangeRequestOptions(options)
+    assertInviteTargetChangeNotAborted(captured)
+    const single = selected.userIds.length === 1
+    const operation = single
+      ? selected.action === "add" ? "add_invite_target_user_for_management" : "remove_invite_target_user_for_management"
+      : selected.action === "add" ? "bulk_add_invite_target_users_for_management" : "bulk_remove_invite_target_users_for_management"
+    const suffix = single ? selected.userIds[0]! : selected.action === "add" ? "bulk-add" : "bulk-delete"
+    await this.#request<void>(
+      operation,
+      `/invites/${encodedCode}/target-users/${suffix}`,
+      Object.assign(Object.create(null) as RequestParameters, {
+        ...captured,
+        automaticRateLimitRetry: false,
+        ...(single ? {} : { body: { user_ids: [...selected.userIds] } }),
+        diagnosticRoute: single ? "/invites/{invite.code}/target-users/{user.id}" : selected.action === "add" ? "/invites/{invite.code}/target-users/bulk-add" : "/invites/{invite.code}/target-users/bulk-delete",
+        expectedSuccessStatus: 204,
+        maxResponseBytes: INVITE_TARGET_CHANGE_TRANSPORT_LIMITS.acknowledgementBytes,
+        requireEmptySuccessBody: true,
+        suppressFailureCause: true,
+      }),
+    )
+    assertInviteTargetChangeNotAborted(captured)
   }
 
   async getInviteTargetUsersForAudit(

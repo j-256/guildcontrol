@@ -14,6 +14,7 @@ import type {
 } from "./activity-log.js"
 import {
   CONNECTOR_LIMITS,
+  DISCORD_CHANNEL_FLAGS,
   DISCORD_CHANNEL_TYPES,
   DISCORD_LIMITS,
   DISCORD_INVITE_URL_PATTERN,
@@ -63,6 +64,14 @@ import {
   captureInviteTargetAuditRequestOptions, captureInviteTargetAuditValue, normalizeInviteTargetAuditRequest,
   type InviteTargetAuditRequest,
 } from "./invite-target-audit.js"
+import {
+  captureInviteTargetChangeRequestOptions, captureInviteTargetChangeValue,
+  normalizeInviteTargetChangeAuthorityRequest, type InviteTargetChangeAuthorityRequest,
+} from "./invite-target-change.js"
+import {
+  snapshotInviteTargetNative, inviteTargetNativeView, inviteTargetNativeIdentity, inviteTargetNativeCode,
+  type InviteTargetChangeNativeView,
+} from "./invite-target-native.js"
 import {
   captureEventInviteValue,
   type EventInviteAssociation,
@@ -543,7 +552,9 @@ export interface InviteServiceClient extends Pick<
   | "getInviteTargetUserIds"
   | "getInviteTargetUsersJobStatus"
   | "listGuildInvites"
-> {}
+> {
+  listGuildInvitesForTargetChange?: DiscordClient["listGuildInvitesForTargetChange"]
+}
 
 const INVITE_TARGET_AUDIT_NATIVE_ABORT = AbortSignal.prototype.throwIfAborted
 const INVITE_TARGET_AUDIT_IDENTITY_DOMAIN = "guildcontrol-invite-target-audit-identity.v1"
@@ -592,6 +603,18 @@ export interface InviteTargetAuditAuthority {
   access: InviteTargetAuditAccess
 }
 
+export interface InviteTargetChangeAccess extends InviteTargetAuditAccess { manageRoles: boolean }
+export interface InviteTargetChangeAuthorityReview {
+  code: string
+  invite: Readonly<InviteTargetChangeNativeView>
+  access: Readonly<InviteTargetChangeAccess>
+  roleAssignment: InviteRoleAssignmentReview
+  identityDigest: string
+  authorityDigest: string
+}
+export type { InviteTargetChangeAuthorityRequest } from "./invite-target-change.js"
+export type { InviteTargetChangeNativeView } from "./invite-target-native.js"
+
 export interface InviteServiceOptions {
   activityStore: ActivityStore
   capabilityRoots?: readonly string[]
@@ -606,7 +629,7 @@ export interface InviteServiceOptions {
     | "assertGuildInviteCreatable"
     | "assertGuildInviteDeletable"
     | "assertInviteRoleAssignmentAllowed"
-  > & Partial<Pick<ScopePolicy, "assertInviteTargetAuditable">>
+  > & Partial<Pick<ScopePolicy, "assertInviteTargetAuditable" | "assertInviteTargetChangeAllowed">>
   privateFileSystem?: PrivateCapabilityFileSystem
   randomId?: () => string
   sleep?: (milliseconds: number, signal?: AbortSignal) => Promise<void>
@@ -652,7 +675,7 @@ interface InviteAssignedRoleProjection {
   position: number
 }
 
-type InviteRoleAssignmentReview =
+export type InviteRoleAssignmentReview =
   | { kind: "none" }
   | {
       acknowledgePersistentGrants: true
@@ -1615,9 +1638,7 @@ function buildInviteRoleAssignmentReview(options: {
   channelEvidence: GuildChannelEvidenceView
   channels: readonly InviteRoleImpactChannel[]
   guild: DiscordGuild & { owner_id: string }
-  request: NormalizedInviteCreationRequest & {
-    roleAssignment: Extract<NormalizedInviteCreationRequest["roleAssignment"], { kind: "grant" }>
-  }
+  roleAssignment: Extract<NormalizedInviteCreationRequest["roleAssignment"], { kind: "grant" }>
   roles: readonly ValidatedRole[]
 }): InviteRoleAssignmentReview {
   const botPermissions = completePermissions(
@@ -1630,7 +1651,7 @@ function buildInviteRoleAssignmentReview(options: {
       "Discord connector bot highest-role evidence is ambiguous for invite role assignment",
     )
   }
-  const selectedRoles = options.request.roleAssignment.roleIds.map((roleId) => {
+  const selectedRoles = options.roleAssignment.roleIds.map((roleId) => {
     const role = options.roles.find((candidate) => candidate.id === roleId)
     if (!role) {
       throw evidenceError(
@@ -1678,7 +1699,7 @@ function buildInviteRoleAssignmentReview(options: {
     options.roles,
   )
   const afterPermissions = completePermissions(
-    { roles: [...options.request.roleAssignment.roleIds] },
+    { roles: [...options.roleAssignment.roleIds] },
     options.guild.id,
     options.roles,
   )
@@ -1690,14 +1711,14 @@ function buildInviteRoleAssignmentReview(options: {
     options.guild,
     options.roles,
     options.channels,
-    options.request.roleAssignment.roleIds,
+    options.roleAssignment.roleIds,
   )
   assertInviteRoleChannelPermissionSubset({
     botMember: options.botMember,
     channels: options.channels,
     guild: options.guild,
     impact,
-    roleIds: options.request.roleAssignment.roleIds,
+    roleIds: options.roleAssignment.roleIds,
     roles: options.roles,
   })
   const gains = new Set<DiscordPermissionName>(guildPermissions.added)
@@ -1735,7 +1756,7 @@ function buildInviteRoleAssignmentReview(options: {
     },
     kind: "grant",
     persistence: "manual-removal-required",
-    roleIds: [...options.request.roleAssignment.roleIds],
+    roleIds: [...options.roleAssignment.roleIds],
   }
 }
 
@@ -2542,12 +2563,7 @@ export class InviteService {
           channelEvidence: channelEvidence as GuildChannelEvidenceView,
           channels: roleGrantChannels,
           guild,
-          request: request as NormalizedInviteCreationRequest & {
-            roleAssignment: Extract<
-              NormalizedInviteCreationRequest["roleAssignment"],
-              { kind: "grant" }
-            >
-          },
+          roleAssignment: request.roleAssignment,
           roles,
         })
       : { kind: "none" as const }
@@ -3262,6 +3278,137 @@ export class InviteService {
       rawByReference,
       roles,
     }
+  }
+
+  async reviewInviteTargetChangeAuthority(
+    applicationId: string,
+    botId: string,
+    value: InviteTargetChangeAuthorityRequest,
+    options: RequestOptions = {},
+  ): Promise<InviteTargetChangeAuthorityReview> {
+    const request = normalizeInviteTargetChangeAuthorityRequest(value)
+    const capturedOptions = captureInviteTargetChangeRequestOptions(options)
+    assertPositiveSnowflake(applicationId, "Discord connector application ID")
+    assertPositiveSnowflake(botId, "Discord connector bot ID")
+    try {
+      const scope = () => {
+        if (typeof this.#policy.assertInviteTargetChangeAllowed !== "function") throw evidenceError("Discord invite target change is unavailable")
+        this.#policy.assertInviteTargetChangeAllowed(request.guildId, request.channelId)
+        if (capturedOptions.signal) INVITE_TARGET_AUDIT_NATIVE_ABORT.call(capturedOptions.signal)
+      }
+      scope()
+      const port = this.#client.listGuildInvitesForTargetChange
+      if (typeof port !== "function") throw evidenceError("Discord invite target change native inventory is unavailable")
+      const readInventory = port.bind(this.#client)
+      const inventory = captureInviteTargetChangeValue(await readInventory(request.guildId, capturedOptions))
+      scope()
+      if (!Array.isArray(inventory) || inventory.length > INVITE_LIMITS.inventory) throw evidenceError("Discord invite target change inventory is unavailable")
+      let selected: unknown
+      const references = new Set<string>()
+      for (const row of inventory) {
+        const raw = requireInviteTargetAuditOwnFields(row, ["type", "code", "guild", "channel"])
+        const guild = requireInviteTargetAuditOwnFields(raw.guild, ["id"])
+        const channel = requireInviteTargetAuditOwnFields(raw.channel, ["id"])
+        if (raw.type !== 0 || guild.id !== request.guildId || !positiveSnowflake(channel.id) || !validVanityCode(raw.code)
+          || Object.hasOwn(raw, "guild_id") && raw.guild_id !== request.guildId) throw evidenceError("Discord invite target change inventory is contradictory")
+        const reference = createInviteReference(this.#planKey, request.guildId, raw.code)
+        if (references.has(reference)) throw evidenceError("Discord invite target change inventory contains duplicate capabilities")
+        references.add(reference)
+        if (reference === request.inviteRef) selected = raw
+      }
+      if (!selected) throw evidenceError("Discord invite target change reference is unavailable")
+      const snapshot = snapshotInviteTargetNative(selected, { guildId: request.guildId, channelId: request.channelId, now: Date.prototype.toISOString.call(this.#clock()) })
+      const invite = inviteTargetNativeView(snapshot), granting = invite.roleIds.length > 0
+      if (granting) {
+        if (request.acknowledgePersistentGrants !== true || invite.temporaryMembership) throw evidenceError("Discord invite target changes require persistent role-grant acknowledgement")
+        this.#policy.assertInviteRoleAssignmentAllowed(invite.roleIds)
+      }
+      const read = async <T>(operation: () => Promise<T>, shape: InviteTargetAuditReadShape): Promise<T> => {
+        const captured = captureInviteTargetAuditRead(await operation(), shape)
+        if (shape !== "channels" || !granting) return captured
+        const channels = captured as DiscordChannel[]
+        for (const channel of channels) {
+          requireInviteTargetAuditOwnFields(channel, ["position"])
+          if (DIRECT_GUILD_CHANNEL_TYPES.has(channel.type)) {
+            requireInviteTargetAuditOwnFields(channel, ["permission_overwrites"])
+            if (Object.hasOwn(channel, "flags") && (!Number.isSafeInteger(channel.flags) || (channel.flags as number) < 0 || ((channel.flags as number) & DISCORD_CHANNEL_FLAGS.channelObfuscated) !== 0)) throw evidenceError("Discord invite target change modeled channel metadata is obfuscated")
+          }
+        }
+        return channels.map(channel => ({ ...channel, parent_id: Object.hasOwn(channel, "parent_id") ? channel.parent_id : null })) as T
+      }
+      const supporting = async () => {
+        const [guild, member, roles, channels] = await Promise.all([
+          read(() => this.#client.getGuild(request.guildId, capturedOptions), "guild"),
+          read(() => this.#client.getGuildMember(request.guildId, botId, capturedOptions), "member"),
+          read(() => this.#client.getGuildRoles(request.guildId, capturedOptions), "roles"),
+          read(() => this.#client.getGuildChannels(request.guildId, capturedOptions), "channels"),
+        ])
+        return { guild, member, roles, channels }
+      }
+      let raw: Awaited<ReturnType<typeof supporting>>
+      let channelEvidence: GuildChannelEvidenceView | null = null
+      let coverage: GuildChannelAnalysisCoverage | null = null
+      let layout: unknown = null
+      if (granting) {
+        if (!this.#layoutSource) throw evidenceError("Discord invite target change role review requires Gateway evidence")
+        let support: Awaited<ReturnType<typeof supporting>> | undefined
+        const source = this.#layoutSource
+        const layoutSource: GatewayChannelLayoutSource = {
+          layoutEnabled: source.layoutEnabled,
+          getChannelLayout(guildId) {
+            const captured = captureInviteTargetChangeValue(source.getChannelLayout(guildId))
+            requireInviteTargetAuditOwnFields(captured, ["channels", "complete", "guildId", "reason", "revision", "schemaVersion", "state", "updatedAt"])
+            if (!Array.isArray(captured.channels)) throw evidenceError("Discord invite target change layout is unavailable")
+            for (const channel of captured.channels) requireInviteTargetAuditOwnFields(channel, ["channelId", "obfuscated", "parentChannelId", "position", "type"])
+            return captured
+          },
+          getChannelLayoutStatus: () => source.getChannelLayoutStatus(),
+          subscribeChannelLayouts: listener => source.subscribeChannelLayouts(listener),
+        }
+        const evidence = await collectGuildChannelEvidence({ guildId: request.guildId, layoutSource, readChannels: async () => {
+          support = await supporting()
+          return support.channels
+        } })
+        if (!support || hasHiddenModeledChannel(evidence.layout.channels)) throw evidenceError("Discord invite target change requires complete modeled-channel metadata")
+        raw = { ...support, channels: evidence.channels }
+        channelEvidence = evidence.view
+        coverage = guildChannelAnalysisCoverage(evidence.layout.channels)
+        layout = captureInviteTargetChangeValue(evidence.layout)
+      } else raw = await supporting()
+      scope()
+      const guild = exactGuild(raw.guild, request.guildId), member = exactBotMember(raw.member, request.guildId, botId)
+      const roles = exactRoles(raw.roles, request.guildId), channels = exactChannels(raw.channels, request.guildId)
+      const selectedChannel = channels.find(channel => channel.id === request.channelId)
+      if (!selectedChannel || invite.flags === INVITE_GUEST_FLAG && selectedChannel.type !== DISCORD_CHANNEL_TYPES.voice) throw evidenceError("Discord invite target change channel is unavailable or contradicts the guest voice flag")
+      const permissions = completePermissions(member, request.guildId, roles), botIsGuildOwner = guild.owner_id === botId
+      if (!botIsGuildOwner && !hasGuildPermission(permissions, "MANAGE_GUILD")) throw evidenceError("Discord connector bot lacks MANAGE_GUILD for invite target change")
+      const manageRoles = botIsGuildOwner || hasGuildPermission(permissions, "MANAGE_ROLES")
+      let roleAssignment: InviteRoleAssignmentReview = { kind: "none" }
+      let roleGrantChannels: InviteRoleImpactChannel[] = []
+      if (granting) {
+        if (!manageRoles) throw evidenceError("Discord connector bot lacks MANAGE_ROLES for invite target change")
+        roleGrantChannels = exactInviteRoleImpactChannels(raw.channels, request.guildId, roles)
+        roleAssignment = buildInviteRoleAssignmentReview({ coverage: coverage!, botMember: member, channelEvidence: channelEvidence!, channels: roleGrantChannels, guild,
+          roleAssignment: { kind: "grant", acknowledgePersistentGrants: true, roleIds: [...invite.roleIds] }, roles })
+        this.#policy.assertInviteRoleAssignmentAllowed(invite.roleIds)
+      }
+      scope()
+      // Recheck lifetime after awaited evidence without changing the captured native identity
+      snapshotInviteTargetNative(selected, { guildId: request.guildId, channelId: request.channelId, now: Date.prototype.toISOString.call(this.#clock()) })
+      return captureInviteTargetChangeValue({
+        code: inviteTargetNativeCode(snapshot), invite,
+        access: { complete: true, manageGuild: true, botIsGuildOwner, botAdministrator: permissions.administrator, basis: "local-guild-owner-or-manage-guild", manageRoles },
+        roleAssignment,
+        identityDigest: reviewedPlanDigest(this.#planKey, { domain: "guildcontrol-invite-target-change-identity.v1", applicationId, botId, request: { guildId: request.guildId, channelId: request.channelId, inviteRef: request.inviteRef }, invite: inviteTargetNativeIdentity(snapshot) }),
+        authorityDigest: reviewedPlanDigest(this.#planKey, {
+          domain: "guildcontrol-invite-target-change-authority.v1", applicationId, botId,
+          guild: { id: guild.id, ownerId: guild.owner_id }, botMember: { id: botId, roles: [...member.roles].sort(compareSnowflakes) },
+          permissions, roles: roles.map(role => ({ id: role.id, managed: role.managed, position: role.position, permissions: role.permissions })),
+          channels: raw.channels.map(channel => ({ id: channel.id, type: channel.type, parentId: Object.hasOwn(channel, "parent_id") ? channel.parent_id ?? null : null, position: Object.hasOwn(channel, "position") ? channel.position ?? null : null, flags: Object.hasOwn(channel, "flags") ? channel.flags : null })).sort((a, b) => compareSnowflakes(a.id, b.id)),
+          layout, channelEvidence, coverage, modeledChannels: inviteRoleChannelSnapshot(roleGrantChannels), roleAssignment,
+        }),
+      })
+    } catch { throw evidenceError("Discord invite target change authority is invalid or unavailable") }
   }
 
   async reviewInviteTargetAuditAuthority(
