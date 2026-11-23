@@ -46067,3 +46067,57 @@ test("MCP invite replacement uncertainty exposes paired observation diagnostics 
     } else assert.deepEqual(projected, { status: "unavailable" })
   }
 })
+
+test("MCP reusable invite management requires explicit policy acknowledgement for native and CSV recipients", async context => {
+  for (const action of ["add", "replace"] as const) {
+    const base = { guildId: GUILD_ID, channelId: CHANNEL_ID, inviteRef: INVITE_REF, action, userIds: [USER_ID], auditReason: "Review reusable invite recipients", operationKey: `invite-reuse-mcp-${action}-0001` }
+    const ordinary = action === "replace" ? inviteTargetReplacementFixtures({ ...base, action: "replace" }) : { plan: inviteTargetChangeFixturePlan({ ...base, action: "add" }), result: inviteTargetChangeFixtureResult({ ...base, action: "add" }) }
+    for (const metadata of [{ maxAgeSeconds: 0, expiresAt: null }, { maxUses: 0, uses: 2_147_483_647 }, { maxAgeSeconds: 0, expiresAt: null, maxUses: 0, uses: 2_147_483_647 }]) {
+      const plan = { ...ordinary.plan, invite: { ...ordinary.plan.invite, ...metadata } }, messages: string[] = []
+      const fixture = await connectedFixture(context, { serviceOverrides: { inviteTargetChangePlan: plan, inviteTargetChangeResult: { ...ordinary.result } }, elicitationHandler: async input => { messages.push(input.params.message); return { action: "accept", content: { approve: true } } } })
+      const missing = await fixture.client.callTool({ name: "plan_invite_target_change", arguments: base })
+      assert.equal(missing.isError, true)
+      assert.equal((await fixture.client.callTool({ name: "plan_invite_target_change", arguments: { ...base, acknowledgeReusableInvite: false } })).isError, true)
+      const request = { ...base, acknowledgeReusableInvite: true }
+      const preview = await fixture.client.callTool({ name: "plan_invite_target_change", arguments: request })
+      assert.equal(preview.isError, undefined)
+      const result = await fixture.client.callTool({ name: "execute_invite_target_change", arguments: request })
+      assert.equal(result.isError, undefined); assert.equal(structuredContent(result).status, "completed")
+      const message = messages[0]!.toLowerCase()
+      assert.ok(message.includes("reusable") && message.includes("acknowledged"))
+      if (metadata.maxAgeSeconds === 0) assert.ok(message.includes("no expiry") || message.includes("never expir"))
+      if (metadata.maxUses === 0) assert.ok(message.includes("unlimited"))
+      assert.equal(fixture.calls.inviteTargetChangeExecute, 1)
+    }
+  }
+})
+
+test("MCP reusable invite policy refuses inconsistent expiry counters and broader positive bounds", async context => {
+  const base = { guildId: GUILD_ID, channelId: CHANNEL_ID, inviteRef: INVITE_REF, action: "add" as const, userIds: [USER_ID], auditReason: "Review exact existing invite policy", operationKey: "invite-reuse-mcp-policy-0002" }
+  const plan = inviteTargetChangeFixturePlan(base)
+  for (const metadata of [{ maxAgeSeconds: 0 }, { expiresAt: null }, { maxUses: 0, uses: 2_147_483_648 }, { maxAgeSeconds: 604_801 }, { maxUses: 101 }, { uses: 10 }, { maxUses: 0, uses: -0 }]) {
+    const fixture = await connectedFixture(context, { serviceOverrides: { inviteTargetChangePlan: { ...plan, invite: { ...plan.invite, ...metadata } } } })
+    const response = await fixture.client.callTool({ name: "plan_invite_target_change", arguments: { ...base, acknowledgeReusableInvite: true } })
+    assert.equal(response.isError, true)
+  }
+})
+
+test("MCP reusable invite signed consent binds policy acknowledgement without granting lifetime writes", async context => {
+  const base = { guildId: GUILD_ID, channelId: CHANNEL_ID, inviteRef: INVITE_REF, action: "add" as const, userIds: [USER_ID], auditReason: "Review reusable policy consent", operationKey: "invite-reuse-mcp-signed-0003" }
+  const request = { ...base, acknowledgeReusableInvite: true }
+  const original = inviteTargetChangeFixturePlan(base)
+  const plan = { ...original, invite: { ...original.invite, maxAgeSeconds: 0, expiresAt: null, maxUses: 0 } }
+  const fixture = await connectedModernStdioFixture(context, { inviteTargetChangePlan: plan, inviteTargetChangeResult: inviteTargetChangeFixtureResult(base) as unknown as Record<string, unknown> })
+  const initial = await fixture.client.request({ method: "tools/call", params: { name: "execute_invite_target_change", arguments: request } }, withInputRequired(specTypeSchemas.CallToolResult), { allowInputRequired: true })
+  assert.equal(initial.resultType, "input_required")
+  const inputResponses = { confirm_invite_target_change: { action: "accept", content: { approve: true } } }
+  const removed = await fixture.client.request({ method: "tools/call", params: { name: "execute_invite_target_change", arguments: base, requestState: initial.requestState, inputResponses } }, specTypeSchemas.CallToolResult)
+  assert.equal(structuredContent(removed).status, "confirmation-invalid")
+  for (const change of [{ acknowledgeReusableInvite: false }, { maxAgeSeconds: 0 }, { maxUses: 0 }, { expiresAt: null }]) {
+    const rejected = await fixture.client.request({ method: "tools/call", params: { name: "execute_invite_target_change", arguments: { ...request, ...change }, requestState: initial.requestState, inputResponses } }, specTypeSchemas.CallToolResult)
+    assert.equal(rejected.isError, true)
+  }
+  assert.equal(fixture.calls.inviteTargetChangeExecute, 0)
+  const accepted = await fixture.client.request({ method: "tools/call", params: { name: "execute_invite_target_change", arguments: request, requestState: initial.requestState, inputResponses } }, specTypeSchemas.CallToolResult)
+  assert.equal(structuredContent(accepted).status, "completed")
+})

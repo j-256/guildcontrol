@@ -1860,7 +1860,8 @@ function capturedSelectedInviteCreationRequest(request: InviteCreationRequest, s
 function capturedInviteTargetManagementRequest(value: InviteTargetManagementRequest): InviteTargetManagementRequest {
   const request = normalizeInviteTargetManagementRequest(value)
   return Object.freeze({ guildId: request.guildId, channelId: request.channelId, inviteRef: request.inviteRef, action: request.action, userIds: request.userIds, auditReason: request.auditReason, operationKey: request.operationKey,
-    ...(request.acknowledgePersistentGrants === undefined ? {} : { acknowledgePersistentGrants: request.acknowledgePersistentGrants }) })
+    ...(request.acknowledgePersistentGrants === undefined ? {} : { acknowledgePersistentGrants: request.acknowledgePersistentGrants }),
+    ...(request.acknowledgeReusableInvite === undefined ? {} : { acknowledgeReusableInvite: request.acknowledgeReusableInvite }) })
 }
 
 export class ConnectorService {

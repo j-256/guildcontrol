@@ -36,7 +36,7 @@ export function captureInviteTargetChangeRequestOptions(value: RequestOptions): 
   try { return captureInviteTargetAuditRequestOptions(value) } catch { fail("cancelled") }
 }
 export type InviteTargetChangeAction = "add" | "remove"
-export interface InviteTargetChangeAuthorityRequest { guildId: string; channelId: string; inviteRef: string; acknowledgePersistentGrants?: true }
+export interface InviteTargetChangeAuthorityRequest { guildId: string; channelId: string; inviteRef: string; acknowledgePersistentGrants?: true; acknowledgeReusableInvite?: true }
 export interface InviteTargetChangeRequest extends InviteTargetChangeAuthorityRequest { action: InviteTargetChangeAction; userIds: readonly string[]; auditReason: string; operationKey: string }
 export interface NormalizedInviteTargetChangeRequest extends InviteTargetChangeRequest { operationKeyHash: string }
 export interface InviteTargetChangeTransportInput { action: InviteTargetChangeAction; userIds: readonly string[] }
@@ -50,7 +50,7 @@ export interface InviteTargetChangeDelta {
   readonly noOp: boolean
 }
 const CONTEXT_KEYS = Object.freeze(["guildId", "channelId", "inviteRef"])
-const AUTHORITY_KEYS = Object.freeze([...CONTEXT_KEYS, "acknowledgePersistentGrants"])
+const AUTHORITY_KEYS = Object.freeze([...CONTEXT_KEYS, "acknowledgePersistentGrants", "acknowledgeReusableInvite"])
 const TRANSPORT_KEYS = Object.freeze(["action", "userIds"])
 const REQUEST_KEYS = Object.freeze([...AUTHORITY_KEYS, ...TRANSPORT_KEYS, "auditReason", "operationKey"])
 type Data = Record<string, unknown>
@@ -63,9 +63,10 @@ function closed(value: unknown, allowed: readonly string[], required: readonly s
 }
 function authority(raw: Data): Readonly<InviteTargetChangeAuthorityRequest> {
   const context = normalizeInviteTargetAuditRequest({ guildId: raw.guildId, channelId: raw.channelId, inviteRef: raw.inviteRef })
-  if (!Object.hasOwn(raw, "acknowledgePersistentGrants")) return context
-  if (raw.acknowledgePersistentGrants !== true) fail("input")
-  return Object.freeze({ ...context, acknowledgePersistentGrants: true })
+  const persistent = Object.hasOwn(raw, "acknowledgePersistentGrants"), reusable = Object.hasOwn(raw, "acknowledgeReusableInvite")
+  if (persistent && raw.acknowledgePersistentGrants !== true || reusable && raw.acknowledgeReusableInvite !== true) fail("input")
+  if (!persistent && !reusable) return context
+  return Object.freeze({ ...context, ...(persistent ? { acknowledgePersistentGrants: true as const } : {}), ...(reusable ? { acknowledgeReusableInvite: true as const } : {}) })
 }
 function numericIds(left: string, right: string): number { return BigInt(left) < BigInt(right) ? -1 : BigInt(left) > BigInt(right) ? 1 : 0 }
 function transport(raw: Data): Readonly<InviteTargetChangeTransportInput> {

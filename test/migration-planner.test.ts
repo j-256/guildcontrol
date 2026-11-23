@@ -778,3 +778,17 @@ test("audited invite recipient deltas and complete replacement have separately q
   assert.equal(allSources.length, plan.source.sourceToolCount)
   assert.equal(new Set(allSources).size, plan.source.sourceToolCount)
 })
+
+test("audited existing invite recipient routes require explicit reusable policy review", async () => {
+  const catalog = await checkDiscordCatalog()
+  const plan = await createMigrationPlan("qungtai@0.2.0", { checkCatalog: async () => catalog })
+  for (const source of ["discord_add_invite_target_user", "discord_delete_invite_target_user", "discord_bulk_add_invite_target_users", "discord_bulk_delete_invite_target_users", "discord_set_invite_target_users"]) {
+    const mapping = plan.mappings.find(row => row.sourceTools.includes(source))!
+    assert.equal(mapping.disposition, "review-required")
+    assert.deepEqual([...mapping.targetTools].sort(), ["execute_invite_target_change", "plan_invite_target_change"])
+    assert.match(mapping.instruction, /acknowledgeReusableInvite/u)
+    assert.match(mapping.instruction, /2147483647/u)
+    assert.match(mapping.instruction, /null/iu)
+    assert.match(mapping.instruction, /positive.*bound|bound.*positive/iu)
+  }
+})

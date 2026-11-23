@@ -849,7 +849,7 @@ test("invite deletion blocks duplicate operation keys and pending-activity failu
 function targetChangeAuthorityFixture(grant = false) {
   const key = new Uint8Array(32).fill(17), events: string[] = []
   const state = {
-    allowed: true, roleAllowed: true, layoutComplete: true, obfuscated: false, revision: 1,
+    allowed: true, roleAllowed: true, layoutComplete: true, obfuscated: false, revision: 1, now: NOW,
     guild: { id: GUILD_ID, name: "private-guild", owner_id: OWNER_ID },
     member: { user: { id: BOT_ID, bot: true, username: "private-bot" }, roles: [BOT_ROLE_ID] },
     roles: [role(GUILD_ID, 0n, 0), role(BOT_ROLE_ID, DISCORD_PERMISSIONS.MANAGE_GUILD | DISCORD_PERMISSIONS.MANAGE_ROLES | DISCORD_PERMISSIONS.VIEW_CHANNEL | DISCORD_PERMISSIONS.SEND_MESSAGES, 10), role(GRANTED_ROLE_ID, DISCORD_PERMISSIONS.VIEW_CHANNEL | DISCORD_PERMISSIONS.SEND_MESSAGES, 5)],
@@ -865,7 +865,7 @@ function targetChangeAuthorityFixture(grant = false) {
     async listGuildInvitesForTargetChange() { return read("native", [state.native, { type: 0, code: OTHER_PRIVATE_CODE, guild: { id: GUILD_ID }, channel: { id: OTHER_CHANNEL_ID } }]) },
   }
   const options: InviteServiceOptions = {
-    client, clock: () => new Date(NOW), planKey: key,
+    client, clock: () => new Date(state.now), planKey: key,
     policy: { assertGuildInviteAuditable() { throw new Error("No inspection capability") }, assertGuildInviteDeletable() { throw new Error("No deletion capability") }, assertGuildInviteCreatable() { throw new Error("No creation capability") }, assertInviteRoleAssignmentAllowed(ids) { events.push("role-policy"); assert.deepEqual(ids, (state.native.roles as Array<{ id: string }>).map(role => role.id)); if (!state.roleAllowed) throw new PolicyError("Roles disabled") }, assertInviteTargetChangeAllowed(guildId, channelId) { if (!state.allowed || guildId !== GUILD_ID || channelId !== CHANNEL_ID) throw new PolicyError("Outside target change scope") } },
     activityStore: { append: unexpected, async list() { throw new Error("No activity reads") } }, operationStore: { get: unexpected, reserve: unexpected, finish: unexpected },
     layoutSource: { layoutEnabled: true, getChannelLayout(guildId) { return { channels: state.channels.map(c => ({ channelId: c.id, parentChannelId: c.parent_id ?? null, position: c.position ?? 0, type: c.type, obfuscated: state.obfuscated })), complete: state.layoutComplete, guildId, reason: null, revision: state.revision, schemaVersion: 1, state: "ready", updatedAt: NOW } }, getChannelLayoutStatus() { throw new Error("Unused status") }, subscribeChannelLayouts() { return () => undefined } },
@@ -874,8 +874,8 @@ function targetChangeAuthorityFixture(grant = false) {
   return { state, events, client, options, service, key }
 }
 
-async function targetChangeReview(f: ReturnType<typeof targetChangeAuthorityFixture>, ack = false) {
-  return f.service.reviewInviteTargetChangeAuthority(APPLICATION_ID, BOT_ID, { guildId: GUILD_ID, channelId: CHANNEL_ID, inviteRef: createInviteReference(f.key, GUILD_ID, PRIVATE_CODE), ...(ack ? { acknowledgePersistentGrants: true } : {}) })
+async function targetChangeReview(f: ReturnType<typeof targetChangeAuthorityFixture>, ack = false, reuse = false) {
+  return f.service.reviewInviteTargetChangeAuthority(APPLICATION_ID, BOT_ID, { guildId: GUILD_ID, channelId: CHANNEL_ID, inviteRef: createInviteReference(f.key, GUILD_ID, PRIVATE_CODE), ...(ack ? { acknowledgePersistentGrants: true } : {}), ...(reuse ? { acknowledgeReusableInvite: true } : {}) })
 }
 
 test("existing invite target change authority uses genuine scope and strict native evidence without creation files or receipts", async () => {
@@ -1026,5 +1026,81 @@ test("existing guest target change proves a fresh voice host without narrowing o
   for (const type of [0, 2, 5, 13, 15, 18]) {
     const ordinary = targetChangeAuthorityFixture(); ordinary.state.channels[0]!.type = type
     assert.equal((await targetChangeReview(ordinary)).invite.flags, 0)
+  }
+})
+
+test("reusable existing target authority admits acknowledged zero policies with genuine optional persistent grants", async () => {
+  for (const granting of [false, true]) for (const patch of [{ max_age: 0, expires_at: null }, { max_uses: 0, uses: 2147483647 }, { max_age: 0, expires_at: null, max_uses: 0, uses: 900 }]) {
+    const f = targetChangeAuthorityFixture(granting)
+    Object.assign(f.state.native, patch)
+    const review = await targetChangeReview(f, granting, true)
+    assert.equal(review.invite.maxAgeSeconds, patch.max_age ?? 3600); assert.equal(review.invite.maxUses, patch.max_uses ?? 100); assert.equal(review.invite.expiresAt, patch.max_age === 0 ? null : "2026-08-21T01:00:00.000Z")
+    assert.equal(review.roleAssignment.kind, granting ? "grant" : "none"); assert.equal(review.access.manageGuild, true)
+    assert.equal(f.events.includes("role-policy"), granting)
+    assert.equal((BigInt(f.state.roles[1]!.permissions) & DISCORD_PERMISSIONS.CREATE_INSTANT_INVITE) === 0n, true)
+  }
+  const finite = targetChangeAuthorityFixture(), ordinary = await targetChangeReview(finite), acknowledged = await targetChangeReview(finite, false, true)
+  assert.deepEqual(acknowledged, ordinary)
+})
+
+test("reusable existing target authority requires acknowledgement before supporting evidence and retains all role gates", async () => {
+  for (const patch of [{ max_age: 0, expires_at: null }, { max_uses: 0 }]) {
+    const f = targetChangeAuthorityFixture(true); Object.assign(f.state.native, patch)
+    await assert.rejects(targetChangeReview(f, true)); assert.deepEqual(f.events, ["native"])
+  }
+  for (const failure of ["persistent-ack", "scope", "role-policy", "manage-roles", "hierarchy", "layout", "temporary", "guest", "missing-roles", "null-roles"] as const) {
+    const f = targetChangeAuthorityFixture(true); Object.assign(f.state.native, { max_age: 0, expires_at: null, max_uses: 0 })
+    if (failure === "scope") f.state.allowed = false
+    if (failure === "role-policy") f.state.roleAllowed = false
+    if (failure === "manage-roles") f.state.roles[1]!.permissions = DISCORD_PERMISSIONS.MANAGE_GUILD.toString()
+    if (failure === "hierarchy") f.state.roles[2]!.position = 10
+    if (failure === "layout") f.state.layoutComplete = false
+    if (failure === "temporary") f.state.native.temporary = true
+    if (failure === "guest") f.state.native.flags = 1
+    if (failure === "missing-roles") delete f.state.native.roles
+    if (failure === "null-roles") f.state.native.roles = null
+    await assert.rejects(targetChangeReview(f, failure !== "persistent-ack", true), failure)
+  }
+})
+
+test("reusable existing target authority captures acknowledgement before inventory awaits and forwards the final snapshot", async () => {
+  const f = targetChangeAuthorityFixture(true); Object.assign(f.state.native, { max_age: 0, expires_at: null, max_uses: 0, uses: 1000 })
+  let release!: () => void
+  const gate = new Promise<void>(resolve => { release = resolve })
+  f.client.listGuildInvitesForTargetChange = async () => { f.events.push("native"); await gate; return [f.state.native] }
+  f.state.onChannels = () => { f.state.now = "2026-08-22T00:00:00.000Z" }
+  const request = { guildId: GUILD_ID, channelId: CHANNEL_ID, inviteRef: createInviteReference(f.key, GUILD_ID, PRIVATE_CODE), acknowledgeReusableInvite: true, acknowledgePersistentGrants: true }
+  const pending = f.service.reviewInviteTargetChangeAuthority(APPLICATION_ID, BOT_ID, request as never)
+  request.acknowledgeReusableInvite = false; request.acknowledgePersistentGrants = false; release()
+  const review = await pending
+  assert.equal(review.invite.expiresAt, null); assert.equal(review.roleAssignment.kind, "grant")
+  const finite = targetChangeAuthorityFixture()
+  finite.state.onChannels = () => { finite.state.now = "2026-08-21T02:00:00.000Z" }
+  await assert.rejects(targetChangeReview(finite))
+})
+
+test("reusable existing target authority rejects hostile acknowledgement before HTTP with no callbacks", async () => {
+  const f = targetChangeAuthorityFixture(); let callbacks = 0
+  const base = { guildId: GUILD_ID, channelId: CHANNEL_ID, inviteRef: createInviteReference(f.key, GUILD_ID, PRIVATE_CODE) }
+  for (const value of [false, undefined, null, 1, "true"]) await assert.rejects(f.service.reviewInviteTargetChangeAuthority(APPLICATION_ID, BOT_ID, { ...base, acknowledgeReusableInvite: value } as never))
+  for (const value of [Object.defineProperty({ ...base }, "acknowledgeReusableInvite", { enumerable: true, get() { callbacks++; throw new Error(PRIVATE_CODE) } }), Object.assign(Object.create({ acknowledgeReusableInvite: true }), base), new Proxy({ ...base, acknowledgeReusableInvite: true }, { ownKeys() { callbacks++; throw new Error(PRIVATE_CODE) } })]) await assert.rejects(f.service.reviewInviteTargetChangeAuthority(APPLICATION_ID, BOT_ID, value as never), error => { assert.doesNotMatch(String(error), new RegExp(PRIVATE_CODE)); return true })
+  assert.equal(callbacks, 0); assert.deepEqual(f.events, [])
+})
+
+test("existing target authority requires own persistent consent after asynchronous inventory evidence", async () => {
+  for (const reusable of [false, true]) for (const consent of [false, true]) {
+    const f = targetChangeAuthorityFixture(true)
+    if (reusable) Object.assign(f.state.native, { max_age: 0, expires_at: null, max_uses: 0 })
+    let callbacks = 0, returned = false
+    const previous = Object.getOwnPropertyDescriptor(Object.prototype, "acknowledgePersistentGrants")
+    f.state.hook = (shape, value) => {
+      if (shape === "native") Object.defineProperty(Object.prototype, "acknowledgePersistentGrants", { configurable: true, get() { callbacks++; Reflect.deleteProperty(Object.prototype, "acknowledgePersistentGrants"); return true } })
+      return value
+    }
+    try { try { await targetChangeReview(f, consent, reusable); returned = true } catch {} }
+    finally { if (previous) Object.defineProperty(Object.prototype, "acknowledgePersistentGrants", previous); else Reflect.deleteProperty(Object.prototype, "acknowledgePersistentGrants") }
+    assert.equal(returned, consent)
+    assert.equal(callbacks, 0)
+    if (!consent) assert.deepEqual(f.events, ["native"])
   }
 })

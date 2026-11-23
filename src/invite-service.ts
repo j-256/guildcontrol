@@ -3317,10 +3317,10 @@ export class InviteService {
         if (reference === request.inviteRef) selected = raw
       }
       if (!selected) throw evidenceError("Discord invite target change reference is unavailable")
-      const snapshot = snapshotInviteTargetNative(selected, { guildId: request.guildId, channelId: request.channelId, now: Date.prototype.toISOString.call(this.#clock()) })
+      const snapshot = snapshotInviteTargetNative(selected, { guildId: request.guildId, channelId: request.channelId, now: Date.prototype.toISOString.call(this.#clock()), ...(Object.hasOwn(request, "acknowledgeReusableInvite") ? { acknowledgeReusableInvite: request.acknowledgeReusableInvite } : {}) })
       const invite = inviteTargetNativeView(snapshot), granting = invite.roleIds.length > 0
       if (granting) {
-        if (request.acknowledgePersistentGrants !== true || invite.temporaryMembership) throw evidenceError("Discord invite target changes require persistent role-grant acknowledgement")
+        if (!Object.hasOwn(request, "acknowledgePersistentGrants") || request.acknowledgePersistentGrants !== true || invite.temporaryMembership) throw evidenceError("Discord invite target changes require persistent role-grant acknowledgement")
         this.#policy.assertInviteRoleAssignmentAllowed(invite.roleIds)
       }
       const read = async <T>(operation: () => Promise<T>, shape: InviteTargetAuditReadShape): Promise<T> => {
@@ -3394,7 +3394,7 @@ export class InviteService {
       }
       scope()
       // Recheck lifetime after awaited evidence without changing the captured native identity
-      snapshotInviteTargetNative(selected, { guildId: request.guildId, channelId: request.channelId, now: Date.prototype.toISOString.call(this.#clock()) })
+      snapshotInviteTargetNative(selected, { guildId: request.guildId, channelId: request.channelId, now: Date.prototype.toISOString.call(this.#clock()), ...(Object.hasOwn(request, "acknowledgeReusableInvite") ? { acknowledgeReusableInvite: request.acknowledgeReusableInvite } : {}) })
       return captureInviteTargetChangeValue({
         code: inviteTargetNativeCode(snapshot), invite,
         access: { complete: true, manageGuild: true, botIsGuildOwner, botAdministrator: permissions.administrator, basis: "local-guild-owner-or-manage-guild", manageRoles },

@@ -1,4 +1,4 @@
-import { DISCORD_CHANNEL_TYPES, DISCORD_SNOWFLAKE_MAX, INVITE_LIMITS } from "./constants.js"
+import { CONNECTOR_LIMITS, DISCORD_CHANNEL_TYPES, DISCORD_SNOWFLAKE_MAX, INVITE_LIMITS } from "./constants.js"
 import { InviteEvidenceError } from "./errors.js"
 import { exactIsoTimestampInstant } from "./exact-iso-timestamp.js"
 import { captureInviteTargetAuditValue } from "./invite-target-audit.js"
@@ -9,7 +9,7 @@ export interface InviteTargetChangeNativeView {
   channelId: string
   inviterUserId: string | null
   createdAt: string
-  expiresAt: string
+  expiresAt: string | null
   maxAgeSeconds: number
   maxUses: number
   uses: number
@@ -35,7 +35,7 @@ function id(value: unknown): string {
   return value
 }
 function integer(value: unknown, minimum: number, maximum: number): number {
-  if (typeof value !== "number" || !Number.isSafeInteger(value) || value < minimum || value > maximum) fail()
+  if (typeof value !== "number" || !Number.isSafeInteger(value) || Object.is(value, -0) || value < minimum || value > maximum) fail()
   return value
 }
 function code(value: unknown): string {
@@ -45,10 +45,11 @@ function code(value: unknown): string {
 }
 function stored(handle: InviteTargetNativeSnapshot): Snapshot { const value = snapshots.get(handle); if (!value) fail(); return value }
 
-export function snapshotInviteTargetNative(value: unknown, expected: { guildId: string; channelId: string; now: string }): InviteTargetNativeSnapshot {
+export function snapshotInviteTargetNative(value: unknown, expected: { guildId: string; channelId: string; now: string; acknowledgeReusableInvite?: true }): InviteTargetNativeSnapshot {
   try {
     const context = record(captureInviteTargetAuditValue(expected))
-    if (Object.keys(context).length !== 3) fail()
+    const acknowledgedReuse = Object.hasOwn(context, "acknowledgeReusableInvite")
+    if (Object.keys(context).length !== (acknowledgedReuse ? 4 : 3) || (acknowledgedReuse ? context.acknowledgeReusableInvite !== true : "acknowledgeReusableInvite" in context)) fail()
     const guildId = id(own(context, "guildId")), channelId = id(own(context, "channelId")), now = exactIsoTimestampInstant(own(context, "now"))
     const raw = record(captureInviteTargetAuditValue(value))
     if (own(raw, "type") !== 0 || id(own(record(own(raw, "guild")), "id")) !== guildId || id(own(raw, "guild_id")) !== guildId) fail()
@@ -56,10 +57,17 @@ export function snapshotInviteTargetNative(value: unknown, expected: { guildId: 
     if (id(own(channel, "id")) !== channelId || Object.hasOwn(channel, "guild_id") && id(channel.guild_id) !== guildId) fail()
     const inviteCode = code(own(raw, "code")), inviterUserId = id(own(record(own(raw, "inviter")), "id"))
     const createdAt = own(raw, "created_at"), expiresAt = own(raw, "expires_at")
-    const created = exactIsoTimestampInstant(createdAt), expires = exactIsoTimestampInstant(expiresAt)
-    if (typeof createdAt !== "string" || typeof expiresAt !== "string" || created > now || expires <= created || expires <= now) fail()
-    const maxAgeSeconds = integer(own(raw, "max_age"), 1, INVITE_LIMITS.maxAgeSeconds)
-    const maxUses = integer(own(raw, "max_uses"), 1, INVITE_LIMITS.maxUses), uses = integer(own(raw, "uses"), 0, maxUses - 1)
+    const created = exactIsoTimestampInstant(createdAt)
+    if (typeof createdAt !== "string" || created > now) fail()
+    const maxAgeSeconds = integer(own(raw, "max_age"), 0, INVITE_LIMITS.maxAgeSeconds)
+    const maxUses = integer(own(raw, "max_uses"), 0, INVITE_LIMITS.maxUses)
+    if ((maxAgeSeconds === 0 || maxUses === 0) && !acknowledgedReuse) fail()
+    if (maxAgeSeconds === 0) { if (expiresAt !== null) fail() }
+    else {
+      const expires = exactIsoTimestampInstant(expiresAt)
+      if (typeof expiresAt !== "string" || expires <= created || expires <= now) fail()
+    }
+    const uses = integer(own(raw, "uses"), 0, maxUses === 0 ? CONNECTOR_LIMITS.inviteTargetUnlimitedUseCounter : maxUses - 1)
     const flags = integer(own(raw, "flags"), 0, KNOWN_INVITE_FLAGS)
     if (flags === KNOWN_INVITE_FLAGS && Object.hasOwn(channel, "type") && channel.type !== DISCORD_CHANNEL_TYPES.voice) fail()
     const temporaryMembership = own(raw, "temporary")
