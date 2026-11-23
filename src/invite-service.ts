@@ -57,9 +57,9 @@ import {
   type GuildChannelAnalysisCoverage,
 } from "./guild-channel-coverage.js"
 import { stableString } from "./normalize.js"
+import { classifyInviteCreationSelection, type StreamInviteSpecialTarget, type StreamInviteVoiceView, type StreamInviteBotAccessProof } from "./stream-invite.js"
 import {
   captureEventInviteValue,
-  hasEventInviteAssociation,
   type EventInviteAssociation,
   type EventInviteEventView,
   type EventInvitePublicViewProof,
@@ -358,6 +358,7 @@ export interface InviteDeletionResult {
 }
 
 export interface InviteCreationRequest {
+  specialTarget?: StreamInviteSpecialTarget
   eventAssociation?: EventInviteAssociation
   acceptance:
     | { kind: "bearer" }
@@ -408,6 +409,12 @@ export interface InviteCreationAccessEvidence {
 }
 
 export interface InviteCreationPlan {
+  specialTarget?: StreamInviteSpecialTarget
+  streamProof?: {
+    voice: StreamInviteVoiceView
+    access: StreamInviteBotAccessProof
+    basis: "matching-voice-state-observations"
+  }
   eventAssociation?: EventInviteAssociation
   eventProof?: {
     event: EventInviteEventView
@@ -422,7 +429,7 @@ export interface InviteCreationPlan {
   botId: string
   createdAt: string
   delivery: {
-    format: typeof INVITE_CAPABILITY_FILE_FORMAT | "discord-invite-capability.v4"
+    format: typeof INVITE_CAPABILITY_FILE_FORMAT | "discord-invite-capability.v4" | "discord-invite-capability.v5"
     outputFile: string
     review: PrivateCapabilityTargetReview
   }
@@ -462,6 +469,17 @@ export interface InviteCreationPlan {
 }
 
 export interface InviteCreationResult {
+  specialTarget?: StreamInviteSpecialTarget
+  streamProof?: {
+    targetType: 1
+    targetResponseMatched: true
+    targetReadbackMatched: true
+    voiceReadbackMatched: true
+    uninterruptedStreamVerified: false
+    subjectConsentVerified: false
+    recipientEligibilityVerified: false
+    independentOptionalMetadata: "reported-or-unavailable"
+  }
   eventAssociation?: EventInviteAssociation
   eventProof?: {
     association: "url-query"
@@ -617,15 +635,18 @@ export interface InviteCreationAuthorityWitness {
   roles: ValidatedRole[]
 }
 
-export interface EventInviteAuthorityReviewContext {
+export interface SelectedInviteAuthorityReviewContext {
   expectedPendingReceipt?: OperationReceipt
   deliveryReservation?: PrivateCapabilityFileReservation
 }
 
-export interface EventInviteAuthorityReview {
+export interface SelectedInviteAuthorityReview {
   basePlan: InviteCreationPlan
   authorityWitness: InviteCreationAuthorityWitness
 }
+
+export type EventInviteAuthorityReviewContext = SelectedInviteAuthorityReviewContext
+export type EventInviteAuthorityReview = SelectedInviteAuthorityReview
 
 interface PrivateInviteCreationPlan {
   authorityWitness: InviteCreationAuthorityWitness
@@ -838,8 +859,8 @@ function normalizeInviteRoleAssignment(
 export function normalizeInviteCreationRequest(
   request: InviteCreationRequest,
 ): NormalizedInviteCreationRequest {
-  if (hasEventInviteAssociation(request)) {
-    throw new RangeError("Discord event invite selection requires the selected executor")
+  if (classifyInviteCreationSelection(request) !== "ordinary") {
+    throw new RangeError("Discord selected invite requires the selected executor")
   }
   if (
     !request
@@ -2328,7 +2349,7 @@ export class InviteService {
     botId: string,
     request: NormalizedInviteCreationRequest,
     options: RequestOptions,
-    context?: EventInviteAuthorityReviewContext,
+    context?: SelectedInviteAuthorityReviewContext,
   ): Promise<InviteCreationAuthorityWitness> {
     assertPositiveSnowflake(botId, "Discord connector bot ID")
     this.#policy.assertGuildInviteCreatable(request.guildId, request.channelId)
@@ -2554,7 +2575,7 @@ export class InviteService {
     botId: string,
     request: NormalizedInviteCreationRequest,
     options: RequestOptions,
-    context?: EventInviteAuthorityReviewContext,
+    context?: SelectedInviteAuthorityReviewContext,
   ): Promise<PrivateInviteCreationPlan> {
     assertPositiveSnowflake(applicationId, "Discord connector application ID")
     assertPositiveSnowflake(botId, "Discord connector bot ID")
@@ -2701,18 +2722,18 @@ export class InviteService {
     }
   }
 
-  async reviewEventCreationAuthority(
+  async reviewSelectedCreationAuthority(
     applicationId: string,
     botId: string,
     request: NormalizedInviteCreationRequest,
     options: RequestOptions,
-    context?: EventInviteAuthorityReviewContext,
-  ): Promise<EventInviteAuthorityReview> {
+    context?: SelectedInviteAuthorityReviewContext,
+  ): Promise<SelectedInviteAuthorityReview> {
     const reviewed = await this.#buildCreationPlan(applicationId, botId, request, options, context)
     return { basePlan: reviewed.plan, authorityWitness: reviewed.authorityWitness }
   }
 
-  withEventCreationLock<T>(
+  withSelectedCreationLock<T>(
     guildId: string,
     channelId: string,
     operation: () => Promise<T>,
@@ -2724,6 +2745,25 @@ export class InviteService {
       operation,
       priorUncertainError,
     )
+  }
+
+  reviewEventCreationAuthority(
+    applicationId: string,
+    botId: string,
+    request: NormalizedInviteCreationRequest,
+    options: RequestOptions,
+    context?: EventInviteAuthorityReviewContext,
+  ): Promise<EventInviteAuthorityReview> {
+    return this.reviewSelectedCreationAuthority(applicationId, botId, request, options, context)
+  }
+
+  withEventCreationLock<T>(
+    guildId: string,
+    channelId: string,
+    operation: () => Promise<T>,
+    priorUncertainError: () => InviteCreationExecutionError,
+  ): Promise<T> {
+    return this.withSelectedCreationLock(guildId, channelId, operation, priorUncertainError)
   }
 
   async planCreation(

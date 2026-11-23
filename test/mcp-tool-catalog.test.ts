@@ -1093,3 +1093,17 @@ test("event invite readiness preserves ordinary creation with conditional exact 
     assert.ok(MCP_TOOL_CATALOG[name].keywords.includes("event"))
   }
 })
+
+
+test("stream invite readiness is conditional and does not grant voice moderation", () => {
+  for (const name of ["plan_invite_creation", "execute_invite_creation"] as const) {
+    const requirements = mcpToolStaticRequirements(name, "invites")
+    for (const path of ["$.capabilities.streamInviteCreation", "$.scopes.inviteStreamUserIds", "$.capabilities.inviteCreation", "$.scopes.inviteCreationChannelIds"]) assert.ok(requirements.configuration.policyPaths.includes(path))
+    const stream = requirements.discord.conditions.find(row => row.case === "stream-target")
+    assert.ok(stream)
+    assert.deepEqual(new Set(stream.permissions), new Set(["VIEW_CHANNEL", "CONNECT", "CREATE_INSTANT_INVITE"]))
+    assert.equal(requirements.configuration.policyPaths.includes("$.capabilities.memberVoiceChanges"), false)
+    assert.equal(requirements.discord.intents.some(row => row.name === "GUILD_VOICE_STATES"), false)
+    assert.ok(MCP_TOOL_CATALOG[name].keywords.includes("stream"))
+  }
+})

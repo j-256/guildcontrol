@@ -607,8 +607,9 @@ import {
   normalizeReactionModerationRequest,
   ReactionService,
 } from "./reaction-service.js"
-import { captureEventInviteRequestOptions, captureEventInviteValue, hasEventInviteAssociation } from "./event-invite.js"
-import { EventInviteService, normalizeEventInviteCreationRequest } from "./event-invite-service.js"
+import { captureEventInviteRequestOptions, captureEventInviteValue } from "./event-invite.js"
+import { captureStreamInviteRequestOptions, captureStreamInviteValue, classifyInviteCreationSelection } from "./stream-invite.js"
+import { SelectedInviteService, normalizeSelectedInviteCreationRequest, type SelectedInviteCreationRequest } from "./selected-invite-service.js"
 import type {
   InviteCreationPlan,
   InviteCreationRequest,
@@ -1165,6 +1166,9 @@ export interface DiscordServiceClient {
   getGuildWelcomeScreen: DiscordClient["getGuildWelcomeScreen"]
   getGuildWidgetSettings: DiscordClient["getGuildWidgetSettings"]
   getInvite: DiscordClient["getInvite"]
+  getInviteTargetVoiceState?: DiscordClient["getInviteTargetVoiceState"]
+  createChannelSpecialInvite?: DiscordClient["createChannelSpecialInvite"]
+  getSpecialInvite?: DiscordClient["getSpecialInvite"]
   getScheduledEventForInvite?: DiscordClient["getScheduledEventForInvite"]
   createChannelEventInvite?: DiscordClient["createChannelEventInvite"]
   getEventInvite?: DiscordClient["getEventInvite"]
@@ -1829,6 +1833,17 @@ export const CONNECTOR_STATUS_PRIVACY = Object.freeze({
   text: "fixed-derived-only" as const,
 })
 
+function capturedSelectedInviteCreationRequest(request: InviteCreationRequest, selection: "event" | "stream"): SelectedInviteCreationRequest {
+  const captured = selection === "event" ? captureEventInviteValue(request) : captureStreamInviteValue(request)
+  const normalized = normalizeSelectedInviteCreationRequest(captured)
+  const { eventAssociation: ignoredEvent, specialTarget: ignoredSpecial, ...base } = captured
+  void ignoredEvent
+  void ignoredSpecial
+  if (normalized.eventAssociation !== undefined) return Object.freeze({ ...base, eventAssociation: normalized.eventAssociation })
+  if (normalized.specialTarget !== undefined) return Object.freeze({ ...base, specialTarget: normalized.specialTarget })
+  throw new RangeError("Discord selected invite purpose is invalid")
+}
+
 export class ConnectorService {
   readonly #administrationService: AdministrationService
   readonly #activityStore: ActivityStore
@@ -1880,7 +1895,7 @@ export class ConnectorService {
   #identityPromise: Promise<VerifiedIdentity> | undefined
   readonly #interactionService: InteractionService
   readonly #inviteService: InviteService
-  readonly #eventInviteService: EventInviteService
+  readonly #selectedInviteService: SelectedInviteService
   readonly #onboardingService: OnboardingService
   readonly #messagePinService: MessagePinService
   readonly #messageCatchupService: MessageCatchupService
@@ -2389,7 +2404,7 @@ export class ConnectorService {
       ...options.inviteOptions,
       planKey: invitePlanKey,
     })
-    this.#eventInviteService = new EventInviteService({
+    this.#selectedInviteService = new SelectedInviteService({
       activityStore: this.#activityStore,
       capabilityRoots: options.config.inviteCapabilityRoots,
       client: this.#client,
@@ -4804,15 +4819,15 @@ export class ConnectorService {
     request: InviteCreationRequest,
     options: RequestOptions = {},
   ): Promise<InviteCreationPlan> {
-    if (hasEventInviteAssociation(request)) {
-      const captured = captureEventInviteValue(request)
-      const normalized = normalizeEventInviteCreationRequest(captured)
-      const selected = Object.freeze({ ...captured, eventAssociation: normalized.eventAssociation })
-      const capturedOptions = captureEventInviteRequestOptions(options)
+    const selection = classifyInviteCreationSelection(request)
+    if (selection !== "ordinary") {
+      const selected = capturedSelectedInviteCreationRequest(request, selection)
+      const capturedOptions = selection === "event" ? captureEventInviteRequestOptions(options) : captureStreamInviteRequestOptions(options)
       const applicationId = this.#config.expectedApplicationId ?? ""
       const botId = this.#config.expectedBotId ?? ""
-      this.#policy.assertEventInviteCreationAllowed(captured.guildId, captured.channelId, normalized.eventAssociation.scheduledEventId)
-      return this.#eventInviteService.plan(applicationId, botId, selected, capturedOptions)
+      if (selected.eventAssociation !== undefined) this.#policy.assertEventInviteCreationAllowed(selected.guildId, selected.channelId, selected.eventAssociation.scheduledEventId)
+      else this.#policy.assertStreamInviteCreationAllowed(selected.guildId, selected.channelId, selected.specialTarget.userId)
+      return this.#selectedInviteService.plan(applicationId, botId, selected, capturedOptions)
     }
     normalizeInviteCreationRequest(request)
     this.#policy.assertGuildInviteCreatable(request.guildId, request.channelId)
@@ -7496,21 +7511,23 @@ export class ConnectorService {
     planDigest: string,
     options: RequestOptions = {},
   ): Promise<InviteCreationResult> {
-    if (hasEventInviteAssociation(request)) {
-      const captured = captureEventInviteValue(request)
-      const normalized = normalizeEventInviteCreationRequest(captured)
-      const selected = Object.freeze({ ...captured, eventAssociation: normalized.eventAssociation })
-      const capturedOptions = captureEventInviteRequestOptions(options)
+    const selection = classifyInviteCreationSelection(request)
+    if (selection !== "ordinary") {
+      const selected = capturedSelectedInviteCreationRequest(request, selection)
+      const capturedOptions = selection === "event" ? captureEventInviteRequestOptions(options) : captureStreamInviteRequestOptions(options)
       const applicationId = this.#config.expectedApplicationId ?? ""
       const botId = this.#config.expectedBotId ?? ""
-      if (typeof planDigest !== "string" || !REVIEWED_PLAN_DIGEST_PATTERN.test(planDigest)) throw new RangeError("Discord event invite plan digest is invalid")
-      this.#policy.assertEventInviteCreationAllowed(captured.guildId, captured.channelId, normalized.eventAssociation.scheduledEventId)
-      return this.#coordinateWrite("invite-creation", captured.operationKey, planDigest, [
-        writeResourceTarget("channel", captured.channelId),
-        writeGuildCollectionTarget("invites", captured.guildId),
-        writeGuildCollectionTarget("scheduled-events", captured.guildId),
-        ...(captured.roleAssignment.kind === "grant" ? captured.roleAssignment.roleIds.map(roleId => writeResourceTarget("role", roleId)) : []),
-      ], () => this.#eventInviteService.execute(applicationId, botId, selected, planDigest, capturedOptions))
+      if (typeof planDigest !== "string" || !REVIEWED_PLAN_DIGEST_PATTERN.test(planDigest)) throw new RangeError("Discord selected invite plan digest is invalid")
+      if (selected.eventAssociation !== undefined) this.#policy.assertEventInviteCreationAllowed(selected.guildId, selected.channelId, selected.eventAssociation.scheduledEventId)
+      else this.#policy.assertStreamInviteCreationAllowed(selected.guildId, selected.channelId, selected.specialTarget.userId)
+      return this.#coordinateWrite("invite-creation", selected.operationKey, planDigest, [
+        writeResourceTarget("channel", selected.channelId),
+        writeGuildCollectionTarget("invites", selected.guildId),
+        ...(selected.specialTarget !== undefined
+          ? [writeResourceTarget("member", selected.specialTarget.userId)]
+          : [writeGuildCollectionTarget("scheduled-events", selected.guildId)]),
+        ...(selected.roleAssignment.kind === "grant" ? selected.roleAssignment.roleIds.map(roleId => writeResourceTarget("role", roleId)) : []),
+      ], () => this.#selectedInviteService.execute(applicationId, botId, selected, planDigest, capturedOptions))
     }
     const normalized = normalizeInviteCreationRequest(request)
     if (!REVIEWED_PLAN_DIGEST_PATTERN.test(planDigest)) {

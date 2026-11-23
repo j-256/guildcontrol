@@ -4263,6 +4263,18 @@ function fixtureEventInvitePlan(request: InviteCreationRequest) {
   } : {}
 }
 
+function fixtureStreamInvitePlan(request: InviteCreationRequest) {
+  const specialTarget = request.specialTarget
+  return specialTarget ? {
+    specialTarget,
+    streamProof: {
+      basis: "matching-voice-state-observations" as const,
+      voice: { guildId: request.guildId, channelId: request.channelId, userId: specialTarget.userId, streamingObserved: true as const, sessionObserved: true as const, unknownFieldCount: 0, uninterruptedStreamVerified: false as const, subjectConsentVerified: false as const, recipientEligibilityVerified: false as const },
+      access: { channelType: 2 as const, requiredPermissions: ["VIEW_CHANNEL", "CONNECT", "CREATE_INSTANT_INVITE"] as const, complete: true as const, viewChannel: true as const, connect: true as const, createInstantInvite: true as const, effectivePermissions: (DISCORD_PERMISSIONS.VIEW_CHANNEL | DISCORD_PERMISSIONS.CONNECT | DISCORD_PERMISSIONS.CREATE_INSTANT_INVITE).toString(), unknownPermissionBits: "0" },
+    },
+  } : {}
+}
+
 function inviteCreationPlan(
   request: InviteCreationRequest,
   digest = DIGEST,
@@ -4271,10 +4283,12 @@ function inviteCreationPlan(
   const roleGrant = request.roleAssignment.kind === "grant"
   const effectivePermissions = DISCORD_PERMISSIONS.CREATE_INSTANT_INVITE
     | DISCORD_PERMISSIONS.VIEW_CHANNEL
+    | (request.specialTarget ? DISCORD_PERMISSIONS.CONNECT : 0n)
     | (exactUsers ? DISCORD_PERMISSIONS.MANAGE_GUILD : 0n)
     | (roleGrant ? DISCORD_PERMISSIONS.MANAGE_ROLES : 0n)
   return {
     ...fixtureEventInvitePlan(request),
+    ...fixtureStreamInvitePlan(request),
     access: {
       appliedRoleIds: [GUILD_ID],
       botAdministrator: false,
@@ -4287,6 +4301,7 @@ function inviteCreationPlan(
         "CREATE_INSTANT_INVITE",
         ...(exactUsers ? ["MANAGE_GUILD" as const] : []),
         "VIEW_CHANNEL",
+        ...(request.specialTarget ? ["CONNECT" as const] : []),
         ...(roleGrant ? ["MANAGE_ROLES" as const] : []),
       ],
       effectivePermissions: effectivePermissions.toString(),
@@ -4296,6 +4311,7 @@ function inviteCreationPlan(
         "CREATE_INSTANT_INVITE",
         ...(exactUsers ? ["MANAGE_GUILD" as const] : []),
         "VIEW_CHANNEL",
+        ...(request.specialTarget ? ["CONNECT" as const] : []),
         ...(roleGrant ? ["MANAGE_ROLES" as const] : []),
       ],
       unknownPermissionBits: "0",
@@ -4307,7 +4323,7 @@ function inviteCreationPlan(
     botId: BOT_ID,
     createdAt: "2026-08-24T00:00:00.000Z",
     delivery: {
-      format: request.eventAssociation ? "discord-invite-capability.v4" : "discord-invite-capability.v3",
+      format: request.specialTarget ? "discord-invite-capability.v5" : request.eventAssociation ? "discord-invite-capability.v4" : "discord-invite-capability.v3",
       outputFile: request.outputFile,
       review: {
         canonicalPath: request.outputFile,
@@ -9781,6 +9797,8 @@ function fixturePolicy(): PolicyDescription {
     inviteCreationChannelIds: [],
     inviteCreationEnabled: false,
     eventInviteCreationEnabled: false,
+    streamInviteCreationEnabled: false,
+    inviteStreamUserIds: [],
     eventInviteGuildIds: [],
     eventInviteIds: [],
     inviteDeletionsEnabled: false,
@@ -12361,6 +12379,10 @@ function serviceFixture(overrides: {
       if (overrides.inviteCreationError) throw overrides.inviteCreationError
       calls.inviteCreationExecute += 1
       return overrides.inviteCreationResult ?? {
+        ...(request.specialTarget ? {
+          specialTarget: request.specialTarget,
+          streamProof: { targetType: 1 as const, targetResponseMatched: true as const, targetReadbackMatched: true as const, voiceReadbackMatched: true as const, uninterruptedStreamVerified: false as const, subjectConsentVerified: false as const, recipientEligibilityVerified: false as const, independentOptionalMetadata: "reported-or-unavailable" as const },
+        } : {}),
         ...(request.eventAssociation ? {
           eventAssociation: request.eventAssociation,
           eventProof: { association: "url-query" as const, eventQueryMatched: true as const, nativeEventReadbackMatched: true as const, recipientEligibilityVerified: false as const, independentOptionalMetadata: "reported-or-unavailable" as const },
@@ -45474,4 +45496,88 @@ test("MCP event invite result rejects an explicitly undefined proof", async cont
   const { client } = await connectedFixture(context, { elicitationHandler: async () => ({ action: "accept", content: { approve: true } }), serviceOverrides: { inviteCreationResult: malformed as unknown as InviteCreationResult & Record<string, unknown> } })
   const result = await client.callTool({ name: "execute_invite_creation", arguments: { ...request } })
   assert.equal(result.isError, true)
+})
+
+
+test("MCP stream invitations review exact subject independently from acceptance users", async context => {
+  let confirmation = ""
+  const { client, calls } = await connectedFixture(context, { elicitationHandler: async request => { confirmation = request.params.message; return { action: "accept", content: { approve: true } } } })
+  const request = { acceptance: { kind: "exact-users" as const, userIds: ["400000000000000002"] }, acknowledgeBearerCapability: true as const, auditReason: AUDIT_REASON, channelId: CHANNEL_ID, guildId: GUILD_ID, maxAgeSeconds: 3600, maxUses: 1, operationKey: INVITE_CREATION_OPERATION_KEY, outputFile: INVITE_CAPABILITY_OUTPUT_FILE, roleAssignment: { kind: "none" as const }, temporaryMembership: false, specialTarget: { kind: "stream" as const, userId: USER_ID, acknowledgeStreamExposure: true as const } }
+  const result = await client.callTool({ name: "execute_invite_creation", arguments: request })
+  assert.equal(result.isError, undefined)
+  assert.equal(structuredContent(result).status, "completed")
+  assert.deepEqual(structuredContent(result).specialTarget, request.specialTarget)
+  assert.match(confirmation, new RegExp(`Stream subject user ID: ${USER_ID}`, "u"))
+  assert.match(confirmation, /Exact target user IDs: 400000000000000002/u)
+  assert.match(confirmation, /CONNECT/u)
+  assert.match(confirmation, /Uninterrupted stream verified: false/u)
+  assert.match(confirmation, /Subject consent verified: false/u)
+  assert.match(confirmation, /Recipient eligibility verified: false/u)
+  assert.equal(calls.inviteCreationExecute, 1)
+  for (const specialTarget of [null, { ...request.specialTarget, acknowledgeStreamExposure: false }, { ...request.specialTarget, userId: "01" }, { ...request.specialTarget, applicationId: APPLICATION_ID }]) {
+    const refused = await client.callTool({ name: "plan_invite_creation", arguments: { ...request, specialTarget } })
+    assert.equal(refused.isError, true)
+  }
+  const mixed = await client.callTool({ name: "plan_invite_creation", arguments: { ...request, eventAssociation: { scheduledEventId: "700000000000000001", acknowledgeEventExposure: true } } })
+  assert.equal(mixed.isError, true)
+})
+
+test("MCP stream invitation signed approval binds subject and purpose selection", async context => {
+  const fixture = await connectedModernStdioFixture(context)
+  const request = { acceptance: { kind: "bearer" as const }, acknowledgeBearerCapability: true as const, auditReason: AUDIT_REASON, channelId: CHANNEL_ID, guildId: GUILD_ID, maxAgeSeconds: 3600, maxUses: 1, operationKey: INVITE_CREATION_OPERATION_KEY, outputFile: INVITE_CAPABILITY_OUTPUT_FILE, roleAssignment: { kind: "none" as const }, temporaryMembership: false, specialTarget: { kind: "stream" as const, userId: USER_ID, acknowledgeStreamExposure: true as const } }
+  const initial = await fixture.client.request({ method: "tools/call", params: { name: "execute_invite_creation", arguments: request } }, withInputRequired(specTypeSchemas.CallToolResult), { allowInputRequired: true })
+  assert.equal(initial.resultType, "input_required")
+  const { specialTarget: _selection, ...ordinary } = request
+  for (const changed of [{ ...request, specialTarget: { ...request.specialTarget, userId: "400000000000000002" } }, ordinary, { ...ordinary, eventAssociation: { scheduledEventId: "700000000000000001", acknowledgeEventExposure: true } }]) {
+    const result = await fixture.client.request({ method: "tools/call", params: { name: "execute_invite_creation", arguments: changed, requestState: initial.requestState, inputResponses: { confirm_invite_creation: { action: "accept", content: { approve: true } } } } }, specTypeSchemas.CallToolResult)
+    assert.equal(structuredContent(result).status, "confirmation-invalid")
+    assert.equal(result.isError, true)
+  }
+  assert.equal(fixture.calls.inviteCreationExecute, 0)
+})
+
+
+test("MCP stream invitation results require exact paired purpose and proof", async context => {
+  const request: InviteCreationRequest = { acceptance: { kind: "bearer" }, acknowledgeBearerCapability: true, auditReason: AUDIT_REASON, channelId: CHANNEL_ID, guildId: GUILD_ID, maxAgeSeconds: 3600, maxUses: 1, operationKey: INVITE_CREATION_OPERATION_KEY, outputFile: INVITE_CAPABILITY_OUTPUT_FILE, roleAssignment: { kind: "none" }, temporaryMembership: false, specialTarget: { kind: "stream", userId: USER_ID, acknowledgeStreamExposure: true } }
+  const base = { acceptance: { kind: "bearer" as const, targetUserCount: 0 }, activityId: "activity-stream-invite", capabilityFileWritten: true as const, channelId: CHANNEL_ID, guildId: GUILD_ID, inviteRef: INVITE_REF, operationKeyHash: OPERATION_KEY_HASH, outputFile: INVITE_CAPABILITY_OUTPUT_FILE, planDigest: DIGEST, roleAssignment: { kind: "none" as const, roleCount: 0 as const }, schemaVersion: 1, status: "completed" as const, verified: true as const }
+  const proof = { targetType: 1 as const, targetResponseMatched: true as const, targetReadbackMatched: true as const, voiceReadbackMatched: true as const, uninterruptedStreamVerified: false as const, subjectConsentVerified: false as const, recipientEligibilityVerified: false as const, independentOptionalMetadata: "reported-or-unavailable" as const }
+  for (const change of [
+    {},
+    { specialTarget: request.specialTarget, streamProof: undefined },
+    { specialTarget: undefined, streamProof: proof },
+    { specialTarget: request.specialTarget, streamProof: proof, eventAssociation: { scheduledEventId: "700000000000000001", acknowledgeEventExposure: true } },
+    { specialTarget: { ...request.specialTarget, userId: "400000000000000002" }, streamProof: proof },
+    { specialTarget: request.specialTarget, streamProof: { ...proof, subjectConsentVerified: true } },
+  ]) {
+    const malformed = { ...base, ...change }
+    const { client } = await connectedFixture(context, { elicitationHandler: async () => ({ action: "accept", content: { approve: true } }), serviceOverrides: { inviteCreationResult: malformed as unknown as InviteCreationResult & Record<string, unknown> } })
+    const result = await client.callTool({ name: "execute_invite_creation", arguments: { ...request } })
+    assert.equal(result.isError, true)
+  }
+})
+
+test("MCP stream invitation error results reject mixed or incomplete selected-purpose proof", async context => {
+  const request: InviteCreationRequest = { acceptance: { kind: "bearer" }, acknowledgeBearerCapability: true, auditReason: AUDIT_REASON, channelId: CHANNEL_ID, guildId: GUILD_ID, maxAgeSeconds: 3600, maxUses: 1, operationKey: INVITE_CREATION_OPERATION_KEY, outputFile: INVITE_CAPABILITY_OUTPUT_FILE, roleAssignment: { kind: "none" }, temporaryMembership: false, specialTarget: { kind: "stream", userId: USER_ID, acknowledgeStreamExposure: true } }
+  const base = { acceptance: { kind: "bearer" as const, targetUserCount: 0 }, activityId: "activity-stream-invite", capabilityFileWritten: true as const, channelId: CHANNEL_ID, guildId: GUILD_ID, inviteRef: INVITE_REF, operationKeyHash: OPERATION_KEY_HASH, outputFile: INVITE_CAPABILITY_OUTPUT_FILE, planDigest: DIGEST, roleAssignment: { kind: "none" as const, roleCount: 0 as const }, schemaVersion: 1, status: "completed-audit-failed" as const, verified: true as const }
+  const proof = { targetType: 1 as const, targetResponseMatched: true as const, targetReadbackMatched: true as const, voiceReadbackMatched: true as const, uninterruptedStreamVerified: false as const, subjectConsentVerified: false as const, recipientEligibilityVerified: false as const, independentOptionalMetadata: "reported-or-unavailable" as const }
+  const selected = { specialTarget: request.specialTarget, streamProof: proof }
+  for (const change of [
+    { ...selected, eventAssociation: { scheduledEventId: "700000000000000001", acknowledgeEventExposure: true } },
+    { specialTarget: request.specialTarget },
+    { streamProof: proof },
+    { specialTarget: request.specialTarget, streamProof: undefined },
+    { specialTarget: undefined, streamProof: proof },
+  ]) {
+    const { client } = await connectedFixture(context, { elicitationHandler: async () => ({ action: "accept", content: { approve: true } }), serviceOverrides: { inviteCreationError: new InviteCreationExecutionError("Synthetic terminal record failure", { ...base, ...change }) } })
+    const result = await client.callTool({ name: "execute_invite_creation", arguments: { ...request } })
+    assert.equal(result.isError, true)
+    assert.deepEqual((structuredContent(result).error as Record<string, unknown>).result, { status: "unavailable" })
+  }
+  for (const change of [selected, {}]) {
+    const expected = { ...base, ...change }
+    const { client } = await connectedFixture(context, { elicitationHandler: async () => ({ action: "accept", content: { approve: true } }), serviceOverrides: { inviteCreationError: new InviteCreationExecutionError("Synthetic terminal record failure", expected) } })
+    const result = await client.callTool({ name: "execute_invite_creation", arguments: { ...request } })
+    assert.equal(result.isError, true)
+    assert.deepEqual((structuredContent(result).error as Record<string, unknown>).result, expected)
+  }
 })

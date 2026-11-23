@@ -4,6 +4,14 @@ import {
   canonicalEventInviteId,
   EVENT_INVITE_LIMITS,
 } from "./event-invite.js"
+import {
+  captureStreamInviteValue,
+  captureStreamInviteRequestOptions,
+  canonicalStreamInviteId,
+  normalizeStreamInviteTransportTarget,
+  STREAM_INVITE_LIMITS,
+  type StreamInviteTransportTarget,
+} from "./stream-invite.js"
 import { exactIsoTimestampInstant } from "./exact-iso-timestamp.js"
 import {
   captureThreadDiscoveryData,
@@ -684,6 +692,10 @@ export interface CreateChannelInviteInput {
   roleIds: readonly string[]
   targetUserIds: readonly string[] | null
   temporaryMembership: boolean
+}
+
+export interface CreateChannelSpecialInviteInput extends CreateChannelInviteInput {
+  readonly specialTarget: Readonly<StreamInviteTransportTarget>
 }
 
 export interface DiscordInviteTargetUsersJobStatus {
@@ -1964,6 +1976,9 @@ const DIRECT_STATIC_EMBED_SNAPSHOT_LIMITS = Object.freeze({
 })
 
 const NUMERIC_PROVIDER_CODE_OPERATIONS: ReadonlySet<DiscordRestOperation> = new Set([
+  "get_invite_target_voice_state",
+  "create_channel_special_invite",
+  "get_special_invite",
   "get_scheduled_event_for_invite",
   "create_channel_event_invite",
   "get_event_invite",
@@ -2008,6 +2023,9 @@ const NUMERIC_PROVIDER_CODE_OPERATIONS: ReadonlySet<DiscordRestOperation> = new 
 ])
 
 const CONTENT_SENSITIVE_REST_OPERATIONS: ReadonlySet<DiscordRestOperation> = new Set([
+  "get_invite_target_voice_state",
+  "create_channel_special_invite",
+  "get_special_invite",
   "get_scheduled_event_for_invite",
   "create_channel_event_invite",
   "get_event_invite",
@@ -2577,6 +2595,7 @@ const CREATE_CHANNEL_INVITE_INPUT_KEYS: ReadonlySet<string> = new Set([
   "targetUserIds",
   "temporaryMembership",
 ])
+const STREAM_INVITE_TARGET_TYPE = 1
 
 function canonicalInviteRoleIds(value: unknown): boolean {
   if (!Array.isArray(value) || value.length > INVITE_LIMITS.roleIds) return false
@@ -5060,6 +5079,42 @@ function assertEventInviteNotAborted(options: Readonly<RequestOptions>): void {
   if (options.signal && NATIVE_CREATION_SIGNAL_ABORTED.call(options.signal)) {
     throw new DiscordTransportError("Discord event-invite request was cancelled", "cancelled")
   }
+}
+
+function assertStreamInviteNotAborted(options: Readonly<RequestOptions>): void {
+  if (options.signal && NATIVE_CREATION_SIGNAL_ABORTED.call(options.signal)) {
+    throw new DiscordTransportError("Discord stream-invite request was cancelled", "cancelled")
+  }
+}
+
+function capturedStreamInviteResponse(value: unknown, maxBytes: number): unknown {
+  try {
+    const captured = captureStreamInviteValue(value)
+    if (!captured || typeof captured !== "object" || Array.isArray(captured)
+      || Buffer.byteLength(JSON.stringify(captured), "utf8") > maxBytes) throw new RangeError()
+    return captured
+  } catch {
+    throw new DiscordTransportError("Discord stream-invite response evidence is unavailable", "discord-client-error")
+  }
+}
+
+function capturedStreamInviteInput(value: CreateChannelSpecialInviteInput): CreateChannelSpecialInviteInput {
+  const captured = captureStreamInviteValue(value)
+  if (!captured || typeof captured !== "object" || Array.isArray(captured)
+    || !Object.hasOwn(captured, "specialTarget")) {
+    throw new RangeError("Discord stream-invite input requires a finite exact stream target")
+  }
+  const { specialTarget, ...finite } = captured
+  normalizeStreamInviteTransportTarget(specialTarget)
+  assertCreateChannelInviteInput(finite)
+  for (const id of finite.roleIds) canonicalStreamInviteId(id)
+  if (finite.targetUserIds !== null) {
+    for (const id of finite.targetUserIds) canonicalStreamInviteId(id)
+  }
+  if (finite.temporaryMembership && finite.roleIds.length > 0) {
+    throw new RangeError("Discord stream-invite role assignment cannot claim temporary membership")
+  }
+  return captured
 }
 
 function capturedEventInviteResponse(value: unknown, inventory = false): unknown {
@@ -14460,6 +14515,107 @@ export class DiscordClient {
       { ...options, suppressFailureCause: true },
     )
     return projectGuildVanityUrl(response)
+  }
+
+  async getInviteTargetVoiceState(
+    guildId: string,
+    userId: string,
+    options: RequestOptions = {},
+  ): Promise<unknown> {
+    canonicalStreamInviteId(guildId)
+    canonicalStreamInviteId(userId)
+    const captured = captureStreamInviteRequestOptions(options)
+    assertStreamInviteNotAborted(captured)
+    const response = await this.#request<unknown>(
+      "get_invite_target_voice_state",
+      `/guilds/${guildId}/voice-states/${userId}`,
+      {
+        ...captured,
+        automaticRateLimitRetry: false,
+        diagnosticRoute: "/guilds/{guild.id}/voice-states/{user.id}",
+        expectedSuccessStatus: 200,
+        maxResponseBytes: STREAM_INVITE_LIMITS.voiceResponseBytes,
+        suppressFailureCause: true,
+      },
+    )
+    assertStreamInviteNotAborted(captured)
+    return capturedStreamInviteResponse(response, STREAM_INVITE_LIMITS.voiceResponseBytes)
+  }
+
+  async createChannelSpecialInvite(
+    channelId: string,
+    input: CreateChannelSpecialInviteInput,
+    auditReason: string,
+    options: RequestOptions = {},
+  ): Promise<unknown> {
+    canonicalStreamInviteId(channelId)
+    const capturedInput = capturedStreamInviteInput(input)
+    const captured = captureStreamInviteRequestOptions(options)
+    if (typeof auditReason !== "string") throw new RangeError("Discord stream-invite audit reason is invalid")
+    try {
+      encodeDiscordAuditReason(auditReason)
+    } catch {
+      throw new RangeError("Discord stream-invite audit reason is invalid")
+    }
+    const payload: Record<string, unknown> = {
+      max_age: capturedInput.maxAgeSeconds,
+      max_uses: capturedInput.maxUses,
+      temporary: capturedInput.temporaryMembership,
+      unique: true,
+      target_type: STREAM_INVITE_TARGET_TYPE,
+      target_user_id: capturedInput.specialTarget.userId,
+    }
+    if (capturedInput.roleIds.length > 0) payload.role_ids = [...capturedInput.roleIds]
+    let multipartBody: FormData | undefined
+    if (capturedInput.targetUserIds !== null) {
+      multipartBody = new FormData()
+      multipartBody.append("payload_json", JSON.stringify(payload))
+      multipartBody.append(
+        "target_users_file",
+        new Blob([inviteTargetUsersCsv(capturedInput.targetUserIds)], { type: "text/csv" }),
+        "target-users.csv",
+      )
+    }
+    assertStreamInviteNotAborted(captured)
+    const response = await this.#request<unknown>(
+      "create_channel_special_invite",
+      `/channels/${channelId}/invites`,
+      {
+        ...captured,
+        auditReason,
+        automaticRateLimitRetry: false,
+        ...(multipartBody === undefined ? { body: payload } : { multipartBody }),
+        diagnosticRoute: "/channels/{channel.id}/invites",
+        expectedSuccessStatus: 200,
+        maxResponseBytes: STREAM_INVITE_LIMITS.inviteResponseBytes,
+        suppressFailureCause: true,
+      },
+    )
+    assertStreamInviteNotAborted(captured)
+    return capturedStreamInviteResponse(response, STREAM_INVITE_LIMITS.inviteResponseBytes)
+  }
+
+  async getSpecialInvite(
+    code: string,
+    options: RequestOptions = {},
+  ): Promise<unknown> {
+    const encodedCode = encodedInviteCode(code, "Discord stream-invite lookup")
+    const captured = captureStreamInviteRequestOptions(options)
+    assertStreamInviteNotAborted(captured)
+    const response = await this.#request<unknown>(
+      "get_special_invite",
+      `/invites/${encodedCode}`,
+      {
+        ...captured,
+        automaticRateLimitRetry: false,
+        diagnosticRoute: "/invites/{invite.code}",
+        expectedSuccessStatus: 200,
+        maxResponseBytes: STREAM_INVITE_LIMITS.inviteResponseBytes,
+        suppressFailureCause: true,
+      },
+    )
+    assertStreamInviteNotAborted(captured)
+    return capturedStreamInviteResponse(response, STREAM_INVITE_LIMITS.inviteResponseBytes)
   }
 
   async getScheduledEventForInvite(

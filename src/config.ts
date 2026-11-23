@@ -138,6 +138,7 @@ export interface ConnectorConfig {
   allowInviteAudit: boolean
   allowInviteCreation: boolean
   allowEventInviteCreation: boolean
+  allowStreamInviteCreation: boolean
   allowInviteRoleAssignment: boolean
   allowInviteDeletions: boolean
   allowMemberDirectory: boolean
@@ -266,6 +267,7 @@ export interface ConnectorConfig {
   inviteCreationChannelIds: ReadonlySet<string>
   eventInviteGuildIds: ReadonlySet<string>
   eventInviteIds: ReadonlySet<string>
+  inviteStreamUserIds: ReadonlySet<string>
   inviteRoleIds: ReadonlySet<string>
   inviteGuildIds: ReadonlySet<string>
   mentionUserIds: ReadonlySet<string>
@@ -667,6 +669,10 @@ export function loadConnectorConfigDocument(
   const inviteCreationChannelIds = configScope(document, "inviteCreationChannelIds")
   const eventInviteGuildIds = configScope(document, "eventInviteGuildIds", CONNECTOR_LIMITS.eventInviteAllowlist)
   const eventInviteIds = configScope(document, "eventInviteIds", CONNECTOR_LIMITS.eventInviteAllowlist)
+  const inviteStreamUserIds = configScope(document, "inviteStreamUserIds", CONNECTOR_LIMITS.inviteStreamUserAllowlist)
+  for (const id of inviteStreamUserIds) {
+    if (!/^[1-9][0-9]{0,19}$/u.test(id) || BigInt(id) > DISCORD_SNOWFLAKE_MAX) throw new ConfigurationError("Stream invite subject scope requires canonical positive uint64 IDs")
+  }
   for (const ids of [eventInviteGuildIds, eventInviteIds]) {
     for (const id of ids) {
       if (!/^[1-9][0-9]{0,19}$/u.test(id) || BigInt(id) > DISCORD_SNOWFLAKE_MAX) throw new ConfigurationError("Event invite scope requires canonical positive uint64 IDs")
@@ -1229,6 +1235,9 @@ export function loadConnectorConfigDocument(
   const allowInviteAudit = configCapability(document, "inviteAudit")
   const allowInviteCreation = configCapability(document, "inviteCreation")
   const allowEventInviteCreation = configCapability(document, "eventInviteCreation")
+  const allowStreamInviteCreation = configCapability(document, "streamInviteCreation")
+  if (allowStreamInviteCreation && !allowInviteCreation) throw new ConfigurationError("$.capabilities.streamInviteCreation requires $.capabilities.inviteCreation")
+  if (allowStreamInviteCreation && inviteStreamUserIds.size === 0) throw new ConfigurationError("$.capabilities.streamInviteCreation requires $.scopes.inviteStreamUserIds")
   if (allowEventInviteCreation && !allowInviteCreation) throw new ConfigurationError("$.capabilities.eventInviteCreation requires $.capabilities.inviteCreation")
   if (allowEventInviteCreation && (eventInviteGuildIds.size === 0 || eventInviteIds.size === 0)) throw new ConfigurationError("$.capabilities.eventInviteCreation requires $.scopes.eventInviteGuildIds and $.scopes.eventInviteIds")
   const allowInviteRoleAssignment = configCapability(document, "inviteRoleAssignment")
@@ -1667,6 +1676,7 @@ export function loadConnectorConfigDocument(
     allowInviteAudit,
     allowInviteCreation,
     allowEventInviteCreation,
+    allowStreamInviteCreation,
     allowInviteRoleAssignment,
     allowInviteDeletions,
     allowMemberDirectory: configCapability(document, "memberDirectory"),
@@ -1835,6 +1845,7 @@ export function loadConnectorConfigDocument(
     inviteCreationChannelIds,
     eventInviteGuildIds,
     eventInviteIds,
+    inviteStreamUserIds,
     inviteRoleIds,
     inviteGuildIds,
     mentionUserIds,

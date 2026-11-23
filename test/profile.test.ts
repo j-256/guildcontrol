@@ -717,3 +717,10 @@ test("event invite write authority and event scopes remain outside portable prof
   assert.doesNotThrow(() => profile({ capabilities: { eventInviteCreation: false } }))
   for (const key of ["eventInviteGuildIds", "eventInviteIds"]) for (const ids of [[], [GUILD_ID]]) assert.throws(() => profile({ capabilities: { eventInviteCreation: false }, scopes: { [key]: ids } }), /outside portable profiles/u)
 })
+
+
+test("stream invitation write authority and even empty subject scope stay outside portable profiles", () => {
+  assert.throws(() => profile({ capabilities: { streamInviteCreation: true } }), /outside portable profiles/u)
+  assert.doesNotThrow(() => profile({ capabilities: { streamInviteCreation: false } }))
+  for (const ids of [[], [GUILD_ID]]) assert.throws(() => profile({ capabilities: { streamInviteCreation: false }, scopes: { inviteStreamUserIds: ids } }), /outside portable profiles/u)
+})
