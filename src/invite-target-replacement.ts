@@ -93,13 +93,13 @@ export function encodeInviteTargetReplacementCsv(userIds: readonly string[]): st
   if (Buffer.byteLength(csv, "utf8") > INVITE_TARGET_REPLACEMENT_LIMITS.csvBytes) fail()
   return csv
 }
-const REQUEST_KEYS = Object.freeze(["guildId", "channelId", "inviteRef", "acknowledgePersistentGrants", "action", "userIds", "auditReason", "operationKey"])
+const REQUEST_KEYS = Object.freeze(["guildId", "channelId", "inviteRef", "acknowledgePersistentGrants", "acknowledgeReusableInvite", "action", "userIds", "auditReason", "operationKey"])
 export function normalizeInviteTargetManagementRequest(value: unknown): Readonly<NormalizedInviteTargetManagementRequest> {
   try {
     if (classifyInviteTargetManagementAction(value) !== "replace") return normalizeInviteTargetChangeRequest(value)
     const raw = captureInviteTargetReplacementData(value) as Record<string, unknown>
-    if (Object.keys(raw).some(key => !REQUEST_KEYS.includes(key)) || REQUEST_KEYS.filter(key => key !== "acknowledgePersistentGrants").some(key => !Object.hasOwn(raw, key)) || REQUEST_KEYS.some(key => !Object.hasOwn(raw, key) && key in raw)) fail()
-    const context = normalizeInviteTargetChangeAuthorityRequest({ guildId: raw.guildId, channelId: raw.channelId, inviteRef: raw.inviteRef, ...(Object.hasOwn(raw, "acknowledgePersistentGrants") ? { acknowledgePersistentGrants: raw.acknowledgePersistentGrants } : {}) })
+    if (Object.keys(raw).some(key => !REQUEST_KEYS.includes(key)) || REQUEST_KEYS.filter(key => key !== "acknowledgePersistentGrants" && key !== "acknowledgeReusableInvite").some(key => !Object.hasOwn(raw, key)) || REQUEST_KEYS.some(key => !Object.hasOwn(raw, key) && key in raw)) fail()
+    const context = normalizeInviteTargetChangeAuthorityRequest({ guildId: raw.guildId, channelId: raw.channelId, inviteRef: raw.inviteRef, ...(Object.hasOwn(raw, "acknowledgePersistentGrants") ? { acknowledgePersistentGrants: raw.acknowledgePersistentGrants } : {}), ...(Object.hasOwn(raw, "acknowledgeReusableInvite") ? { acknowledgeReusableInvite: raw.acknowledgeReusableInvite } : {}) })
     const userIds = normalizeInviteTargetReplacementUserIds(raw.userIds)
     if (userIds.length < 1 || typeof raw.auditReason !== "string" || typeof raw.operationKey !== "string") fail()
     encodeDiscordAuditReason(raw.auditReason); encodeInviteTargetReplacementCsv(userIds)

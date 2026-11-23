@@ -580,3 +580,155 @@ test("replacement persistent-role review stays acknowledged and unchanged at eve
     assert.equal(f.put.length, 1); assert.doesNotMatch(JSON.stringify([f.activity, f.finishes]), /reviewed-role|assignedRoles|roleIds/u)
   }
 })
+
+async function reusableFixture(mode: "add" | "replace", patch: Record<string, unknown> = {}, acknowledge = true) {
+  const f = mode === "replace" ? await replacementFixture() : await fixture()
+  const nativeState = "baseState" in f ? f.baseState : f.state
+  if ("baseState" in f) f.state.observerJobs = [2]
+  const contexts: any[] = [], original = f.authority.reviewInviteTargetChangeAuthority
+  const omitted: string[] = []
+  f.authority.reviewInviteTargetChangeAuthority = async (app: string, bot: string, context: any) => {
+    contexts.push(context)
+    const result = await original(app, bot, { guildId: context.guildId, channelId: context.channelId, inviteRef: context.inviteRef })
+    const invite = { ...result.invite, ...patch }
+    for (const key of omitted) delete invite[key]
+    return { ...result, invite }
+  }
+  const request = { ...f.request, ...(acknowledge ? { acknowledgeReusableInvite: true as const } : {}) }
+  return { ...f, request, nativeState, contexts, patch, omitted }
+}
+
+test("finite reusable acknowledgement is signed and forwarded while ordinary finite warnings shapes and digest remain pinned", async () => {
+  const f = await reusableFixture("add")
+  await assert.rejects(f.service.plan(APP, BOT, { ...f.request, acknowledgeReusableInvite: undefined } as never))
+  const finite = await fixture(), baseline = await finite.service.plan(APP, BOT, finite.request)
+  assert.equal(baseline.digest, "hmac-sha256:d09f35d4dd88fc53b462e5cab0fe06d694980efabd34ccc0f9ed0dab1961e8a1")
+  const plan = await f.service.plan(APP, BOT, f.request)
+  assert.notEqual(plan.digest, baseline.digest); assert.deepEqual(plan.warnings, baseline.warnings); assert.deepEqual(Object.keys(plan), Object.keys(baseline))
+  assert.ok(f.contexts.every(context => context.acknowledgeReusableInvite === true))
+  const { acknowledgeReusableInvite: ignored, ...withoutAck } = f.request; void ignored
+  await assert.rejects(f.service.execute(APP, BOT, withoutAck, plan.digest)); assert.deepEqual(f.changed, []); f.contexts.length = 0
+  const result = await f.service.execute(APP, BOT, f.request, plan.digest)
+  assert.equal(result.status, "completed"); assert.equal(Object.hasOwn(result, "acknowledgeReusableInvite"), false); assert.equal(Object.hasOwn(plan, "acknowledgeReusableInvite"), false)
+  assert.deepEqual(f.changed, [{ action: "add", userIds: ["3"] }]); assert.ok(f.contexts.every(context => Object.keys(context).sort().join(",") === "acknowledgeReusableInvite,channelId,guildId,inviteRef"))
+})
+
+test("native and replacement reusable policies require acknowledgement and retain exact null and high unlimited counters", async () => {
+  for (const mode of ["add", "replace"] as const) for (const policy of ["age", "uses", "both"] as const) {
+    const patch = { ...(policy !== "uses" ? { maxAgeSeconds: 0, expiresAt: null } : {}), ...(policy !== "age" ? { maxUses: 0 } : {}) }
+    const f = await reusableFixture(mode, patch)
+    if (policy !== "age") f.nativeState.uses = 2147483646
+    const plan = await f.service.plan(APP, BOT, f.request)
+    assert.equal(plan.invite.maxAgeSeconds, policy === "uses" ? 3600 : 0); assert.equal(plan.invite.expiresAt, policy === "uses" ? "2026-11-23T01:00:00.000Z" : null)
+    assert.equal(plan.invite.maxUses, policy === "age" ? 100 : 0)
+    assert.equal(plan.warnings.includes("Discord reports a never-expiring existing invite; reuse was acknowledged and continued validity is not guaranteed"), policy !== "uses")
+    assert.equal(plan.warnings.includes("Discord reports an unlimited-use existing invite; reuse was acknowledged and continued validity is not guaranteed"), policy !== "age")
+    if ("baseState" in f) f.state.afterUpload = () => { f.nativeState.uses++ }
+    else f.nativeState.mutateHook = () => { f.nativeState.uses++ }
+    const result = await f.service.execute(APP, BOT, f.request, plan.digest)
+    assert.equal(result.status, "completed"); assert.equal(result.mutationAcknowledged, true)
+    assert.ok(f.contexts.length >= 6); assert.ok(f.contexts.every(context => context.acknowledgeReusableInvite === true))
+    if ("put" in f) { assert.deepEqual(f.put, [["2", "4"]]); assert.deepEqual(f.changed, []) }
+    else assert.deepEqual(f.changed, [{ action: "add", userIds: ["3"] }])
+    assert.doesNotMatch(JSON.stringify([f.activity, f.finishes, result]), /acknowledgeReusableInvite|maxAgeSeconds|maxUses|expiresAt|user_id/u)
+  }
+})
+
+test("reusable native-view validation refuses missing acknowledgement omitted null inconsistent limits and exhausted counters", async () => {
+  for (const mode of ["add", "replace"] as const) {
+    for (const patch of [{ maxAgeSeconds: 0, expiresAt: null }, { maxUses: 0 }, { maxAgeSeconds: 0, expiresAt: null, maxUses: 0 }]) {
+      const f = await reusableFixture(mode, patch, false)
+      await assert.rejects(f.service.plan(APP, BOT, f.request), privateError); assert.equal(f.calls.includes("csv"), false); assert.deepEqual(f.changed, [])
+    }
+    for (const patch of [{ maxAgeSeconds: 0 }, { maxAgeSeconds: 1, expiresAt: null }, { maxAgeSeconds: -0, expiresAt: null }, { maxAgeSeconds: -1 }, { maxAgeSeconds: 604801 }, { maxAgeSeconds: null }, { maxUses: 0, uses: -1 }, { maxUses: 0, uses: -0 }, { maxUses: 0, uses: 2147483648 }, { maxUses: 0, uses: null }, { maxUses: 0, uses: undefined }, { maxUses: -1 }, { maxUses: 101 }, { maxUses: 100, uses: 100 }, { maxUses: null }, { createdAt: "2026-11-23T00:11:00.000Z" }]) {
+      const f = await reusableFixture(mode, patch)
+      await assert.rejects(f.service.plan(APP, BOT, f.request), privateError); assert.deepEqual(f.changed, [])
+    }
+    const omitted = await reusableFixture(mode, { maxAgeSeconds: 0 }); omitted.omitted.push("expiresAt")
+    await assert.rejects(omitted.service.plan(APP, BOT, omitted.request), privateError); assert.deepEqual(omitted.changed, [])
+  }
+})
+
+test("reusable policy and counter drift preserve predispatch refusal and postdispatch uncertainty in both modes", async () => {
+  for (const mode of ["add", "replace"] as const) for (const timing of ["pending", "after"] as const) for (const drift of ["policy", "counter-decrease", "counter-overflow"] as const) {
+    const f = await reusableFixture(mode, { maxAgeSeconds: 0, expiresAt: null, maxUses: 0 }); f.nativeState.uses = 2147483646
+    const plan = await f.service.plan(APP, BOT, f.request)
+    const change = () => { if (drift === "policy") { f.patch.maxAgeSeconds = 3600; f.patch.expiresAt = "2026-11-23T01:00:00.000Z" }; if (drift === "counter-decrease") f.nativeState.uses--; if (drift === "counter-overflow") f.nativeState.uses = 2147483648 }
+    if (timing === "pending") f.nativeState.pendingHook = change
+    else if ("baseState" in f) f.state.afterUpload = change
+    else f.nativeState.mutateHook = change
+    await assert.rejects(f.service.execute(APP, BOT, f.request, plan.digest), error => { privateError(error); assert.ok(error instanceof f.h.InviteTargetChangeExecutionError); assert.equal(error.result.status, timing === "pending" ? "failed" : "uncertain"); return true })
+    assert.equal("put" in f ? f.put.length : f.changed.length, timing === "pending" ? 0 : 1)
+  }
+})
+
+test("reusable replacement usage remains monotone across completed and processing observations", async () => {
+  const f = await reusableFixture("replace", { maxAgeSeconds: 0, expiresAt: null, maxUses: 0 })
+  f.nativeState.uses = 2147483645
+  const plan = await f.service.plan(APP, BOT, f.request)
+  if (!("baseState" in f)) assert.fail("Replacement fixture must retain native state")
+  f.state.observerJobs = [1, 2]; f.state.afterUpload = () => { f.nativeState.uses = 2147483646 }; f.state.sleepHook = () => { f.nativeState.uses = 2147483645 }
+  await assert.rejects(f.service.execute(APP, BOT, f.request, plan.digest), error => { assert.ok(error instanceof f.h.InviteTargetChangeExecutionError); assert.equal(error.result.status, "uncertain"); return true })
+  assert.equal(f.put.length, 1)
+})
+
+test("reusable persistent role grants retain their separate acknowledgement and immutable grant review in both modes", async () => {
+  for (const mode of ["add", "replace"] as const) for (const drift of [false, true]) {
+    const f = await reusableFixture(mode, { maxAgeSeconds: 0, expiresAt: null, maxUses: 0 }), original = f.authority.reviewInviteTargetChangeAuthority
+    const role = { kind: "grant", acknowledgePersistentGrants: true, roleIds: ["500"], persistence: "manual-removal-required", assignedRoles: [{ id: "500", name: "reusable reviewed role", highRiskPermissions: [], permissionNames: [], permissions: "0", position: 1 }], channelEvidence: { gatewayChannelCount: 1, httpChannelCount: 1, httpMode: "complete", layoutRevision: 1, layoutUpdatedAt: NOW, metadataCoverage: "complete", obfuscatedChannelCount: 0, trustedMetadataCount: 1 }, highRiskPermissionGains: [], impact: { coverage: { evaluatedChannelCount: 1, status: "complete", totalChannelCount: 1, unsupportedChannels: [] }, changedChannels: 0, channels: [], evaluatedChannels: 1, guildPermissions: { added: [], before: [], after: [] }, projection: "minimum-new-member" } }
+    f.authority.reviewInviteTargetChangeAuthority = async (app: string, bot: string, context: any) => {
+      const raw = await original(app, bot, context)
+      return { ...raw, invite: { ...raw.invite, roleIds: ["500"] }, access: { ...raw.access, manageRoles: true }, roleAssignment: role }
+    }
+    await assert.rejects(f.service.plan(APP, BOT, f.request), privateError)
+    const request = { ...f.request, acknowledgePersistentGrants: true as const }; f.contexts.length = 0
+    const plan = await f.service.plan(APP, BOT, request)
+    if (drift) {
+      const change = () => { role.assignedRoles[0]!.permissions = "1024" }
+      if ("baseState" in f) f.state.afterUpload = change
+      else f.nativeState.mutateHook = change
+      await assert.rejects(f.service.execute(APP, BOT, request, plan.digest), error => { assert.ok(error instanceof f.h.InviteTargetChangeExecutionError); assert.equal(error.result.status, "uncertain"); return true })
+    } else assert.equal((await f.service.execute(APP, BOT, request, plan.digest)).status, "completed")
+    assert.ok(f.contexts.every(context => context.acknowledgeReusableInvite === true && context.acknowledgePersistentGrants === true))
+    assert.equal("put" in f ? f.put.length : f.changed.length, 1)
+    assert.doesNotMatch(JSON.stringify([f.activity, f.finishes]), /reusable reviewed role|acknowledgeReusableInvite|assignedRoles|roleIds/u)
+  }
+})
+
+test("reusable no-op still requires acknowledgement before review and emits no write records or completion proof", async () => {
+  for (const mode of ["add", "replace"] as const) {
+    const f = await reusableFixture(mode, { maxAgeSeconds: 0, expiresAt: null, maxUses: 0 })
+    f.nativeState.users = [...f.request.userIds]
+    const { acknowledgeReusableInvite: ignored, ...withoutAck } = f.request; void ignored
+    await assert.rejects(f.service.plan(APP, BOT, withoutAck), privateError)
+    const plan = await f.service.plan(APP, BOT, f.request), result = await f.service.execute(APP, BOT, f.request, plan.digest)
+    assert.equal(plan.status, "already-current"); assert.equal(result.status, "already-current"); assert.equal(result.activityId, null)
+    assert.deepEqual(f.changed, []); if ("put" in f) assert.deepEqual(f.put, [])
+    assert.deepEqual(f.activity, []); assert.deepEqual(f.finishes, []); assert.equal(f.calls.includes("reserve"), false)
+    for (const key of ["verificationObservations", "verificationElapsedMs", "completedJobObserved", "acknowledgeReusableInvite"]) assert.equal(Object.hasOwn(result, key), false)
+  }
+})
+
+async function inheritedAcknowledgementApproval(acknowledgement: "acknowledgeReusableInvite" | "acknowledgePersistentGrants"): Promise<void> {
+  for (const mode of ["add", "replace"] as const) for (const ownApproval of [false, true]) {
+    const reusable = acknowledgement === "acknowledgeReusableInvite"
+    const f = await reusableFixture(mode, reusable ? { maxAgeSeconds: 0, expiresAt: null, maxUses: 0 } : {}, reusable && ownApproval)
+    const request = { ...f.request, ...(!reusable && ownApproval ? { acknowledgePersistentGrants: true as const } : {}) }
+    const original = f.authority.reviewInviteTargetChangeAuthority, previous = Object.getOwnPropertyDescriptor(Object.prototype, acknowledgement)
+    let callbacks = 0
+    const role = { kind: "grant", acknowledgePersistentGrants: true, roleIds: ["500"], persistence: "manual-removal-required", assignedRoles: [{ id: "500", name: "captured acknowledgement role", highRiskPermissions: [], permissionNames: [], permissions: "0", position: 1 }], channelEvidence: { gatewayChannelCount: 1, httpChannelCount: 1, httpMode: "complete", layoutRevision: 1, layoutUpdatedAt: NOW, metadataCoverage: "complete", obfuscatedChannelCount: 0, trustedMetadataCount: 1 }, highRiskPermissionGains: [], impact: { coverage: { evaluatedChannelCount: 1, status: "complete", totalChannelCount: 1, unsupportedChannels: [] }, changedChannels: 0, channels: [], evaluatedChannels: 1, guildPermissions: { added: [], before: [], after: [] }, projection: "minimum-new-member" } }
+    f.authority.reviewInviteTargetChangeAuthority = async (app: string, bot: string, context: any) => {
+      const raw = await original(app, bot, context)
+      Object.defineProperty(Object.prototype, acknowledgement, { configurable: true, get() { callbacks++; Reflect.deleteProperty(Object.prototype, acknowledgement); return true } })
+      return reusable ? raw : { ...raw, invite: { ...raw.invite, roleIds: ["500"] }, access: { ...raw.access, manageRoles: true }, roleAssignment: role }
+    }
+    try {
+      if (ownApproval) assert.equal((await f.service.plan(APP, BOT, request)).status, "planned")
+      else { await assert.rejects(f.service.plan(APP, BOT, request), privateError); assert.equal(f.calls.includes("csv"), false) }
+      assert.equal(callbacks, 0); assert.deepEqual(f.changed, []); if ("put" in f) assert.deepEqual(f.put, [])
+    } finally { if (previous) Object.defineProperty(Object.prototype, acknowledgement, previous); else Reflect.deleteProperty(Object.prototype, acknowledgement) }
+  }
+}
+
+test("mid-await inherited reusable acknowledgement cannot replace captured own approval", () => inheritedAcknowledgementApproval("acknowledgeReusableInvite"))
+test("mid-await inherited persistent acknowledgement cannot replace captured own approval", () => inheritedAcknowledgementApproval("acknowledgePersistentGrants"))

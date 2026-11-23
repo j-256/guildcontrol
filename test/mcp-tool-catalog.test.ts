@@ -1156,3 +1156,13 @@ test("CSV replacement discovery returns the reviewed recipient workflow", () => 
   const result = discoverDiscordTools({ detail: "compact", limit: 5, query: "csv replace" }, catalog)
   assert.deepEqual(result.matches.map(value => value.name).sort(), ["execute_invite_target_change", "plan_invite_target_change"])
 })
+
+test("reusable invite discovery selects recipient management", () => {
+  const catalog = createDiscordToolDiscoveryCatalog([
+    trackedTool({ name: "plan_invite_target_change", title: "Review existing recipients" }),
+    trackedTool({ name: "execute_invite_target_change", title: "Apply reviewed recipients" }),
+    trackedTool({ name: "plan_invite_creation", title: "Create an invite" }),
+  ], "full")
+  const result = discoverDiscordTools({ detail: "compact", limit: 5, query: "reusable" }, catalog)
+  assert.deepEqual(result.matches.map(value => value.name).sort(), ["execute_invite_target_change", "plan_invite_target_change"])
+})

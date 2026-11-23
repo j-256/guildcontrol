@@ -144,3 +144,33 @@ test("Object Array and alien Array ancestry serialization hooks refuse without c
   try { Object.setPrototypeOf(Array.prototype, parent); try { h.deriveInviteTargetChangeDelta(before, { action: "add", userIds: ["2"] }) } catch { refused = true } } finally { Object.setPrototypeOf(Array.prototype, original) }
   assert.equal(callbacks, 0); assert.equal(refused, true)
 })
+
+test("reusable invite acknowledgement remains independently optional own true and captured without finite shape drift", async () => {
+  const h = await helper()
+  const baseline = { ...REQUEST, userIds: ["2", "10"], operationKeyHash: "sha256:a6c1e0a61c998467834a996088df5220d5e0da19ad53f10e3dc794f95429c4bb" }
+  assert.equal(JSON.stringify(h.normalizeInviteTargetChangeRequest(REQUEST)), JSON.stringify(baseline))
+  for (const acknowledgements of [{}, { acknowledgePersistentGrants: true }, { acknowledgeReusableInvite: true }, { acknowledgePersistentGrants: true, acknowledgeReusableInvite: true }]) {
+    const context = h.normalizeInviteTargetChangeAuthorityRequest({ ...CONTEXT, ...acknowledgements })
+    assert.deepEqual(context, { ...CONTEXT, ...acknowledgements })
+    const raw = { ...REQUEST, ...acknowledgements }, normalized = h.normalizeInviteTargetChangeRequest(raw)
+    assert.deepEqual(normalized, { ...baseline, ...acknowledgements }); assert.equal(Object.isFrozen(normalized), true)
+    for (const name of ["acknowledgePersistentGrants", "acknowledgeReusableInvite"]) assert.equal(Object.hasOwn(normalized, name), Object.hasOwn(acknowledgements, name))
+    Object.assign(raw, { acknowledgeReusableInvite: false }); assert.equal(Object.hasOwn(normalized, "acknowledgeReusableInvite") ? normalized.acknowledgeReusableInvite : undefined, Object.hasOwn(acknowledgements, "acknowledgeReusableInvite") ? true : undefined)
+  }
+})
+
+test("reusable invite acknowledgement refuses false absent-valued inherited and callback forms without invoking them", async () => {
+  const h = await helper(); let callbacks = 0
+  for (const acknowledgeReusableInvite of [false, null, undefined, "true", 1]) {
+    assert.throws(() => h.normalizeInviteTargetChangeRequest({ ...REQUEST, acknowledgeReusableInvite }))
+    assert.throws(() => h.normalizeInviteTargetChangeAuthorityRequest({ ...CONTEXT, acknowledgeReusableInvite }))
+  }
+  for (const raw of [Object.defineProperty({ ...REQUEST }, "acknowledgeReusableInvite", { enumerable: true, get() { callbacks++; return true } }), Object.defineProperty({ ...REQUEST }, "acknowledgeReusableInvite", { value: true }), Object.assign(Object.create({ acknowledgeReusableInvite: true }), REQUEST), new Proxy({ ...REQUEST, acknowledgeReusableInvite: true }, { ownKeys() { callbacks++; return [] } })]) assert.throws(() => h.normalizeInviteTargetChangeRequest(raw))
+  const previous = Object.getOwnPropertyDescriptor(Object.prototype, "acknowledgeReusableInvite")
+  try {
+    Object.defineProperty(Object.prototype, "acknowledgeReusableInvite", { configurable: true, get() { callbacks++; return true } })
+    assert.throws(() => h.normalizeInviteTargetChangeRequest(REQUEST)); assert.throws(() => h.normalizeInviteTargetChangeAuthorityRequest(CONTEXT))
+  } finally { if (previous) Object.defineProperty(Object.prototype, "acknowledgeReusableInvite", previous); else Reflect.deleteProperty(Object.prototype, "acknowledgeReusableInvite") }
+  assert.equal(callbacks, 0)
+  assert.throws(() => h.normalizeInviteTargetChangeTransportInput({ action: "add", userIds: ["2"], acknowledgeReusableInvite: true }))
+})

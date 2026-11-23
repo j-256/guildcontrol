@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto"
 import { setTimeout as wait } from "node:timers/promises"
 import { isDeepStrictEqual, types as utilTypes } from "node:util"
 import type { ActivityEntry, ActivityStore } from "./activity-log.js"
-import { CONTENT_FREE_IDENTIFIER_PATTERN, DISCORD_INVITE_URL_PATTERN, INVITE_LIMITS, SCHEMA_VERSION } from "./constants.js"
+import { CONNECTOR_LIMITS, CONTENT_FREE_IDENTIFIER_PATTERN, DISCORD_INVITE_URL_PATTERN, INVITE_LIMITS, SCHEMA_VERSION } from "./constants.js"
 import type { DiscordClient } from "./discord-client.js"
 import { DiscordApiError } from "./errors.js"
 import { exactIsoTimestampInstant } from "./exact-iso-timestamp.js"
@@ -134,10 +134,13 @@ const WEAK_SET_HAS = WeakSet.prototype.has
 function admit<T extends Error>(admitted: WeakSet<object>, error: T): T { WEAK_SET_ADD.call(admitted, error); return error }
 const LIMITATIONS = Object.freeze({ atomicSnapshotVerified: false, externalConcurrencyExcluded: false, jobAttributionVerified: false, acceptanceDuringChangeExcluded: false, reviewReasonSentToDiscord: false } as const)
 const RISKS = Object.freeze(["One non-retried native recipient mutation; no rollback or automatic role removal", "External changes and invite acceptance can race the observed bookends"])
+const REUSABLE_WARNINGS = Object.freeze({ neverExpiring: "Discord reports a never-expiring existing invite; reuse was acknowledged and continued validity is not guaranteed", unlimitedUse: "Discord reports an unlimited-use existing invite; reuse was acknowledged and continued validity is not guaranteed" })
 const WARNINGS = Object.freeze(["Recipient removal does not revoke existing membership or roles", "Existing members may accept; role grants survive recipient removal, invite expiry and deletion", "Later role or overwrite edits can change authority", "Exact readback is an observed desired set, not atomicity, uninterrupted authority or job attribution"])
 function warnings(invite: InviteTargetChangeNativeView, replacement = false): readonly string[] {
   const values = invite.flags === 1 ? Object.freeze([...WARNINGS, "Discord reports a guest invite for a voice channel; guest membership/acceptance behavior remains unverified; persistent role grants are unsupported"]) : WARNINGS
-  return replacement ? Object.freeze([...values, "Complete CSV replacement is asynchronous; restriction transitions remain unverified"]) : values
+  const policy = [...(invite.maxAgeSeconds === 0 ? [REUSABLE_WARNINGS.neverExpiring] : []), ...(invite.maxUses === 0 ? [REUSABLE_WARNINGS.unlimitedUse] : [])]
+  const reviewed = policy.length ? Object.freeze([...values, ...policy]) : values
+  return replacement ? Object.freeze([...reviewed, "Complete CSV replacement is asynchronous; restriction transitions remain unverified"]) : reviewed
 }
 type Data = Record<string, unknown>
 type Authority = Readonly<InviteTargetChangeAuthorityReview>
@@ -222,16 +225,20 @@ export class InviteTargetChangeService {
       return { ...common, kind: "native", mutate: mutate.bind(client) }
     } catch { fail() }
   }
-  #context(request: NormalizedInviteTargetManagementRequest): InviteTargetChangeAuthorityRequest { return normalizeInviteTargetChangeAuthorityRequest({ guildId: request.guildId, channelId: request.channelId, inviteRef: request.inviteRef, ...(Object.hasOwn(request, "acknowledgePersistentGrants") ? { acknowledgePersistentGrants: request.acknowledgePersistentGrants } : {}) }) }
+  #context(request: NormalizedInviteTargetManagementRequest): InviteTargetChangeAuthorityRequest { return normalizeInviteTargetChangeAuthorityRequest({ guildId: request.guildId, channelId: request.channelId, inviteRef: request.inviteRef, ...(Object.hasOwn(request, "acknowledgePersistentGrants") ? { acknowledgePersistentGrants: request.acknowledgePersistentGrants } : {}), ...(Object.hasOwn(request, "acknowledgeReusableInvite") ? { acknowledgeReusableInvite: request.acknowledgeReusableInvite } : {}) }) }
   #digest(domain: string, value: unknown, replacement = false): string { return reviewedPlanDigest(this.#key, replacement ? captureInviteTargetReplacementValue({ domain, value }) : captureInviteTargetChangeValue({ domain, value })) }
   #requestProof(app: string, bot: string, request: NormalizedInviteTargetManagementRequest): string { return this.#digest(request.action === "replace" ? REPLACEMENT_REQUEST_DOMAIN : REQUEST_DOMAIN, { app, bot, request }, request.action === "replace") }
   async #read<T>(operation: () => Promise<T>, options: RequestOptions): Promise<T> { try { abort(options); const value = captureInviteTargetChangeValue(await operation()); abort(options); return value } catch { fail() } }
   #native(value: unknown, request: NormalizedInviteTargetManagementRequest): InviteTargetChangeNativeView {
     const raw = record(value, ["type", "guildId", "channelId", "inviterUserId", "createdAt", "expiresAt", "maxAgeSeconds", "maxUses", "uses", "temporaryMembership", "flags", "roleIds", "target"])
     if (raw.type !== 0 || raw.guildId !== request.guildId || raw.channelId !== request.channelId || raw.inviterUserId !== null && canonicalInviteTargetAuditId(raw.inviterUserId) !== raw.inviterUserId || typeof raw.temporaryMembership !== "boolean") fail()
-    const now = this.#now(), created = exactIsoTimestampInstant(raw.createdAt), expires = exactIsoTimestampInstant(raw.expiresAt)
-    if (created > now || expires <= now || expires <= created) fail()
-    integer(raw.maxAgeSeconds, 1, INVITE_LIMITS.maxAgeSeconds); const maxUses = integer(raw.maxUses, 1, INVITE_LIMITS.maxUses); integer(raw.uses, 0, maxUses - 1); integer(raw.flags, 0, 1)
+    const now = this.#now(), created = exactIsoTimestampInstant(raw.createdAt)
+    if (created > now) fail()
+    const maxAge = integer(raw.maxAgeSeconds, 0, INVITE_LIMITS.maxAgeSeconds), maxUses = integer(raw.maxUses, 0, INVITE_LIMITS.maxUses)
+    if ((maxAge === 0 || maxUses === 0) && (!Object.hasOwn(request, "acknowledgeReusableInvite") || request.acknowledgeReusableInvite !== true)) fail()
+    if (maxAge === 0) { if (raw.expiresAt !== null) fail() }
+    else { const expires = exactIsoTimestampInstant(raw.expiresAt); if (expires <= now || expires <= created) fail() }
+    integer(raw.uses, 0, maxUses === 0 ? CONNECTOR_LIMITS.inviteTargetUnlimitedUseCounter : maxUses - 1); integer(raw.flags, 0, 1)
     if (!Array.isArray(raw.roleIds) || raw.roleIds.length > INVITE_LIMITS.roleIds || raw.roleIds.some(id => canonicalInviteTargetAuditId(id) !== id) || new Set(raw.roleIds).size !== raw.roleIds.length || (raw.temporaryMembership || raw.flags === 1) && raw.roleIds.length > 0) fail()
     if (record(raw.target, ["kind"]).kind !== "ordinary") fail()
     return raw as unknown as InviteTargetChangeNativeView
@@ -250,7 +257,7 @@ export class InviteTargetChangeService {
     if (invite.roleIds.length === 0) { if (record(role, ["kind"]).kind !== "none") fail() }
     else {
       record(role, ["acknowledgePersistentGrants", "assignedRoles", "channelEvidence", "highRiskPermissionGains", "impact", "kind", "persistence", "roleIds"])
-      if (request.acknowledgePersistentGrants !== true || access.manageRoles !== true || role.kind !== "grant" || role.acknowledgePersistentGrants !== true || role.persistence !== "manual-removal-required" || !isDeepStrictEqual(role.roleIds, invite.roleIds) || !Array.isArray(role.assignedRoles) || role.assignedRoles.length !== invite.roleIds.length || !Array.isArray(role.highRiskPermissionGains)) fail()
+      if (!Object.hasOwn(request, "acknowledgePersistentGrants") || request.acknowledgePersistentGrants !== true || access.manageRoles !== true || role.kind !== "grant" || role.acknowledgePersistentGrants !== true || role.persistence !== "manual-removal-required" || !isDeepStrictEqual(role.roleIds, invite.roleIds) || !Array.isArray(role.assignedRoles) || role.assignedRoles.length !== invite.roleIds.length || !Array.isArray(role.highRiskPermissionGains)) fail()
       record(role.channelEvidence); const impact = record(role.impact, undefined, ["coverage", "changedChannels", "channels", "evaluatedChannels", "guildPermissions", "projection"])
       if (impact.projection !== "minimum-new-member" || !Array.isArray(impact.channels)) fail()
       for (const assigned of role.assignedRoles) assertReviewText(own(record(assigned), "name"), raw.code)

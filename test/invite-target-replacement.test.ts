@@ -72,3 +72,27 @@ test("replacement own capture refuses callbacks inherited hooks sparse arrays an
   try { Object.setPrototypeOf(Array.prototype, alien); assert.throws(() => h.encodeInviteTargetReplacementCsv(["1"])) } finally { Object.setPrototypeOf(Array.prototype, previous) }
   assert.equal(callbacks, 0)
 })
+
+test("replacement retains both independently optional acknowledgements and unchanged finite normalization", async () => {
+  const h = await helper(), finite = h.normalizeInviteTargetManagementRequest(REQUEST), finiteJson = JSON.stringify(finite)
+  assert.equal(Object.hasOwn(finite, "acknowledgeReusableInvite"), false); assert.equal(Object.hasOwn(finite, "acknowledgePersistentGrants"), false)
+  for (const acknowledgements of [{}, { acknowledgePersistentGrants: true }, { acknowledgeReusableInvite: true }, { acknowledgePersistentGrants: true, acknowledgeReusableInvite: true }]) {
+    const raw = { ...REQUEST, ...acknowledgements }, normalized = h.normalizeInviteTargetManagementRequest(raw)
+    assert.deepEqual(normalized, { ...finite, ...acknowledgements })
+    for (const name of ["acknowledgePersistentGrants", "acknowledgeReusableInvite"]) assert.equal(Object.hasOwn(normalized, name), Object.hasOwn(acknowledgements, name))
+    raw.userIds = ["99"]; assert.deepEqual(normalized.userIds, ["2", "4"])
+    if (!Object.keys(acknowledgements).length) assert.equal(JSON.stringify(normalized), finiteJson)
+  }
+})
+
+test("replacement reusable acknowledgement is closed own true and never a callback or transport payload", async () => {
+  const h = await helper(); let callbacks = 0
+  for (const acknowledgeReusableInvite of [false, null, undefined, "true", 1]) assert.throws(() => h.normalizeInviteTargetManagementRequest({ ...REQUEST, acknowledgeReusableInvite }))
+  for (const raw of [Object.defineProperty({ ...REQUEST }, "acknowledgeReusableInvite", { enumerable: true, get() { callbacks++; return true } }), Object.defineProperty({ ...REQUEST }, "acknowledgeReusableInvite", { value: true }), Object.assign(Object.create({ acknowledgeReusableInvite: true }), REQUEST), new Proxy({ ...REQUEST, acknowledgeReusableInvite: true }, { ownKeys() { callbacks++; return [] } })]) assert.throws(() => h.normalizeInviteTargetManagementRequest(raw))
+  const previous = Object.getOwnPropertyDescriptor(Object.prototype, "acknowledgeReusableInvite")
+  try {
+    Object.defineProperty(Object.prototype, "acknowledgeReusableInvite", { configurable: true, get() { callbacks++; return true } })
+    assert.throws(() => h.normalizeInviteTargetManagementRequest(REQUEST))
+  } finally { if (previous) Object.defineProperty(Object.prototype, "acknowledgeReusableInvite", previous); else Reflect.deleteProperty(Object.prototype, "acknowledgeReusableInvite") }
+  assert.equal(callbacks, 0); assert.equal(h.encodeInviteTargetReplacementCsv(["2", "4"]), "user_id\n2\n4\n")
+})

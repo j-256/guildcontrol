@@ -58,3 +58,42 @@ test("native target snapshot rejects hostile evidence without caller callbacks o
   for (const value of sources) assert.throws(() => n.snapshotInviteTargetNative(value, expected), error => { assert.doesNotMatch(String(error), new RegExp(CODE)); return true })
   assert.equal(callbacks, 0)
 })
+
+test("native finite target view and private identity retain exact serialized baseline", async () => {
+  const n = await import("../src/invite-target-native.js"), { createHash } = await import("node:crypto")
+  const handle = n.snapshotInviteTargetNative(raw(), expected)
+  assert.equal(createHash("sha256").update(JSON.stringify(n.inviteTargetNativeView(handle))).digest("hex"), "32ea192eb7967964455c5154af29b8d200351bdfef6004feca4b97ddbaf2d8cf")
+  assert.equal(createHash("sha256").update(JSON.stringify(n.inviteTargetNativeIdentity(handle))).digest("hex"), "643a926deb1ce044196e59917d5ca3777f83bc5fb1bafcd539891217d50c61c1")
+})
+
+test("native target snapshot admits only acknowledged exact never-expiring or unlimited-use policy", async () => {
+  const n = await import("../src/invite-target-native.js"), context = { ...expected, acknowledgeReusableInvite: true as const }
+  for (const patch of [{ max_age: 0, expires_at: null }, { max_uses: 0, uses: 2147483647 }, { max_age: 0, expires_at: null, max_uses: 0, uses: 0 }]) {
+    assert.throws(() => n.snapshotInviteTargetNative({ ...raw(), ...patch }, expected))
+    const handle = n.snapshotInviteTargetNative({ ...raw(), ...patch }, context), view = n.inviteTargetNativeView(handle)
+    assert.equal(view.maxAgeSeconds, patch.max_age ?? 3600); assert.equal(view.maxUses, patch.max_uses ?? 100); assert.equal(view.expiresAt, patch.max_age === 0 ? null : raw().expires_at)
+    assert.deepEqual(Object.keys(view), Object.keys(n.inviteTargetNativeView(n.snapshotInviteTargetNative(raw(), expected))))
+    assert.notDeepEqual(n.inviteTargetNativeIdentity(handle), n.inviteTargetNativeIdentity(n.snapshotInviteTargetNative(raw(), expected)))
+    if (patch.max_uses === 0) assert.deepEqual(n.inviteTargetNativeIdentity(handle), n.inviteTargetNativeIdentity(n.snapshotInviteTargetNative({ ...raw(), ...patch, uses: patch.uses === 0 ? 1 : 0 }, context)))
+  }
+  assert.deepEqual(n.inviteTargetNativeIdentity(n.snapshotInviteTargetNative(raw(), context)), n.inviteTargetNativeIdentity(n.snapshotInviteTargetNative(raw(), expected)))
+  for (const max_age of [1, 604800]) assert.doesNotThrow(() => n.snapshotInviteTargetNative({ ...raw(), max_age }, expected))
+  for (const max_uses of [1, 100]) assert.doesNotThrow(() => n.snapshotInviteTargetNative({ ...raw(), max_uses, uses: 0 }, expected))
+})
+
+test("native reusable target snapshot refuses incomplete inconsistent overflow and callback metadata", async () => {
+  const n = await import("../src/invite-target-native.js"), context = { ...expected, acknowledgeReusableInvite: true as const }, reusable = { ...raw(), max_age: 0, expires_at: null, max_uses: 0 }
+  const invalid: Record<string, unknown>[] = [{ max_age: -0 }, { max_age: -1 }, { max_age: 604801 }, { max_age: null }, { max_age: 0.5 }, { max_age: Number.MAX_SAFE_INTEGER + 1 }, { max_age: 1 }, { expires_at: raw().expires_at }, { expires_at: undefined }, { created_at: "2026-11-24T00:00:00.000Z" }, { max_uses: -0 }, { max_uses: -1 }, { max_uses: 101 }, { max_uses: null }, { uses: -0 }, { uses: -1 }, { uses: 2147483648 }, { uses: 0.5 }, { uses: Number.MAX_SAFE_INTEGER + 1 }, { uses: null }, { roles: null }, { temporary: true, roles: [{ id: "600" }] }, { flags: 1, roles: [{ id: "600" }] }, { target_type: 1 }]
+  for (const patch of invalid) assert.throws(() => n.snapshotInviteTargetNative({ ...reusable, ...patch }, context), JSON.stringify(patch))
+  for (const key of ["max_age", "max_uses", "uses", "expires_at", "created_at", "roles"]) { const value: Record<string, unknown> = { ...reusable }; delete value[key]; assert.throws(() => n.snapshotInviteTargetNative(value, context), key) }
+  assert.throws(() => n.snapshotInviteTargetNative({ ...raw(), expires_at: null }, context))
+  let callbacks = 0
+  for (const key of ["expires_at", "max_age", "max_uses", "uses"]) {
+    const value = Object.defineProperty({ ...reusable }, key, { enumerable: true, get() { callbacks++; throw new Error(CODE) } })
+    assert.throws(() => n.snapshotInviteTargetNative(value, context), error => { assert.doesNotMatch(String(error), new RegExp(CODE)); return true })
+  }
+  const hostile = [Object.defineProperty({ ...expected }, "acknowledgeReusableInvite", { enumerable: true, get() { callbacks++; throw new Error(CODE) } }), new Proxy(context, { ownKeys() { callbacks++; throw new Error(CODE) } }), Object.assign(Object.create({ acknowledgeReusableInvite: true }), expected)]
+  for (const value of hostile) assert.throws(() => n.snapshotInviteTargetNative(reusable, value), error => { assert.doesNotMatch(String(error), new RegExp(CODE)); return true })
+  for (const value of [false, undefined, null, 1, "true"]) assert.throws(() => n.snapshotInviteTargetNative(reusable, { ...expected, acknowledgeReusableInvite: value } as never))
+  assert.equal(callbacks, 0)
+})

@@ -654,6 +654,7 @@ export const CONNECTOR_LIMITS = Object.freeze({
   inviteTargetChangeRequestUsers: 1_000,
   inviteTargetReplacementSetUsers: 10_000,
   inviteTargetReplacementChangedUsers: 20_000,
+  inviteTargetUnlimitedUseCounter: 2_147_483_647,
   channelTypeConversionAllowlist: 100,
   channelTypeConversionObservedThreads: 1_000,
   permissionSyncChangedTargets: 100,

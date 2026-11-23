@@ -1,5 +1,5 @@
 import assert from "node:assert/strict"
-import { chmod, mkdtemp, readdir, readFile, realpath, rm } from "node:fs/promises"
+import { chmod, mkdtemp, readdir, readFile, realpath, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import test from "node:test"
@@ -12,7 +12,7 @@ import { createInviteReference } from "../src/invite-service.js"
 import { FileOperationStore, operationKeyHash } from "../src/operation-store.js"
 import { DISCORD_PERMISSIONS as P } from "../src/permissions.js"
 import { ConnectorService } from "../src/service.js"
-import { FileWriteCoordinator } from "../src/write-coordination.js"
+import { FileWriteCoordinator, writeResourceTarget, writeGuildCollectionTarget } from "../src/write-coordination.js"
 import { loadFixtureConfig } from "./config-fixture.js"
 
 const APP = "100000000000000001", BOT = "200000000000000001", GUILD = "300000000000000001"
@@ -24,7 +24,7 @@ const CONNECTOR_ROLE_LABEL = "Connector role", GRANT_ROLE_LABEL = "Reviewed gran
 const TOKEN = "synthetic-recipient-change-token", KEY = new Uint8Array(32).fill(7)
 const CSV_PATH = `/invites/${CODE}/target-users`, JOB_PATH = `${CSV_PATH}/job-status`
 type Action = "add" | "remove"
-interface Options { roleGrant?: boolean; action?: Action; initial?: string[]; requested?: string[]; disabled?: boolean; wrongScope?: "guild" | "channel" | "read-channel" | "users"; omitRoles?: boolean; roleCapability?: boolean; userScope?: string[]; channelType?: number }
+interface Options { roleGrant?: boolean; action?: Action; initial?: string[]; requested?: string[]; disabled?: boolean; wrongScope?: "guild" | "channel" | "read-channel" | "users"; omitRoles?: boolean; roleCapability?: boolean; userScope?: string[]; channelType?: number; nativePolicy?: Record<string, unknown>; initialUses?: number; acknowledgeReusableInvite?: true }
 
 function assertPrivate(value: unknown): void { assert.doesNotMatch(typeof value === "string" ? value : JSON.stringify(value), new RegExp([CODE, PROFILE, REASON, PRIVATE_ERROR, TOKEN, "user_id"].join("|"))) }
 function assertDurablePrivate(value: string): void {
@@ -44,6 +44,19 @@ async function persisted(root: string): Promise<string> {
   const contents: string[] = []
   async function visit(path: string): Promise<void> { for (const entry of await readdir(path, { withFileTypes: true })) { const child = join(path, entry.name); if (entry.isDirectory()) await visit(child); else contents.push(await readFile(child, "utf8")) } }
   await visit(root)
+  function inspect(value: unknown): void {
+    if (!value || typeof value !== "object") return
+    if (Array.isArray(value)) { value.forEach(inspect); return }
+    for (const [key, child] of Object.entries(value)) {
+      assert.ok(!["userIds", "requestedUserIds", "addedUserIds", "removedUserIds", "changedUserIds", "auditReason", "csv", "code"].includes(key), `Durable field ${key} must remain absent`)
+      inspect(child)
+    }
+  }
+  for (const content of contents) {
+    let documents: unknown[]
+    try { documents = [JSON.parse(content)] } catch { documents = content.trim().split("\n").map(line => JSON.parse(line) as unknown) }
+    documents.forEach(inspect)
+  }
   const text = contents.join("\n"); assertDurablePrivate(text); return text
 }
 
@@ -56,11 +69,11 @@ async function fixture(context: test.TestContext, options: Options = {}) {
   const now = new Date(), createdAt = new Date(now.getTime() - 60_000).toISOString(), expiresAt = new Date(now.getTime() + 3_540_000).toISOString()
   const channel = { id: CHANNEL, guild_id: GUILD, name: CHANNEL_LABEL, type: options.channelType ?? 0, position: 0, parent_id: null, permission_overwrites: [] }
   const state = {
-    users: [...(options.initial ?? [A, B])], flags: 0, uses: 3, applicationId: APP,
+    users: [...(options.initial ?? [A, B])], flags: 0, uses: options.initialUses ?? 3, applicationId: APP,
     permission: P.MANAGE_GUILD | (options.roleGrant ? P.MANAGE_ROLES | P.VIEW_CHANNEL | P.SEND_MESSAGES : 0n), grantPermission: P.VIEW_CHANNEL | P.SEND_MESSAGES,
     job: { status: 0, total_users: 0, processed_users: 0, created_at: null, completed_at: null, error_message: null } as Record<string, unknown>,
-    nativePatch: {} as Record<string, unknown>, mutationStatus: 204, nonempty204: false, applyMutation: true, csvReadsAtMutation: 0,
-    onIdentity: undefined as undefined | (() => void), onCoordination: undefined as undefined | (() => void), onPending: undefined as undefined | (() => void), afterMutation: undefined as undefined | (() => void),
+    nativePatch: { ...options.nativePolicy } as Record<string, unknown>, mutationStatus: 204, nonempty204: false, applyMutation: true, csvReadsAtMutation: 0,
+    onIdentity: undefined as undefined | (() => void), onCoordination: undefined as undefined | (() => void), onPending: undefined as undefined | (() => void), afterMutation: undefined as undefined | (() => void), onInventory: undefined as undefined | (() => void),
   }
   const calls: Array<{ method: string; path: string; body: unknown }> = []
   const mutations: Array<{ action: Action; userIds: string[] }> = []
@@ -78,7 +91,7 @@ async function fixture(context: test.TestContext, options: Options = {}) {
     if (path === `/guilds/${GUILD}/members/${BOT}`) return json({ user: { id: BOT, username: PROFILE, bot: true }, roles: [ROLE], pending: false, communication_disabled_until: null })
     if (path === `/guilds/${GUILD}/roles`) return json([{ id: GUILD, name: "@everyone", managed: false, position: 0, permissions: "0" }, { id: ROLE, name: CONNECTOR_ROLE_LABEL, managed: false, position: 10, permissions: state.permission.toString() }, ...(options.roleGrant ? [{ id: GRANT, name: GRANT_ROLE_LABEL, managed: false, position: 5, permissions: state.grantPermission.toString() }] : [])])
     if (path === `/guilds/${GUILD}/channels`) return json([channel])
-    if (path === `/guilds/${GUILD}/invites`) return json([native()])
+    if (path === `/guilds/${GUILD}/invites`) { state.onInventory?.(); return json([native()]) }
     if (path === CSV_PATH && method === "GET") return new Response(`\uFEFF"user_id"\r\n${[...state.users].reverse().map(id => `"${id}"`).join("\r\n")}\r\n`, { status: 200, headers: { "content-type": "text/csv" } })
     if (path === JOB_PATH && method === "GET") return json(state.job)
     if (path.startsWith(CSV_PATH + "/") && method !== "GET") {
@@ -108,7 +121,7 @@ async function fixture(context: test.TestContext, options: Options = {}) {
     const service = new ConnectorService({ config, client, gateway, operationStore, inviteOptions: { planKey: key }, writeCoordinator: { run(intent, operation, coordinationOptions) { coordinationCalls++; state.onCoordination?.(); return coordinator.run(intent, operation, coordinationOptions) } }, activityStore: { async append(entry) { await activity.append(entry); if (entry.status === "pending") state.onPending?.() }, list: activity.list.bind(activity) } })
     return { service, coordinator, operationStore }
   }
-  const request = { guildId: GUILD, channelId: CHANNEL, inviteRef: createInviteReference(KEY, GUILD, CODE), action: options.action ?? "add", userIds: options.requested ?? [B, C], auditReason: REASON, operationKey: "recipient-change-integration-0001", ...(options.roleGrant ? { acknowledgePersistentGrants: true as const } : {}) }
+  const request = { guildId: GUILD, channelId: CHANNEL, inviteRef: createInviteReference(KEY, GUILD, CODE), action: options.action ?? "add", userIds: options.requested ?? [B, C], auditReason: REASON, operationKey: "recipient-change-integration-0001", ...(options.roleGrant ? { acknowledgePersistentGrants: true as const } : {}), ...(options.acknowledgeReusableInvite === true ? { acknowledgeReusableInvite: true as const } : {}) }
   return { ...open(), root, key, config, gateway, activity, state, calls, mutations, request, restart: open, coordinationCalls: () => coordinationCalls }
 }
 
@@ -259,4 +272,115 @@ test("recipient change actual facade preserves monotone invite consumption and n
   f.state.afterMutation = () => { f.state.uses++ }
   const result = await f.service.executeInviteTargetChange(f.request, plan.digest)
   assert.equal(result.status, "completed"); assertQualified(result); assertPrivate(result); await persisted(f.root)
+})
+
+const REUSABLE_USE_COUNTER = 2147483647
+const REUSABLE_NATIVE_POLICIES = [{ max_age: 0, expires_at: null }, { max_uses: 0 }, { max_age: 0, expires_at: null, max_uses: 0 }]
+
+test("recipient change persisted privacy guard rejects nested recipient arrays and private payload fields", async context => {
+  const root = await mkdtemp(join(tmpdir(), "guildcontrol-recipient-privacy-"))
+  context.after(() => rm(root, { recursive: true, force: true }))
+  const file = join(root, "synthetic.jsonl")
+  for (const field of ["userIds", "requestedUserIds", "addedUserIds", "removedUserIds", "changedUserIds", "auditReason", "csv", "code"]) {
+    for (const content of [JSON.stringify({ nested: [{ [field]: [A] }] }), `${JSON.stringify({ status: "pending" })}\n${JSON.stringify({ nested: { [field]: [A] } })}\n`]) {
+      await writeFile(file, content, { mode: 0o600 })
+      await assert.rejects(persisted(root), new RegExp(`Durable field ${field} must remain absent`, "u"))
+    }
+  }
+  await writeFile(file, `${JSON.stringify({ changedUserCount: 1, beforeSetDigest: `hmac-sha256:${"a".repeat(64)}` })}\n`, { mode: 0o600 })
+  await assert.doesNotReject(persisted(root))
+})
+
+test("reusable native recipient changes preserve zero policies and genuine role authority without forwarding acknowledgement", async context => {
+  for (const nativePolicy of REUSABLE_NATIVE_POLICIES) for (const roleGrant of [false, true]) for (const action of ["add", "remove"] as const) {
+    const unlimited = nativePolicy.max_uses === 0
+    const f = await fixture(context, { nativePolicy, roleGrant, action, acknowledgeReusableInvite: true, initialUses: unlimited ? REUSABLE_USE_COUNTER - 1 : 3,
+      ...(action === "remove" ? { initial: [A, B, C], requested: [A, B] } : {}) })
+    assert.equal(f.config.allowInviteCreation, false); assert.deepEqual(f.config.inviteCapabilityRoots, [])
+    assert.equal((f.state.permission & P.CREATE_INSTANT_INVITE) === 0n, true)
+    const plan = await f.service.planInviteTargetChange(f.request)
+    assert.equal(plan.invite.maxAgeSeconds, nativePolicy.max_age ?? 3600); assert.equal(plan.invite.maxUses, nativePolicy.max_uses ?? 100)
+    assert.equal(plan.invite.uses, unlimited ? REUSABLE_USE_COUNTER - 1 : 3)
+    if (nativePolicy.max_age === 0) { assert.equal(plan.invite.expiresAt, null); assert.match(plan.warnings.join(" "), /never[- ]expir/iu) }
+    else assert.equal(typeof plan.invite.expiresAt, "string")
+    if (unlimited) assert.match(plan.warnings.join(" "), /unlimited/iu)
+    assert.match(plan.warnings.join(" "), /acknowledged/iu)
+    assert.equal(plan.roleAssignment.kind, roleGrant ? "grant" : "none"); assertQualified(plan)
+    if (unlimited) f.state.afterMutation = () => { f.state.uses = REUSABLE_USE_COUNTER }
+    const result = await f.service.executeInviteTargetChange(f.request, plan.digest)
+    assert.equal(result.status, "completed"); assert.equal(result.readbackMatched, true); assert.equal(f.mutations.length, 1); assertQualified(result); assertPrivate(result)
+    const mutation = f.calls.find(call => call.method !== "GET")!
+    assert.deepEqual(mutation.body, action === "add" ? null : { user_ids: [A, B] })
+    assert.equal(Object.hasOwn(plan, "acknowledgeReusableInvite"), false); assert.equal(Object.hasOwn(result, "acknowledgeReusableInvite"), false)
+    const text = await persisted(f.root); assert.doesNotMatch(text, /acknowledgeReusableInvite|expiresAt|maxAgeSeconds|maxUses/u)
+  }
+})
+
+test("reusable native recipient changes require acknowledgement and reject malformed acknowledgement before HTTP", async context => {
+  for (const nativePolicy of REUSABLE_NATIVE_POLICIES) {
+    const f = await fixture(context, { nativePolicy })
+    await assert.rejects(f.service.planInviteTargetChange(f.request)); assert.ok(f.calls.some(call => call.path === `/guilds/${GUILD}/invites`))
+    assert.deepEqual(f.mutations, []); assert.equal(f.coordinationCalls(), 0); assert.equal(await f.operationStore.get("invite-target-change", operationKeyHash(f.request.operationKey)), undefined); assert.deepEqual(await readdir(f.root), [])
+  }
+  const f = await fixture(context, { nativePolicy: { max_age: 0, expires_at: null } }); let callbacks = 0
+  const inherited = Object.assign(Object.create({ acknowledgeReusableInvite: true }), f.request)
+  const getter = Object.defineProperty({ ...f.request }, "acknowledgeReusableInvite", { enumerable: true, get() { callbacks++; throw new Error(PRIVATE_ERROR) } })
+  for (const request of [inherited, getter, ...[false, undefined, null, 1, "true"].map(acknowledgeReusableInvite => ({ ...f.request, acknowledgeReusableInvite }))]) {
+    await assert.rejects(f.service.planInviteTargetChange(request as never)); await assert.rejects(f.service.executeInviteTargetChange(request as never, `hmac-sha256:${"a".repeat(64)}`))
+  }
+  assert.equal(callbacks, 0); assert.deepEqual(f.calls, []); assert.deepEqual(await readdir(f.root), [])
+})
+
+test("reusable native recipient changes retain metadata role and captured acknowledgement gates", async context => {
+  for (const patch of [{ expires_at: undefined }, { expires_at: new Date(Date.now() + 3600000).toISOString() }, { max_age: 3600 }, { uses: REUSABLE_USE_COUNTER + 1 }, { uses: -1 }, { uses: 1.5 }, { roles: null }, { roles: undefined }]) {
+    const f = await fixture(context, { nativePolicy: { max_age: 0, expires_at: null, max_uses: 0, ...patch }, acknowledgeReusableInvite: true })
+    await assert.rejects(f.service.planInviteTargetChange(f.request)); assert.deepEqual(f.mutations, []); assert.deepEqual(await readdir(f.root), [])
+  }
+  const gated = await fixture(context, { nativePolicy: { max_uses: 0 }, acknowledgeReusableInvite: true, roleGrant: true, roleCapability: false })
+  await assert.rejects(gated.service.planInviteTargetChange(gated.request)); assert.deepEqual(gated.mutations, [])
+  const roles = await fixture(context, { nativePolicy: { max_uses: 0 }, acknowledgeReusableInvite: true, roleGrant: true })
+  const missingRoleAck = { ...roles.request }; delete missingRoleAck.acknowledgePersistentGrants
+  await assert.rejects(roles.service.planInviteTargetChange(missingRoleAck)); assert.deepEqual(roles.mutations, [])
+  assert.equal(roles.gateway.invalidateForContinuityGap(), true); await assert.rejects(roles.service.planInviteTargetChange(roles.request))
+  const finite = await fixture(context), originalFinitePlan = await finite.service.planInviteTargetChange(finite.request)
+  const acknowledgedFinite = { ...finite.request, acknowledgeReusableInvite: true as const }, acknowledgedFinitePlan = await finite.service.planInviteTargetChange(acknowledgedFinite)
+  assert.deepEqual(acknowledgedFinitePlan.invite, originalFinitePlan.invite); assert.deepEqual(acknowledgedFinitePlan.warnings, originalFinitePlan.warnings)
+  assert.notEqual(acknowledgedFinitePlan.digest, originalFinitePlan.digest)
+  await assert.rejects(finite.service.executeInviteTargetChange(acknowledgedFinite, originalFinitePlan.digest)); assert.deepEqual(finite.mutations, []); assert.equal(finite.coordinationCalls(), 0)
+  assert.equal((await finite.service.executeInviteTargetChange(acknowledgedFinite, acknowledgedFinitePlan.digest)).status, "completed"); await persisted(finite.root)
+  const captured = await fixture(context, { nativePolicy: { max_age: 0, expires_at: null }, acknowledgeReusableInvite: true })
+  captured.state.onIdentity = () => { delete captured.request.acknowledgeReusableInvite }
+  assert.equal((await captured.service.planInviteTargetChange(captured.request)).invite.expiresAt, null)
+  const coordinated = await fixture(context, { nativePolicy: { max_uses: 0 }, acknowledgeReusableInvite: true }), plan = await coordinated.service.planInviteTargetChange(coordinated.request)
+  coordinated.state.onCoordination = () => { delete coordinated.request.acknowledgeReusableInvite }
+  assert.equal((await coordinated.service.executeInviteTargetChange(coordinated.request, plan.digest)).status, "completed"); await persisted(coordinated.root)
+})
+
+test("reusable native recipient changes bind raw reuse policies and counters before reservation and dispatch", async context => {
+  for (const stage of ["coordination", "pending"] as const) for (const drift of ["age", "uses-policy", "finite-to-age-zero", "finite-to-use-zero", "counter"] as const) {
+    const nativePolicy = drift === "finite-to-age-zero" ? { max_uses: 0 } : drift === "finite-to-use-zero" ? { max_age: 0, expires_at: null } : { max_age: 0, expires_at: null, max_uses: 0 }
+    const f = await fixture(context, { nativePolicy, acknowledgeReusableInvite: true, roleGrant: true }), plan = await f.service.planInviteTargetChange(f.request)
+    const change = () => { if (drift === "age") Object.assign(f.state.nativePatch, { max_age: 3600, expires_at: new Date(Date.now() + 3540000).toISOString() }); if (drift === "uses-policy") f.state.nativePatch.max_uses = 99; if (drift === "finite-to-age-zero") Object.assign(f.state.nativePatch, { max_age: 0, expires_at: null }); if (drift === "finite-to-use-zero") f.state.nativePatch.max_uses = 0; if (drift === "counter") f.state.uses++ }
+    if (stage === "coordination") f.state.onCoordination = change; else f.state.onPending = change
+    await assert.rejects(f.service.executeInviteTargetChange(f.request, plan.digest)); assert.deepEqual(f.mutations, [])
+    const receipt = await f.operationStore.get("invite-target-change", operationKeyHash(f.request.operationKey))
+    assert.equal(receipt?.status, stage === "pending" ? "failed" : undefined)
+    assert.equal((await f.coordinator.list()).claims.length, 0); await persisted(f.root)
+  }
+})
+
+test("reusable native recipient changes quarantine policy and monotonicity loss after the one write across restart", async context => {
+  for (const drift of ["age", "uses-policy", "finite-to-age-zero", "finite-to-use-zero", "overflow", "decrease", "bookend-decrease"] as const) {
+    const nativePolicy = drift === "finite-to-age-zero" ? { max_uses: 0 } : drift === "finite-to-use-zero" ? { max_age: 0, expires_at: null } : { max_age: 0, expires_at: null, max_uses: 0 }
+    const f = await fixture(context, { nativePolicy, acknowledgeReusableInvite: true, roleGrant: true }), plan = await f.service.planInviteTargetChange(f.request)
+    let observations = 0
+    if (drift === "bookend-decrease") f.state.onInventory = () => { if (f.mutations.length) f.state.uses = ++observations === 1 ? 5 : 4 }
+    f.state.afterMutation = () => { if (drift === "age") Object.assign(f.state.nativePatch, { max_age: 3600, expires_at: new Date(Date.now() + 3540000).toISOString() }); if (drift === "uses-policy") f.state.nativePatch.max_uses = 99; if (drift === "finite-to-age-zero") Object.assign(f.state.nativePatch, { max_age: 0, expires_at: null }); if (drift === "finite-to-use-zero") f.state.nativePatch.max_uses = 0; if (drift === "overflow") f.state.uses = REUSABLE_USE_COUNTER + 1; if (drift === "decrease") f.state.uses = 2 }
+    await assert.rejects(f.service.executeInviteTargetChange(f.request, plan.digest), error => { assert.ok(error instanceof WriteCoordinationQuarantinedError); assert.equal((error.cause as { result?: { status?: string } }).result?.status, "uncertain"); assertPrivate(error); assertPrivate(String(error)); assertPrivate(error.cause); return true })
+    assert.equal(f.mutations.length, 1); assert.equal(f.calls.filter(call => call.method !== "GET").length, 1)
+    assert.equal((await f.operationStore.get("invite-target-change", operationKeyHash(f.request.operationKey)))?.status, "uncertain")
+    const restarted = f.restart(); let dispatched = 0
+    await assert.rejects(restarted.coordinator.run({ kind: "invite-target-change", operationKeyHash: operationKeyHash("reusable-native-conflict-0002"), planDigest: plan.digest, targets: [writeResourceTarget("channel", CHANNEL), writeGuildCollectionTarget("invites", GUILD)] }, async () => { dispatched++; return undefined }), WriteCoordinationQuarantinedError)
+    assert.equal(dispatched, 0); await persisted(f.root)
+  }
 })
