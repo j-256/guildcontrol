@@ -386,6 +386,10 @@ function status(
       interactionsEnabled: false,
       inviteAuditEnabled: false,
       inviteTargetAuditEnabled: false,
+      inviteTargetChangesEnabled: false,
+      inviteTargetChangeGuildIds: [],
+      inviteTargetChangeChannelIds: [],
+      inviteTargetUserIds: [],
       inviteTargetGuildIds: [],
       inviteCapabilityRootCount: 0,
       inviteCreationChannelIds: [],
@@ -551,6 +555,8 @@ function toolService(
     throw new Error("Unexpected smoke service call")
   }
   return {
+    planInviteTargetChange: unexpected,
+    executeInviteTargetChange: unexpected,
     listInviteTargetUsers: unexpected,
     getInviteTargetUsersJobStatus: unexpected,
     getGuildWidgetImageUrl: async () => { throw new Error("Unexpected widget image URL read") },
@@ -6581,6 +6587,7 @@ test("MCP smoke negotiates the adapter, validates risk annotations, and calls st
     "execute_guild_welcome_screen_change",
     "execute_guild_widget_settings_change",
     "execute_invite_deletion",
+    "execute_invite_target_change",
     "execute_member_moderation",
     "execute_member_nickname_change",
     "execute_member_role_change",

@@ -106,6 +106,8 @@ export * from "./stream-invite.js"
 export * from "./embedded-invite.js"
 export * from "./invite-target-audit.js"
 export * from "./invite-target-audit-service.js"
+export * from "./invite-target-change.js"
+export * from "./invite-target-change-service.js"
 export {
   SelectedInviteService,
   normalizeSelectedInviteCreationRequest,

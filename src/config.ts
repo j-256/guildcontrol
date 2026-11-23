@@ -137,6 +137,7 @@ export interface ConnectorConfig {
   allowInteractions: boolean
   allowInviteAudit: boolean
   allowInviteTargetAudit: boolean
+  allowInviteTargetChanges: boolean
   allowInviteCreation: boolean
   allowEventInviteCreation: boolean
   allowStreamInviteCreation: boolean
@@ -274,6 +275,9 @@ export interface ConnectorConfig {
   inviteRoleIds: ReadonlySet<string>
   inviteGuildIds: ReadonlySet<string>
   inviteTargetGuildIds: ReadonlySet<string>
+  inviteTargetChangeGuildIds: ReadonlySet<string>
+  inviteTargetChangeChannelIds: ReadonlySet<string>
+  inviteTargetUserIds: ReadonlySet<string>
   mentionUserIds: ReadonlySet<string>
   userMentionMode: ConnectorConfigUserMentionMode
   memberDirectoryGuildIds: ReadonlySet<string>
@@ -833,6 +837,12 @@ export function loadConnectorConfigDocument(
   const webhookGuildIds = configScope(document, "webhookGuildIds")
   const webhookMessageChannelIds = configScope(document, "webhookMessageChannelIds")
   const inviteGuildIds = configScope(document, "inviteGuildIds")
+  const inviteTargetChangeGuildIds = configScope(document, "inviteTargetChangeGuildIds", CONNECTOR_LIMITS.inviteTargetChangeGuildAllowlist)
+  const inviteTargetChangeChannelIds = configScope(document, "inviteTargetChangeChannelIds", CONNECTOR_LIMITS.inviteTargetChangeChannelAllowlist)
+  const inviteTargetUserIds = configScope(document, "inviteTargetUserIds", CONNECTOR_LIMITS.inviteTargetUserAllowlist)
+  for (const [name, ids] of [["inviteTargetChangeGuildIds", inviteTargetChangeGuildIds], ["inviteTargetChangeChannelIds", inviteTargetChangeChannelIds], ["inviteTargetUserIds", inviteTargetUserIds]] as const) {
+    for (const id of ids) if (!/^[1-9][0-9]{0,19}$/u.test(id) || BigInt(id) > DISCORD_SNOWFLAKE_MAX) throw new ConfigurationError(`$.scopes.${name} requires canonical positive uint64 IDs`)
+  }
   const inviteTargetGuildIds = configScope(document, "inviteTargetGuildIds", CONNECTOR_LIMITS.inviteTargetGuildAllowlist)
   for (const id of inviteTargetGuildIds) {
     if (!/^[1-9][0-9]{0,19}$/u.test(id) || BigInt(id) > DISCORD_SNOWFLAKE_MAX) throw new ConfigurationError("Invite target audit guild scope requires canonical positive uint64 IDs")
@@ -868,6 +878,7 @@ export function loadConnectorConfigDocument(
     [configPolicyPath("integrationGuildIds"), integrationGuildIds],
     [configPolicyPath("inviteGuildIds"), inviteGuildIds],
     [configPolicyPath("inviteTargetGuildIds"), inviteTargetGuildIds],
+    [configPolicyPath("inviteTargetChangeGuildIds"), inviteTargetChangeGuildIds],
     [configPolicyPath("eventInviteGuildIds"), eventInviteGuildIds],
     [configPolicyPath("onboardingGuildIds"), onboardingGuildIds],
     [configPolicyPath("memberDirectoryGuildIds"), memberDirectoryGuildIds],
@@ -913,6 +924,7 @@ export function loadConnectorConfigDocument(
     [configPolicyPath("forumTagChannelIds"), forumTagChannelIds],
     [configPolicyPath("interactionChannelIds"), interactionChannelIds],
     [configPolicyPath("inviteCreationChannelIds"), inviteCreationChannelIds],
+    [configPolicyPath("inviteTargetChangeChannelIds"), inviteTargetChangeChannelIds],
     [configPolicyPath("messageForwardSourceChannelIds"), messageForwardSourceChannelIds],
     [configPolicyPath("messageForwardTargetChannelIds"), messageForwardTargetChannelIds],
     [configPolicyPath("memberVoiceChannelIds"), memberVoiceChannelIds],
@@ -1246,6 +1258,8 @@ export function loadConnectorConfigDocument(
     )
   }
   const allowInviteAudit = configCapability(document, "inviteAudit")
+  const allowInviteTargetChanges = configCapability(document, "inviteTargetChanges")
+  if (allowInviteTargetChanges && (inviteTargetChangeGuildIds.size === 0 || inviteTargetChangeChannelIds.size === 0 || inviteTargetUserIds.size === 0)) throw new ConfigurationError("$.capabilities.inviteTargetChanges requires exact nonempty inviteTargetChangeGuildIds, inviteTargetChangeChannelIds and inviteTargetUserIds scopes")
   const allowInviteTargetAudit = configCapability(document, "inviteTargetAudit")
   if (allowInviteTargetAudit && inviteTargetGuildIds.size === 0) throw new ConfigurationError("$.capabilities.inviteTargetAudit requires $.scopes.inviteTargetGuildIds")
   const allowInviteCreation = configCapability(document, "inviteCreation")
@@ -1270,9 +1284,9 @@ export function loadConnectorConfigDocument(
       `${configPolicyPath("allowInviteCreation")} requires ${configPolicyPath("inviteCreationChannelIds")}`,
     )
   }
-  if (allowInviteRoleAssignment && !allowInviteCreation) {
+  if (allowInviteRoleAssignment && !allowInviteCreation && !allowInviteTargetChanges) {
     throw new ConfigurationError(
-      `${configPolicyPath("allowInviteRoleAssignment")} requires ${configPolicyPath("allowInviteCreation")}`,
+      `${configPolicyPath("allowInviteRoleAssignment")} requires ${configPolicyPath("allowInviteCreation")} or ${configPolicyPath("allowInviteTargetChanges")}`,
     )
   }
   if (allowInviteRoleAssignment && inviteRoleIds.size === 0) {
@@ -1693,6 +1707,7 @@ export function loadConnectorConfigDocument(
     allowInteractions: configCapability(document, "interactions"),
     allowInviteAudit,
     allowInviteTargetAudit,
+    allowInviteTargetChanges,
     allowInviteCreation,
     allowEventInviteCreation,
     allowStreamInviteCreation,
@@ -1870,6 +1885,9 @@ export function loadConnectorConfigDocument(
     inviteRoleIds,
     inviteGuildIds,
     inviteTargetGuildIds,
+    inviteTargetChangeGuildIds,
+    inviteTargetChangeChannelIds,
+    inviteTargetUserIds,
     mentionUserIds,
     userMentionMode: document.notifications.userMentions,
     memberDirectoryGuildIds,

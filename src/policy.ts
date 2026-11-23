@@ -1,3 +1,4 @@
+import { captureInviteTargetAuditData } from "./invite-target-audit.js"
 import type { ConnectorConfig } from "./config.js"
 import {
   CONNECTOR_LIMITS,
@@ -11,6 +12,9 @@ import {
 } from "./constants.js"
 import { PolicyError } from "./errors.js"
 import type { DiscordChannel, DiscordGuild } from "./types.js"
+
+const INVITE_TARGET_CHANGE_POLICY_ID_PATTERN = /^[1-9][0-9]{0,19}$/u
+function validInviteTargetChangePolicyId(value: unknown): value is string { return typeof value === "string" && INVITE_TARGET_CHANGE_POLICY_ID_PATTERN.test(value) && BigInt(value) <= DISCORD_SNOWFLAKE_MAX }
 
 export interface PolicyDescription {
   roleNotificationsEnabled: boolean
@@ -151,6 +155,10 @@ export interface PolicyDescription {
   interactionMinWriteIntervalMs: number
   interactionsEnabled: boolean
   inviteAuditEnabled: boolean
+  inviteTargetChangesEnabled: boolean
+  inviteTargetChangeGuildIds: string[]
+  inviteTargetChangeChannelIds: string[]
+  inviteTargetUserIds: string[]
   inviteTargetAuditEnabled: boolean
   inviteTargetGuildIds: string[]
   inviteCapabilityRootCount: number
@@ -389,6 +397,11 @@ export class ScopePolicy {
   readonly #allowDirectMessageEditing: boolean
   readonly #allowEmbedMessages: boolean
   readonly #allowInteractions: boolean
+  readonly #allowInviteTargetChanges: boolean
+  readonly #inviteTargetChangeGuildIds: ReadonlySet<string>
+  readonly #inviteTargetChangeChannelIds: ReadonlySet<string>
+  readonly #inviteTargetUserIds: ReadonlySet<string>
+  readonly #inviteTargetChangeScopeValid: boolean
   readonly #allowInviteTargetAudit: boolean
   readonly #inviteTargetGuildIds: ReadonlySet<string>
   readonly #inviteTargetScopeValid: boolean
@@ -690,6 +703,10 @@ export class ScopePolicy {
     | "allowIntegrationDeletions"
     | "allowForumTagAudit"
     | "allowForumTagChanges"
+    | "allowInviteTargetChanges"
+    | "inviteTargetChangeGuildIds"
+    | "inviteTargetChangeChannelIds"
+    | "inviteTargetUserIds"
     | "allowInviteTargetAudit"
     | "inviteTargetGuildIds"
     | "allowInviteAudit"
@@ -965,6 +982,11 @@ export class ScopePolicy {
     this.#allowDirectMessageEditing = config.allowDirectMessageEditing ?? false
     this.#allowEmbedMessages = config.allowEmbedMessages ?? false
     this.#allowInteractions = config.allowInteractions
+    this.#allowInviteTargetChanges = config.allowInviteTargetChanges === true
+    this.#inviteTargetChangeGuildIds = new Set(config.inviteTargetChangeGuildIds ?? [])
+    this.#inviteTargetChangeChannelIds = new Set(config.inviteTargetChangeChannelIds ?? [])
+    this.#inviteTargetUserIds = new Set(config.inviteTargetUserIds ?? [])
+    this.#inviteTargetChangeScopeValid = ([[this.#inviteTargetChangeGuildIds, CONNECTOR_LIMITS.inviteTargetChangeGuildAllowlist], [this.#inviteTargetChangeChannelIds, CONNECTOR_LIMITS.inviteTargetChangeChannelAllowlist], [this.#inviteTargetUserIds, CONNECTOR_LIMITS.inviteTargetUserAllowlist]] as const).every(([ids, maximum]) => ids.size <= maximum && [...ids].every(validInviteTargetChangePolicyId))
     this.#allowInviteTargetAudit = config.allowInviteTargetAudit ?? false
     this.#inviteTargetGuildIds = new Set(config.inviteTargetGuildIds ?? [])
     this.#inviteTargetScopeValid = this.#inviteTargetGuildIds.size <= CONNECTOR_LIMITS.inviteTargetGuildAllowlist
@@ -1138,7 +1160,7 @@ export class ScopePolicy {
     this.#interactionMinWriteIntervalMs = config.interactionMinWriteIntervalMs
     this.#inviteCapabilityRoots = config.inviteCapabilityRoots ?? []
     this.#inviteCreationChannelIds = config.inviteCreationChannelIds ?? new Set()
-    this.#inviteRoleIds = config.inviteRoleIds ?? new Set()
+    this.#inviteRoleIds = new Set(config.inviteRoleIds ?? [])
     this.#inviteGuildIds = config.inviteGuildIds ?? new Set()
     this.#gatewayEventBufferSize = config.gatewayEventBufferSize
       ?? GATEWAY_DEFAULTS.eventBufferSize
@@ -1450,6 +1472,10 @@ export class ScopePolicy {
       interactionMaxWritesPerMinute: this.#interactionMaxWritesPerMinute,
       interactionMinWriteIntervalMs: this.#interactionMinWriteIntervalMs,
       interactionsEnabled: this.#allowInteractions && this.#interactionChannelIds.size > 0,
+      inviteTargetChangesEnabled: this.#inviteTargetChangeScopeValid && this.#allowInviteTargetChanges && this.#inviteTargetChangeGuildIds.size > 0 && this.#inviteTargetChangeChannelIds.size > 0 && this.#inviteTargetUserIds.size > 0,
+      inviteTargetChangeGuildIds: this.#inviteTargetChangeScopeValid ? [...this.#inviteTargetChangeGuildIds].sort() : [],
+      inviteTargetChangeChannelIds: this.#inviteTargetChangeScopeValid ? [...this.#inviteTargetChangeChannelIds].sort() : [],
+      inviteTargetUserIds: this.#inviteTargetChangeScopeValid ? [...this.#inviteTargetUserIds].sort() : [],
       inviteTargetAuditEnabled: this.#inviteTargetScopeValid && this.#allowInviteTargetAudit && this.#inviteTargetGuildIds.size > 0,
       inviteTargetGuildIds: this.#inviteTargetScopeValid ? [...this.#inviteTargetGuildIds].sort() : [],
       inviteAuditEnabled: this.#allowInviteAudit && this.#inviteGuildIds.size > 0,
@@ -1469,11 +1495,9 @@ export class ScopePolicy {
       inviteCreationEnabled: this.#allowInviteCreation
         && this.#inviteCreationChannelIds.size > 0
         && this.#inviteCapabilityRoots.length > 0,
-      inviteRoleAssignmentEnabled: this.#allowInviteCreation
-        && this.#allowInviteRoleAssignment
-        && this.#inviteCreationChannelIds.size > 0
-        && this.#inviteRoleIds.size > 0
-        && this.#inviteCapabilityRoots.length > 0,
+      inviteRoleAssignmentEnabled: this.#allowInviteRoleAssignment && this.#inviteRoleIds.size > 0
+        && (this.#allowInviteCreation && this.#inviteCreationChannelIds.size > 0 && this.#inviteCapabilityRoots.length > 0
+          || this.#allowInviteTargetChanges && this.#inviteTargetChangeScopeValid && this.#inviteTargetChangeGuildIds.size > 0 && this.#inviteTargetChangeChannelIds.size > 0 && this.#inviteTargetUserIds.size > 0),
       inviteRoleIds: [...this.#inviteRoleIds].sort(),
       inviteDeletionsEnabled: this.#allowInviteAudit
         && this.#allowInviteDeletions
@@ -1966,6 +1990,20 @@ export class ScopePolicy {
     if (!this.#allowGuildPrunes) {
       throw new PolicyError("Discord guild prunes are disabled by connector configuration")
     }
+  }
+
+  assertInviteTargetChangeAllowed(guildId: string, channelId: string): void {
+    if (!validInviteTargetChangePolicyId(guildId) || !validInviteTargetChangePolicyId(channelId)) throw new PolicyError("Invite recipient changes require canonical positive uint64 IDs")
+    this.assertGuildAllowed(guildId)
+    if (!this.#allowInviteTargetChanges || !this.#inviteTargetChangeScopeValid || this.#inviteTargetUserIds.size === 0) throw new PolicyError("Existing invite recipient changes are disabled or their exact scopes are invalid")
+    if (!this.#inviteTargetChangeGuildIds.has(guildId) || !this.#inviteTargetChangeChannelIds.has(channelId) || !this.channelIdReadable(channelId)) throw new PolicyError("Existing invite recipient changes are outside exact guild/channel read and write scope")
+  }
+
+  assertInviteTargetUsersChangeAllowed(userIds: readonly string[]): void {
+    if (!this.#allowInviteTargetChanges || !this.#inviteTargetChangeScopeValid || this.#inviteTargetChangeGuildIds.size === 0 || this.#inviteTargetChangeChannelIds.size === 0) throw new PolicyError("Existing invite recipient changes are disabled or their exact scopes are invalid")
+    let captured: readonly string[]
+    try { captured = captureInviteTargetAuditData(userIds) } catch { throw new PolicyError("Invite recipient changes require a bounded own user ID list") }
+    if (!Array.isArray(captured) || captured.length < 1 || captured.length > CONNECTOR_LIMITS.inviteTargetChangeRequestUsers || new Set(captured).size !== captured.length || captured.some(id => !validInviteTargetChangePolicyId(id) || !this.#inviteTargetUserIds.has(id))) throw new PolicyError("Invite recipient changes are outside the exact changed-user scope")
   }
 
   assertInviteTargetAuditable(guildId: string, channelId: string): void {

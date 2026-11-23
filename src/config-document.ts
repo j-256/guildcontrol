@@ -246,6 +246,7 @@ export const CONFIG_CAPABILITY_NAMES = Object.freeze([
   "interactions",
   "inviteAudit",
   "inviteTargetAudit",
+  "inviteTargetChanges",
   "inviteCreation",
   "eventInviteCreation",
   "streamInviteCreation",
@@ -384,6 +385,9 @@ export const CONFIG_SCOPE_NAMES = Object.freeze([
   "inviteRoleIds",
   "inviteGuildIds",
   "inviteTargetGuildIds",
+  "inviteTargetChangeGuildIds",
+  "inviteTargetChangeChannelIds",
+  "inviteTargetUserIds",
   "mentionUserIds",
   "memberDirectoryGuildIds",
   "nicknameGuildIds",
@@ -512,6 +516,7 @@ const GUILD_SCOPE_NAMES = Object.freeze([
   "integrationGuildIds",
   "inviteGuildIds",
   "inviteTargetGuildIds",
+  "inviteTargetChangeGuildIds",
   "eventInviteGuildIds",
   "memberDirectoryGuildIds",
   "memberRoleGuildIds",
@@ -550,6 +555,7 @@ const CHANNEL_SCOPE_NAMES = Object.freeze([
   "forumTagChannelIds",
   "interactionChannelIds",
   "inviteCreationChannelIds",
+  "inviteTargetChangeChannelIds",
   "memberVoiceChannelIds",
   "messageForwardSourceChannelIds",
   "messageForwardTargetChannelIds",
@@ -585,6 +591,7 @@ const ROLE_SCOPE_NAMES = Object.freeze([
 ] satisfies readonly ConnectorConfigScopeName[])
 
 const USER_SCOPE_NAMES = Object.freeze([
+  "inviteTargetUserIds",
   "inviteStreamUserIds",
   "channelInitialOverwriteUserIds",
   "applicationConsumableEntitlementUserIds",
@@ -740,7 +747,7 @@ const CHANNEL_METADATA_CAPABILITY_DESCRIPTION = "Enable reviewed channel metadat
 const CHANNEL_METADATA_SCOPE_DESCRIPTION = "Exact Discord ID allowlist for reviewed channel metadata and ordinary voice-channel status"
 const INVITE_CREATION_CAPABILITY_DESCRIPTION = "Enable reviewed finite invite creation with private-file capability delivery"
 const INVITE_CREATION_SCOPE_DESCRIPTION = "Exact direct guild-channel ID allowlist for reviewed finite invite creation"
-const INVITE_ROLE_ASSIGNMENT_CAPABILITY_DESCRIPTION = "Enable reviewed persistent role assignment through finite privately delivered invites"
+const INVITE_ROLE_ASSIGNMENT_CAPABILITY_DESCRIPTION = "Enable separately reviewed persistent role grants through finite private invite creation or scoped existing-invite recipient changes"
 const INVITE_ROLE_SCOPE_DESCRIPTION = "Exact role ID allowlist for reviewed persistent invite role assignment"
 const INVITE_CAPABILITY_ROOT_DESCRIPTION = "Canonical process-owned roots for exclusive private invite capability files"
 const APPLICATION_INTENT_CHANGES_CAPABILITY_DESCRIPTION = "Enable reviewed additive application privileged-intent enablement"
@@ -863,6 +870,7 @@ function capabilityDescription(documentKey: string): string {
   if (documentKey === "bulkMemberRoleChanges") {
     return BULK_MEMBER_ROLE_CHANGES_CAPABILITY_DESCRIPTION
   }
+  if (documentKey === "inviteTargetChanges") return "Allow separately reviewed exact existing-invite recipient changes without granting invite creation authority"
   if (documentKey === "inviteTargetAudit") return "Inspect complete bounded invite acceptance-user lists and processing-job observations through exact opaque guild/channel references"
   if (documentKey === "embeddedAppInviteCreation") return "Allow separately reviewed finite private-file embedded-application invitations with exact application scope and fresh eligibility evidence"
   if (documentKey === "streamInviteCreation") return "Allow separately reviewed finite private-file stream invitations to exact scoped subjects with fresh streaming evidence"
@@ -974,6 +982,9 @@ function scopeDescription(documentKey: string): string {
     return CHANNEL_METADATA_SCOPE_DESCRIPTION
   }
   if (documentKey === "eventInviteGuildIds") return "Exact canonical positive guild IDs for separately enabled reviewed event-associated invite creation"
+  if (documentKey === "inviteTargetChangeGuildIds") return "Exact canonical positive guild IDs for separately reviewed existing-invite recipient changes"
+  if (documentKey === "inviteTargetChangeChannelIds") return "Exact canonical positive channel IDs for separately reviewed existing-invite recipient changes"
+  if (documentKey === "inviteTargetUserIds") return "Exact canonical positive user IDs allowed to change in existing-invite acceptance lists"
   if (documentKey === "inviteTargetGuildIds") return "Exact canonical positive guild IDs for separately enabled invite acceptance-user and job inspection inside ordinary read scope"
   if (documentKey === "inviteTargetApplicationIds") return "Exact canonical positive application IDs for separately enabled reviewed embedded-application invitations; distinct from connector identity"
   if (documentKey === "inviteStreamUserIds") return "Exact canonical positive stream-subject user IDs for separately enabled reviewed stream invitations; distinct from acceptance recipients"
@@ -1071,6 +1082,9 @@ const componentLinkOriginSchema = z.string()
   }, "must be an exact canonical HTTPS origin without a path, query, fragment, credentials, or trailing slash")
 
 function scopeEntryMaximum(name: ConnectorConfigScopeName): number {
+  if (name === "inviteTargetChangeGuildIds") return CONNECTOR_LIMITS.inviteTargetChangeGuildAllowlist
+  if (name === "inviteTargetChangeChannelIds") return CONNECTOR_LIMITS.inviteTargetChangeChannelAllowlist
+  if (name === "inviteTargetUserIds") return CONNECTOR_LIMITS.inviteTargetUserAllowlist
   if (name === "inviteTargetGuildIds") return CONNECTOR_LIMITS.inviteTargetGuildAllowlist
   if (name === "inviteTargetApplicationIds") return CONNECTOR_LIMITS.inviteTargetApplicationAllowlist
   if (name === "inviteStreamUserIds") return CONNECTOR_LIMITS.inviteStreamUserAllowlist

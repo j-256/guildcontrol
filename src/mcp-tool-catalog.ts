@@ -103,6 +103,7 @@ export type McpToolWorkflow =
   | "guild-departure"
   | "invite-creation"
   | "invite-deletion"
+  | "invite-target-change"
   | "onboarding-change"
   | "poll-creation"
   | "poll-end"
@@ -637,6 +638,11 @@ export const MCP_TOOL_CATALOG = Object.freeze({
     keywords: ["bot", "connector", "departure", "execute", "guild", "leave", "remove"],
     toolset: "guild-departure",
     workflow: "guild-departure",
+  },
+  execute_invite_target_change: {
+    keywords: ["acceptance", "add", "audience", "bulk", "execute", "invite", "recipient", "remove", "target", "users"],
+    toolset: "invites",
+    workflow: "invite-target-change",
   },
   execute_invite_creation: {
     keywords: ["capability", "create", "embedded", "event", "execute", "finite", "invite", "private", "scheduled", "stream"],
@@ -1418,6 +1424,11 @@ export const MCP_TOOL_CATALOG = Object.freeze({
     keywords: ["delete", "invite", "plan", "review", "revoke"],
     toolset: "invites",
     workflow: "invite-deletion",
+  },
+  plan_invite_target_change: {
+    keywords: ["acceptance", "add", "audience", "bulk", "invite", "plan", "recipient", "remove", "target", "users"],
+    toolset: "invites",
+    workflow: "invite-target-change",
   },
   plan_invite_creation: {
     keywords: ["capability", "create", "embedded", "event", "finite", "invite", "plan", "private", "review", "scheduled", "stream"],

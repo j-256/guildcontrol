@@ -808,7 +808,7 @@ test("configuration metadata covers every runtime field and emits a strict schem
   )
   assert.match(
     String(capabilities.inviteRoleAssignment?.description),
-    /persistent role assignment through finite privately delivered invites/,
+    /persistent role grants through finite private invite creation or scoped existing-invite recipient changes/,
   )
   assert.match(
     String(capabilities.applicationIntentChanges?.description),

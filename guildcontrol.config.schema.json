@@ -295,6 +295,10 @@
           "type": "boolean",
           "description": "Inspect complete bounded invite acceptance-user lists and processing-job observations through exact opaque guild/channel references"
         },
+        "inviteTargetChanges": {
+          "type": "boolean",
+          "description": "Allow separately reviewed exact existing-invite recipient changes without granting invite creation authority"
+        },
         "inviteCreation": {
           "type": "boolean",
           "description": "Enable reviewed finite invite creation with private-file capability delivery"
@@ -313,7 +317,7 @@
         },
         "inviteRoleAssignment": {
           "type": "boolean",
-          "description": "Enable reviewed persistent role assignment through finite privately delivered invites"
+          "description": "Enable separately reviewed persistent role grants through finite private invite creation or scoped existing-invite recipient changes"
         },
         "inviteDeletions": {
           "type": "boolean",
@@ -2184,6 +2188,60 @@
             ]
           },
           "description": "Exact canonical positive guild IDs for separately enabled invite acceptance-user and job inspection inside ordinary read scope; exact guilds groups may be referenced as @name"
+        },
+        "inviteTargetChangeGuildIds": {
+          "minItems": 0,
+          "maxItems": 100,
+          "type": "array",
+          "items": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[0-9]{1,20}$"
+              },
+              {
+                "type": "string",
+                "pattern": "^@[a-z0-9](?:[a-z0-9._-]{0,62}[a-z0-9])?$"
+              }
+            ]
+          },
+          "description": "Exact canonical positive guild IDs for separately reviewed existing-invite recipient changes; exact guilds groups may be referenced as @name"
+        },
+        "inviteTargetChangeChannelIds": {
+          "minItems": 0,
+          "maxItems": 100,
+          "type": "array",
+          "items": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[0-9]{1,20}$"
+              },
+              {
+                "type": "string",
+                "pattern": "^@[a-z0-9](?:[a-z0-9._-]{0,62}[a-z0-9])?$"
+              }
+            ]
+          },
+          "description": "Exact canonical positive channel IDs for separately reviewed existing-invite recipient changes; exact channels groups may be referenced as @name"
+        },
+        "inviteTargetUserIds": {
+          "minItems": 0,
+          "maxItems": 10000,
+          "type": "array",
+          "items": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[0-9]{1,20}$"
+              },
+              {
+                "type": "string",
+                "pattern": "^@[a-z0-9](?:[a-z0-9._-]{0,62}[a-z0-9])?$"
+              }
+            ]
+          },
+          "description": "Exact canonical positive user IDs allowed to change in existing-invite acceptance lists; exact users groups may be referenced as @name"
         },
         "mentionUserIds": {
           "minItems": 0,

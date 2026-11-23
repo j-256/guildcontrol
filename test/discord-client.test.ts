@@ -15876,3 +15876,216 @@ test("Discord invite target-audit transport does not inherit unselected internal
   assert.equal(callbacks, 0)
   assert.equal(calls, 2)
 }))
+
+const TARGET_CHANGE_CODE = "synthetic-target-change-capability"
+const TARGET_CHANGE_RAW_INVITES = [{ code: TARGET_CHANGE_CODE, roles: null, future: { profile: "private-target-change-profile" } }]
+type TargetChangeAction = "add" | "remove"
+let targetChangeSleepCalls = 0
+async function withInviteTargetChangeOfflineTraffic(run: () => Promise<void>): Promise<void> {
+  const before = targetChangeSleepCalls
+  await withEventInviteOfflineTraffic(run)
+  assert.equal(targetChangeSleepCalls, before, "Target-change operations must not schedule a retry")
+}
+function inviteTargetChangeClient(fetchImplementation: typeof fetch, observer?: ConstructorParameters<typeof DiscordClient>[0]["observer"]) {
+  return new DiscordClient({
+    token: "synthetic-target-change-token", apiBaseUrl: "https://target-change-client.invalid/api/v10", maxRetries: 3,
+    fetchImplementation: async (input, options) => {
+      const url = new URL(String(input))
+      assert.equal(url.hostname, "target-change-client.invalid"); assert.equal(url.search, ""); assert.equal(url.hash, "")
+      assert.equal(options?.redirect, "error")
+      assert.equal(new Headers(options?.headers).get("Authorization"), "Bot synthetic-target-change-token")
+      assert.equal(new Headers(options?.headers).get("X-Audit-Log-Reason"), null)
+      return fetchImplementation(input, options)
+    },
+    sleep: async () => { targetChangeSleepCalls++; assert.fail("An invite target-change request must never retry") },
+    ...(observer ? { observer } : {}),
+  })
+}
+function invokeTargetChange(client: DiscordClient, action: TargetChangeAction = "add", userIds: readonly string[] = ["400"], options: { signal?: AbortSignal } = {}) {
+  return client.changeInviteTargetUsersForManagement(TARGET_CHANGE_CODE, { action, userIds }, options)
+}
+
+test("Discord invite target-change transport preserves strict raw inventory without projection defaults", () => withInviteTargetChangeOfflineTraffic(async () => {
+  let calls = 0
+  const client = inviteTargetChangeClient(async (input, options) => {
+    calls++; assert.equal(new URL(String(input)).pathname, "/api/v10/guilds/100/invites")
+    assert.equal(options?.method, "GET"); assert.equal(options?.body, undefined)
+    return jsonResponse(TARGET_CHANGE_RAW_INVITES)
+  })
+  assert.equal(typeof client.listGuildInvitesForTargetChange, "function", "A strict raw target-change inventory API must exist")
+  const result = await client.listGuildInvitesForTargetChange("100")
+  assert.deepEqual(result, TARGET_CHANGE_RAW_INVITES)
+  const row = (result as typeof TARGET_CHANGE_RAW_INVITES)[0]!
+  assert.equal(Object.hasOwn(row, "target_type"), false); assert.equal(Object.hasOwn(row, "target_user"), false)
+  assert.equal(Object.hasOwn(row, "max_age"), false); assert.equal(row.roles, null)
+  assert.equal(Object.isFrozen(result), true); assert.equal(Object.isFrozen(row.future), true)
+  assert.equal(calls, 1)
+  assert.deepEqual(await inviteTargetChangeClient(async () => jsonResponse([])).listGuildInvitesForTargetChange("100"), [])
+}))
+
+test("Discord invite target-change transport selects one native single or bulk request from captured changed IDs", () => withInviteTargetChangeOfflineTraffic(async () => {
+  const calls: Array<{ method: string | undefined; path: string; body: unknown }> = []
+  const client = inviteTargetChangeClient(async (input, options) => {
+    calls.push({ method: options?.method, path: new URL(String(input)).pathname, body: options?.body === undefined ? null : JSON.parse(String(options.body)) })
+    return new Response(null, { status: 204 })
+  })
+  assert.equal(typeof client.changeInviteTargetUsersForManagement, "function", "A strict native recipient delta API must exist")
+  await invokeTargetChange(client, "add", ["400"])
+  await invokeTargetChange(client, "remove", ["400"])
+  await invokeTargetChange(client, "add", ["401", "400"])
+  await invokeTargetChange(client, "remove", ["401", "400"])
+  assert.deepEqual(calls, [
+    { method: "PUT", path: "/api/v10/invites/synthetic-target-change-capability/target-users/400", body: null },
+    { method: "DELETE", path: "/api/v10/invites/synthetic-target-change-capability/target-users/400", body: null },
+    { method: "POST", path: "/api/v10/invites/synthetic-target-change-capability/target-users/bulk-add", body: { user_ids: ["400", "401"] } },
+    { method: "POST", path: "/api/v10/invites/synthetic-target-change-capability/target-users/bulk-delete", body: { user_ids: ["400", "401"] } },
+  ])
+  const thousand = Array.from({ length: 1000 }, (_, index) => String(index + 1))
+  for (const action of ["add", "remove"] as const) await invokeTargetChange(client, action, [...thousand].reverse())
+  assert.deepEqual((calls[4]!.body as { user_ids: string[] }).user_ids, thousand)
+  assert.deepEqual((calls[5]!.body as { user_ids: string[] }).user_ids, thousand)
+  await client.changeInviteTargetUsersForManagement("private/target?x=1#part", { action: "add", userIds: ["18446744073709551615"] })
+  assert.equal(calls[6]!.path, "/api/v10/invites/private%2Ftarget%3Fx%3D1%23part/target-users/18446744073709551615")
+}))
+
+test("Discord invite target-change transport refuses unselected fields and hostile inputs before HTTP or callbacks", () => withInviteTargetChangeOfflineTraffic(async () => {
+  let calls = 0, callbacks = 0
+  const client = inviteTargetChangeClient(async () => { calls++; return new Response(null, { status: 204 }) })
+  for (const guildId of ["0", "01", "18446744073709551616", { toString() { callbacks++; return "100" } }]) await assert.rejects(client.listGuildInvitesForTargetChange(guildId as never))
+  for (const code of ["", ".", "..", "\ud800", "private\ncode", "x".repeat(257), { toString() { callbacks++; return TARGET_CHANGE_CODE } }]) await assert.rejects(client.changeInviteTargetUsersForManagement(code as never, { action: "add", userIds: ["400"] }))
+  for (const input of [
+    { action: "replace", userIds: ["400"] }, { action: "add", userIds: [] }, { action: "add", userIds: ["400", "400"] },
+    { action: "add", userIds: ["01"] }, { action: "add", userIds: ["0"] }, { action: "add", userIds: ["18446744073709551616"] },
+    { action: "add", userIds: Array.from({ length: 1001 }, (_, index) => String(index + 1)) },
+    { action: "add", userIds: ["400"], auditReason: "private-target-change-reason" }, { action: "add", userIds: ["400"], roleIds: [] },
+    { action: "add", userIds: ["400"], body: {} }, { action: "add", userIds: ["400"], acknowledgePersistentGrants: true },
+    Object.create({ action: "add", userIds: ["400"] }),
+    Object.defineProperty({ userIds: ["400"] }, "action", { enumerable: true, get() { callbacks++; return "add" } }),
+    { action: "add", userIds: [Object.defineProperty({}, "toString", { value() { callbacks++; return "400" } })] },
+    new Proxy({}, { ownKeys() { callbacks++; return [] } }),
+  ]) await assert.rejects(client.changeInviteTargetUsersForManagement(TARGET_CHANGE_CODE, input as never))
+  for (const options of [{ auditReason: "private-target-change-reason" }, { body: {} }, { query: {} }, { authentication: "none" }, { automaticRateLimitRetry: true }, { expectedSuccessStatus: 200 }, { requireEmptySuccessBody: false }, Object.create({ signal: new AbortController().signal }), Object.defineProperty({}, "signal", { enumerable: true, get() { callbacks++; return undefined } }), new Proxy({}, { ownKeys() { callbacks++; return [] } })]) {
+    await assert.rejects(client.listGuildInvitesForTargetChange("100", options as never))
+    await assert.rejects(invokeTargetChange(client, "add", ["400"], options as never))
+  }
+  const previous = Object.getOwnPropertyDescriptor(Object.prototype, "action")
+  try {
+    Object.defineProperty(Object.prototype, "action", { configurable: true, get() { callbacks++; return "add" } })
+    await assert.rejects(client.changeInviteTargetUsersForManagement(TARGET_CHANGE_CODE, { userIds: ["400"] } as never))
+  } finally { if (previous) Object.defineProperty(Object.prototype, "action", previous); else Reflect.deleteProperty(Object.prototype, "action") }
+  assert.equal(callbacks, 0); assert.equal(calls, 0)
+}))
+
+test("Discord invite target-change transport enforces exact acknowledgements numeric diagnostics and no retries", () => withInviteTargetChangeOfflineTraffic(async () => {
+  for (const selection of ["inventory", "single-add", "single-remove", "bulk-add", "bulk-remove"] as const) {
+    const invoke = (client: DiscordClient) => selection === "inventory" ? client.listGuildInvitesForTargetChange("100") : invokeTargetChange(client, selection.endsWith("remove") ? "remove" : "add", selection.startsWith("bulk") ? ["400", "401"] : ["400"])
+    for (const status of selection === "inventory" ? [201, 202, 204, 400, 429, 503] : [200, 201, 202, 400, 429, 503]) for (const code of [50013, "private-target-change-code", -1, Number.MAX_SAFE_INTEGER + 1]) {
+      let calls = 0
+      const observations: RecordedObservation[] = []
+      const client = inviteTargetChangeClient(async () => { calls++; return status === 204 ? new Response(null, { status }) : jsonResponse({ code, message: "private-target-change-provider", retry_after: 0.001 }, status) }, recordingObserver(observations))
+      await assert.rejects(invoke(client), error => {
+        assert.ok(error instanceof Error); assert.equal(Object.hasOwn(error, "cause"), false)
+        if (error instanceof DiscordApiError) {
+          assert.equal(error.code, code === 50013 ? 50013 : undefined)
+          const route = selection === "inventory" ? "/guilds/{guild.id}/invites" : selection.startsWith("bulk") ? selection.endsWith("remove") ? "/invites/{invite.code}/target-users/bulk-delete" : "/invites/{invite.code}/target-users/bulk-add" : "/invites/{invite.code}/target-users/{user.id}"
+          assert.equal(error.route, route)
+        }
+        assert.doesNotMatch(String(error) + JSON.stringify(error) + JSON.stringify(observations), /private-target-change|synthetic-target-change-capability|synthetic-target-change-token/u)
+        return true
+      })
+      assert.equal(calls, 1)
+    }
+    for (const bodyFailure of [false, true]) {
+      let calls = 0
+      const client = inviteTargetChangeClient(async () => {
+        calls++; if (!bodyFailure) throw new Error("private-target-change-network")
+        const response = new Response(null, { status: selection === "inventory" ? 200 : 204 })
+        Object.defineProperty(response, "text", { value: async () => { throw new Error("private-target-change-body") } }); return response
+      })
+      await assert.rejects(invoke(client), error => { assert.ok(error instanceof Error); assert.equal(Object.hasOwn(error, "cause"), false); assert.doesNotMatch(String(error) + JSON.stringify(error), /private-target-change/u); return true })
+      assert.equal(calls, 1)
+    }
+  }
+  for (const body of [" ", "null", "{}", "[]", "private-target-change-body"]) {
+    const client = inviteTargetChangeClient(async () => {
+      const response = new Response(null, { status: 204 }); Object.defineProperty(response, "text", { value: async () => body }); return response
+    })
+    for (const action of ["add", "remove"] as const) await assert.rejects(invokeTargetChange(client, action))
+  }
+}))
+
+test("Discord invite target-change transport bounds complete raw inventory and rejects malformed graphs", () => withInviteTargetChangeOfflineTraffic(async () => {
+  let body = JSON.stringify(Array.from({ length: 1000 }, () => ({ optional: null })))
+  const client = inviteTargetChangeClient(async () => new Response(body, { status: 200 }))
+  assert.equal((await client.listGuildInvitesForTargetChange("100") as unknown[]).length, 1000)
+  body = JSON.stringify(Array.from({ length: 1001 }, () => ({})))
+  await assert.rejects(client.listGuildInvitesForTargetChange("100"))
+  const overhead = Buffer.byteLength('[{"future":""}]')
+  body = `[{"future":"${"x".repeat(8388608 - overhead)}"}]`
+  assert.equal(Buffer.byteLength(body), 8388608)
+  assert.equal((await client.listGuildInvitesForTargetChange("100") as Array<{ future: string }>)[0]!.future.length, 8388608 - overhead)
+  body = body.replace('"}]', 'x"}]')
+  await assert.rejects(client.listGuildInvitesForTargetChange("100"), /local response bound/u)
+  for (const raw of ["", "{malformed", "null", "{}", '[{"future":"\\ud800"}]', '[{"toJSON":"private-target-change"}]', '[{"__proto__":{}}]', '[{"future":-0}]', JSON.stringify([{ future: Array(1001).fill(null) }]), JSON.stringify([Object.fromEntries(Array.from({ length: 129 }, (_, index) => [String(index), null]))])]) { body = raw; await assert.rejects(client.listGuildInvitesForTargetChange("100")) }
+  let nested: unknown = null; for (let index = 0; index < 18; index++) nested = { nested }
+  body = JSON.stringify([nested]); await assert.rejects(client.listGuildInvitesForTargetChange("100"))
+}))
+
+test("Discord invite target-change transport captures native cancellation and immutable input across awaits", () => withInviteTargetChangeOfflineTraffic(async () => {
+  let callbacks = 0
+  const input = { action: "add" as TargetChangeAction, userIds: ["401", "400"] }, original = new AbortController(), replacement = new AbortController()
+  replacement.abort("private-target-change-reason")
+  const options: { signal?: AbortSignal } = { signal: original.signal }
+  let release!: (response: Response) => void, captured: { method: string | undefined; path: string; body: unknown } | undefined
+  const pendingResponse = new Promise<Response>(resolve => { release = resolve })
+  const client = inviteTargetChangeClient(async (url, init) => { captured = { method: init?.method, path: new URL(String(url)).pathname, body: JSON.parse(String(init?.body)) }; return pendingResponse })
+  const pending = client.changeInviteTargetUsersForManagement(TARGET_CHANGE_CODE, input, options)
+  input.action = "remove"; input.userIds.splice(0, 2, "999"); options.signal = replacement.signal
+  release(new Response(null, { status: 204 })); await pending
+  assert.deepEqual(captured, { method: "POST", path: "/api/v10/invites/synthetic-target-change-capability/target-users/bulk-add", body: { user_ids: ["400", "401"] } })
+  for (const inventory of [true, false]) {
+    let calls = 0
+    const early = new AbortController(); early.abort(new Error("private-target-change-abort"))
+    const invoke = (target: DiscordClient, requestOptions: { signal?: AbortSignal }) => inventory ? target.listGuildInvitesForTargetChange("100", requestOptions) : invokeTargetChange(target, "remove", ["400"], requestOptions)
+    const unused = inviteTargetChangeClient(async () => { calls++; return new Response(null, { status: 204 }) })
+    await assert.rejects(invoke(unused, { signal: early.signal })); assert.equal(calls, 0)
+    const late = new AbortController(), lateOptions: { signal?: AbortSignal } = { signal: late.signal }
+    const delayed = inviteTargetChangeClient(async () => {
+      calls++; const response = new Response(null, { status: inventory ? 200 : 204 })
+      Object.defineProperty(response, "text", { value: async () => {
+        delete lateOptions.signal; Object.defineProperty(late.signal, "aborted", { get() { callbacks++; return false } })
+        Object.defineProperty(late.signal, "throwIfAborted", { value() { callbacks++ } })
+        late.abort(new Proxy({}, { get() { callbacks++; throw new Error("private-target-change-reason") } }))
+        return inventory ? "[]" : ""
+      } }); return response
+    })
+    await assert.rejects(invoke(delayed, lateOptions), error => { assert.ok(error instanceof Error); assert.equal(Object.hasOwn(error, "cause"), false); assert.doesNotMatch(String(error) + JSON.stringify(error), /private-target-change/u); return true })
+    assert.equal(calls, 1)
+  }
+  assert.equal(callbacks, 0)
+}))
+
+test("Discord invite target-change transport ignores inherited internal controls and never forwards mutation audit headers", () => withInviteTargetChangeOfflineTraffic(async () => {
+  let callbacks = 0, calls = 0
+  const responses = [jsonResponse(TARGET_CHANGE_RAW_INVITES), new Response(null, { status: 204 }), new Response(null, { status: 204 })]
+  const client = inviteTargetChangeClient(async (_input, options) => {
+    const index = calls++
+    assert.equal(new Headers(options?.headers).get("Content-Type"), index === 2 ? "application/json" : null)
+    return responses[index]!
+  })
+  const keys = ["auditReason", "authentication", "automaticRateLimitRetry", "responseFormat"] as const
+  const previous = new Map(keys.map(key => [key, Object.getOwnPropertyDescriptor(Object.prototype, key)]))
+  try {
+    for (const key of keys) Object.defineProperty(Object.prototype, key, { configurable: true, get() { callbacks++; return undefined } })
+    assert.deepEqual(await client.listGuildInvitesForTargetChange("100"), TARGET_CHANGE_RAW_INVITES)
+    await invokeTargetChange(client, "add", ["400"])
+    await invokeTargetChange(client, "remove", ["401", "400"])
+  } finally {
+    for (const key of keys) { const original = previous.get(key); if (original) Object.defineProperty(Object.prototype, key, original); else Reflect.deleteProperty(Object.prototype, key) }
+  }
+  assert.equal(calls, 3); assert.equal(callbacks, 0)
+  const oversized = inviteTargetChangeClient(async () => {
+    const response = new Response(null, { status: 204 }); Object.defineProperty(response, "text", { value: async () => "private-target-change-body".repeat(3000) }); return response
+  })
+  await assert.rejects(invokeTargetChange(oversized), /local response bound/u)
+}))

@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto"
+export { operationKeyHash } from "./write-input.js"
 import { constants } from "node:fs"
 import type { BigIntStats } from "node:fs"
 import {
@@ -19,7 +19,6 @@ import {
   DISCORD_SNOWFLAKE_MAX,
   DISCORD_SNOWFLAKE_PATTERN,
   GUILD_TEMPLATE_REFERENCE_PATTERN,
-  IDEMPOTENCY_KEY_PATTERN,
   INVITE_REFERENCE_PATTERN,
 } from "./constants.js"
 import { OperationStoreError } from "./errors.js"
@@ -71,6 +70,7 @@ export const OPERATION_KINDS = [
   "integration-deletion",
   "invite-creation",
   "invite-deletion",
+  "invite-target-change",
   "member-nickname-change",
   "member-moderation",
   "member-role-change",
@@ -1247,22 +1247,6 @@ function sameDirectMessageReceipt(
     && left.verification === right.verification
 }
 
-export function operationKeyHash(operationKey: string): string {
-  if (
-    typeof operationKey !== "string"
-    || operationKey.length < CONNECTOR_LIMITS.idempotencyKeyMinimumCharacters
-    || operationKey.length > CONNECTOR_LIMITS.idempotencyKeyCharacters
-    || !IDEMPOTENCY_KEY_PATTERN.test(operationKey)
-  ) {
-    throw new RangeError(
-      `Discord operation key must be ${CONNECTOR_LIMITS.idempotencyKeyMinimumCharacters}-${CONNECTOR_LIMITS.idempotencyKeyCharacters} safe ASCII characters`,
-    )
-  }
-  return `sha256:${createHash("sha256")
-    .update("guildcontrol-operation-key.v1\0")
-    .update(operationKey)
-    .digest("hex")}`
-}
 
 export function operationReceiptDirectory(activityFile: string): string {
   return `${activityFile}.operations`

@@ -18,6 +18,7 @@ import {
   CONTENT_FREE_ERROR_PATTERN,
   CONTENT_FREE_IDENTIFIER_PATTERN,
   DISCORD_LIMITS,
+  INVITE_LIMITS,
   DISCORD_SNOWFLAKE_MAX,
   DISCORD_SNOWFLAKE_PATTERN,
 } from "./constants.js"
@@ -418,6 +419,8 @@ function directMessageReceiptMatchesClaim(value: unknown, claim: WriteClaimRecor
 const OUTCOME_GUARD_FILE = "guard.json"
 const MAX_CLAIM_BYTES = 16_384
 const MAX_RESOLUTION_BYTES = 32_768
+const MAX_INVITE_TARGET_CHANGE_TARGETS = INVITE_LIMITS.roleIds + 2
+const MAX_INVITE_CREATION_TARGETS = INVITE_LIMITS.roleIds + 3
 const MAX_TARGETS = 8
 const MAX_DELETION_TARGETS = 100
 const MAX_BULK_GUILD_BAN_TARGETS = DISCORD_LIMITS.bulkGuildBanUsers + 1
@@ -558,7 +561,12 @@ function normalizeTargets(
 ): WriteCoordinationTarget[] {
   let maximum = MAX_TARGETS
   let minimum = 1
-  if (kind === "attachment-message") {
+  if (kind === "invite-target-change") {
+    maximum = MAX_INVITE_TARGET_CHANGE_TARGETS
+    minimum = 2
+  } else if (kind === "invite-creation") {
+    maximum = MAX_INVITE_CREATION_TARGETS
+  } else if (kind === "attachment-message") {
     maximum = ATTACHMENT_MESSAGE_TARGETS
   } else if (kind === "webhook-creation") {
     maximum = WEBHOOK_CREATION_TARGETS
@@ -616,6 +624,16 @@ function normalizeTargets(
       )
     }
     byDescriptor.set(targetDescriptor(target), target)
+  }
+  if (kind === "invite-target-change") {
+    const targets = [...byDescriptor.values()]
+    const channels = targets.filter(target => target.kind === "channel")
+    const guilds = targets.filter(target => target.kind === "guild-collection")
+    const roles = targets.filter(target => target.kind === "role")
+    if (values.length !== byDescriptor.size || channels.length !== 1 || guilds.length !== 1 || roles.length > INVITE_LIMITS.roleIds || targets.length !== channels.length + guilds.length + roles.length
+      || channels.some(target => target.kind !== "channel" || !canonicalPositiveId(target.id))
+      || roles.some(target => target.kind !== "role" || !canonicalPositiveId(target.id))
+      || guilds.some(target => target.kind !== "guild-collection" || target.collection !== "invites" || !canonicalPositiveId(target.guildId))) throw new WriteCoordinationStateError("Invite recipient changes require one exact channel, one invites guild collection and unique exact granted roles")
   }
   if (kind === "attachment-message") {
     const target = byDescriptor.values().next().value

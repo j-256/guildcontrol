@@ -5992,3 +5992,39 @@ test("JSONL embedded selectors cannot disappear through foreign rows or inherite
   assert.equal(callbacks, 0)
   assert.equal((await store.list()).entries.length, 0)
 })
+
+
+test("invite recipient activity records retain only reviewed counts digests and content-free outcomes", async context => {
+  const root = await mkdtemp(join(tmpdir(), "guildcontrol-invite-target-activity-"))
+  context.after(() => rm(root, { recursive: true, force: true }))
+  const path = join(root, "activity.jsonl"), log = new JsonlActivityLog(path)
+  const base = { kind: "invite-target-change", action: "add", guildId: "100", channelId: "200", inviteRef: `iref_hmac_sha256_${"a".repeat(64)}`, id: "target-activity-1", operationKeyHash: `sha256:${"b".repeat(64)}`, planDigest: `hmac-sha256:${"c".repeat(64)}`, beforeUserCount: 20, afterUserCount: 21, changedUserCount: 1, beforeSetDigest: `hmac-sha256:${"d".repeat(64)}`, afterSetDigest: `hmac-sha256:${"e".repeat(64)}`, schemaVersion: 1, timestamp: "2026-11-23T00:00:00.000Z", status: "pending", error: null, verification: null }
+  for (const status of ["pending", "completed", "failed", "uncertain"] as const) await log.append({ ...base, status, error: status === "failed" || status === "uncertain" ? "InviteTargetChangeVerificationError" : null, verification: status === "completed" ? "match" : null } as never)
+  assert.equal((await log.list()).entries.length, 4)
+  let callbacks = 0
+  for (const value of [
+    { ...base, auditReason: "private-review-reason" }, { ...base, code: "private-invite-capability" }, { ...base, userIds: ["300"] },
+    { ...base, changedUserCount: 0 }, { ...base, afterUserCount: 22 }, { ...base, beforeSetDigest: base.afterSetDigest },
+    { ...base, guildId: "0100" }, { ...base, status: "completed", verification: null }, { ...base, status: "uncertain", error: null },
+    Object.create(base), Object.defineProperty({ ...base }, "guildId", { enumerable: true, get() { callbacks++; return "100" } }),
+    Object.defineProperty({ ...base }, "beforeSetDigest", { enumerable: true, get() { callbacks++; return base.beforeSetDigest } }),
+  ]) await assert.rejects(log.append(value as never), AuditLogError)
+  assert.equal(callbacks, 0)
+  assert.doesNotMatch(await readFile(path, "utf8"), /private-|auditReason|userIds|roles|code/u)
+})
+
+
+test("invite recipient activity selectors and hostile kinds cannot fall through legacy verification parsing", async context => {
+  const root = await mkdtemp(join(tmpdir(), "guildcontrol-invite-target-activity-fallback-"))
+  context.after(() => rm(root, { recursive: true, force: true }))
+  const log = new JsonlActivityLog(join(root, "activity.jsonl"))
+  const beforeSetDigest = `hmac-sha256:${"a".repeat(64)}`, afterSetDigest = `hmac-sha256:${"b".repeat(64)}`
+  for (const fields of [{ beforeSetDigest }, { afterSetDigest }, { beforeSetDigest, afterSetDigest }]) await assert.rejects(log.append({ ...memberVerification("1", "pending"), ...fields } as never), AuditLogError)
+  let callbacks = 0
+  const raw = Object.defineProperty({ id: "target-activity-1", beforeUserCount: 1, afterUserCount: 2 }, "kind", { enumerable: true, get() { callbacks++; return "invite-target-change" } })
+  await assert.rejects(log.append(raw as never), AuditLogError)
+  const inherited = Object.create(Object.defineProperty({}, "kind", { get() { callbacks++; return "invite-target-change" } }))
+  await assert.rejects(log.append(inherited), AuditLogError)
+  assert.equal(callbacks, 0)
+  assert.equal((await log.list()).entries.length, 0)
+})

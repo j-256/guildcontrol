@@ -1133,3 +1133,16 @@ test("invite acceptance audience discovery has independent read-only scope and l
     assert.equal(requirements.discord.intents.length, 0)
   }
 })
+
+
+test("invite recipient change discovery keeps independent write scopes and conditional persistent-role authority", () => {
+  for (const name of ["plan_invite_target_change", "execute_invite_target_change"] as const) {
+    assert.equal(MCP_TOOL_CATALOG[name].toolset, "invites")
+    const requirements = mcpToolStaticRequirements(name, "invites")
+    for (const path of ["$.capabilities.inviteTargetChanges", "$.scopes.inviteTargetChangeGuildIds", "$.scopes.inviteTargetChangeChannelIds", "$.scopes.inviteTargetUserIds", "$.capabilities.inviteRoleAssignment", "$.scopes.inviteRoleIds"]) assert.ok(requirements.configuration.policyPaths.includes(path))
+    assert.equal(requirements.configuration.policyPaths.includes("$.capabilities.inviteCreation"), false)
+    assert.equal(requirements.configuration.policyPaths.includes("$.storage.inviteCapabilityRoots"), false)
+    assert.ok(requirements.discord.conditions.some(row => row.case === "authenticated-role-grants" && row.permissions.includes("MANAGE_ROLES")))
+    assert.ok(requirements.discord.intents.some(row => row.name === "GUILDS" && row.status === "conditional"))
+  }
+})
