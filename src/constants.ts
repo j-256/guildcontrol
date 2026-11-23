@@ -617,6 +617,7 @@ export const CONNECTOR_LIMITS = Object.freeze({
   directMessagePage: 50,
   directMessagePageDefault: 25,
   directMessageReviewReasonCharacters: 512,
+  messageAttachmentEditChannelAllowlist: 1_000,
   directMessageUserAllowlist: 25,
   guildIncidentGuildAllowlist: 100,
   guildSettingsGuildAllowlist: 100,

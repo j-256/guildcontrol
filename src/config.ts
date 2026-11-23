@@ -86,6 +86,7 @@ export interface ConnectorConfig {
   allowAnnouncementSubscriptionAudit: boolean
   allowAnnouncementSubscriptionChanges: boolean
   allowAttachments: boolean
+  allowMessageAttachmentEditing: boolean
   allowAutomodAudit: boolean
   allowAutomodChanges: boolean
   allowBanAudit: boolean
@@ -221,6 +222,7 @@ export interface ConnectorConfig {
   applicationTestEntitlementUserIds: ReadonlySet<string>
   auditFile: string
   attachmentChannelIds: ReadonlySet<string>
+  messageAttachmentEditChannelIds: ReadonlySet<string>
   attachmentMaxBytes: number
   attachmentRoots: readonly string[]
   botProfileRoots: readonly string[]
@@ -645,6 +647,7 @@ export function loadConnectorConfigDocument(
   )
   const componentLinkOrigins = configScope(document, "componentLinkOrigins")
   const attachmentChannelIds = configScope(document, "attachmentChannelIds")
+  const messageAttachmentEditChannelIds = configScope(document, "messageAttachmentEditChannelIds")
   const announcementCrosspostChannelIds = configScope(document, "announcementCrosspostChannelIds")
   const messageForwardSourceChannelIds = configScope(
     document,
@@ -914,6 +917,7 @@ export function loadConnectorConfigDocument(
   for (const [name, channelIds] of [
     [configPolicyPath("announcementCrosspostChannelIds"), announcementCrosspostChannelIds],
     [configPolicyPath("attachmentChannelIds"), attachmentChannelIds],
+    [configPolicyPath("messageAttachmentEditChannelIds"), messageAttachmentEditChannelIds],
     [configPolicyPath("automodAlertChannelIds"), automodAlertChannelIds],
     [configPolicyPath("channelMetadataIds"), channelMetadataIds],
     [configPolicyPath("channelDeletionIds"), channelDeletionIds],
@@ -1656,6 +1660,7 @@ export function loadConnectorConfigDocument(
     allowAnnouncementSubscriptionAudit,
     allowAnnouncementSubscriptionChanges,
     allowAttachments: configCapability(document, "attachments"),
+    allowMessageAttachmentEditing: configCapability(document, "messageAttachmentEditing"),
     allowAutomodAudit,
     allowAutomodChanges,
     allowBanAudit: configCapability(document, "banAudit"),
@@ -1795,6 +1800,7 @@ export function loadConnectorConfigDocument(
     applicationTestEntitlementUserIds,
     auditFile: resolveConnectorConfigDocumentAuditFile(document, environment, options),
     attachmentChannelIds,
+    messageAttachmentEditChannelIds,
     attachmentMaxBytes: configLimit(
       document,
       "attachmentMaxBytes",

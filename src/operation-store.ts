@@ -36,6 +36,7 @@ export const OPERATION_KINDS = [
   "application-intent-enablement",
   "application-role-connection-metadata-change",
   "attachment-message",
+  "message-attachment-edit",
   "automod-change",
   "bot-profile-change",
   "bulk-guild-ban",
@@ -471,7 +472,7 @@ function parseReceipt(value: unknown): OperationReceipt {
   const record = value as Record<string, unknown>
   const guildBotProfile = record.kind === "guild-bot-profile-change"
   const guildMedia = record.kind === "guild-media-change"
-  const knownResource = guildBotProfile || guildMedia
+  const knownResource = guildBotProfile || guildMedia || record.kind === "message-attachment-edit"
   const requestBound = ["automod-change", "component-message", "embed-message"].includes(
     String(record.kind),
   )
@@ -554,6 +555,7 @@ function parseReceipt(value: unknown): OperationReceipt {
   if (
     [
       "attachment-message",
+      "message-attachment-edit",
       "component-message",
       "embed-message",
       "webhook-message-edit",

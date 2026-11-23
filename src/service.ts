@@ -1,3 +1,6 @@
+import { MessageAttachmentEditService, captureMessageAttachmentEditRequest, type MessageAttachmentEditRequest, type MessageAttachmentEditPlan, type MessageAttachmentEditResult, type MessageAttachmentEditServiceOptions } from "./message-attachment-edit-service.js"
+import { captureMessageAttachmentEditRequestOptions } from "./message-attachment-edit-evidence.js"
+import { MessageAttachmentEditPlanChangedError } from "./errors.js"
 import { ThreadDiscoveryService, type ListThreadDiscoveryRequest, type SearchThreadDiscoveryRequest, type ThreadDiscoveryListResult, type ThreadDiscoverySearchResult } from "./thread-discovery-service.js"
 import { captureThreadDiscoveryValue, captureThreadDiscoveryRequestOptions, normalizeListThreadsRequest, normalizeSearchThreadsRequest } from "./thread-discovery.js"
 import { ChannelTypeConversionService, normalizeChannelTypeConversionRequest, type ChannelTypeConversionRequest, type ChannelTypeConversionPlan, type ChannelTypeConversionResult, type ChannelTypeConversionServiceOptions } from "./channel-type-conversion-service.js"
@@ -1378,6 +1381,7 @@ export interface ConnectorServiceOptions {
     AttachmentMessageServiceOptions,
     "clock" | "planKey" | "randomId"
   >
+  messageAttachmentEditOptions?: Pick<MessageAttachmentEditServiceOptions, "clock" | "planKey" | "randomId">
   channelFilePublicationOptions?: Pick<ChannelFilePublicationServiceOptions, "clock" | "planKey" | "randomId">
   attachmentReadOptions?: Pick<
     MessageAttachmentReadServiceOptions,
@@ -1871,6 +1875,7 @@ export class ConnectorService {
   readonly #announcementCrosspostService: AnnouncementCrosspostService
   readonly #announcementSubscriptionService: AnnouncementSubscriptionService
   readonly #attachmentMessageService: AttachmentMessageService
+  readonly #messageAttachmentEditService: MessageAttachmentEditService
   readonly #channelFilePublicationService: ChannelFilePublicationService
   readonly #messageAttachmentReadService: MessageAttachmentReadService
   readonly #applicationEmojiService: ApplicationEmojiService
@@ -2352,6 +2357,16 @@ export class ConnectorService {
       operationStore,
       policy: this.#policy,
       ...options.attachmentMessageOptions,
+    })
+    this.#messageAttachmentEditService = new MessageAttachmentEditService({
+      activityStore: this.#activityStore,
+      attachmentMaxBytes: options.config.attachmentMaxBytes,
+      attachmentRoots: options.config.attachmentRoots,
+      client: this.#client,
+      limiter: interactionLimiter,
+      operationStore,
+      policy: this.#policy,
+      ...options.messageAttachmentEditOptions,
     })
     this.#channelFilePublicationService = new ChannelFilePublicationService({
       activityStore: this.#activityStore,
@@ -5694,6 +5709,27 @@ export class ConnectorService {
       request,
       options,
     )
+  }
+
+  async planMessageAttachmentEdit(request: MessageAttachmentEditRequest, options: RequestOptions = {}): Promise<MessageAttachmentEditPlan> {
+    const captured = captureMessageAttachmentEditRequest(request)
+    const capturedOptions = captureMessageAttachmentEditRequestOptions(options)
+    return this.#messageAttachmentEditService.plan(this.#config.expectedApplicationId ?? "", this.#config.expectedBotId ?? "", captured, capturedOptions)
+  }
+
+  async executeMessageAttachmentEdit(request: MessageAttachmentEditRequest, planDigest: string, options: RequestOptions = {}): Promise<MessageAttachmentEditResult> {
+    const captured = captureMessageAttachmentEditRequest(request)
+    const capturedOptions = captureMessageAttachmentEditRequestOptions(options)
+    if (typeof planDigest !== "string" || !REVIEWED_PLAN_DIGEST_PATTERN.test(planDigest)) throw new RangeError("Discord attachment edit plan digest is invalid")
+    const applicationId = this.#config.expectedApplicationId ?? ""
+    const botId = this.#config.expectedBotId ?? ""
+    const plan = await this.#messageAttachmentEditService.plan(applicationId, botId, captured, capturedOptions)
+    if (plan.digest !== planDigest) throw new MessageAttachmentEditPlanChangedError(planDigest, plan.digest)
+    const execute = () => this.#messageAttachmentEditService.execute(applicationId, botId, captured, planDigest, capturedOptions)
+    if (!plan.writeRequired) return execute()
+    return this.#coordinateWrite("message-attachment-edit", captured.operationKey, planDigest, [
+      writeResourceTarget("channel", captured.channelId), writeResourceTarget("message", captured.messageId),
+    ], execute)
   }
 
   async planAttachmentMessage(request: AttachmentMessageRequest, options?: RequestOptions): Promise<AttachmentMessagePlan>

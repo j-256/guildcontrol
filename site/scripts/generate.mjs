@@ -164,6 +164,7 @@ const REFERENCE_GROUPS = Object.freeze([
     slug: "publishing-and-members",
     titles: [
       "Reviewed local-file attachment messages",
+      "Reviewed existing-message attachment edits",
       "Reviewed Components V2 messages",
       "Reviewed static rich-embed messages",
       "Reaction lifecycle",

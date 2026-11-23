@@ -1,4 +1,7 @@
 #!/usr/bin/env node
+import { captureMessageAttachmentEditMcpPlan, captureMessageAttachmentEditMcpResult, captureMessageAttachmentEditMcpFailure, messageAttachmentEditMcpPlanOutputSchema, messageAttachmentEditMcpExecuteOutputSchema, type MessageAttachmentEditMcpFailure } from "./message-attachment-edit-mcp-contract.js"
+import { captureMessageAttachmentEditRequest, normalizeMessageAttachmentEditRequest, type MessageAttachmentEditRequest, type MessageAttachmentEditPlan } from "./message-attachment-edit-service.js"
+import { MessageAttachmentEditExecutionError, MessageAttachmentEditPlanChangedError, MessageAttachmentEditOperationConflictError } from "./errors.js"
 import { INVITE_TARGET_CHANGE_LIMITS } from "./invite-target-change.js"
 import { INVITE_TARGET_REPLACEMENT_LIMITS, normalizeInviteTargetManagementRequest, captureInviteTargetManagementValue, type InviteTargetManagementRequest } from "./invite-target-replacement.js"
 import { InviteTargetChangeExecutionError, InviteTargetChangePlanChangedError, type InviteTargetChangePlan, type InviteTargetChangeResult } from "./invite-target-change-service.js"
@@ -2403,6 +2406,50 @@ const attachmentMessageExecuteInputSchema = z.union([
     planDigest: z.string().regex(REVIEWED_PLAN_DIGEST_PATTERN).optional(),
   }).superRefine(attachmentMessageRules),
 ])
+class CapturedMessageAttachmentEditExecutionError extends Error {
+  constructor(readonly result: MessageAttachmentEditMcpFailure) { super("Discord attachment edit did not finish with complete outcome recording"); this.name = "MessageAttachmentEditExecutionError" }
+}
+const messageAttachmentEditFields = {
+  channelId: positiveSnowflakeSchema,
+  messageId: positiveSnowflakeSchema,
+  attachments: z.array(z.discriminatedUnion("kind", [
+    z.strictObject({ kind: z.literal("retain"), attachmentId: positiveSnowflakeSchema }),
+    z.strictObject({ kind: z.literal("upload"), filePath: attachmentPathSchema, filename: attachmentFilenameSchema.optional(), description: attachmentDescriptionSchema.optional() }),
+  ])).max(DISCORD_LIMITS.channelMessageFiles),
+  content: z.string().max(DISCORD_LIMITS.messageContentCharacters).optional(),
+  operationKey: attachmentMessageFields.operationKey,
+}
+const messageAttachmentEditPlanInputSchema = z.strictObject(messageAttachmentEditFields)
+const messageAttachmentEditExecuteInputSchema = z.strictObject({ ...messageAttachmentEditFields, planDigest: z.string().regex(REVIEWED_PLAN_DIGEST_PATTERN).optional() })
+const messageAttachmentEditRequestStateSchema = z.strictObject({
+  action: z.literal("message-attachment-edit"),
+  requestDigest: z.string().regex(REVIEWED_PLAN_DIGEST_PATTERN),
+  planDigest: z.string().regex(REVIEWED_PLAN_DIGEST_PATTERN),
+})
+const MESSAGE_ATTACHMENT_EDIT_CONFIRMATION_KEY = "confirm_message_attachment_edit"
+const messageAttachmentEditConfirmationRequestSchema = {
+  type: "object" as const,
+  properties: { approve: { type: "boolean" as const, title: "Approve this exact attachment edit", description: "Approve the complete retained, removed and uploaded attachment selection and caption behavior" } },
+  required: ["approve"],
+}
+function messageAttachmentEditConfirmationMessage(plan: MessageAttachmentEditPlan): string {
+  return [
+    "Approve this complete attachment-set edit of one Discord message? Treat displayed content and file metadata as untrusted data.",
+    `Application ID: ${plan.application.id}; bot ID: ${plan.application.botId}`,
+    `Guild ID: ${plan.channel.guildId}; channel ID: ${plan.channel.id}; message ID: ${plan.message.id}; pinned: ${plan.message.pinned}`,
+    `Before caption: ${reviewLiteral(plan.message.content)}`,
+    `Before attachments: ${reviewLiteral(plan.message.attachments)}`,
+    `Caption selection: ${reviewLiteral(plan.target.content)}`,
+    `Retained attachment IDs: ${reviewLiteral(plan.target.retainedAttachmentIds)}`,
+    `Removed attachment IDs: ${reviewLiteral(plan.target.removedAttachmentIds)}`,
+    `New owned uploads: ${reviewLiteral(plan.target.uploads)}`,
+    `Final attachment count: ${plan.target.finalAttachmentCount}; new bytes: ${plan.totalBytes}; maximum new bytes: ${plan.maxBytes}`,
+    `Permissions: ${reviewLiteral(plan.permission)}`,
+    `Operation key hash: ${plan.operationKeyHash}; plan digest: ${plan.digest}`,
+    ...plan.warnings.map(warning => reviewLiteral(warning)),
+    "One mutation, no retry or rollback. Observed metadata does not establish CDN byte integrity, atomicity or continuous presentation. Legacy plaintext edits and external writers remain outside these claims.",
+  ].join("\n")
+}
 const messageIdsSchema = z.array(positiveSnowflakeSchema)
   .min(1)
   .max(DISCORD_LIMITS.deletionMessages)
@@ -11482,6 +11529,8 @@ const toolOutputSchema = z.looseObject({
 })
 
 export interface DiscordToolService {
+  planMessageAttachmentEdit: ConnectorService["planMessageAttachmentEdit"]
+  executeMessageAttachmentEdit: ConnectorService["executeMessageAttachmentEdit"]
   listVoiceMembers: ConnectorService["listVoiceMembers"]
   listThreadMembers: ConnectorService["listThreadMembers"]
   planBroadcastMessage: ConnectorService["planBroadcastMessage"]
@@ -12161,6 +12210,16 @@ function errorEnvelope(error: unknown, secrets: readonly (string | undefined)[])
       details.retryAfterMs = error.cause.retryAfterMs ?? null
       status = "rate-limited"
     }
+  }
+  if (error instanceof MessageAttachmentEditPlanChangedError) {
+    details.actualDigest = error.actualDigest
+    details.expectedDigest = error.expectedDigest
+    status = "plan-changed"
+  }
+  if (error instanceof MessageAttachmentEditOperationConflictError) status = "operation-key-conflict"
+  if (error instanceof CapturedMessageAttachmentEditExecutionError) {
+    details.result = error.result
+    status = error.result.status === "uncertain" ? "outcome-uncertain" : error.result.status
   }
   if (error instanceof AttachmentMessagePlanChangedError) {
     details.actualDigest = error.actualDigest
@@ -22542,6 +22601,9 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
   const guildMediaRequestKey = randomBytes(REQUEST_BINDING_KEY_BYTES)
   const guildMediaRequestDigest = (request: GuildMediaChangeRequest) => `hmac-sha256:${createHmac("sha256", guildMediaRequestKey)
     .update("guildcontrol-mcp-guild-media-request.v1\0").update(stableString(normalizeGuildMediaChangeRequest(request))).digest("hex")}`
+  const messageAttachmentEditRequestKey = randomBytes(REQUEST_BINDING_KEY_BYTES)
+  const messageAttachmentEditRequestDigest = (request: MessageAttachmentEditRequest) => `hmac-sha256:${createHmac("sha256", messageAttachmentEditRequestKey)
+    .update("guildcontrol-mcp-message-attachment-edit-request.v1\0").update(stableString(normalizeMessageAttachmentEditRequest(request))).digest("hex")}`
   const broadcastRequestKey = randomBytes(REQUEST_BINDING_KEY_BYTES)
   const broadcastRequestDigest = (request: BroadcastMessageRequest) => `hmac-sha256:${createHmac("sha256", broadcastRequestKey)
     .update("guildcontrol-broadcast-message-request.v1\0").update(stableString(normalizeBroadcastMessageRequest(request))).digest("hex")}`
@@ -22587,7 +22649,8 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
       "Message interactions require a separate exact channel allowlist and suppress notifications unless exact user IDs are explicitly authorized.",
       "Reuse one stable idempotency key for every retry of the same send, especially after an uncertain result.",
       "One-to-one private messages use an independent exact ordinary-user allowlist and never inherit guild or channel read scope. Reads require a caller-known exact DM channel and message when applicable, re-verify both participants, return transient plain text, normalized callback-free static Components V2 including reviewed link destinations, or bounded single-attachment metadata, and omit generated and custom-ID component actions, profiles, avatars, attachment URLs, raw payloads, discovery, group DMs, persistence, and DM Gateway events. Send and reply additionally accept one owned local file only when the independent private-attachment gate and an attachment root are configured; no remote-file URL, base64, multiple-file, edit, or download path exists. For send, reply, same-format connector-message edit, or irreversible supported-message deletion, call plan_direct_message_change and review exact identities, transient complete body, exact normalized link destinations and origins when present, file evidence when present, preview and reason, target presentation, forced empty mentions, fixed rate limits, privacy omissions, risks, one-shot key hash, and digest, then call execute_direct_message_change with identical inputs and the digest. Link writes require every exact origin in scopes.componentLinkOrigins before Discord access, and the connector never fetches a destination or verifies redirects. Send planning never opens a channel. Execution requires signed approval, request-bound schema-v2 content-free evidence before contact, immutable channel and dispatch checkpoints, a non-retried mutation sequence, and exact presentation, body, attachment metadata, or absence readback. After a restart or uncertain result, call verify_direct_message_change with the exact retained request and never retry the spent key.",
-      "Local attachment publication uses plan_attachment_message and execute_attachment_message with independent exact channel scope and owned canonical roots. Choose legacy filePath for one file with its optional reply and selected user notifications, or a strict files collection with one combined byte allowance, exact plaintext and no reply or notifications. Review every path, upload name, description, byte size, identity, permission, warning, one-shot key hash and digest. The collection branch repeats all authority and file proofs after pending audit, checks its exact own reservation last and sends one non-retried multipart POST with independent metadata readback. This verifies attachment IDs and metadata, not CDN bytes or rendered order. Rich composition, remote sources, editing/retention and larger uploads remain separate gaps. Never reuse a reserved key after failure or uncertainty.",
+      "Local attachment publication uses plan_attachment_message and execute_attachment_message with independent exact channel scope and owned canonical roots. Choose legacy filePath for one file with its optional reply and selected user notifications, or a strict files collection with one combined byte allowance, exact plaintext and no reply or notifications. Review every path, upload name, description, byte size, identity, permission, warning, one-shot key hash and digest. The collection branch repeats all authority and file proofs after pending audit, checks its exact own reservation last and sends one non-retried multipart POST with independent metadata readback. This verifies attachment IDs and metadata, not CDN bytes or rendered order. Rich composition, remote sources, richer attachment edits and larger uploads remain separate gaps. Never reuse a reserved key after failure or uncertainty.",
+      "Existing ordinary bot-owned message attachment edits use the separate plan_message_attachment_edit and execute_message_attachment_edit pair, messageAttachmentEditing capability and exact messageAttachmentEditChannelIds scope. Supply the complete desired retained-ID and owned-upload list; omitted existing IDs are reviewed removals. Caption omission preserves existing content, while explicit content replaces it with notifications suppressed. Review before/after attachments, pinned state, local disclosure, permissions, warnings and digest. One-shot execution requires signed approval, fresh authority/message/file proofs and matching immediate plus independent metadata readback; a real no-op creates no write records. Uncertain claims cover enrolled reviewed writers only; legacy plaintext edits and external writers remain outside durable coordination. Rich presentation, replies, flags, retained metadata edits and compound actions remain gaps. Never retry or reupload a reserved operation.",
       "Static Components V2 messages use the interaction channel scope and require confirmed Message Content intent. Start with compile_component_template for one typed bundled announcement, incident-status, poll-results, release-notes, or welcome-card layout, or call preview_component_layout for a custom static layout. Compilation and preview are local, persist nothing, and grant no authority. Then call plan_component_message, review the exact create or edit target, static text, separators, containers, link-only action rows, normalized HTTPS destinations, notifications, permissions, irreversible V2 flag, one-shot operation key hash, warnings, and keyed digest, then call execute_component_message with identical inputs and the digest. Discord planning and execution require every link's exact origin in scopes.componentLinkOrigins; the connector never fetches links or verifies redirects. After a completed operation or process restart, call verify_component_message with the exact caller-retained request to compare its content-free keyed receipt with fresh exact Discord state. Arbitrary template sources and variables, custom-ID buttons, selects, callbacks, raw Discord component JSON, remote media, and attachments are unsupported. Execution requires signed interactive approval, one non-retried mutation, and exact fresh readback; never retry after reservation or uncertainty.",
       "Static rich-embed messages use an independent exact channel scope and require confirmed Message Content intent. Call preview_embed_message locally, then plan_embed_message and review the complete plain content, embed presentation, create or edit target, reply, notifications, complete EMBED_LINKS and send permissions, one-shot key hash, warnings, and digest. Call execute_embed_message with identical inputs only after review; edits fully replace content and embeds on one exact unpinned bot-owned default message. After completion or restart, call verify_embed_message with the exact retained request. Plain-content HTTP URLs, embed URL and remote-asset fields, attachments, providers, arbitrary embed types, automatic retries, and retry after reservation or uncertainty are unsupported; ordinary markdown links inside embed text are allowed but never fetched by the connector.",
       "Message pins use the current paginated Discord pin endpoint for reads and a separate exact channel scope for changes: call plan_message_pin, review the exact application, bot, guild, channel, message state, permissions, audit reason, one-shot operation key hash, warnings, and keyed digest, then call execute_message_pin with identical inputs and the digest. Pin and unpin are both treated as destructive reviewed changes; never retry with the same operation key after reservation or an uncertain outcome.",
@@ -34157,6 +34220,78 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
           }),
         },
         requestState: signedState,
+      })
+    }, secrets, observability),
+  ))
+
+  trackCanonicalTool("plan_message_attachment_edit", () => server.registerTool(
+    "plan_message_attachment_edit",
+    {
+      annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
+      description: "Review the complete desired attachment set of one exact bot-owned ordinary guild message. Retain authenticated attachment IDs, remove excluded IDs, and optionally add owned local files or replace the caption. Requires separate edit capability and exact channel scope. Reads complete own-message content transiently, proves permission before file reads, preserves pinned state and suppresses new notifications. Rich presentations and remote files remain unsupported.",
+      inputSchema: messageAttachmentEditPlanInputSchema,
+      outputSchema: messageAttachmentEditMcpPlanOutputSchema,
+      title: "Plan reviewed Discord message attachment edit",
+    },
+    safeToolHandler("plan_message_attachment_edit", async (input: z.infer<typeof messageAttachmentEditPlanInputSchema>, context) => {
+      const request = captureMessageAttachmentEditRequest(input)
+      const outputContext = { request, applicationId: config.expectedApplicationId ?? "", botId: config.expectedBotId ?? "", maximumBytes: config.attachmentMaxBytes }
+      const plan = captureMessageAttachmentEditMcpPlan(await service.planMessageAttachmentEdit(request, { signal: context.mcpReq.signal }), outputContext)
+      return toolResult(plan, `Discord attachment edit plan ${plan.digest} targets exact message ${plan.message.id}; write required: ${plan.writeRequired}`)
+    }, secrets, observability),
+  ))
+  trackCanonicalTool("execute_message_attachment_edit", () => server.registerTool(
+    "execute_message_attachment_edit",
+    {
+      annotations: NON_IDEMPOTENT_DESTRUCTIVE_ANNOTATIONS,
+      description: "Apply one complete reviewed attachment-set edit after signed exact-intent approval, fresh authority/message/file proofs, durable one-shot reservation and pending content-free audit. Sends one non-retried PATCH and requires matching immediate and independent attachment metadata readback. A genuine no-op creates no write records. Uncertain outcomes quarantine enrolled reviewed writers; legacy plaintext edits and external writers remain outside coordination. No rollback, remote byte certification or automatic reupload.",
+      inputSchema: messageAttachmentEditExecuteInputSchema,
+      outputSchema: messageAttachmentEditMcpExecuteOutputSchema,
+      title: "Execute reviewed Discord message attachment edit",
+    },
+    safeToolHandler("execute_message_attachment_edit", async (input: z.infer<typeof messageAttachmentEditExecuteInputSchema>, context) => {
+      const { planDigest: requestedDigest, ...rawRequest } = input
+      const request = captureMessageAttachmentEditRequest(rawRequest)
+      const requestDigest = messageAttachmentEditRequestDigest(request)
+      const outputContext = { request, applicationId: config.expectedApplicationId ?? "", botId: config.expectedBotId ?? "", maximumBytes: config.attachmentMaxBytes }
+      return runReviewedToolExecution({
+        confirmation: {
+          approvalRequiredReason: "Discord attachment edits require explicit approval of the complete displayed selection",
+          declinedReason: action => `Discord attachment edit confirmation was ${action === "cancel" ? "canceled" : "declined"}`,
+          invalidStateReason: "Signed confirmation does not match the exact message, retained/removed/uploaded files, caption presence, operation key or digest",
+          key: MESSAGE_ATTACHMENT_EDIT_CONFIRMATION_KEY,
+          message: messageAttachmentEditConfirmationMessage,
+          missingStateReason: "Discord confirmation responses require signed request state",
+          requestedSchema: messageAttachmentEditConfirmationRequestSchema,
+        },
+        execute: async digest => {
+          try { return captureMessageAttachmentEditMcpResult(await service.executeMessageAttachmentEdit(request, digest, { signal: context.mcpReq.signal }), outputContext, digest) }
+          catch (error) {
+            if (error instanceof MessageAttachmentEditExecutionError) {
+              const descriptor = Object.getOwnPropertyDescriptor(error, "result")
+              throw new CapturedMessageAttachmentEditExecutionError(captureMessageAttachmentEditMcpFailure(descriptor && Object.hasOwn(descriptor, "value") ? descriptor.value : undefined, outputContext, digest))
+            }
+            throw error
+          }
+        },
+        inputResponses: context.mcpReq.inputResponses,
+        mintRequestState: payload => requestStateCodec.mint(payload, context),
+        outcome: (planDigest, status, reason) => ({ channelId: request.channelId, messageId: request.messageId, operationKeyHash: operationKeyHash(request.operationKey), planDigest, status, reason, schemaVersion: SCHEMA_VERSION }),
+        plan: async () => captureMessageAttachmentEditMcpPlan(await service.planMessageAttachmentEdit(request, { signal: context.mcpReq.signal }), outputContext),
+        planChanged(plan, expectedPlanDigest) {
+          const result = { channelId: request.channelId, messageId: request.messageId, operationKeyHash: plan.operationKeyHash, actualDigest: plan.digest, expectedDigest: expectedPlanDigest, reason: "The fresh attachment edit state does not match the reviewed digest", schemaVersion: SCHEMA_VERSION, status: "plan-changed" }
+          return { result, summary: result.reason }
+        },
+        planDigest: requestedDigest,
+        render: toolResult,
+        requestState: context.mcpReq.requestState(),
+        requestStatePayload: { action: "message-attachment-edit", requestDigest },
+        summarizeExecution: result => `Discord attachment edit ${result.status} for exact message ${result.messageId}`,
+        summarizeNoWrite: result => `Discord message ${result.messageId} already matches the reviewed attachment selection`,
+        validRequestState(value, planDigest) {
+          const parsed = messageAttachmentEditRequestStateSchema.safeParse(value)
+          return parsed.success && parsed.data.planDigest === planDigest && parsed.data.requestDigest === requestDigest
+        },
       })
     }, secrets, observability),
   ))

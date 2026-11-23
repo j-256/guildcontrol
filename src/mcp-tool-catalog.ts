@@ -66,6 +66,7 @@ export type McpToolWorkflow =
   | "application-role-connection-metadata-change"
   | "application-test-entitlement-change"
   | "attachment-message"
+  | "message-attachment-edit"
   | "automod-change"
   | "bot-profile-change"
   | "guild-bot-profile-change"
@@ -459,6 +460,11 @@ export const MCP_TOOL_CATALOG = Object.freeze({
   edit_webhook_message: {
     keywords: ["credential", "edit", "incoming", "message", "update", "webhook"],
     toolset: "webhooks",
+  },
+  execute_message_attachment_edit: {
+    keywords: ["attachment", "edit", "execute", "file", "message", "remove", "replace", "retain", "upload"],
+    toolset: "attachments",
+    workflow: "message-attachment-edit",
   },
   execute_attachment_message: {
     keywords: ["attachment", "execute", "file", "message", "send", "upload"],
@@ -1230,6 +1236,11 @@ export const MCP_TOOL_CATALOG = Object.freeze({
     keywords: ["copy", "forward", "message", "plan", "review", "snapshot"],
     toolset: "message-forwarding",
     workflow: "message-forward",
+  },
+  plan_message_attachment_edit: {
+    keywords: ["attachment", "edit", "file", "message", "plan", "remove", "replace", "retain", "upload"],
+    toolset: "attachments",
+    workflow: "message-attachment-edit",
   },
   plan_attachment_message: {
     keywords: ["attachment", "file", "message", "plan", "review", "upload"],

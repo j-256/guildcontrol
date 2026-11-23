@@ -2687,3 +2687,31 @@ export function redactText(value: string, secrets: readonly (string | undefined)
 export function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
 }
+
+const MESSAGE_ATTACHMENT_EDIT_DIGEST = /^hmac-sha256:[0-9a-f]{64}$/u
+function messageAttachmentEditDigest(value: unknown): string { return typeof value === "string" && MESSAGE_ATTACHMENT_EDIT_DIGEST.test(value) ? value : "message-attachment-edit-evidence-unavailable" }
+export class MessageAttachmentEditPlanChangedError extends Error {
+  readonly expectedDigest: string
+  readonly actualDigest: string
+  constructor(expectedDigest: string, actualDigest: string) {
+    super("Discord message attachment edit plan changed; review a fresh plan")
+    this.name = "MessageAttachmentEditPlanChangedError"
+    this.expectedDigest = messageAttachmentEditDigest(expectedDigest)
+    this.actualDigest = messageAttachmentEditDigest(actualDigest)
+  }
+}
+export class MessageAttachmentEditOperationConflictError extends Error {
+  readonly receipt = Object.freeze({ status: "spent-operation" })
+  constructor(_receipt?: unknown) {
+    super("Discord message attachment edit operation key has already been reserved")
+    this.name = "MessageAttachmentEditOperationConflictError"
+  }
+}
+export class MessageAttachmentEditExecutionError extends Error {
+  readonly result: unknown
+  constructor(result: unknown) {
+    super("Discord message attachment edit did not finish with complete outcome recording")
+    this.name = "MessageAttachmentEditExecutionError"
+    this.result = result
+  }
+}

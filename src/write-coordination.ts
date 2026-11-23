@@ -207,6 +207,7 @@ const GUILD_BOT_PROFILE_TARGETS = 2
 const GUILD_MEDIA_TARGETS = 5
 const GUILD_MEDIA_COLLECTIONS = ["guild-settings", "community", "roles", "members"] as const
 const ATTACHMENT_MESSAGE_TARGETS = 1
+const MESSAGE_ATTACHMENT_EDIT_TARGETS = 2
 const CHANNEL_CREATION_MAX_TARGETS = 2
 const CHANNEL_TYPE_CONVERSION_MIN_TARGETS = 2
 const CHANNEL_TYPE_CONVERSION_MAX_TARGETS = 3
@@ -265,6 +266,24 @@ function attachmentMessageReceiptEvidence(value: unknown, claim: WriteClaimRecor
     || !(receipt.error === null || typeof receipt.error === "string" && CONTENT_FREE_ERROR_PATTERN.test(receipt.error))
     || ![null, "match"].includes(receipt.verification as string | null)
     || receipt.status === "pending" && (receipt.resourceId !== null || receipt.error !== null || receipt.verification !== null)
+    || receipt.status === "completed" && (receipt.resourceId === null || receipt.error !== null || receipt.verification !== "match")
+    || (receipt.status === "failed" || receipt.status === "uncertain") && (receipt.error === null || receipt.verification !== null)) return "unreadable"
+  return receipt.status as OperationReceiptStatus
+}
+
+function messageAttachmentEditReceiptEvidence(value: unknown, claim: WriteClaimRecord): ReceiptEvidence {
+  const receipt = ownStandardReceipt(value)
+  if (!receipt) return "unreadable"
+  const message = claim.targets.find(target => target.kind === "message")
+  if (receipt.kind !== "message-attachment-edit" || receipt.schemaVersion !== STRICT_STANDARD_RECEIPT_SCHEMA_VERSION
+    || receipt.operationKeyHash !== claim.operationKeyHash || receipt.planDigest !== claim.planDigest
+    || typeof receipt.activityId !== "string" || !CONTENT_FREE_IDENTIFIER_PATTERN.test(receipt.activityId)
+    || !canonicalPositiveId(receipt.guildId) || (!canonicalPositiveId(receipt.resourceId) || !message || message.kind !== "message" || receipt.resourceId !== message.id)
+    || !validTimestamp(receipt.timestamp)
+    || !["pending", "completed", "failed", "uncertain"].includes(receipt.status as string)
+    || !(receipt.error === null || typeof receipt.error === "string" && CONTENT_FREE_ERROR_PATTERN.test(receipt.error))
+    || ![null, "match"].includes(receipt.verification as string | null)
+    || receipt.status === "pending" && (receipt.error !== null || receipt.verification !== null)
     || receipt.status === "completed" && (receipt.resourceId === null || receipt.error !== null || receipt.verification !== "match")
     || (receipt.status === "failed" || receipt.status === "uncertain") && (receipt.error === null || receipt.verification !== null)) return "unreadable"
   return receipt.status as OperationReceiptStatus
@@ -566,6 +585,9 @@ function normalizeTargets(
     minimum = 2
   } else if (kind === "invite-creation") {
     maximum = MAX_INVITE_CREATION_TARGETS
+  } else if (kind === "message-attachment-edit") {
+    maximum = MESSAGE_ATTACHMENT_EDIT_TARGETS
+    minimum = MESSAGE_ATTACHMENT_EDIT_TARGETS
   } else if (kind === "attachment-message") {
     maximum = ATTACHMENT_MESSAGE_TARGETS
   } else if (kind === "webhook-creation") {
@@ -634,6 +656,16 @@ function normalizeTargets(
       || channels.some(target => target.kind !== "channel" || !canonicalPositiveId(target.id))
       || roles.some(target => target.kind !== "role" || !canonicalPositiveId(target.id))
       || guilds.some(target => target.kind !== "guild-collection" || target.collection !== "invites" || !canonicalPositiveId(target.guildId))) throw new WriteCoordinationStateError("Invite recipient changes require one exact channel, one invites guild collection and unique exact granted roles")
+  }
+  if (kind === "message-attachment-edit") {
+    const targets = [...byDescriptor.values()]
+    const channel = targets.find(target => target.kind === "channel")
+    const message = targets.find(target => target.kind === "message")
+    if (values.length !== MESSAGE_ATTACHMENT_EDIT_TARGETS || byDescriptor.size !== MESSAGE_ATTACHMENT_EDIT_TARGETS
+      || channel?.kind !== "channel" || message?.kind !== "message"
+      || !canonicalPositiveId(channel.id) || !canonicalPositiveId(message.id)) {
+      throw new WriteCoordinationStateError("Discord attachment edit coordination requires one exact canonical channel and message target")
+    }
   }
   if (kind === "attachment-message") {
     const target = byDescriptor.values().next().value
@@ -1701,6 +1733,9 @@ export class FileWriteCoordinator implements WriteCoordinator {
               record.kind,
               record.operationKeyHash,
             )
+      if (record.kind === "message-attachment-edit") {
+        return receipt === undefined ? "missing" : messageAttachmentEditReceiptEvidence(receipt, record)
+      }
       if (record.kind === "attachment-message") {
         return receipt === undefined ? "missing" : attachmentMessageReceiptEvidence(receipt, record)
       }

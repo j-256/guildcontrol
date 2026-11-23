@@ -866,6 +866,14 @@ function exactRequirement(
   name: McpToolName,
   toolset: McpToolsetName,
 ): RequirementSource | undefined {
+  if (name === "plan_message_attachment_edit" || name === "execute_message_attachment_edit") return channel([
+    "$.capabilities.messageAttachmentEditing", "$.scopes.messageAttachmentEditChannelIds",
+    "$.storage.attachmentRoots", "$.limits.attachmentMaxBytes",
+    "$.limits.interactionMaxWritesPerMinute", "$.limits.interactionMinWriteIntervalMs",
+  ], ["VIEW_CHANNEL", "READ_MESSAGE_HISTORY"], {
+    conditions: [condition("direct-channel", ["SEND_MESSAGES"]), condition("thread-channel", ["SEND_MESSAGES_IN_THREADS"]), condition("new-local-files", ["ATTACH_FILES"])],
+    permissionMode: "conditional",
+  })
   if (name === "plan_invite_target_change" || name === "execute_invite_target_change") return channel(["$.capabilities.inviteTargetChanges", "$.scopes.inviteTargetChangeGuildIds", "$.scopes.inviteTargetChangeChannelIds", "$.scopes.inviteTargetUserIds", "$.capabilities.inviteRoleAssignment", "$.scopes.inviteRoleIds"], [], { conditions: [condition("local-guild-inventory-resolution", ["MANAGE_GUILD"]), condition("authenticated-role-grants", ["MANAGE_ROLES"])], hierarchy: "conditional", intents: [intent("GUILDS", "conditional")], permissionMode: "conditional" })
   if (name === "list_invite_target_users" || name === "get_invite_target_users_job_status") return channel(["$.capabilities.inviteTargetAudit", "$.scopes.inviteTargetGuildIds"], [], { conditions: [condition("local-guild-inventory-resolution", ["MANAGE_GUILD"])], permissionMode: "conditional" })
   if (name === "get_current_stage_state") return channel(["$.capabilities.stageSelfAudit", "$.capabilities.memberVoiceAudit", "$.scopes.memberVoiceGuildIds", "$.scopes.memberVoiceChannelIds"], ["VIEW_CHANNEL", "CONNECT"])

@@ -39,6 +39,16 @@ export async function readChannelPublicationFileSnapshot(
   )
 }
 
+export async function readMessageAttachmentEditFileSnapshot(
+  options: ReadAttachmentFileOptions,
+): Promise<AttachmentFileSnapshot> {
+  return readSnapshot(
+    options,
+    "Discord message attachment edit upload",
+    "guildcontrol-message-attachment-edit-file.v1",
+  )
+}
+
 export async function readForumPostAttachmentFileSnapshot(
   options: ReadAttachmentFileOptions,
 ): Promise<AttachmentFileSnapshot> {
