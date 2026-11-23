@@ -58,6 +58,7 @@ import {
 } from "./guild-channel-coverage.js"
 import { stableString } from "./normalize.js"
 import { classifyInviteCreationSelection, type StreamInviteSpecialTarget, type StreamInviteVoiceView, type StreamInviteBotAccessProof } from "./stream-invite.js"
+import type { EmbeddedInviteSpecialTarget, EmbeddedInviteApplicationView } from "./embedded-invite.js"
 import {
   captureEventInviteValue,
   type EventInviteAssociation,
@@ -358,7 +359,7 @@ export interface InviteDeletionResult {
 }
 
 export interface InviteCreationRequest {
-  specialTarget?: StreamInviteSpecialTarget
+  specialTarget?: StreamInviteSpecialTarget | EmbeddedInviteSpecialTarget
   eventAssociation?: EventInviteAssociation
   acceptance:
     | { kind: "bearer" }
@@ -409,7 +410,12 @@ export interface InviteCreationAccessEvidence {
 }
 
 export interface InviteCreationPlan {
-  specialTarget?: StreamInviteSpecialTarget
+  embeddedProof?: {
+    application: EmbeddedInviteApplicationView
+    access: StreamInviteBotAccessProof
+    basis: "matching-application-metadata-observations"
+  }
+  specialTarget?: StreamInviteSpecialTarget | EmbeddedInviteSpecialTarget
   streamProof?: {
     voice: StreamInviteVoiceView
     access: StreamInviteBotAccessProof
@@ -429,7 +435,7 @@ export interface InviteCreationPlan {
   botId: string
   createdAt: string
   delivery: {
-    format: typeof INVITE_CAPABILITY_FILE_FORMAT | "discord-invite-capability.v4" | "discord-invite-capability.v5"
+    format: typeof INVITE_CAPABILITY_FILE_FORMAT | "discord-invite-capability.v4" | "discord-invite-capability.v5" | "discord-invite-capability.v6"
     outputFile: string
     review: PrivateCapabilityTargetReview
   }
@@ -469,7 +475,19 @@ export interface InviteCreationPlan {
 }
 
 export interface InviteCreationResult {
-  specialTarget?: StreamInviteSpecialTarget
+  embeddedProof?: {
+    targetType: 2
+    targetResponseMatched: true
+    targetReadbackMatched: true
+    applicationReadbackMatched: true
+    recipientEligibilityVerified: false
+    guildEligibilityVerified: false
+    regionEligibilityVerified: false
+    installationVerified: false
+    launchVerified: false
+    independentOptionalMetadata: "reported-or-unavailable"
+  }
+  specialTarget?: StreamInviteSpecialTarget | EmbeddedInviteSpecialTarget
   streamProof?: {
     targetType: 1
     targetResponseMatched: true

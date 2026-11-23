@@ -3286,6 +3286,24 @@ const inviteStreamTargetSchema = z.strictObject({
   userId: canonicalPositiveSnowflakeSchema,
   acknowledgeStreamExposure: z.literal(true),
 })
+const inviteEmbeddedTargetSchema = z.strictObject({
+  kind: z.literal("embedded-application"),
+  applicationId: canonicalPositiveSnowflakeSchema,
+  acknowledgeApplicationLaunch: z.literal(true),
+})
+const inviteSpecialTargetSchema = z.discriminatedUnion("kind", [inviteStreamTargetSchema, inviteEmbeddedTargetSchema])
+const inviteEmbeddedResultProofSchema = z.strictObject({
+  targetType: z.literal(2),
+  targetResponseMatched: z.literal(true),
+  targetReadbackMatched: z.literal(true),
+  applicationReadbackMatched: z.literal(true),
+  recipientEligibilityVerified: z.literal(false),
+  guildEligibilityVerified: z.literal(false),
+  regionEligibilityVerified: z.literal(false),
+  installationVerified: z.literal(false),
+  launchVerified: z.literal(false),
+  independentOptionalMetadata: z.literal("reported-or-unavailable"),
+})
 const inviteStreamResultProofSchema = z.strictObject({
   targetType: z.literal(1),
   targetResponseMatched: z.literal(true),
@@ -3304,8 +3322,8 @@ const inviteEventResultProofSchema = z.strictObject({
   independentOptionalMetadata: z.literal("reported-or-unavailable"),
 })
 const inviteCreationFields = {
-  specialTarget: inviteStreamTargetSchema.optional()
-    .describe("Separately enabled exact stream subject; independent from acceptance recipients and mutually exclusive with eventAssociation"),
+  specialTarget: inviteSpecialTargetSchema.optional()
+    .describe("Separately enabled exact stream subject or embedded application; independent from connector identity and acceptance recipients, and mutually exclusive with eventAssociation"),
   eventAssociation: inviteEventAssociationSchema.optional()
     .describe("Separately enabled exact scheduled-event association, delivered only as a private URL query with fresh event evidence"),
   acceptance: inviteAcceptanceSchema
@@ -9499,7 +9517,7 @@ const guildDepartureRequestStateSchema = z.strictObject({
     .max(CONNECTOR_LIMITS.guildDepartureReviewReasonCharacters),
 })
 const inviteCreationRequestStateSchema = z.strictObject({
-  specialTarget: inviteStreamTargetSchema.optional(),
+  specialTarget: inviteSpecialTargetSchema.optional(),
   eventAssociation: inviteEventAssociationSchema.optional(),
   acceptance: inviteAcceptanceSchema,
   acknowledgeBearerCapability: z.literal(true),
@@ -10821,24 +10839,34 @@ const inviteCreationRoleAssignmentResultSchema = z.discriminatedUnion("kind", [
   }),
 ])
 function inviteCreationResultPurposeRules(
-  result: { eventAssociation?: unknown; eventProof?: unknown; specialTarget?: unknown; streamProof?: unknown },
+  result: { eventAssociation?: unknown; eventProof?: unknown; specialTarget?: { kind: string } | undefined; streamProof?: unknown; embeddedProof?: unknown },
   context: z.RefinementCtx,
 ): void {
   const associationReported = Object.hasOwn(result, "eventAssociation")
-  const proofReported = Object.hasOwn(result, "eventProof")
-  const streamReported = Object.hasOwn(result, "specialTarget")
+  const eventProofReported = Object.hasOwn(result, "eventProof")
+  const targetReported = Object.hasOwn(result, "specialTarget")
   const streamProofReported = Object.hasOwn(result, "streamProof")
-  if (streamReported !== streamProofReported || streamReported && (result.specialTarget === undefined || result.streamProof === undefined)) {
-    context.addIssue({ code: "custom", message: "Stream invite results require both target and proof" })
+  const embeddedProofReported = Object.hasOwn(result, "embeddedProof")
+  if (targetReported !== (streamProofReported || embeddedProofReported)
+    || targetReported && result.specialTarget === undefined
+    || streamProofReported && result.streamProof === undefined
+    || embeddedProofReported && result.embeddedProof === undefined
+    || streamProofReported && embeddedProofReported) {
+    context.addIssue({ code: "custom", message: "Special invite results require one exact target and matching purpose proof" })
   }
-  if ((associationReported || proofReported) && (streamReported || streamProofReported)) context.addIssue({ code: "custom", message: "Invite result purposes cannot be combined" })
-  if (associationReported !== proofReported || associationReported && (result.eventAssociation === undefined || result.eventProof === undefined)) {
+  if (targetReported && (result.specialTarget?.kind === "stream" ? !streamProofReported || embeddedProofReported : !embeddedProofReported || streamProofReported)) {
+    context.addIssue({ code: "custom", message: "Special invite proof must match the exact target kind" })
+  }
+  if ((associationReported || eventProofReported) && (targetReported || streamProofReported || embeddedProofReported)) context.addIssue({ code: "custom", message: "Invite result purposes cannot be combined" })
+  if (associationReported !== eventProofReported || associationReported && (result.eventAssociation === undefined || result.eventProof === undefined)) {
     context.addIssue({ code: "custom", message: "Event invite results require both association and proof" })
   }
 }
+
 const inviteCreationResultSchema = z.strictObject({
-  specialTarget: inviteStreamTargetSchema.optional(),
+  specialTarget: inviteSpecialTargetSchema.optional(),
   streamProof: inviteStreamResultProofSchema.optional(),
+  embeddedProof: inviteEmbeddedResultProofSchema.optional(),
   eventAssociation: inviteEventAssociationSchema.optional(),
   eventProof: inviteEventResultProofSchema.optional(),
   acceptance: inviteCreationAcceptanceResultSchema,
@@ -10864,8 +10892,9 @@ const inviteCreationExecutionStatusSchema = z.enum([
   "uncertain",
 ])
 const inviteCreationExecutionResultSchema = z.strictObject({
-  specialTarget: inviteStreamTargetSchema.optional(),
+  specialTarget: inviteSpecialTargetSchema.optional(),
   streamProof: inviteStreamResultProofSchema.optional(),
+  embeddedProof: inviteEmbeddedResultProofSchema.optional(),
   eventAssociation: inviteEventAssociationSchema.optional(),
   eventProof: inviteEventResultProofSchema.optional(),
   acceptance: inviteCreationAcceptanceResultSchema,
@@ -15804,7 +15833,25 @@ function inviteCreationConfirmationMessage(
   return [
     "Approve creating and privately delivering this exact Discord invite capability?",
     `Action: ${plan.action}`,
-    ...(plan.specialTarget && plan.streamProof ? [
+    ...(plan.specialTarget?.kind === "embedded-application" && plan.embeddedProof ? [
+      `Target application ID: ${plan.specialTarget.applicationId}`,
+      `Application evidence basis: ${plan.embeddedProof.basis}`,
+      `Application metadata source: ${plan.embeddedProof.application.metadataSource}`,
+      `Application flag source: ${plan.embeddedProof.application.flagSource}`,
+      `Application EMBEDDED: ${plan.embeddedProof.application.embedded}`,
+      `Unknown application flag count: ${plan.embeddedProof.application.unknownFlagCount}`,
+      `Application channel type: ${plan.embeddedProof.access.channelType}`,
+      `Application VIEW_CHANNEL: ${plan.embeddedProof.access.viewChannel}`,
+      `Application CONNECT: ${plan.embeddedProof.access.connect}`,
+      `Application CREATE_INSTANT_INVITE: ${plan.embeddedProof.access.createInstantInvite}`,
+      `Recipient eligibility verified: ${plan.embeddedProof.application.recipientEligibilityVerified}`,
+      `Guild eligibility verified: ${plan.embeddedProof.application.guildEligibilityVerified}`,
+      `Region eligibility verified: ${plan.embeddedProof.application.regionEligibilityVerified}`,
+      `Installation verified: ${plan.embeddedProof.application.installationVerified}`,
+      `Launch verified: ${plan.embeddedProof.application.launchVerified}`,
+      "The target application is separate from the connector identity and invite acceptance recipients; eligibility observations do not guarantee a launch.",
+    ] : []),
+    ...(plan.specialTarget?.kind === "stream" && plan.streamProof ? [
       `Stream subject user ID: ${plan.specialTarget.userId}`,
       `Stream evidence basis: ${plan.streamProof.basis}`,
       `Streaming observed: ${plan.streamProof.voice.streamingObserved}`,
@@ -28681,7 +28728,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "plan_invite_creation",
     {
       annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
-      description: "Prepare a process-bound keyed plan to create one finite unique Discord invite with explicit bearer or exact-user acceptance and optional separately gated persistent role assignment in an allowlisted direct guild channel. Verifies pinned identity, complete guild, member, role, channel, overwrite, VIEW_CHANNEL, and CREATE_INSTANT_INVITE evidence; conditional MANAGE_GUILD and MANAGE_ROLES authority; role hierarchy, permission subset, minimum new-member channel impact, and an absent canonical private output target, without creating a capability or file. Optional eventAssociation requires separate exact event scope, public hosted-event visibility proof, fresh native event and independent event-query resolution; it does not select an occurrence or establish recipient eligibility. Mutually exclusive specialTarget stream requests require separately scoped subject authority, CONNECT and fresh exact streaming/session observations, without a voice join or continuous-stream/consent claim.",
+      description: "Prepare a process-bound keyed plan to create one finite unique Discord invite with explicit bearer or exact-user acceptance and optional separately gated persistent role assignment in an allowlisted direct guild channel. Verifies pinned identity, complete guild, member, role, channel, overwrite, VIEW_CHANNEL, and CREATE_INSTANT_INVITE evidence; conditional MANAGE_GUILD and MANAGE_ROLES authority; role hierarchy, permission subset, minimum new-member channel impact, and an absent canonical private output target, without creating a capability or file. Optional eventAssociation requires separate exact event scope, public hosted-event visibility proof, fresh native event and independent event-query resolution; it does not select an occurrence or establish recipient eligibility. Mutually exclusive specialTarget stream requests require separately scoped subject authority, CONNECT and fresh exact streaming/session observations, without a voice join or continuous-stream/consent claim. Embedded-application targets require independent exact application scope, CONNECT, fresh explicit EMBEDDED metadata, and strict current-application identity binding; unavailable eligibility refuses creation and no install or launch is performed.",
       inputSchema: inviteCreationPlanInputSchema,
       outputSchema: toolOutputSchema,
       title: "Plan private Discord invite creation",
@@ -28705,7 +28752,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "execute_invite_creation",
     {
       annotations: NON_IDEMPOTENT_WRITE_ANNOTATIONS,
-      description: "Create one reviewed finite unique Discord invite after a fresh matching plan, signed interactive approval, durable channel, invite-collection, and selected-role exclusion, one-shot records, exclusive 0600 private-file reservation, one non-retried mutation, exact identity and assigned-role verification, optional bounded target-user job polling and CSV readback, and a final private capability write. Optional eventAssociation additionally binds the exact event, public hosted-event visibility, fresh authority and independent event-query readback; only the private URL receives the event query. Mutually exclusive stream specialTarget additionally requires exact subject scope, CONNECT, matching fresh streaming observations, explicit target response/readback, and private session evidence before custody; it does not prove continuity, consent or recipient eligibility. The invite code, URL, and target-user CSV never enter MCP results, errors, diagnostics, observability, receipts, or activity records.",
+      description: "Create one reviewed finite unique Discord invite after a fresh matching plan, signed interactive approval, durable channel, invite-collection, and selected-role exclusion, one-shot records, exclusive 0600 private-file reservation, one non-retried mutation, exact identity and assigned-role verification, optional bounded target-user job polling and CSV readback, and a final private capability write. Optional eventAssociation additionally binds the exact event, public hosted-event visibility, fresh authority and independent event-query readback; only the private URL receives the event query. Mutually exclusive stream specialTarget additionally requires exact subject scope, CONNECT, matching fresh streaming observations, explicit target response/readback, and private session evidence before custody; it does not prove continuity, consent or recipient eligibility. Embedded-application targets additionally require fresh exact positive EMBEDDED metadata, explicit application-target response/readback and repeated metadata freshness before custody; they do not verify recipient/guild/region availability, installation or launch. The invite code, URL, and target-user CSV never enter MCP results, errors, diagnostics, observability, receipts, or activity records.",
       inputSchema: inviteCreationExecuteInputSchema,
       outputSchema: toolOutputSchema,
       title: "Execute reviewed private Discord invite creation",

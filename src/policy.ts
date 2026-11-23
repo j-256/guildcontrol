@@ -156,6 +156,8 @@ export interface PolicyDescription {
   inviteCreationEnabled: boolean
   eventInviteCreationEnabled: boolean
   streamInviteCreationEnabled: boolean
+  embeddedAppInviteCreationEnabled: boolean
+  inviteTargetApplicationIds: string[]
   inviteStreamUserIds: string[]
   eventInviteGuildIds: string[]
   eventInviteIds: string[]
@@ -387,6 +389,9 @@ export class ScopePolicy {
   readonly #allowInteractions: boolean
   readonly #allowInviteAudit: boolean
   readonly #allowInviteCreation: boolean
+  readonly #allowEmbeddedAppInviteCreation: boolean
+  readonly #inviteTargetApplicationIds: ReadonlySet<string>
+  readonly #embeddedInviteScopeValid: boolean
   readonly #allowStreamInviteCreation: boolean
   readonly #inviteStreamUserIds: ReadonlySet<string>
   readonly #streamInviteScopeValid: boolean
@@ -683,6 +688,8 @@ export class ScopePolicy {
     | "allowInviteAudit"
     | "allowInviteCreation"
     | "allowEventInviteCreation"
+    | "allowEmbeddedAppInviteCreation"
+    | "inviteTargetApplicationIds"
     | "allowStreamInviteCreation"
     | "inviteStreamUserIds"
     | "eventInviteGuildIds"
@@ -953,6 +960,10 @@ export class ScopePolicy {
     this.#allowInteractions = config.allowInteractions
     this.#allowInviteAudit = config.allowInviteAudit ?? false
     this.#allowInviteCreation = config.allowInviteCreation ?? false
+    this.#allowEmbeddedAppInviteCreation = config.allowEmbeddedAppInviteCreation ?? false
+    this.#inviteTargetApplicationIds = new Set(config.inviteTargetApplicationIds ?? [])
+    this.#embeddedInviteScopeValid = this.#inviteTargetApplicationIds.size <= CONNECTOR_LIMITS.inviteTargetApplicationAllowlist
+      && [...this.#inviteTargetApplicationIds].every(id => typeof id === "string" && /^[1-9][0-9]{0,19}$/u.test(id) && BigInt(id) <= DISCORD_SNOWFLAKE_MAX)
     this.#allowStreamInviteCreation = config.allowStreamInviteCreation ?? false
     this.#inviteStreamUserIds = new Set(config.inviteStreamUserIds ?? [])
     this.#streamInviteScopeValid = this.#inviteStreamUserIds.size <= CONNECTOR_LIMITS.inviteStreamUserAllowlist
@@ -1434,6 +1445,9 @@ export class ScopePolicy {
       eventInviteCreationEnabled: this.#eventInviteScopeValid && this.#allowEventInviteCreation && this.#allowInviteCreation
         && this.#eventInviteGuildIds.size > 0 && this.#eventInviteIds.size > 0
         && this.#inviteCreationChannelIds.size > 0 && this.#inviteCapabilityRoots.length > 0,
+      embeddedAppInviteCreationEnabled: this.#embeddedInviteScopeValid && this.#allowEmbeddedAppInviteCreation && this.#allowInviteCreation
+        && this.#inviteTargetApplicationIds.size > 0 && this.#inviteCreationChannelIds.size > 0 && this.#inviteCapabilityRoots.length > 0,
+      inviteTargetApplicationIds: this.#embeddedInviteScopeValid ? [...this.#inviteTargetApplicationIds].sort() : [],
       streamInviteCreationEnabled: this.#streamInviteScopeValid && this.#allowStreamInviteCreation && this.#allowInviteCreation
         && this.#inviteStreamUserIds.size > 0 && this.#inviteCreationChannelIds.size > 0 && this.#inviteCapabilityRoots.length > 0,
       inviteStreamUserIds: this.#streamInviteScopeValid ? [...this.#inviteStreamUserIds].sort() : [],
@@ -1990,6 +2004,16 @@ export class ScopePolicy {
     if (!this.#eventInviteScopeValid) throw new PolicyError("Discord event invite scopes are invalid or exceed the configured bound")
     if (!this.#allowEventInviteCreation) throw new PolicyError("Discord event invite creation is disabled by connector configuration")
     if (!this.#eventInviteGuildIds.has(guildId) || !this.#eventInviteIds.has(scheduledEventId)) throw new PolicyError("Discord event invite is outside the exact event scope")
+  }
+
+  assertEmbeddedAppInviteCreationAllowed(guildId: string, channelId: string, applicationId: string): void {
+    for (const id of [guildId, channelId, applicationId]) {
+      if (typeof id !== "string" || !/^[1-9][0-9]{0,19}$/u.test(id) || BigInt(id) > DISCORD_SNOWFLAKE_MAX) throw new PolicyError("Embedded invite targets require canonical positive uint64 IDs")
+    }
+    this.assertGuildInviteCreatable(guildId, channelId)
+    if (!this.#embeddedInviteScopeValid) throw new PolicyError("Discord embedded invite application scope is invalid or exceeds its bound")
+    if (!this.#allowEmbeddedAppInviteCreation) throw new PolicyError("Discord embedded invite creation is disabled by connector configuration")
+    if (!this.#inviteTargetApplicationIds.has(applicationId)) throw new PolicyError("Discord embedded application is outside the exact invite scope")
   }
 
   assertStreamInviteCreationAllowed(guildId: string, channelId: string, userId: string): void {

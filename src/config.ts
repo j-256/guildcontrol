@@ -139,6 +139,7 @@ export interface ConnectorConfig {
   allowInviteCreation: boolean
   allowEventInviteCreation: boolean
   allowStreamInviteCreation: boolean
+  allowEmbeddedAppInviteCreation: boolean
   allowInviteRoleAssignment: boolean
   allowInviteDeletions: boolean
   allowMemberDirectory: boolean
@@ -268,6 +269,7 @@ export interface ConnectorConfig {
   eventInviteGuildIds: ReadonlySet<string>
   eventInviteIds: ReadonlySet<string>
   inviteStreamUserIds: ReadonlySet<string>
+  inviteTargetApplicationIds: ReadonlySet<string>
   inviteRoleIds: ReadonlySet<string>
   inviteGuildIds: ReadonlySet<string>
   mentionUserIds: ReadonlySet<string>
@@ -669,6 +671,10 @@ export function loadConnectorConfigDocument(
   const inviteCreationChannelIds = configScope(document, "inviteCreationChannelIds")
   const eventInviteGuildIds = configScope(document, "eventInviteGuildIds", CONNECTOR_LIMITS.eventInviteAllowlist)
   const eventInviteIds = configScope(document, "eventInviteIds", CONNECTOR_LIMITS.eventInviteAllowlist)
+  const inviteTargetApplicationIds = configScope(document, "inviteTargetApplicationIds", CONNECTOR_LIMITS.inviteTargetApplicationAllowlist)
+  for (const id of inviteTargetApplicationIds) {
+    if (!/^[1-9][0-9]{0,19}$/u.test(id) || BigInt(id) > DISCORD_SNOWFLAKE_MAX) throw new ConfigurationError("Embedded invite application scope requires canonical positive uint64 IDs")
+  }
   const inviteStreamUserIds = configScope(document, "inviteStreamUserIds", CONNECTOR_LIMITS.inviteStreamUserAllowlist)
   for (const id of inviteStreamUserIds) {
     if (!/^[1-9][0-9]{0,19}$/u.test(id) || BigInt(id) > DISCORD_SNOWFLAKE_MAX) throw new ConfigurationError("Stream invite subject scope requires canonical positive uint64 IDs")
@@ -1235,6 +1241,9 @@ export function loadConnectorConfigDocument(
   const allowInviteAudit = configCapability(document, "inviteAudit")
   const allowInviteCreation = configCapability(document, "inviteCreation")
   const allowEventInviteCreation = configCapability(document, "eventInviteCreation")
+  const allowEmbeddedAppInviteCreation = configCapability(document, "embeddedAppInviteCreation")
+  if (allowEmbeddedAppInviteCreation && !allowInviteCreation) throw new ConfigurationError("$.capabilities.embeddedAppInviteCreation requires $.capabilities.inviteCreation")
+  if (allowEmbeddedAppInviteCreation && inviteTargetApplicationIds.size === 0) throw new ConfigurationError("$.capabilities.embeddedAppInviteCreation requires $.scopes.inviteTargetApplicationIds")
   const allowStreamInviteCreation = configCapability(document, "streamInviteCreation")
   if (allowStreamInviteCreation && !allowInviteCreation) throw new ConfigurationError("$.capabilities.streamInviteCreation requires $.capabilities.inviteCreation")
   if (allowStreamInviteCreation && inviteStreamUserIds.size === 0) throw new ConfigurationError("$.capabilities.streamInviteCreation requires $.scopes.inviteStreamUserIds")
@@ -1677,6 +1686,7 @@ export function loadConnectorConfigDocument(
     allowInviteCreation,
     allowEventInviteCreation,
     allowStreamInviteCreation,
+    allowEmbeddedAppInviteCreation,
     allowInviteRoleAssignment,
     allowInviteDeletions,
     allowMemberDirectory: configCapability(document, "memberDirectory"),
@@ -1846,6 +1856,7 @@ export function loadConnectorConfigDocument(
     eventInviteGuildIds,
     eventInviteIds,
     inviteStreamUserIds,
+    inviteTargetApplicationIds,
     inviteRoleIds,
     inviteGuildIds,
     mentionUserIds,

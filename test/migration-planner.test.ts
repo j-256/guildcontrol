@@ -724,3 +724,17 @@ test("audited stream invitation selectors migrate to exact reviewed subjects wit
     assert.equal(plan.mappings.flatMap(row => row.sourceTools).length, plan.source.sourceToolCount)
   }
 })
+
+test("audited embedded application invitation selectors require fresh scoped eligibility and private custody", async () => {
+  const targetCatalog = await checkDiscordCatalog()
+  for (const [source, tool] of [["cappyeo@0.34.1", "invites_create_channel"], ["qungtai@0.2.0", "discord_create_channel_invite"]]) {
+    const plan = await createMigrationPlan(source!, { checkCatalog: async () => targetCatalog })
+    const mapping = plan.mappings.find(row => row.sourceTools.includes(tool!))
+    assert.ok(mapping)
+    assert.equal(mapping.disposition, "review-required")
+    assert.ok(mapping.targetTools.includes("plan_invite_creation"))
+    assert.ok(mapping.targetTools.includes("execute_invite_creation"))
+    for (const expression of [/embeddedAppInviteCreation/u, /inviteTargetApplicationIds/u, /acknowledgeApplicationLaunch/u, /EMBEDDED/u, /launch/u, /acceptance/u]) assert.match(mapping.instruction, expression)
+    assert.equal(plan.mappings.flatMap(row => row.sourceTools).length, plan.source.sourceToolCount)
+  }
+})

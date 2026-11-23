@@ -390,6 +390,8 @@ function status(
       inviteCreationEnabled: false,
       eventInviteCreationEnabled: false,
       streamInviteCreationEnabled: false,
+      embeddedAppInviteCreationEnabled: false,
+      inviteTargetApplicationIds: [],
       inviteStreamUserIds: [],
       eventInviteGuildIds: [],
       eventInviteIds: [],

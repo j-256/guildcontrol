@@ -498,6 +498,8 @@ const MCP_TOOLSET_REQUIREMENTS = Object.freeze({
     "$.capabilities.eventInviteCreation",
     "$.capabilities.streamInviteCreation",
     "$.scopes.inviteStreamUserIds",
+    "$.capabilities.embeddedAppInviteCreation",
+    "$.scopes.inviteTargetApplicationIds",
     "$.scopes.eventInviteGuildIds",
     "$.scopes.eventInviteIds",
     "$.capabilities.inviteDeletions",
@@ -510,6 +512,7 @@ const MCP_TOOLSET_REQUIREMENTS = Object.freeze({
     conditions: [
       condition("create", ["VIEW_CHANNEL", "CREATE_INSTANT_INVITE"]),
       condition("stream-target", ["VIEW_CHANNEL", "CONNECT", "CREATE_INSTANT_INVITE"]),
+      condition("embedded-application-target", ["VIEW_CHANNEL", "CONNECT", "CREATE_INSTANT_INVITE"]),
       condition("role-assignment", ["MANAGE_ROLES"]),
       condition("exact-user-acceptance", ["MANAGE_GUILD"]),
       condition("guild-audit", ["MANAGE_GUILD"]),

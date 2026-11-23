@@ -303,6 +303,10 @@
           "type": "boolean",
           "description": "Allow separately reviewed finite private-file stream invitations to exact scoped subjects with fresh streaming evidence"
         },
+        "embeddedAppInviteCreation": {
+          "type": "boolean",
+          "description": "Allow separately reviewed finite private-file embedded-application invitations with exact application scope and fresh eligibility evidence"
+        },
         "inviteRoleAssignment": {
           "type": "boolean",
           "description": "Enable reviewed persistent role assignment through finite privately delivered invites"
@@ -2112,6 +2116,16 @@
             ]
           },
           "description": "Exact canonical positive stream-subject user IDs for separately enabled reviewed stream invitations; distinct from acceptance recipients; exact users groups may be referenced as @name"
+        },
+        "inviteTargetApplicationIds": {
+          "minItems": 0,
+          "maxItems": 100,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[0-9]{1,20}$"
+          },
+          "description": "Exact canonical positive application IDs for separately enabled reviewed embedded-application invitations; distinct from connector identity"
         },
         "inviteRoleIds": {
           "minItems": 0,

@@ -5962,3 +5962,33 @@ test("JSONL stream selectors cannot disappear through foreign rows or inherited 
   assert.equal(callbacks, 0)
   assert.equal((await store.list()).entries.length, 0)
 })
+
+
+test("JSONL embedded invite evidence retains only exact application identity and rejects mixed selectors", async context => {
+  const root = await mkdtemp(join(tmpdir(), "guildcontrol-embedded-invite-activity-"))
+  context.after(() => rm(root, { force: true, recursive: true }))
+  const file = join(root, "activity.jsonl"), store = new JsonlActivityLog(file)
+  const embeddedTargetApplicationId = "400000000000000001"
+  const row = { ...inviteCreation("1", "completed"), embeddedTargetApplicationId }
+  await store.append(row)
+  assert.deepEqual((await store.list()).entries[0], row)
+  for (const value of [undefined, null, "0", "01", "18446744073709551616", "private-embedded-subject"]) await assert.rejects(store.append({ ...row, embeddedTargetApplicationId: value } as unknown as InviteCreationActivity), /invalid content-free shape/u)
+  await assert.rejects(store.append({ ...row, scheduledEventId: "700000000000000001" }), /invalid content-free shape/u)
+  await assert.rejects(store.append({ ...row, streamTargetUserId: "400000000000000002" }), /invalid content-free shape/u)
+  for (const key of ["applicationFlags", "applicationProfile", "launchUrl", "profile"]) await assert.rejects(store.append({ ...row, [key]: "private-embedded-data" } as InviteCreationActivity), /invalid content-free shape/u)
+  assert.doesNotMatch(await readFile(file, "utf8"), /private-embedded/u)
+})
+
+test("JSONL embedded selectors cannot disappear through foreign rows or inherited getters", async context => {
+  const root = await mkdtemp(join(tmpdir(), "guildcontrol-embedded-selector-activity-"))
+  context.after(() => rm(root, { force: true, recursive: true }))
+  const store = new JsonlActivityLog(join(root, "activity.jsonl"))
+  let callbacks = 0
+  const base = memberVerification("1", "completed")
+  const inherited = Object.assign(Object.create({ embeddedTargetApplicationId: "400000000000000001" }), base)
+  const getter = Object.assign(Object.create({ embeddedTargetApplicationId: "400000000000000001" }), base)
+  Object.defineProperty(getter, "kind", { enumerable: true, get() { callbacks++; return "member-verification-change" } })
+  for (const row of [inherited, getter, { ...base, embeddedTargetApplicationId: "400000000000000001" }]) await assert.rejects(store.append(row), /invalid content-free shape/u)
+  assert.equal(callbacks, 0)
+  assert.equal((await store.list()).entries.length, 0)
+})

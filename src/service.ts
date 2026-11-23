@@ -608,6 +608,7 @@ import {
   ReactionService,
 } from "./reaction-service.js"
 import { captureEventInviteRequestOptions, captureEventInviteValue } from "./event-invite.js"
+import { captureEmbeddedInviteRequestOptions, captureEmbeddedInviteValue } from "./embedded-invite.js"
 import { captureStreamInviteRequestOptions, captureStreamInviteValue, classifyInviteCreationSelection } from "./stream-invite.js"
 import { SelectedInviteService, normalizeSelectedInviteCreationRequest, type SelectedInviteCreationRequest } from "./selected-invite-service.js"
 import type {
@@ -1166,6 +1167,8 @@ export interface DiscordServiceClient {
   getGuildWelcomeScreen: DiscordClient["getGuildWelcomeScreen"]
   getGuildWidgetSettings: DiscordClient["getGuildWidgetSettings"]
   getInvite: DiscordClient["getInvite"]
+  getCurrentApplicationForInvite?: DiscordClient["getCurrentApplicationForInvite"]
+  getInviteTargetApplication?: DiscordClient["getInviteTargetApplication"]
   getInviteTargetVoiceState?: DiscordClient["getInviteTargetVoiceState"]
   createChannelSpecialInvite?: DiscordClient["createChannelSpecialInvite"]
   getSpecialInvite?: DiscordClient["getSpecialInvite"]
@@ -1833,8 +1836,8 @@ export const CONNECTOR_STATUS_PRIVACY = Object.freeze({
   text: "fixed-derived-only" as const,
 })
 
-function capturedSelectedInviteCreationRequest(request: InviteCreationRequest, selection: "event" | "stream"): SelectedInviteCreationRequest {
-  const captured = selection === "event" ? captureEventInviteValue(request) : captureStreamInviteValue(request)
+function capturedSelectedInviteCreationRequest(request: InviteCreationRequest, selection: "event" | "stream" | "embedded-application"): SelectedInviteCreationRequest {
+  const captured = selection === "event" ? captureEventInviteValue(request) : selection === "embedded-application" ? captureEmbeddedInviteValue(request) : captureStreamInviteValue(request)
   const normalized = normalizeSelectedInviteCreationRequest(captured)
   const { eventAssociation: ignoredEvent, specialTarget: ignoredSpecial, ...base } = captured
   void ignoredEvent
@@ -4822,11 +4825,12 @@ export class ConnectorService {
     const selection = classifyInviteCreationSelection(request)
     if (selection !== "ordinary") {
       const selected = capturedSelectedInviteCreationRequest(request, selection)
-      const capturedOptions = selection === "event" ? captureEventInviteRequestOptions(options) : captureStreamInviteRequestOptions(options)
+      const capturedOptions = selection === "event" ? captureEventInviteRequestOptions(options) : selection === "embedded-application" ? captureEmbeddedInviteRequestOptions(options) : captureStreamInviteRequestOptions(options)
       const applicationId = this.#config.expectedApplicationId ?? ""
       const botId = this.#config.expectedBotId ?? ""
       if (selected.eventAssociation !== undefined) this.#policy.assertEventInviteCreationAllowed(selected.guildId, selected.channelId, selected.eventAssociation.scheduledEventId)
-      else this.#policy.assertStreamInviteCreationAllowed(selected.guildId, selected.channelId, selected.specialTarget.userId)
+      else if (selected.specialTarget.kind === "stream") this.#policy.assertStreamInviteCreationAllowed(selected.guildId, selected.channelId, selected.specialTarget.userId)
+      else this.#policy.assertEmbeddedAppInviteCreationAllowed(selected.guildId, selected.channelId, selected.specialTarget.applicationId)
       return this.#selectedInviteService.plan(applicationId, botId, selected, capturedOptions)
     }
     normalizeInviteCreationRequest(request)
@@ -7514,18 +7518,19 @@ export class ConnectorService {
     const selection = classifyInviteCreationSelection(request)
     if (selection !== "ordinary") {
       const selected = capturedSelectedInviteCreationRequest(request, selection)
-      const capturedOptions = selection === "event" ? captureEventInviteRequestOptions(options) : captureStreamInviteRequestOptions(options)
+      const capturedOptions = selection === "event" ? captureEventInviteRequestOptions(options) : selection === "embedded-application" ? captureEmbeddedInviteRequestOptions(options) : captureStreamInviteRequestOptions(options)
       const applicationId = this.#config.expectedApplicationId ?? ""
       const botId = this.#config.expectedBotId ?? ""
       if (typeof planDigest !== "string" || !REVIEWED_PLAN_DIGEST_PATTERN.test(planDigest)) throw new RangeError("Discord selected invite plan digest is invalid")
       if (selected.eventAssociation !== undefined) this.#policy.assertEventInviteCreationAllowed(selected.guildId, selected.channelId, selected.eventAssociation.scheduledEventId)
-      else this.#policy.assertStreamInviteCreationAllowed(selected.guildId, selected.channelId, selected.specialTarget.userId)
+      else if (selected.specialTarget.kind === "stream") this.#policy.assertStreamInviteCreationAllowed(selected.guildId, selected.channelId, selected.specialTarget.userId)
+      else this.#policy.assertEmbeddedAppInviteCreationAllowed(selected.guildId, selected.channelId, selected.specialTarget.applicationId)
       return this.#coordinateWrite("invite-creation", selected.operationKey, planDigest, [
         writeResourceTarget("channel", selected.channelId),
         writeGuildCollectionTarget("invites", selected.guildId),
-        ...(selected.specialTarget !== undefined
-          ? [writeResourceTarget("member", selected.specialTarget.userId)]
-          : [writeGuildCollectionTarget("scheduled-events", selected.guildId)]),
+        ...(selected.eventAssociation !== undefined
+          ? [writeGuildCollectionTarget("scheduled-events", selected.guildId)]
+          : selected.specialTarget.kind === "stream" ? [writeResourceTarget("member", selected.specialTarget.userId)] : []),
         ...(selected.roleAssignment.kind === "grant" ? selected.roleAssignment.roleIds.map(roleId => writeResourceTarget("role", roleId)) : []),
       ], () => this.#selectedInviteService.execute(applicationId, botId, selected, planDigest, capturedOptions))
     }

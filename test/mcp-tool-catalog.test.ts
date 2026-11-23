@@ -1107,3 +1107,15 @@ test("stream invite readiness is conditional and does not grant voice moderation
     assert.ok(MCP_TOOL_CATALOG[name].keywords.includes("stream"))
   }
 })
+
+test("embedded invite readiness uses conditional exact application authority without voice observation", () => {
+  for (const name of ["plan_invite_creation", "execute_invite_creation"] as const) {
+    const requirements = mcpToolStaticRequirements(name, "invites")
+    for (const path of ["$.capabilities.embeddedAppInviteCreation", "$.scopes.inviteTargetApplicationIds", "$.capabilities.inviteCreation", "$.scopes.inviteCreationChannelIds"]) assert.ok(requirements.configuration.policyPaths.includes(path))
+    const embedded = requirements.discord.conditions.find(row => row.case === "embedded-application-target")
+    assert.ok(embedded)
+    assert.deepEqual(new Set(embedded.permissions), new Set(["VIEW_CHANNEL", "CONNECT", "CREATE_INSTANT_INVITE"]))
+    assert.equal(requirements.discord.intents.some(row => row.name === "GUILD_VOICE_STATES"), false)
+    assert.ok(MCP_TOOL_CATALOG[name].keywords.includes("embedded"))
+  }
+})
