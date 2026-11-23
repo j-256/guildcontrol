@@ -68,6 +68,8 @@ export interface PolicyDescription {
   allowedChannelIds: string[]
   allowedGuildIds: string[]
   attachmentChannelIds: string[]
+  messageAttachmentEditChannelIds: string[]
+  messageAttachmentEditingEnabled: boolean
   attachmentMaxBytes: number
   attachmentRootCount: number
   attachmentsEnabled: boolean
@@ -376,6 +378,7 @@ export class ScopePolicy {
   readonly #allowAnnouncementSubscriptionAudit: boolean
   readonly #allowAnnouncementSubscriptionChanges: boolean
   readonly #allowAttachments: boolean
+  readonly #allowMessageAttachmentEditing: boolean
   readonly #allowAutomodAudit: boolean
   readonly #allowAutomodChanges: boolean
   readonly #allowBanAudit: boolean
@@ -528,6 +531,7 @@ export class ScopePolicy {
   readonly #announcementSubscriptionSourceChannelIds: ReadonlySet<string>
   readonly #announcementSubscriptionTargetChannelIds: ReadonlySet<string>
   readonly #attachmentChannelIds: ReadonlySet<string>
+  readonly #messageAttachmentEditChannelIds: ReadonlySet<string>
   readonly #attachmentMaxBytes: number
   readonly #attachmentRoots: readonly string[]
   readonly #applicationEmojiRoots: readonly string[]
@@ -677,6 +681,7 @@ export class ScopePolicy {
     | "allowAnnouncementSubscriptionAudit"
     | "allowAnnouncementSubscriptionChanges"
     | "allowAttachments"
+    | "allowMessageAttachmentEditing"
     | "allowAutomodAudit"
     | "allowAutomodChanges"
     | "allowBanAudit"
@@ -822,6 +827,7 @@ export class ScopePolicy {
     | "channelOrderingGuildIds"
     | "componentLinkOrigins"
     | "attachmentChannelIds"
+    | "messageAttachmentEditChannelIds"
     | "attachmentMaxBytes"
     | "attachmentRoots"
     | "applicationEmojiRoots"
@@ -960,6 +966,7 @@ export class ScopePolicy {
     this.#allowAnnouncementSubscriptionChanges = config.allowAnnouncementSubscriptionChanges
       ?? false
     this.#allowAttachments = config.allowAttachments ?? false
+    this.#allowMessageAttachmentEditing = config.allowMessageAttachmentEditing === true
     this.#allowAutomodAudit = config.allowAutomodAudit ?? false
     this.#allowAutomodChanges = config.allowAutomodChanges ?? false
     this.#allowBanAudit = config.allowBanAudit ?? false
@@ -1122,6 +1129,11 @@ export class ScopePolicy {
     this.#announcementSubscriptionTargetChannelIds = config
       .announcementSubscriptionTargetChannelIds ?? new Set()
     this.#attachmentChannelIds = config.attachmentChannelIds ?? new Set()
+    this.#messageAttachmentEditChannelIds = new Set(config.messageAttachmentEditChannelIds ?? [])
+    if (this.#messageAttachmentEditChannelIds.size > CONNECTOR_LIMITS.messageAttachmentEditChannelAllowlist
+      || [...this.#messageAttachmentEditChannelIds].some(id => typeof id !== "string" || !/^[1-9][0-9]{0,19}$/u.test(id) || BigInt(id) > DISCORD_SNOWFLAKE_MAX)) {
+      throw new PolicyError("Discord message attachment editing requires a bounded canonical exact channel scope")
+    }
     this.#attachmentMaxBytes = config.attachmentMaxBytes ?? 0
     this.#attachmentRoots = config.attachmentRoots ?? []
     this.#applicationEmojiRoots = config.applicationEmojiRoots ?? []
@@ -1324,6 +1336,8 @@ export class ScopePolicy {
       allowedChannelIds: [...this.#allowedChannelIds].sort(),
       allowedGuildIds: [...this.#allowedGuildIds].sort(),
       attachmentChannelIds: [...this.#attachmentChannelIds].sort(),
+      messageAttachmentEditChannelIds: [...this.#messageAttachmentEditChannelIds].sort(),
+      messageAttachmentEditingEnabled: this.#allowMessageAttachmentEditing && this.#messageAttachmentEditChannelIds.size > 0,
       attachmentMaxBytes: this.#attachmentMaxBytes,
       attachmentRootCount: this.#attachmentRoots.length,
       attachmentsEnabled: this.#allowAttachments
@@ -3207,6 +3221,18 @@ export class ScopePolicy {
   assertForumTagChangeable(channel: DiscordChannel): string {
     this.assertForumTagChangeConfigured(channel.id)
     const guildId = this.assertForumTagAuditable(channel)
+    return guildId
+  }
+
+  assertMessageAttachmentEditAllowed(channel: DiscordChannel): string {
+    const guildId = this.assertChannelReadable(channel)
+    if (!this.#allowMessageAttachmentEditing) {
+      throw new PolicyError("Discord message attachment editing is disabled by connector configuration")
+    }
+    if (this.#messageAttachmentEditChannelIds.size === 0) {
+      throw new PolicyError("Discord message attachment editing requires an explicit channel allowlist")
+    }
+    if (!this.#messageAttachmentEditChannelIds.has(channel.id)) throw new PolicyError("Discord channel is outside the exact message attachment edit scope")
     return guildId
   }
 

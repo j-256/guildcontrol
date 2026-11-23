@@ -9761,6 +9761,8 @@ function fixturePolicy(): PolicyDescription {
     attachmentMaxBytes: 0,
     attachmentRootCount: 0,
     attachmentsEnabled: false,
+    messageAttachmentEditChannelIds: [],
+    messageAttachmentEditingEnabled: false,
     automodAlertChannelIds: [],
     automodAuditEnabled: false,
     automodChangesEnabled: false,
@@ -15323,6 +15325,8 @@ function serviceFixture(overrides: {
       calls.plan += 1
       return plan(overrides.planDigest, request)
     },
+    async planMessageAttachmentEdit() { throw new Error("Unexpected attachment edit plan") },
+    async executeMessageAttachmentEdit() { throw new Error("Unexpected attachment edit execution") },
     async planAttachmentMessage(request) {
       calls.attachmentPlan += 1
       return "files" in request

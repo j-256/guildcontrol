@@ -745,6 +745,21 @@ export interface AttachmentMessageActivity {
   verification: "match" | null
 }
 
+export interface MessageAttachmentEditActivity {
+  kind: "message-attachment-edit"
+  id: string
+  guildId: string
+  channelId: string
+  messageId: string
+  operationKeyHash: string
+  planDigest: string
+  schemaVersion: number
+  timestamp: string
+  status: "pending" | "completed" | "failed" | "uncertain"
+  error: string | null
+  verification: "match" | null
+}
+
 export type ComponentMessageActivityStatus =
   | "completed"
   | "failed"
@@ -1966,6 +1981,7 @@ export type ActivityEntry =
   | ApplicationIntentActivity
   | ApplicationRoleConnectionMetadataActivity
   | AttachmentMessageActivity
+  | MessageAttachmentEditActivity
   | AutoModerationActivity
   | BotProfileActivity
   | BulkGuildBanActivity
@@ -7121,6 +7137,25 @@ function parseAutoModerationActivity(
   }
 }
 
+function parseMessageAttachmentEditActivity(value: unknown): MessageAttachmentEditActivity | undefined {
+  if (!value || typeof value !== "object" || Array.isArray(value) || utilTypes.isProxy(value) || ![Object.prototype, null].includes(Object.getPrototypeOf(value))) return undefined
+  const keys = ["kind", "id", "guildId", "channelId", "messageId", "operationKeyHash", "planDigest", "schemaVersion", "timestamp", "status", "error", "verification"]
+  if (Reflect.ownKeys(value).length !== keys.length) return undefined
+  const r: Record<string, unknown> = Object.create(null) as Record<string, unknown>
+  for (const key of keys) {
+    const descriptor = Object.getOwnPropertyDescriptor(value, key)
+    if (!descriptor || !Object.hasOwn(descriptor, "value") || !descriptor.enumerable) return undefined
+    r[key] = descriptor.value
+  }
+  const id = (v: unknown) => typeof v === "string" && /^[1-9][0-9]{0,19}$/u.test(v) && BigInt(v) <= DISCORD_SNOWFLAKE_MAX
+  if (r.kind !== "message-attachment-edit" || r.schemaVersion !== SCHEMA_VERSION || typeof r.id !== "string" || !CONTENT_FREE_IDENTIFIER_PATTERN.test(r.id)
+    || ![r.guildId, r.channelId, r.messageId].every(id) || typeof r.timestamp !== "string" || !isExplicitOffsetIso8601Timestamp(r.timestamp)
+    || typeof r.operationKeyHash !== "string" || !OPERATION_KEY_HASH_PATTERN.test(r.operationKeyHash) || typeof r.planDigest !== "string" || !REVIEWED_PLAN_DIGEST_PATTERN.test(r.planDigest)
+    || !["pending", "completed", "failed", "uncertain"].includes(r.status as string) || (r.error !== null && (typeof r.error !== "string" || !CONTENT_FREE_ERROR_PATTERN.test(r.error)))
+    || (r.status === "pending" || r.status === "completed" ? r.error !== null : r.error === null) || (r.status === "completed" ? r.verification !== "match" : r.verification !== null)) return undefined
+  return r as unknown as MessageAttachmentEditActivity
+}
+
 function parseAttachmentMessageActivity(
   value: unknown,
 ): AttachmentMessageActivity | undefined {
@@ -7723,6 +7758,8 @@ function parseActivityEntry(value: unknown): ActivityEntry | undefined {
   if (!validActivityKind(value)) return undefined
   if (value && typeof value === "object") {
     if (utilTypes.isProxy(value)) return undefined
+    const editKind = Object.getOwnPropertyDescriptor(value, "kind")
+    if (editKind && Object.hasOwn(editKind, "value") && editKind.value === "message-attachment-edit") return parseMessageAttachmentEditActivity(value)
     const embeddedSelection = activityOwnFieldSelection(value, "embeddedTargetApplicationId")
     if (embeddedSelection === "invalid") return undefined
     const streamSelection = activityOwnFieldSelection(value, "streamTargetUserId")

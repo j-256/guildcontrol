@@ -33,6 +33,7 @@ import {
   type InviteTargetChangeTransportInput,
 } from "./invite-target-change.js"
 import { encodeInviteTargetReplacementCsv } from "./invite-target-replacement.js"
+import { captureNativeRequestOptions } from "./native-request-options.js"
 import { encodeDiscordAuditReason } from "./write-input.js"
 export { encodeDiscordAuditReason } from "./write-input.js"
 import { exactIsoTimestampInstant } from "./exact-iso-timestamp.js"
@@ -1527,6 +1528,15 @@ export interface CreateChannelFileMessageInput {
   nonce: string
 }
 
+export interface RetainedMessageAttachmentInput { id: string }
+export interface EditMessageAttachmentUploadInput { slot: number; bytes: Uint8Array; filename: string; description?: string }
+export interface EditMessageAttachmentsInput {
+  retained: readonly RetainedMessageAttachmentInput[]
+  uploads: readonly EditMessageAttachmentUploadInput[]
+  content?: string
+}
+export const MESSAGE_ATTACHMENT_EDIT_TRANSPORT_LIMITS = Object.freeze({ responseBytes: 262_144, wireBytes: 12 * 1_024 * 1_024 })
+
 export const CHANNEL_FILE_MESSAGE_RESPONSE_LIMITS = Object.freeze({ messageBytes: 256 * 1_024 })
 
 export interface CreateAttachmentMessageInput {
@@ -1844,7 +1854,7 @@ interface RequestParameters extends RequestOptions {
   expectedSuccessStatuses?: readonly number[]
   successEnvelope?: typeof THREAD_DISCOVERY_SEARCH_SUCCESS_ENVELOPE
   maxResponseBytes?: number
-  multipartBody?: FormData
+  multipartBody?: FormData | Blob
   requireEmptySuccessBody?: boolean
   responseFormat?: "json" | "text"
   suppressFailureCause?: boolean
@@ -1999,6 +2009,8 @@ const DIRECT_STATIC_EMBED_SNAPSHOT_LIMITS = Object.freeze({
 })
 
 const NUMERIC_PROVIDER_CODE_OPERATIONS: ReadonlySet<DiscordRestOperation> = new Set([
+  "get_message_for_attachment_edit",
+  "edit_message_attachments",
   "replace_invite_target_users_for_management",
   "list_guild_invites_for_target_change",
   "add_invite_target_user_for_management",
@@ -2056,6 +2068,8 @@ const NUMERIC_PROVIDER_CODE_OPERATIONS: ReadonlySet<DiscordRestOperation> = new 
 ])
 
 const CONTENT_SENSITIVE_REST_OPERATIONS: ReadonlySet<DiscordRestOperation> = new Set([
+  "get_message_for_attachment_edit",
+  "edit_message_attachments",
   "replace_invite_target_users_for_management",
   "list_guild_invites_for_target_change",
   "add_invite_target_user_for_management",
@@ -7982,6 +7996,111 @@ function snapshotChannelFileMessageInput(value: CreateChannelFileMessageInput): 
   }
 }
 
+const ATTACHMENT_EDIT_TYPED_ARRAY_SET = Uint8Array.prototype.set
+const ATTACHMENT_EDIT_ENCODE_MULTIPART = Request.prototype.blob
+const ATTACHMENT_EDIT_BLOB_SIZE = Object.getOwnPropertyDescriptor(Blob.prototype, "size")!.get!
+function assertAttachmentEditSerialization(): void {
+  if (Object.getPrototypeOf(Array.prototype) !== Object.prototype || Object.getPrototypeOf(Object.prototype) !== null
+    || Object.getOwnPropertyDescriptor(Object.prototype, "toJSON") || Object.getOwnPropertyDescriptor(Array.prototype, "toJSON")) throw new RangeError()
+}
+function attachmentEditOwnData(value: unknown, required: readonly string[], optional: readonly string[] = []): Record<string, unknown> {
+  if (!value || typeof value !== "object" || utilTypes.isProxy(value) || Array.isArray(value)
+    || Object.getPrototypeOf(value) !== Object.prototype && Object.getPrototypeOf(value) !== null) throw new RangeError()
+  const allowed = [...required, ...optional], keys = Reflect.ownKeys(value)
+  if (keys.some(key => typeof key !== "string" || !allowed.includes(key)) || required.some(key => !Object.hasOwn(value, key))
+    || allowed.some(key => !Object.hasOwn(value, key) && key in value)) throw new RangeError()
+  for (const key in value) if (!Object.hasOwn(value, key)) throw new RangeError()
+  const result: Record<string, unknown> = Object.create(null) as Record<string, unknown>
+  for (const key of keys as string[]) {
+    const descriptor = Object.getOwnPropertyDescriptor(value, key)!
+    if (!("value" in descriptor) || !descriptor.enumerable) throw new RangeError()
+    result[key] = descriptor.value
+  }
+  return result
+}
+function attachmentEditArray(value: unknown): unknown[] {
+  if (utilTypes.isProxy(value) || !Array.isArray(value) || Object.getPrototypeOf(value) !== Array.prototype) throw new RangeError()
+  const length: unknown = Object.getOwnPropertyDescriptor(value, "length")?.value
+  if (typeof length !== "number" || !Number.isSafeInteger(length) || length > DISCORD_LIMITS.channelMessageFiles
+    || Reflect.ownKeys(value).length !== length + 1) throw new RangeError()
+  for (const key in value) if (!Object.hasOwn(value, key)) throw new RangeError()
+  return Array.from({ length }, (_, index) => {
+    const descriptor = Object.getOwnPropertyDescriptor(value, String(index))
+    if (!descriptor || !("value" in descriptor) || !descriptor.enumerable) throw new RangeError()
+    return descriptor.value as unknown
+  })
+}
+function snapshotMessageAttachmentEdit(value: EditMessageAttachmentsInput): {
+  retained: readonly Readonly<RetainedMessageAttachmentInput>[]
+  uploads: readonly { slot: number; bytes: Uint8Array<ArrayBuffer>; filename: string; description?: string }[]
+  content?: string
+} {
+  try {
+    assertAttachmentEditSerialization()
+    const input = attachmentEditOwnData(value, ["retained", "uploads"], ["content"])
+    const retained = attachmentEditArray(input.retained).map(value => {
+      const item = attachmentEditOwnData(value, ["id"])
+      assertCanonicalPositiveSnowflake(item.id as string, "Discord retained attachment ID")
+      return Object.freeze({ id: item.id as string })
+    })
+    const retainedIds = new Set(retained.map(item => item.id))
+    if (retainedIds.size !== retained.length) throw new RangeError()
+    const slots = new Set<number>(), filenames = new Set<string>()
+    let totalBytes = 0
+    const uploads = attachmentEditArray(input.uploads).map(value => {
+      const item = attachmentEditOwnData(value, ["slot", "bytes", "filename"], ["description"])
+      if (typeof item.slot !== "number" || !Number.isInteger(item.slot) || Object.is(item.slot, -0)
+        || item.slot < 0 || item.slot >= DISCORD_LIMITS.channelMessageFiles || slots.has(item.slot) || retainedIds.has(String(item.slot))) throw new RangeError()
+      slots.add(item.slot)
+      const bytes = item.bytes
+      if (utilTypes.isProxy(bytes) || !utilTypes.isUint8Array(bytes) || Object.getPrototypeOf(bytes) !== Uint8Array.prototype
+        || Object.getOwnPropertySymbols(bytes).length !== 0 || ["byteLength", "byteOffset", "length", "buffer", "constructor", "toJSON"].some(key => Object.hasOwn(bytes, key))) throw new RangeError()
+      const byteLength = TYPED_ARRAY_BYTE_LENGTH.call(bytes) as number, buffer = TYPED_ARRAY_BUFFER.call(bytes) as ArrayBuffer
+      if (Object.getPrototypeOf(buffer) !== ArrayBuffer.prototype || byteLength < 1 || byteLength > DISCORD_LIMITS.attachmentBytes - totalBytes
+        || Object.getOwnPropertyDescriptor(ArrayBuffer.prototype, "resizable")?.get?.call(buffer)) throw new RangeError()
+      const copied = new Uint8Array(byteLength)
+      ATTACHMENT_EDIT_TYPED_ARRAY_SET.call(copied, bytes)
+      totalBytes += byteLength
+      assertAttachmentFilename(item.filename as string)
+      const filename = item.filename as string, key = filename.normalize("NFKC").toLocaleLowerCase("en-US")
+      if (filename.normalize("NFC") !== filename || filenames.has(key)) throw new RangeError()
+      filenames.add(key)
+      if (Object.hasOwn(item, "description")) {
+        if (typeof item.description !== "string" || !item.description.trim() || item.description.length > DISCORD_LIMITS.attachmentDescriptionCharacters
+          || CHANNEL_FILE_MESSAGE_CONTROL_PATTERN.test(item.description)) throw new RangeError()
+        encodeURIComponent(item.description)
+      }
+      return Object.freeze({ slot: item.slot, bytes: copied, filename, ...(Object.hasOwn(item, "description") ? { description: item.description as string } : {}) })
+    })
+    if (retained.length + uploads.length > DISCORD_LIMITS.channelMessageFiles) throw new RangeError()
+    if (Object.hasOwn(input, "content")) {
+      if (typeof input.content !== "string" || input.content.length > DISCORD_LIMITS.messageContentCharacters || CHANNEL_FILE_MESSAGE_CONTROL_PATTERN.test(input.content)) throw new RangeError()
+      encodeURIComponent(input.content)
+    }
+    return Object.freeze({ retained: Object.freeze(retained), uploads: Object.freeze(uploads), ...(Object.hasOwn(input, "content") ? { content: input.content as string } : {}) })
+  } catch { throw new RangeError("Discord message attachment edit input is invalid") }
+}
+function captureAttachmentEditOptions(value: RequestOptions): Readonly<RequestOptions> {
+  try {
+    assertAttachmentEditSerialization()
+    if (!value || typeof value !== "object" || utilTypes.isProxy(value)
+      || Object.getPrototypeOf(value) !== Object.prototype && Object.getPrototypeOf(value) !== null
+      || !Object.hasOwn(value, "signal") && "signal" in value) throw new RangeError()
+    return captureNativeRequestOptions(value)
+  } catch { throw new RangeError("Discord message attachment edit options are invalid or unavailable") }
+}
+function assertAttachmentEditNotAborted(options: Readonly<RequestOptions>): void {
+  const signal = Object.getOwnPropertyDescriptor(options, "signal")?.value as AbortSignal | undefined
+  if (signal && NATIVE_CREATION_SIGNAL_ABORTED.call(signal)) throw new DiscordTransportError("Discord message attachment edit was cancelled", "cancelled")
+}
+function capturedAttachmentEditResponse(value: unknown): unknown {
+  try {
+    const result = captureInviteTargetAuditValue(value)
+    if (!result || typeof result !== "object" || Array.isArray(result)) throw new RangeError()
+    return result
+  } catch { throw new DiscordTransportError("Discord message attachment edit response evidence is unavailable", "discord-client-error") }
+}
+
 function assertAttachmentFilename(filename: string): void {
   if (
     typeof filename !== "string"
@@ -10642,6 +10761,7 @@ export class DiscordClient {
             redirect: "error",
             signal,
           }
+          if (operation === "get_message_for_attachment_edit" || operation === "edit_message_attachments") Object.setPrototypeOf(requestInit, null)
           if (body !== undefined) requestInit.body = body
           response = await this.#fetch(url, requestInit)
         } catch (error) {
@@ -17151,6 +17271,87 @@ export class DiscordClient {
       multipartBody: form,
       suppressFailureCause: true,
     })
+  }
+
+  async getMessageForAttachmentEdit(
+    channelId: string,
+    messageId: string,
+    options: RequestOptions = {},
+  ): Promise<unknown> {
+    assertCanonicalPositiveSnowflake(channelId, "Discord attachment edit channel ID")
+    assertCanonicalPositiveSnowflake(messageId, "Discord attachment edit message ID")
+    const capturedOptions = captureAttachmentEditOptions(options)
+    assertAttachmentEditNotAborted(capturedOptions)
+    const raw: unknown = await this.#request("get_message_for_attachment_edit", `/channels/${channelId}/messages/${messageId}`, Object.assign(Object.create(null) as RequestParameters, {
+      ...capturedOptions,
+      automaticRateLimitRetry: false,
+      diagnosticRoute: "/channels/{channel.id}/messages/{message.id}",
+      expectedSuccessStatus: 200,
+      maxResponseBytes: MESSAGE_ATTACHMENT_EDIT_TRANSPORT_LIMITS.responseBytes,
+      suppressFailureCause: true,
+    }))
+    assertAttachmentEditNotAborted(capturedOptions)
+    const captured = capturedAttachmentEditResponse(raw)
+    assertAttachmentEditNotAborted(capturedOptions)
+    return captured
+  }
+
+  async editMessageAttachments(
+    channelId: string,
+    messageId: string,
+    input: EditMessageAttachmentsInput,
+    options: RequestOptions = {},
+  ): Promise<unknown> {
+    assertCanonicalPositiveSnowflake(channelId, "Discord attachment edit channel ID")
+    assertCanonicalPositiveSnowflake(messageId, "Discord attachment edit message ID")
+    const snapshot = snapshotMessageAttachmentEdit(input)
+    const capturedOptions = captureAttachmentEditOptions(options)
+    assertAttachmentEditNotAborted(capturedOptions)
+    const route = `/channels/${channelId}/messages/${messageId}`
+    const payload = {
+      allowed_mentions: { parse: [], roles: [], users: [], replied_user: false },
+      attachments: [...snapshot.retained.map(item => ({ id: item.id })), ...snapshot.uploads.map(item => ({
+        id: String(item.slot), filename: item.filename,
+        ...(Object.hasOwn(item, "description") ? { description: item.description } : {}),
+      }))],
+      ...(Object.hasOwn(snapshot, "content") ? { content: snapshot.content } : {}),
+    }
+    const parameters: RequestParameters = Object.assign(Object.create(null) as RequestParameters, {
+      ...capturedOptions,
+      automaticRateLimitRetry: false,
+      diagnosticRoute: "/channels/{channel.id}/messages/{message.id}",
+      expectedSuccessStatus: 200,
+      maxResponseBytes: MESSAGE_ATTACHMENT_EDIT_TRANSPORT_LIMITS.responseBytes,
+      suppressFailureCause: true,
+    })
+    if (snapshot.uploads.length === 0) {
+      if (new TextEncoder().encode(JSON.stringify(payload)).byteLength > MESSAGE_ATTACHMENT_EDIT_TRANSPORT_LIMITS.wireBytes) {
+        throw new RangeError("Discord message attachment edit encoded body exceeds the supported bound")
+      }
+      parameters.body = payload
+    } else {
+      try {
+        const form = new FormData()
+        form.set("payload_json", JSON.stringify(payload))
+        for (const file of snapshot.uploads) form.set(`files[${file.slot}]`, new Blob([file.bytes]), file.filename)
+        const request = new Request(`${this.#apiBaseUrl}${route}`, Object.assign(Object.create(null) as RequestInit, { method: "PATCH", body: form }))
+        const encoded = await ATTACHMENT_EDIT_ENCODE_MULTIPART.call(request)
+        assertAttachmentEditNotAborted(capturedOptions)
+        if (ATTACHMENT_EDIT_BLOB_SIZE.call(encoded) > MESSAGE_ATTACHMENT_EDIT_TRANSPORT_LIMITS.wireBytes) {
+          throw new RangeError()
+        }
+        parameters.multipartBody = encoded
+      } catch {
+        assertAttachmentEditNotAborted(capturedOptions)
+        throw new RangeError("Discord message attachment edit encoded body is invalid or exceeds the supported bound")
+      }
+    }
+    assertAttachmentEditNotAborted(capturedOptions)
+    const raw: unknown = await this.#request("edit_message_attachments", route, parameters)
+    assertAttachmentEditNotAborted(capturedOptions)
+    const captured = capturedAttachmentEditResponse(raw)
+    assertAttachmentEditNotAborted(capturedOptions)
+    return captured
   }
 
   getChannelFileMessage(

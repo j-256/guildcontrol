@@ -196,6 +196,7 @@ export const CONFIG_CAPABILITY_NAMES = Object.freeze([
   "announcementSubscriptionAudit",
   "announcementSubscriptionChanges",
   "attachments",
+  "messageAttachmentEditing",
   "automodAudit",
   "automodChanges",
   "banAudit",
@@ -342,6 +343,7 @@ export const CONFIG_SCOPE_NAMES = Object.freeze([
   "announcementSubscriptionSourceChannelIds",
   "announcementSubscriptionTargetChannelIds",
   "attachmentChannelIds",
+  "messageAttachmentEditChannelIds",
   "automodAlertChannelIds",
   "automodGuildIds",
   "banAuditGuildIds",
@@ -545,6 +547,7 @@ const CHANNEL_SCOPE_NAMES = Object.freeze([
   "announcementSubscriptionSourceChannelIds",
   "announcementSubscriptionTargetChannelIds",
   "attachmentChannelIds",
+  "messageAttachmentEditChannelIds",
   "automodAlertChannelIds",
   "channelCloneSourceIds",
   "channelDeletionIds",
@@ -807,6 +810,7 @@ const SOUNDBOARD_PLAYBACK_CHANNEL_SCOPE_DESCRIPTION = "Exact ordinary voice-chan
 const SOUNDBOARD_PLAYBACK_SOURCE_GUILD_SCOPE_DESCRIPTION = "Exact custom-sound source guild ID allowlist for guarded soundboard playback"
 
 function capabilityDescription(documentKey: string): string {
+  if (documentKey === "messageAttachmentEditing") return "Enable reviewed complete attachment-set edits of exact bot-owned guild messages"
   if (documentKey === "guildCommunityAudit") {
     return GUILD_COMMUNITY_AUDIT_CAPABILITY_DESCRIPTION
   }
@@ -930,6 +934,7 @@ function capabilityDescription(documentKey: string): string {
 }
 
 function scopeDescription(documentKey: string): string {
+  if (documentKey === "messageAttachmentEditChannelIds") return "Exact channel or thread ID allowlist for reviewed bot-owned message attachment edits"
   if (documentKey === "threadDiscoveryGuildIds") return "Exact canonical positive guild IDs for separately enabled metadata thread discovery and indexed search, within ordinary read scope"
   if (documentKey === "threadDiscoveryChannelIds") return "Exact canonical positive text, announcement, forum or media parent IDs for separately enabled thread discovery and search, within ordinary read scope"
   if (documentKey === "channelTypeConversionGuildIds") return "Exact canonical positive guild IDs for reviewed text and announcement channel conversions, within ordinary read scope"
@@ -1082,6 +1087,7 @@ const componentLinkOriginSchema = z.string()
   }, "must be an exact canonical HTTPS origin without a path, query, fragment, credentials, or trailing slash")
 
 function scopeEntryMaximum(name: ConnectorConfigScopeName): number {
+  if (name === "messageAttachmentEditChannelIds") return CONNECTOR_LIMITS.messageAttachmentEditChannelAllowlist
   if (name === "inviteTargetChangeGuildIds") return CONNECTOR_LIMITS.inviteTargetChangeGuildAllowlist
   if (name === "inviteTargetChangeChannelIds") return CONNECTOR_LIMITS.inviteTargetChangeChannelAllowlist
   if (name === "inviteTargetUserIds") return CONNECTOR_LIMITS.inviteTargetUserAllowlist
