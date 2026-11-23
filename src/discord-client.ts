@@ -12,6 +12,14 @@ import {
   STREAM_INVITE_LIMITS,
   type StreamInviteTransportTarget,
 } from "./stream-invite.js"
+import {
+  captureEmbeddedInviteValue,
+  captureEmbeddedInviteRequestOptions,
+  canonicalEmbeddedInviteId,
+  normalizeEmbeddedInviteTransportTarget,
+  EMBEDDED_INVITE_LIMITS,
+  type EmbeddedInviteTransportTarget,
+} from "./embedded-invite.js"
 import { exactIsoTimestampInstant } from "./exact-iso-timestamp.js"
 import {
   captureThreadDiscoveryData,
@@ -695,7 +703,7 @@ export interface CreateChannelInviteInput {
 }
 
 export interface CreateChannelSpecialInviteInput extends CreateChannelInviteInput {
-  readonly specialTarget: Readonly<StreamInviteTransportTarget>
+  readonly specialTarget: Readonly<StreamInviteTransportTarget | EmbeddedInviteTransportTarget>
 }
 
 export interface DiscordInviteTargetUsersJobStatus {
@@ -1976,6 +1984,8 @@ const DIRECT_STATIC_EMBED_SNAPSHOT_LIMITS = Object.freeze({
 })
 
 const NUMERIC_PROVIDER_CODE_OPERATIONS: ReadonlySet<DiscordRestOperation> = new Set([
+  "get_current_application_for_invite",
+  "get_invite_target_application",
   "get_invite_target_voice_state",
   "create_channel_special_invite",
   "get_special_invite",
@@ -2023,6 +2033,8 @@ const NUMERIC_PROVIDER_CODE_OPERATIONS: ReadonlySet<DiscordRestOperation> = new 
 ])
 
 const CONTENT_SENSITIVE_REST_OPERATIONS: ReadonlySet<DiscordRestOperation> = new Set([
+  "get_current_application_for_invite",
+  "get_invite_target_application",
   "get_invite_target_voice_state",
   "create_channel_special_invite",
   "get_special_invite",
@@ -2596,6 +2608,7 @@ const CREATE_CHANNEL_INVITE_INPUT_KEYS: ReadonlySet<string> = new Set([
   "temporaryMembership",
 ])
 const STREAM_INVITE_TARGET_TYPE = 1
+const EMBEDDED_APPLICATION_INVITE_TARGET_TYPE = 2
 
 function canonicalInviteRoleIds(value: unknown): boolean {
   if (!Array.isArray(value) || value.length > INVITE_LIMITS.roleIds) return false
@@ -5098,14 +5111,33 @@ function capturedStreamInviteResponse(value: unknown, maxBytes: number): unknown
   }
 }
 
-function capturedStreamInviteInput(value: CreateChannelSpecialInviteInput): CreateChannelSpecialInviteInput {
+function assertEmbeddedInviteNotAborted(options: Readonly<RequestOptions>): void {
+  if (options.signal && NATIVE_CREATION_SIGNAL_ABORTED.call(options.signal)) {
+    throw new DiscordTransportError("Discord embedded-invite request was cancelled", "cancelled")
+  }
+}
+
+function capturedEmbeddedInviteResponse(value: unknown, maxBytes: number): unknown {
+  try {
+    const captured = captureEmbeddedInviteValue(value)
+    if (!captured || typeof captured !== "object" || Array.isArray(captured)
+      || Buffer.byteLength(JSON.stringify(captured), "utf8") > maxBytes) throw new RangeError()
+    return captured
+  } catch {
+    throw new DiscordTransportError("Discord embedded-invite response evidence is unavailable", "discord-client-error")
+  }
+}
+
+function capturedSpecialInviteInput(value: CreateChannelSpecialInviteInput): CreateChannelSpecialInviteInput {
   const captured = captureStreamInviteValue(value)
   if (!captured || typeof captured !== "object" || Array.isArray(captured)
     || !Object.hasOwn(captured, "specialTarget")) {
     throw new RangeError("Discord stream-invite input requires a finite exact stream target")
   }
   const { specialTarget, ...finite } = captured
-  normalizeStreamInviteTransportTarget(specialTarget)
+  if (specialTarget && typeof specialTarget === "object" && !Array.isArray(specialTarget)
+    && Object.hasOwn(specialTarget, "kind") && specialTarget.kind === "embedded-application") normalizeEmbeddedInviteTransportTarget(specialTarget)
+  else normalizeStreamInviteTransportTarget(specialTarget)
   assertCreateChannelInviteInput(finite)
   for (const id of finite.roleIds) canonicalStreamInviteId(id)
   if (finite.targetUserIds !== null) {
@@ -14517,6 +14549,50 @@ export class DiscordClient {
     return projectGuildVanityUrl(response)
   }
 
+  async getCurrentApplicationForInvite(
+    options: RequestOptions = {},
+  ): Promise<unknown> {
+    const captured = captureEmbeddedInviteRequestOptions(options)
+    assertEmbeddedInviteNotAborted(captured)
+    const response = await this.#request<unknown>(
+      "get_current_application_for_invite",
+      "/applications/@me",
+      {
+        ...captured,
+        automaticRateLimitRetry: false,
+        diagnosticRoute: "/applications/@me",
+        expectedSuccessStatus: 200,
+        maxResponseBytes: EMBEDDED_INVITE_LIMITS.applicationResponseBytes,
+        suppressFailureCause: true,
+      },
+    )
+    assertEmbeddedInviteNotAborted(captured)
+    return capturedEmbeddedInviteResponse(response, EMBEDDED_INVITE_LIMITS.applicationResponseBytes)
+  }
+
+  async getInviteTargetApplication(
+    applicationId: string,
+    options: RequestOptions = {},
+  ): Promise<unknown> {
+    canonicalEmbeddedInviteId(applicationId)
+    const captured = captureEmbeddedInviteRequestOptions(options)
+    assertEmbeddedInviteNotAborted(captured)
+    const response = await this.#request<unknown>(
+      "get_invite_target_application",
+      `/applications/${applicationId}`,
+      {
+        ...captured,
+        automaticRateLimitRetry: false,
+        diagnosticRoute: "/applications/{application.id}",
+        expectedSuccessStatus: 200,
+        maxResponseBytes: EMBEDDED_INVITE_LIMITS.applicationResponseBytes,
+        suppressFailureCause: true,
+      },
+    )
+    assertEmbeddedInviteNotAborted(captured)
+    return capturedEmbeddedInviteResponse(response, EMBEDDED_INVITE_LIMITS.applicationResponseBytes)
+  }
+
   async getInviteTargetVoiceState(
     guildId: string,
     userId: string,
@@ -14549,21 +14625,24 @@ export class DiscordClient {
     options: RequestOptions = {},
   ): Promise<unknown> {
     canonicalStreamInviteId(channelId)
-    const capturedInput = capturedStreamInviteInput(input)
-    const captured = captureStreamInviteRequestOptions(options)
-    if (typeof auditReason !== "string") throw new RangeError("Discord stream-invite audit reason is invalid")
+    const capturedInput = capturedSpecialInviteInput(input)
+    const embedded = capturedInput.specialTarget.kind === "embedded-application"
+    const captured = embedded ? captureEmbeddedInviteRequestOptions(options) : captureStreamInviteRequestOptions(options)
+    const auditError = embedded ? "Discord embedded-invite audit reason is invalid" : "Discord stream-invite audit reason is invalid"
+    if (typeof auditReason !== "string") throw new RangeError(auditError)
     try {
       encodeDiscordAuditReason(auditReason)
     } catch {
-      throw new RangeError("Discord stream-invite audit reason is invalid")
+      throw new RangeError(auditError)
     }
     const payload: Record<string, unknown> = {
       max_age: capturedInput.maxAgeSeconds,
       max_uses: capturedInput.maxUses,
       temporary: capturedInput.temporaryMembership,
       unique: true,
-      target_type: STREAM_INVITE_TARGET_TYPE,
-      target_user_id: capturedInput.specialTarget.userId,
+      ...(capturedInput.specialTarget.kind === "embedded-application"
+        ? { target_type: EMBEDDED_APPLICATION_INVITE_TARGET_TYPE, target_application_id: capturedInput.specialTarget.applicationId }
+        : { target_type: STREAM_INVITE_TARGET_TYPE, target_user_id: capturedInput.specialTarget.userId }),
     }
     if (capturedInput.roleIds.length > 0) payload.role_ids = [...capturedInput.roleIds]
     let multipartBody: FormData | undefined
@@ -14576,7 +14655,8 @@ export class DiscordClient {
         "target-users.csv",
       )
     }
-    assertStreamInviteNotAborted(captured)
+    if (embedded) assertEmbeddedInviteNotAborted(captured)
+    else assertStreamInviteNotAborted(captured)
     const response = await this.#request<unknown>(
       "create_channel_special_invite",
       `/channels/${channelId}/invites`,
@@ -14587,10 +14667,14 @@ export class DiscordClient {
         ...(multipartBody === undefined ? { body: payload } : { multipartBody }),
         diagnosticRoute: "/channels/{channel.id}/invites",
         expectedSuccessStatus: 200,
-        maxResponseBytes: STREAM_INVITE_LIMITS.inviteResponseBytes,
+        maxResponseBytes: embedded ? EMBEDDED_INVITE_LIMITS.inviteResponseBytes : STREAM_INVITE_LIMITS.inviteResponseBytes,
         suppressFailureCause: true,
       },
     )
+    if (embedded) {
+      assertEmbeddedInviteNotAborted(captured)
+      return capturedEmbeddedInviteResponse(response, EMBEDDED_INVITE_LIMITS.inviteResponseBytes)
+    }
     assertStreamInviteNotAborted(captured)
     return capturedStreamInviteResponse(response, STREAM_INVITE_LIMITS.inviteResponseBytes)
   }

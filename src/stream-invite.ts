@@ -1,6 +1,7 @@
 import { isDeepStrictEqual, types as utilTypes } from "node:util"
 import { captureChannelMoveSyncData, captureChannelMoveSyncValue } from "./channel-move-sync.js"
 import { DISCORD_CHANNEL_FLAGS, DISCORD_CHANNEL_TYPES, DISCORD_LIMITS, DISCORD_SNOWFLAKE_MAX } from "./constants.js"
+import { normalizeEmbeddedInviteTarget } from "./embedded-invite.js"
 import { normalizeEventInviteAssociation } from "./event-invite.js"
 import { normalizeExactIsoTimestamp } from "./exact-iso-timestamp.js"
 import type { InviteCreationAccessEvidence } from "./invite-service.js"
@@ -36,7 +37,7 @@ export function canonicalStreamInviteId(value: unknown): string {
 }
 export interface StreamInviteSpecialTarget { kind: "stream"; userId: string; acknowledgeStreamExposure: true }
 export interface StreamInviteTransportTarget { kind: "stream"; userId: string }
-export type InviteCreationSelection = "ordinary" | "event" | "stream"
+export type InviteCreationSelection = "ordinary" | "event" | "stream" | "embedded-application"
 export interface StreamInviteExpected { guildId: string; channelId: string; userId: string }
 export interface StreamInviteVoiceView extends StreamInviteExpected {
   streamingObserved: true
@@ -96,7 +97,12 @@ export function classifyInviteCreationSelection(value: unknown): InviteCreationS
     const raw = safeEnvelope(value), event = Object.hasOwn(raw, "eventAssociation"), stream = Object.hasOwn(raw, "specialTarget")
     if (event && stream) fail()
     if (event) { normalizeEventInviteAssociation(raw.eventAssociation); return "event" }
-    if (stream) { normalizeStreamInviteTarget(raw.specialTarget); return "stream" }
+    if (stream) {
+      const target = record(captureStreamInviteData(raw.specialTarget))
+      if (Object.hasOwn(target, "kind") && target.kind === "embedded-application") { normalizeEmbeddedInviteTarget(target); return "embedded-application" }
+      normalizeStreamInviteTarget(target)
+      return "stream"
+    }
     return "ordinary"
   } catch { fail("input") }
 }

@@ -103,11 +103,14 @@ export * from "./invite-service.js"
 export * from "./event-invite.js"
 export * from "./event-invite-service.js"
 export * from "./stream-invite.js"
+export * from "./embedded-invite.js"
 export {
   SelectedInviteService,
   normalizeSelectedInviteCreationRequest,
   normalizeStreamInviteCreationRequest,
+  normalizeEmbeddedInviteCreationRequest,
   streamInviteCapabilityByteBound,
+  embeddedInviteCapabilityByteBound,
   type SelectedInviteServiceClient,
   type SelectedInviteServiceOptions,
   type SelectedInviteCreationRequest,
@@ -118,6 +121,10 @@ export {
   type StreamInviteCreationPlan,
   type StreamInviteCreationResult,
   type NormalizedStreamInviteCreationRequest,
+  type EmbeddedInviteCreationRequest,
+  type EmbeddedInviteCreationPlan,
+  type EmbeddedInviteCreationResult,
+  type NormalizedEmbeddedInviteCreationRequest,
 } from "./selected-invite-service.js"
 export * from "./message-attachment-read-service.js"
 export * from "./message-pin-service.js"

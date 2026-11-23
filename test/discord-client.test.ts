@@ -15312,6 +15312,7 @@ test("Discord stream-invite transport preserves the independent acceptance and p
         const expected = { max_age: 600, max_uses: 3, temporary: false, unique: true, target_type: 1, target_user_id: "400", ...(roles.length ? { role_ids: roles } : {}) }
         if (acceptance === null) {
           assert.equal(new Headers(options?.headers).get("Content-Type"), "application/json")
+          assert.equal(String(options?.body), JSON.stringify(expected))
           assert.deepEqual(JSON.parse(String(options?.body)), expected)
         } else {
           assert.equal(new Headers(options?.headers).has("Content-Type"), false)
@@ -15320,6 +15321,7 @@ test("Discord stream-invite transport preserves the independent acceptance and p
           const serialized = new Request(url, options)
           const parsed = await serialized.formData()
           assert.deepEqual([...parsed.keys()], ["payload_json", "target_users_file"])
+          assert.equal(String(parsed.get("payload_json")), JSON.stringify(expected))
           assert.deepEqual(JSON.parse(String(parsed.get("payload_json"))), expected)
           const file = parsed.get("target_users_file")
           assert.ok(file instanceof File)
@@ -15464,5 +15466,219 @@ test("Discord stream-invite transport preserves native private cancellation acro
     Object.setPrototypeOf(hostile, new Proxy(AbortSignal.prototype, { getPrototypeOf() { callbacks++; return AbortSignal.prototype } }))
     await assert.rejects(invokeStreamInvite(client, method, { signal: hostile }))
   }
+  assert.equal(callbacks, 0)
+}))
+
+const EMBEDDED_INVITE_INPUT = { ...STREAM_INVITE_INPUT, specialTarget: { kind: "embedded-application" as const, applicationId: "600" } }
+const EMBEDDED_APPLICATION_RAW = { id: "600", flags_new: "131072", flags: 131072, name: "private-embedded-application-name", owner: { id: "900", username: "private-embedded-owner" }, future: { unchanged: true } }
+const EMBEDDED_INVITE_RAW = { ...STREAM_INVITE_RAW, code: "synthetic-embedded-invite-code", target_type: 2, target_user: null, target_application: EMBEDDED_APPLICATION_RAW }
+type EmbeddedInviteTransportMethod = "current" | "target" | "create" | "resolve"
+const EMBEDDED_INVITE_METHODS: readonly EmbeddedInviteTransportMethod[] = ["current", "target", "create", "resolve"]
+function invokeEmbeddedInvite(client: DiscordClient, method: EmbeddedInviteTransportMethod, options: { signal?: AbortSignal } = {}) {
+  if (method === "current") return client.getCurrentApplicationForInvite(options)
+  if (method === "target") return client.getInviteTargetApplication("600", options)
+  if (method === "create") return client.createChannelSpecialInvite("200", EMBEDDED_INVITE_INPUT, "local embedded review", options)
+  return client.getSpecialInvite(EMBEDDED_INVITE_RAW.code, options)
+}
+
+test("Discord embedded-invite transport reads current and exact application metadata once without substituting identity or projecting raw proof", () => withEventInviteOfflineTraffic(async () => {
+  const trace: Array<{ method: string | undefined; path: string; query: string }> = []
+  const client = streamInviteClient(async (input, options) => {
+    const url = new URL(String(input))
+    trace.push({ method: options?.method, path: url.pathname, query: url.search })
+    return jsonResponse(url.pathname.endsWith("/@me") ? { ...EMBEDDED_APPLICATION_RAW, id: "500" } : EMBEDDED_APPLICATION_RAW)
+  })
+  assert.equal(typeof client.getCurrentApplicationForInvite, "function", "The selected strict current-application API must exist")
+  assert.equal(typeof client.getInviteTargetApplication, "function", "The selected strict exact-application API must exist")
+  const own = await client.getCurrentApplicationForInvite()
+  const other = await client.getInviteTargetApplication("600")
+  assert.deepEqual(own, { ...EMBEDDED_APPLICATION_RAW, id: "500" })
+  assert.deepEqual(other, EMBEDDED_APPLICATION_RAW)
+  assert.equal(Object.isFrozen(own), true)
+  assert.equal(Object.isFrozen((other as typeof EMBEDDED_APPLICATION_RAW).owner), true)
+  assert.deepEqual(trace, [
+    { method: "GET", path: "/api/v10/applications/@me", query: "" },
+    { method: "GET", path: "/api/v10/applications/600", query: "" },
+  ])
+  const unavailable = { id: "600", owner: null }
+  assert.deepEqual(await streamInviteClient(async () => jsonResponse(unavailable)).getInviteTargetApplication("600"), unavailable)
+}))
+
+test("Discord embedded-invite transport compiles only application targets through each independent acceptance and role combination", () => withEventInviteOfflineTraffic(async () => {
+  for (const applicationId of ["500", "600"]) for (const acceptance of [null, ["300", "301"]]) for (const roleIds of [[], ["700", "701"]]) {
+    const input = { ...EMBEDDED_INVITE_INPUT, specialTarget: { kind: "embedded-application" as const, applicationId }, roleIds: [...roleIds], targetUserIds: acceptance === null ? null : [...acceptance] }
+    let calls = 0
+    const client = streamInviteClient(async (url, options) => {
+      calls++
+      assert.equal(new URL(String(url)).pathname, "/api/v10/channels/200/invites")
+      assert.equal(options?.method, "POST")
+      input.specialTarget.applicationId = "999"
+      input.roleIds[0] = "998"
+      if (input.targetUserIds) input.targetUserIds[0] = "997"
+      const expected = { max_age: 600, max_uses: 3, temporary: false, unique: true, target_type: 2, target_application_id: applicationId, ...(roleIds.length ? { role_ids: roleIds } : {}) }
+      assert.equal(new Headers(options?.headers).get("X-Audit-Log-Reason"), "local%20embedded%20review")
+      if (acceptance === null) {
+        assert.equal(new Headers(options?.headers).get("Content-Type"), "application/json")
+        assert.deepEqual(JSON.parse(String(options?.body)), expected)
+      } else {
+        assert.equal(new Headers(options?.headers).has("Content-Type"), false)
+        assert.ok(options?.body instanceof FormData)
+        const parsed = await new Request(url, options).formData()
+        assert.deepEqual([...parsed.keys()], ["payload_json", "target_users_file"])
+        assert.deepEqual(JSON.parse(String(parsed.get("payload_json"))), expected)
+        const file = parsed.get("target_users_file")
+        assert.ok(file instanceof File)
+        assert.equal(file.name, "target-users.csv")
+        assert.equal(file.type, "text/csv")
+        assert.equal(await file.text(), "user_id\n300\n301\n")
+      }
+      return jsonResponse(EMBEDDED_INVITE_RAW)
+    })
+    assert.deepEqual(await client.createChannelSpecialInvite("200", input, "local embedded review"), EMBEDDED_INVITE_RAW)
+    assert.equal(calls, 1)
+  }
+  const client = streamInviteClient(async input => {
+    assert.equal(new URL(String(input)).pathname, "/api/v10/invites/synthetic-embedded-invite-code")
+    assert.equal(new URL(String(input)).search, "")
+    return jsonResponse(EMBEDDED_INVITE_RAW)
+  })
+  assert.deepEqual(await client.getSpecialInvite(EMBEDDED_INVITE_RAW.code), EMBEDDED_INVITE_RAW)
+}))
+
+test("Discord embedded-invite transport refuses contradictory public hostile and noncanonical selectors before callbacks or HTTP", () => withEventInviteOfflineTraffic(async () => {
+  let callbacks = 0, calls = 0
+  const client = streamInviteClient(async () => { calls++; return jsonResponse(EMBEDDED_APPLICATION_RAW) })
+  for (const specialTarget of [
+    { kind: "embedded-application", applicationId: "600", acknowledgeApplicationLaunch: true },
+    { kind: "embedded-application", applicationId: "600", userId: "400" },
+    { kind: "stream", applicationId: "600", userId: "400" },
+    { kind: "embedded-application", applicationId: undefined },
+    { kind: "embedded-application", applicationId: "0600" },
+    { kind: "embedded-application", applicationId: "18446744073709551616" },
+    { kind: "embedded-application" },
+    { kind: "future", applicationId: "600" },
+    Object.defineProperty({ kind: "embedded-application" }, "applicationId", { enumerable: true, get() { callbacks++; return "600" } }),
+    new Proxy({}, { ownKeys() { callbacks++; return [] } }),
+    Object.assign(Object.create({ applicationId: "600" }), { kind: "embedded-application" }),
+  ]) await assert.rejects(client.createChannelSpecialInvite("200", { ...EMBEDDED_INVITE_INPUT, specialTarget } as never, "local embedded review"))
+  for (const input of [
+    { ...EMBEDDED_INVITE_INPUT, target_application_id: "600" }, { ...EMBEDDED_INVITE_INPUT, target_type: 2 },
+    { ...EMBEDDED_INVITE_INPUT, maxAgeSeconds: 0 }, { ...EMBEDDED_INVITE_INPUT, maxUses: 0 },
+    { ...EMBEDDED_INVITE_INPUT, roleIds: ["700"], temporaryMembership: true },
+    { ...EMBEDDED_INVITE_INPUT, targetUserIds: ["300", "300"] },
+  ]) await assert.rejects(client.createChannelSpecialInvite("200", input as never, "local embedded review"))
+  for (const id of ["0", "0600", "18446744073709551616", "@me", "1/../../applications/@me", { toString() { callbacks++; return "600" } }]) await assert.rejects(client.getInviteTargetApplication(id as never))
+  for (const method of EMBEDDED_INVITE_METHODS) for (const options of [
+    { authentication: "none" }, { expectedSuccessStatus: 204 }, { automaticRateLimitRetry: true }, { body: {} }, { apiBaseUrl: "https://private-embedded.invalid" },
+    Object.defineProperty({}, "signal", { enumerable: true, get() { callbacks++; return new AbortController().signal } }),
+    new Proxy({}, { ownKeys() { callbacks++; return [] } }), Object.create({ signal: new AbortController().signal }),
+  ]) await assert.rejects(invokeEmbeddedInvite(client, method, options as never))
+  assert.equal(callbacks, 0)
+  assert.equal(calls, 0)
+}))
+
+test("Discord embedded-invite transport requires exact200 and keeps only private-route numeric diagnostics without retries", () => withEventInviteOfflineTraffic(async () => {
+  for (const method of EMBEDDED_INVITE_METHODS) {
+    for (const status of [201, 202, 204, 400, 408, 429, 503]) for (const code of [50013, "50013", -1, 1.5, Number.MAX_SAFE_INTEGER + 1, null]) {
+      let calls = 0
+      const observations: RecordedObservation[] = []
+      const client = streamInviteClient(async () => { calls++; return status === 204 ? new Response(null, { status }) : jsonResponse({ code, message: "private-embedded-provider", retry_after: 0.001 }, status) }, recordingObserver(observations))
+      await assert.rejects(invokeEmbeddedInvite(client, method), error => {
+        assert.ok(error instanceof Error)
+        assert.equal(Object.hasOwn(error, "cause"), false)
+        if (error instanceof DiscordApiError) assert.equal(error.code, code === 50013 ? 50013 : undefined)
+        assert.doesNotMatch(String(error) + JSON.stringify(error) + JSON.stringify(observations), /private-embedded|synthetic-embedded-invite-code|synthetic-stream-invite-token|\/600/u)
+        return true
+      })
+      assert.equal(calls, 1)
+    }
+    for (const bodyFailure of [false, true]) {
+      let calls = 0
+      const client = streamInviteClient(async () => {
+        calls++
+        if (!bodyFailure) throw new Error("private-embedded-network")
+        const response = new Response(null, { status: 200 })
+        Object.defineProperty(response, "text", { value: async () => { throw new Error("private-embedded-body") } })
+        return response
+      })
+      await assert.rejects(invokeEmbeddedInvite(client, method), error => {
+        assert.ok(error instanceof Error)
+        assert.equal(Object.hasOwn(error, "cause"), false)
+        assert.doesNotMatch(String(error) + JSON.stringify(error), /private-embedded/u)
+        return true
+      })
+      assert.equal(calls, 1)
+    }
+  }
+}))
+
+test("Discord embedded-invite transport bounds each raw application and invite graph without inventing missing eligibility", () => withEventInviteOfflineTraffic(async () => {
+  for (const method of EMBEDDED_INVITE_METHODS) {
+    const cap = 262_144, base = JSON.stringify({ future: "" })
+    let body = base.replace('"future":""', `"future":"${"x".repeat(cap - Buffer.byteLength(base) - 2)}é"`)
+    const client = streamInviteClient(async () => new Response(body, { status: 200 }))
+    assert.equal(Buffer.byteLength(body), cap)
+    assert.deepEqual(await invokeEmbeddedInvite(client, method), JSON.parse(body))
+    body = body.replace("é", "éx")
+    await assert.rejects(invokeEmbeddedInvite(client, method), /local response bound/u)
+    for (const raw of [null, [], "private-embedded-body", { future: "\ud800" }, { future: Array(1001).fill(null) }, Object.fromEntries(Array.from({ length: 129 }, (_, index) => [String(index), null]))]) {
+      body = JSON.stringify(raw)
+      await assert.rejects(invokeEmbeddedInvite(client, method))
+    }
+    for (const raw of ["", "{malformed", '{"toJSON":"private-embedded"}', '{"__proto__":{}}']) { body = raw; await assert.rejects(invokeEmbeddedInvite(client, method)) }
+    let nested: unknown = null
+    for (let i = 0; i < 18; i++) nested = { nested }
+    body = JSON.stringify(nested)
+    await assert.rejects(invokeEmbeddedInvite(client, method))
+  }
+}))
+
+test("Discord embedded-invite transport retains native private cancellation when caller options and abort properties change", () => withEventInviteOfflineTraffic(async () => {
+  let callbacks = 0
+  for (const method of EMBEDDED_INVITE_METHODS) {
+    let calls = 0
+    const early = new AbortController()
+    early.abort(new Error("private-embedded-abort"))
+    const client = streamInviteClient(async () => { calls++; return jsonResponse(EMBEDDED_APPLICATION_RAW) })
+    await assert.rejects(invokeEmbeddedInvite(client, method, { signal: early.signal }))
+    assert.equal(calls, 0)
+    const late = new AbortController(), options: { signal?: AbortSignal } = { signal: late.signal }
+    const delayed = streamInviteClient(async () => {
+      calls++
+      const response = new Response(null, { status: 200 })
+      Object.defineProperty(response, "text", { value: async () => {
+        delete options.signal
+        Object.defineProperty(late.signal, "aborted", { get() { callbacks++; return false } })
+        Object.defineProperty(late.signal, "throwIfAborted", { value() { callbacks++ } })
+        late.abort(new Error("private-embedded-abort"))
+        return JSON.stringify(EMBEDDED_APPLICATION_RAW)
+      } })
+      return response
+    })
+    await assert.rejects(invokeEmbeddedInvite(delayed, method, options), error => {
+      assert.ok(error instanceof Error)
+      assert.equal(Object.hasOwn(error, "cause"), false)
+      assert.doesNotMatch(String(error) + JSON.stringify(error), /private-embedded/u)
+      return true
+    })
+    assert.equal(calls, 1)
+  }
+  assert.equal(callbacks, 0)
+}))
+
+test("Discord special-invite transport never reads an inherited target discriminant before own-key validation", () => withEventInviteOfflineTraffic(async () => {
+  let callbacks = 0, calls = 0
+  const client = streamInviteClient(async () => { calls++; return jsonResponse(EMBEDDED_INVITE_RAW) })
+  const previous = Object.getOwnPropertyDescriptor(Object.prototype, "kind")
+  try {
+    Object.defineProperty(Object.prototype, "kind", { configurable: true, get() { callbacks++; return "embedded-application" } })
+    for (const specialTarget of [{ applicationId: "600" }, { userId: "400" }]) {
+      await assert.rejects(client.createChannelSpecialInvite("200", { ...EMBEDDED_INVITE_INPUT, specialTarget } as never, "local embedded review"))
+    }
+  } finally {
+    if (previous) Object.defineProperty(Object.prototype, "kind", previous)
+    else Reflect.deleteProperty(Object.prototype, "kind")
+  }
+  assert.equal(calls, 0)
   assert.equal(callbacks, 0)
 }))

@@ -1301,6 +1301,7 @@ export type InviteCreationActivityStatus =
   | "uncertain"
 
 export interface InviteCreationActivity {
+  embeddedTargetApplicationId?: string
   scheduledEventId?: string
   streamTargetUserId?: string
   capabilityFileWritten: boolean
@@ -5505,6 +5506,8 @@ function parseInviteDeletionActivity(
   }
 }
 
+const INVITE_ACTIVITY_PURPOSE_SELECTORS = Object.freeze(["scheduledEventId", "streamTargetUserId", "embeddedTargetApplicationId"] as const)
+
 function parseInviteCreationActivity(
   value: unknown,
 ): InviteCreationActivity | undefined {
@@ -5512,8 +5515,7 @@ function parseInviteCreationActivity(
   const record = value as Record<string, unknown>
   if (
     Object.keys(record).sort().join("\0") !== [
-      ...(Object.hasOwn(record, "scheduledEventId") ? ["scheduledEventId"] : []),
-      ...(Object.hasOwn(record, "streamTargetUserId") ? ["streamTargetUserId"] : []),
+      ...INVITE_ACTIVITY_PURPOSE_SELECTORS.filter(key => Object.hasOwn(record, key)),
       "capabilityFileWritten",
       "channelId",
       "error",
@@ -5528,17 +5530,12 @@ function parseInviteCreationActivity(
       "timestamp",
       "verification",
     ].sort().join("\0")
-    || (Object.hasOwn(record, "scheduledEventId") && Object.hasOwn(record, "streamTargetUserId"))
-    || (Object.hasOwn(record, "streamTargetUserId") && (
-      typeof record.streamTargetUserId !== "string"
-      || !/^[1-9][0-9]{0,19}$/u.test(record.streamTargetUserId)
-      || BigInt(record.streamTargetUserId) > DISCORD_SNOWFLAKE_MAX
-    ))
-    || (Object.hasOwn(record, "scheduledEventId") && (
-      typeof record.scheduledEventId !== "string"
-      || !/^[1-9][0-9]{0,19}$/u.test(record.scheduledEventId)
-      || BigInt(record.scheduledEventId) > DISCORD_SNOWFLAKE_MAX
-    ))
+    || INVITE_ACTIVITY_PURPOSE_SELECTORS.filter(key => Object.hasOwn(record, key)).length > 1
+    || INVITE_ACTIVITY_PURPOSE_SELECTORS.some(key => {
+      if (!Object.hasOwn(record, key)) return false
+      const selected = record[key]
+      return typeof selected !== "string" || !/^[1-9][0-9]{0,19}$/u.test(selected) || BigInt(selected) > DISCORD_SNOWFLAKE_MAX
+    })
     || record.schemaVersion !== SCHEMA_VERSION
     || record.kind !== "invite-creation"
     || typeof record.id !== "string"
@@ -5591,6 +5588,7 @@ function parseInviteCreationActivity(
   return {
     ...(Object.hasOwn(record, "scheduledEventId") ? { scheduledEventId: record.scheduledEventId as string } : {}),
     ...(Object.hasOwn(record, "streamTargetUserId") ? { streamTargetUserId: record.streamTargetUserId as string } : {}),
+    ...(Object.hasOwn(record, "embeddedTargetApplicationId") ? { embeddedTargetApplicationId: record.embeddedTargetApplicationId as string } : {}),
     capabilityFileWritten: record.capabilityFileWritten,
     channelId: record.channelId,
     error: record.error,
@@ -7614,7 +7612,7 @@ function parseWebhookAvatarActivity(value: object): WebhookCreationActivity | We
   return parsed ? { ...parsed, avatarAction: record.avatarAction as "set" | "clear" } : undefined
 }
 
-function activityOwnFieldSelection(value: unknown, selector: "streamTargetUserId" | "scheduledEventId" | "requestedSuppressed" | typeof STAGE_SELF_ACTIVITY_SELECTORS[number] | typeof CHANNEL_MOVE_SYNC_ACTIVITY_SELECTORS[number] | typeof CHANNEL_TYPE_CONVERSION_ACTIVITY_SELECTORS[number]): "selected" | "none" | "invalid" {
+function activityOwnFieldSelection(value: unknown, selector: "embeddedTargetApplicationId" | "streamTargetUserId" | "scheduledEventId" | "requestedSuppressed" | typeof STAGE_SELF_ACTIVITY_SELECTORS[number] | typeof CHANNEL_MOVE_SYNC_ACTIVITY_SELECTORS[number] | typeof CHANNEL_TYPE_CONVERSION_ACTIVITY_SELECTORS[number]): "selected" | "none" | "invalid" {
   if (!value || typeof value !== "object") return "none"
   if (utilTypes.isProxy(value)) return "invalid"
   const own = Object.getOwnPropertyDescriptor(value, selector)
@@ -7645,6 +7643,8 @@ function channelMoveSyncActivitySelection(value: unknown): "selected" | "none" |
 function parseActivityEntry(value: unknown): ActivityEntry | undefined {
   if (value && typeof value === "object") {
     if (utilTypes.isProxy(value)) return undefined
+    const embeddedSelection = activityOwnFieldSelection(value, "embeddedTargetApplicationId")
+    if (embeddedSelection === "invalid") return undefined
     const streamSelection = activityOwnFieldSelection(value, "streamTargetUserId")
     if (streamSelection === "invalid") return undefined
     const eventSelection = activityOwnFieldSelection(value, "scheduledEventId")
@@ -7667,7 +7667,7 @@ function parseActivityEntry(value: unknown): ActivityEntry | undefined {
     if (kind && "value" in kind && kind.value === "invite-creation") {
       try { return parseInviteCreationActivity(captureEventInviteValue(value)) } catch { return undefined }
     }
-    if (streamSelection === "selected") return undefined
+    if (streamSelection === "selected" || embeddedSelection === "selected") return undefined
     if (Object.hasOwn(value, "scheduledEventId")) return parseAssociatedStageActivity(value)
     if (Object.hasOwn(value, "initialOverwriteMode")) return parseInitialChannelOverwriteActivity(value)
     if (Object.hasOwn(value, "avatarAction")) return parseWebhookAvatarActivity(value)
@@ -7752,7 +7752,7 @@ export class JsonlActivityLog implements ActivityStore {
 
   async append(entry: ActivityEntry): Promise<void> {
     const normalized = parseActivityEntry(entry) || (
-      !utilTypes.isProxy(entry) && !Object.hasOwn(entry, "avatarAction") && !Object.hasOwn(entry, "initialOverwriteMode") && activityOwnFieldSelection(entry, "streamTargetUserId") === "none" && activityOwnFieldSelection(entry, "scheduledEventId") === "none" && !Object.hasOwn(entry, "requestedTimeoutUntil") && activityOwnFieldSelection(entry, "requestedSuppressed") === "none" && stageSelfActivitySelection(entry) === "none" && channelMoveSyncActivitySelection(entry) === "none" && channelTypeConversionActivitySelection(entry) === "none" && entry.kind === "member-verification-change"
+      !utilTypes.isProxy(entry) && !Object.hasOwn(entry, "avatarAction") && !Object.hasOwn(entry, "initialOverwriteMode") && activityOwnFieldSelection(entry, "embeddedTargetApplicationId") === "none" && activityOwnFieldSelection(entry, "streamTargetUserId") === "none" && activityOwnFieldSelection(entry, "scheduledEventId") === "none" && !Object.hasOwn(entry, "requestedTimeoutUntil") && activityOwnFieldSelection(entry, "requestedSuppressed") === "none" && stageSelfActivitySelection(entry) === "none" && channelMoveSyncActivitySelection(entry) === "none" && channelTypeConversionActivitySelection(entry) === "none" && entry.kind === "member-verification-change"
         ? parseMemberVerificationActivity({
             desiredBypassesVerification: entry.desiredBypassesVerification,
             error: entry.error,

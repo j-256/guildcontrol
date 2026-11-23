@@ -364,6 +364,8 @@ test("configuration strictly parses the MCP tool surface and risk-separated tool
     inviteCreationEnabled: false,
     eventInviteCreationEnabled: false,
     streamInviteCreationEnabled: false,
+    embeddedAppInviteCreationEnabled: false,
+    inviteTargetApplicationIds: [],
     inviteStreamUserIds: [],
     eventInviteGuildIds: [],
     eventInviteIds: [],
@@ -1937,6 +1939,8 @@ test("configuration and policy require an exact administration guild and protect
     inviteCreationEnabled: false,
     eventInviteCreationEnabled: false,
     streamInviteCreationEnabled: false,
+    embeddedAppInviteCreationEnabled: false,
+    inviteTargetApplicationIds: [],
     inviteStreamUserIds: [],
     eventInviteGuildIds: [],
     eventInviteIds: [],
@@ -6025,6 +6029,8 @@ test("scope policy enforces guild, read channel, and deletion channel allowlists
     inviteCreationEnabled: false,
     eventInviteCreationEnabled: false,
     streamInviteCreationEnabled: false,
+    embeddedAppInviteCreationEnabled: false,
+    inviteTargetApplicationIds: [],
     inviteStreamUserIds: [],
     eventInviteGuildIds: [],
     eventInviteIds: [],
@@ -7546,4 +7552,46 @@ test("stream invite authority is separate from ordinary creation and exact accep
   ids.clear(); ids.add(OTHER_USER_ID)
   assert.doesNotThrow(() => copied.assertStreamInviteCreationAllowed(GUILD_ID, CHANNEL_ID, USER_ID))
   assert.throws(() => copied.assertStreamInviteCreationAllowed(GUILD_ID, CHANNEL_ID, OTHER_USER_ID), PolicyError)
+})
+
+
+test("embedded application invite authority is separate from connector identity and acceptance", async context => {
+  const capabilityRoot = await realpath(await mkdtemp(join(tmpdir(), "guildcontrol-embedded-invite-policy-")))
+  context.after(() => rm(capabilityRoot, { recursive: true, force: true }))
+  const base = { token: TOKEN, capabilities: { inviteCreation: true }, readScope: { guildIds: [GUILD_ID], channelIds: [CHANNEL_ID] }, scopes: { inviteCreationChannelIds: [CHANNEL_ID], inviteTargetApplicationIds: [APPLICATION_ID] }, storage: { inviteCapabilityRoots: [capabilityRoot] } }
+  const ordinary = loadConnectorConfig(base)
+  assert.equal(ordinary.allowEmbeddedAppInviteCreation, false)
+  assert.doesNotThrow(() => new ScopePolicy(ordinary).assertGuildInviteCreatable(GUILD_ID, CHANNEL_ID))
+  assert.throws(() => new ScopePolicy(ordinary).assertEmbeddedAppInviteCreationAllowed(GUILD_ID, CHANNEL_ID, APPLICATION_ID), PolicyError)
+  const enabled = { ...base, capabilities: { ...base.capabilities, embeddedAppInviteCreation: true } }
+  const loaded = loadConnectorConfig(enabled), policy = new ScopePolicy(loaded)
+  assert.doesNotThrow(() => policy.assertEmbeddedAppInviteCreationAllowed(GUILD_ID, CHANNEL_ID, APPLICATION_ID))
+  assert.equal(policy.describe().embeddedAppInviteCreationEnabled, true)
+  assert.deepEqual(policy.describe().inviteTargetApplicationIds, [APPLICATION_ID])
+  assert.equal(policy.describe().inviteRoleAssignmentEnabled, false)
+  assert.equal(policy.describe().eventInviteCreationEnabled, false)
+  for (const [guild, channel, user] of [[OTHER_GUILD_ID, CHANNEL_ID, APPLICATION_ID], [GUILD_ID, OTHER_CHANNEL_ID, APPLICATION_ID], [GUILD_ID, CHANNEL_ID, OTHER_GUILD_ID], [GUILD_ID, CHANNEL_ID, "01"]]) assert.throws(() => policy.assertEmbeddedAppInviteCreationAllowed(guild!, channel!, user!), PolicyError)
+  for (const value of ["0", "01", "18446744073709551616"]) assert.throws(() => loadConnectorConfig({ ...base, scopes: { ...base.scopes, inviteTargetApplicationIds: [value] } }))
+  assert.throws(() => loadConnectorConfig({ ...enabled, scopes: { ...base.scopes, inviteTargetApplicationIds: [] } }))
+  assert.throws(() => loadConnectorConfig({ ...enabled, capabilities: { embeddedAppInviteCreation: true } }), /inviteCreation/u)
+  assert.throws(() => loadConnectorConfig({ ...enabled, readScope: { guildIds: [GUILD_ID], channelIds: [OTHER_CHANNEL_ID] } }), /subset/u)
+  const many = Array.from({ length: 101 }, (_, index) => (400000000000000000n + BigInt(index)).toString())
+  assert.throws(() => loadConnectorConfig({ ...base, scopes: { ...base.scopes, inviteTargetApplicationIds: many } }))
+  for (const ids of [new Set([APPLICATION_ID, "01"]), new Set(many)]) {
+    const invalid = new ScopePolicy({ ...loaded, inviteTargetApplicationIds: ids })
+    assert.throws(() => invalid.assertEmbeddedAppInviteCreationAllowed(GUILD_ID, CHANNEL_ID, APPLICATION_ID), PolicyError)
+    assert.equal(invalid.describe().embeddedAppInviteCreationEnabled, false)
+  }
+  let callbacks = 0
+  for (const invalidValue of [Symbol("invalid-embedded-application"), { toString() { callbacks++; return APPLICATION_ID } }]) {
+    const invalid = new ScopePolicy({ ...loaded, inviteTargetApplicationIds: new Set([APPLICATION_ID, invalidValue]) as unknown as ReadonlySet<string> })
+    assert.equal(invalid.describe().embeddedAppInviteCreationEnabled, false)
+    assert.deepEqual(invalid.describe().inviteTargetApplicationIds, [])
+    assert.throws(() => invalid.assertEmbeddedAppInviteCreationAllowed(GUILD_ID, CHANNEL_ID, APPLICATION_ID), PolicyError)
+  }
+  assert.equal(callbacks, 0)
+  const ids = new Set([APPLICATION_ID]), copied = new ScopePolicy({ ...loaded, inviteTargetApplicationIds: ids })
+  ids.clear(); ids.add(OTHER_GUILD_ID)
+  assert.doesNotThrow(() => copied.assertEmbeddedAppInviteCreationAllowed(GUILD_ID, CHANNEL_ID, APPLICATION_ID))
+  assert.throws(() => copied.assertEmbeddedAppInviteCreationAllowed(GUILD_ID, CHANNEL_ID, OTHER_GUILD_ID), PolicyError)
 })

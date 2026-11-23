@@ -28,6 +28,12 @@ import {
   streamInviteVoiceView, streamInviteVoiceWitness,
   type StreamInviteSpecialTarget, type StreamInviteVoiceSnapshot,
 } from "./stream-invite.js"
+import {
+  EmbeddedInviteEvidenceError, assertEmbeddedInviteApplicationsMatch, assertEmbeddedInviteTarget,
+  captureEmbeddedInviteRequestOptions, normalizeEmbeddedInviteTarget, snapshotEmbeddedInviteApplication,
+  embeddedInviteApplicationView, embeddedInviteApplicationWitness,
+  type EmbeddedInviteSpecialTarget, type EmbeddedInviteApplicationSnapshot,
+} from "./embedded-invite.js"
 
 type SelectedBaseRequest = Omit<InviteCreationRequest, "eventAssociation" | "specialTarget">
 type SelectedBaseNormalizedRequest = Omit<NormalizedInviteCreationRequest, "eventAssociation" | "specialTarget">
@@ -35,34 +41,54 @@ export interface EventInviteCreationRequest extends SelectedBaseRequest { eventA
 export interface NormalizedEventInviteCreationRequest extends SelectedBaseNormalizedRequest { eventAssociation: EventInviteAssociation; specialTarget?: never }
 export interface StreamInviteCreationRequest extends SelectedBaseRequest { specialTarget: StreamInviteSpecialTarget; eventAssociation?: never }
 export interface NormalizedStreamInviteCreationRequest extends SelectedBaseNormalizedRequest { specialTarget: StreamInviteSpecialTarget; eventAssociation?: never }
-export type SelectedInviteCreationRequest = EventInviteCreationRequest | StreamInviteCreationRequest
-export type NormalizedSelectedInviteCreationRequest = NormalizedEventInviteCreationRequest | NormalizedStreamInviteCreationRequest
+export interface EmbeddedInviteCreationRequest extends SelectedBaseRequest { specialTarget: EmbeddedInviteSpecialTarget; eventAssociation?: never }
+export interface NormalizedEmbeddedInviteCreationRequest extends SelectedBaseNormalizedRequest { specialTarget: EmbeddedInviteSpecialTarget; eventAssociation?: never }
+export type SelectedInviteCreationRequest = EventInviteCreationRequest | StreamInviteCreationRequest | EmbeddedInviteCreationRequest
+export type NormalizedSelectedInviteCreationRequest = NormalizedEventInviteCreationRequest | NormalizedStreamInviteCreationRequest | NormalizedEmbeddedInviteCreationRequest
 export interface EventInviteCreationPlan extends InviteCreationPlan {
   eventAssociation: EventInviteAssociation
   eventProof: NonNullable<InviteCreationPlan["eventProof"]>
   specialTarget?: never
   streamProof?: never
+  embeddedProof?: never
 }
 export interface EventInviteCreationResult extends InviteCreationResult {
   eventAssociation: EventInviteAssociation
   eventProof: NonNullable<InviteCreationResult["eventProof"]>
   specialTarget?: never
   streamProof?: never
+  embeddedProof?: never
 }
 export interface StreamInviteCreationPlan extends InviteCreationPlan {
+  embeddedProof?: never
   specialTarget: StreamInviteSpecialTarget
   streamProof: NonNullable<InviteCreationPlan["streamProof"]>
   eventAssociation?: never
   eventProof?: never
 }
 export interface StreamInviteCreationResult extends InviteCreationResult {
+  embeddedProof?: never
   specialTarget: StreamInviteSpecialTarget
   streamProof: NonNullable<InviteCreationResult["streamProof"]>
   eventAssociation?: never
   eventProof?: never
 }
-export type SelectedInviteCreationPlan = EventInviteCreationPlan | StreamInviteCreationPlan
-export type SelectedInviteCreationResult = EventInviteCreationResult | StreamInviteCreationResult
+export interface EmbeddedInviteCreationPlan extends InviteCreationPlan {
+  specialTarget: EmbeddedInviteSpecialTarget
+  embeddedProof: NonNullable<InviteCreationPlan["embeddedProof"]>
+  eventAssociation?: never
+  eventProof?: never
+  streamProof?: never
+}
+export interface EmbeddedInviteCreationResult extends InviteCreationResult {
+  specialTarget: EmbeddedInviteSpecialTarget
+  embeddedProof: NonNullable<InviteCreationResult["embeddedProof"]>
+  eventAssociation?: never
+  eventProof?: never
+  streamProof?: never
+}
+export type SelectedInviteCreationPlan = EventInviteCreationPlan | StreamInviteCreationPlan | EmbeddedInviteCreationPlan
+export type SelectedInviteCreationResult = EventInviteCreationResult | StreamInviteCreationResult | EmbeddedInviteCreationResult
 export interface EventInviteServiceClient extends Pick<DiscordClient, "getCurrentApplication" | "getCurrentUser" | "getGuild" | "getGuildMember" | "getGuildRoles" | "getGuildChannels"> {
   getScheduledEventForInvite?(guildId: string, eventId: string, options?: RequestOptions): Promise<unknown>
   createChannelEventInvite?(channelId: string, input: CreateChannelInviteInput, auditReason: string, options?: RequestOptions): Promise<unknown>
@@ -72,13 +98,15 @@ export interface EventInviteServiceClient extends Pick<DiscordClient, "getCurren
   listGuildEventInvites?(guildId: string, options?: RequestOptions): Promise<unknown>
 }
 export interface SelectedInviteServiceClient extends EventInviteServiceClient {
+  getCurrentApplicationForInvite?(options?: RequestOptions): Promise<unknown>
+  getInviteTargetApplication?(applicationId: string, options?: RequestOptions): Promise<unknown>
   getInviteTargetVoiceState?(guildId: string, userId: string, options?: RequestOptions): Promise<unknown>
   createChannelSpecialInvite?(channelId: string, input: CreateChannelSpecialInviteInput, auditReason: string, options?: RequestOptions): Promise<unknown>
   getSpecialInvite?(code: string, options?: RequestOptions): Promise<unknown>
 }
 export interface SelectedInviteServiceOptions extends Omit<InviteServiceOptions, "client" | "policy"> {
   client: SelectedInviteServiceClient
-  policy: InviteServiceOptions["policy"] & Partial<Pick<ScopePolicy, "assertEventInviteCreationAllowed" | "assertStreamInviteCreationAllowed">>
+  policy: InviteServiceOptions["policy"] & Partial<Pick<ScopePolicy, "assertEventInviteCreationAllowed" | "assertStreamInviteCreationAllowed" | "assertEmbeddedAppInviteCreationAllowed">>
   expectedApplicationId?: string
   expectedBotId?: string
 }
@@ -89,7 +117,7 @@ export interface EventInviteServiceOptions extends Omit<SelectedInviteServiceOpt
 interface Review {
   plan: SelectedInviteCreationPlan
   authority: SelectedInviteAuthorityReview
-  target: { kind: "event"; event: EventInviteEventSnapshot } | { kind: "stream"; voice: StreamInviteVoiceSnapshot }
+  target: { kind: "event"; event: EventInviteEventSnapshot } | { kind: "stream"; voice: StreamInviteVoiceSnapshot } | { kind: "embedded-application"; application: EmbeddedInviteApplicationSnapshot }
 }
 const nativeAbort = AbortSignal.prototype.throwIfAborted
 const nativeNow = Date.now.bind(Date)
@@ -103,13 +131,20 @@ const FAILURE = "event-invite-evidence-unavailable"
 const RECORD_FAILURE = "event-invite-record-unavailable"
 const STREAM_FAILURE = "stream-invite-evidence-unavailable"
 const STREAM_RECORD_FAILURE = "stream-invite-record-unavailable"
+const EMBEDDED_CAPABILITY_FORMAT = "discord-invite-capability.v6"
+const EMBEDDED_REQUEST_DOMAIN = "guildcontrol-embedded-invite-request.v1"
+const EMBEDDED_PLAN_DOMAIN = "guildcontrol-embedded-invite-plan.v1"
+const EMBEDDED_FAILURE = "embedded-invite-evidence-unavailable"
+const EMBEDDED_RECORD_FAILURE = "embedded-invite-record-unavailable"
+const EMBEDDED_ELIGIBILITY_FAILURE = "embedded-invite-eligibility-unavailable"
+const EMBEDDED_NOT_ELIGIBLE_FAILURE = "embedded-invite-not-embedded"
 const SELECTED_CAPABILITY_FILE_BYTES = INVITE_LIMITS.eventCapabilityFileBytes
 const defaultSleep = (milliseconds: number, signal?: AbortSignal) => wait(milliseconds, undefined, signal ? { signal } : undefined)
 
-type SelectedInvitePurpose = "event" | "stream"
+type SelectedInvitePurpose = "event" | "special-voice"
 type Data = Record<string, unknown>
 function fail(request?: NormalizedSelectedInviteCreationRequest): never {
-  if (request && !isEvent(request)) throw streamEvidenceFailure()
+  if (request && !isEvent(request)) throw isStream(request) ? streamEvidenceFailure() : embeddedEvidenceFailure()
   throw new InviteEvidenceError("Discord event invite evidence is invalid or unavailable")
 }
 function object(value: unknown): Data {
@@ -123,7 +158,7 @@ function integer(value: unknown, maximum = Number.MAX_SAFE_INTEGER): number {
   return value
 }
 function bits(value: unknown, purpose: SelectedInvitePurpose = "event"): void {
-  if (purpose === "stream") {
+  if (purpose === "special-voice") {
     try { parseDiscordPermissionBits(value as string); return } catch { fail() }
   }
   if (typeof value !== "string" || !/^(0|[1-9][0-9]{0,19})$/u.test(value) || BigInt(value) > DISCORD_SNOWFLAKE_MAX) fail()
@@ -158,12 +193,12 @@ export function normalizeSelectedInviteCreationRequest(value: unknown): Normaliz
     id(normalized.guildId); id(normalized.channelId)
     if (normalized.acceptance.kind === "exact-users") normalized.acceptance.userIds.forEach(id)
     if (normalized.roleAssignment.kind === "grant") normalized.roleAssignment.roleIds.forEach(id)
-    return selection === "event"
-      ? freeze({ ...normalized, eventAssociation: normalizeEventInviteAssociation(own(raw, "eventAssociation")) })
-      : freeze({ ...normalized, specialTarget: normalizeStreamInviteTarget(own(raw, "specialTarget")) })
+    if (selection === "event") return freeze({ ...normalized, eventAssociation: normalizeEventInviteAssociation(own(raw, "eventAssociation")) })
+    if (selection === "stream") return freeze({ ...normalized, specialTarget: normalizeStreamInviteTarget(own(raw, "specialTarget")) })
+    return freeze({ ...normalized, specialTarget: normalizeEmbeddedInviteTarget(own(raw, "specialTarget")) })
   } catch (error) {
     if (selection === "event") throw error
-    throw streamEvidenceFailure()
+    throw selection === "stream" ? streamEvidenceFailure() : embeddedEvidenceFailure()
   }
 }
 export function normalizeEventInviteCreationRequest(value: unknown): NormalizedEventInviteCreationRequest {
@@ -173,11 +208,25 @@ export function normalizeEventInviteCreationRequest(value: unknown): NormalizedE
 }
 export function normalizeStreamInviteCreationRequest(value: unknown): NormalizedStreamInviteCreationRequest {
   const normalized = normalizeSelectedInviteCreationRequest(value)
-  if (isEvent(normalized)) throw streamEvidenceFailure()
+  if (!isStream(normalized)) throw streamEvidenceFailure()
+  return normalized
+}
+export function normalizeEmbeddedInviteCreationRequest(value: unknown): NormalizedEmbeddedInviteCreationRequest {
+  const normalized = normalizeSelectedInviteCreationRequest(value)
+  if (!isEmbedded(normalized)) throw embeddedEvidenceFailure()
   return normalized
 }
 function isEvent(request: NormalizedSelectedInviteCreationRequest): request is NormalizedEventInviteCreationRequest {
   return Object.hasOwn(request, "eventAssociation")
+}
+function isStream(request: NormalizedSelectedInviteCreationRequest): request is NormalizedStreamInviteCreationRequest {
+  return !isEvent(request) && request.specialTarget.kind === "stream"
+}
+function isEmbedded(request: NormalizedSelectedInviteCreationRequest): request is NormalizedEmbeddedInviteCreationRequest {
+  return !isEvent(request) && request.specialTarget.kind === "embedded-application"
+}
+function expectedEmbedded(request: NormalizedEmbeddedInviteCreationRequest) {
+  return { guildId: request.guildId, channelId: request.channelId, applicationId: request.specialTarget.applicationId }
 }
 function expectedStream(request: NormalizedStreamInviteCreationRequest) {
   return { guildId: request.guildId, channelId: request.channelId, userId: request.specialTarget.userId }
@@ -185,20 +234,31 @@ function expectedStream(request: NormalizedStreamInviteCreationRequest) {
 function streamEvidenceFailure(): InviteEvidenceError {
   return new InviteEvidenceError("Discord stream invite evidence is invalid or unavailable")
 }
-function selectedRequestOptions(request: NormalizedSelectedInviteCreationRequest, options: RequestOptions): Readonly<RequestOptions> {
-  return isEvent(request) ? captureEventInviteRequestOptions(options) : captureStreamInviteRequestOptions(options)
+function embeddedEvidenceFailure(): InviteEvidenceError {
+  return new InviteEvidenceError("Discord embedded invite evidence is invalid or unavailable")
 }
-function selectedFailure(request: NormalizedSelectedInviteCreationRequest): string {
-  return isEvent(request) ? FAILURE : STREAM_FAILURE
+function embeddedEligibilityReason(error: unknown): "eligibility-unavailable" | "not-embedded" | null {
+  if (!error || typeof error !== "object" || utilTypes.isProxy(error) || Object.getPrototypeOf(error) !== EmbeddedInviteEvidenceError.prototype) return null
+  const descriptor = Object.getOwnPropertyDescriptor(error, "reasonCode")
+  return descriptor && "value" in descriptor && (descriptor.value === "eligibility-unavailable" || descriptor.value === "not-embedded") ? descriptor.value : null
+}
+function selectedRequestOptions(request: NormalizedSelectedInviteCreationRequest, options: RequestOptions): Readonly<RequestOptions> {
+  return isEvent(request) ? captureEventInviteRequestOptions(options) : isStream(request) ? captureStreamInviteRequestOptions(options) : captureEmbeddedInviteRequestOptions(options)
+}
+function selectedFailure(request: NormalizedSelectedInviteCreationRequest, error?: unknown): string {
+  if (isEvent(request)) return FAILURE
+  if (isStream(request)) return STREAM_FAILURE
+  const reason = embeddedEligibilityReason(error)
+  return reason === "eligibility-unavailable" ? EMBEDDED_ELIGIBILITY_FAILURE : reason === "not-embedded" ? EMBEDDED_NOT_ELIGIBLE_FAILURE : EMBEDDED_FAILURE
 }
 function selectedRecordFailure(request: NormalizedSelectedInviteCreationRequest): string {
-  return isEvent(request) ? RECORD_FAILURE : STREAM_RECORD_FAILURE
+  return isEvent(request) ? RECORD_FAILURE : isStream(request) ? STREAM_RECORD_FAILURE : EMBEDDED_RECORD_FAILURE
 }
 function selectedLabel(request: NormalizedSelectedInviteCreationRequest): string {
-  return isEvent(request) ? "event" : "stream"
+  return isEvent(request) ? "event" : isStream(request) ? "stream" : "embedded"
 }
-function selectedBasePlan(plan: InviteCreationPlan): Omit<InviteCreationPlan, "eventAssociation" | "eventProof" | "specialTarget" | "streamProof"> {
-  for (const key of ["eventAssociation", "eventProof", "specialTarget", "streamProof"]) if (Object.hasOwn(plan, key)) fail()
+function selectedBasePlan(plan: InviteCreationPlan): Omit<InviteCreationPlan, "eventAssociation" | "eventProof" | "specialTarget" | "streamProof" | "embeddedProof"> {
+  for (const key of ["eventAssociation", "eventProof", "specialTarget", "streamProof", "embeddedProof"]) if (Object.hasOwn(plan, key)) fail()
   return plan
 }
 function streamInviteUrl(code: unknown): string {
@@ -248,7 +308,8 @@ function knownInviteCode(raw: Data, request: NormalizedSelectedInviteCreationReq
 function inviteIdentity(raw: Data, request: NormalizedSelectedInviteCreationRequest): string {
   const code = knownInviteCode(raw, request)
   if (isEvent(request)) assertOrdinaryTargets(raw)
-  else assertStreamInviteTarget(raw, expectedStream(request))
+  else if (isStream(request)) assertStreamInviteTarget(raw, expectedStream(request))
+  else assertEmbeddedInviteTarget(raw, expectedEmbedded(request))
   return code
 }
 function inviteRecord(value: unknown): Data {
@@ -264,7 +325,7 @@ function createdInvite(value: unknown, botId: string, request: NormalizedSelecte
     inviterUserId: id(own(object(own(raw, "inviter")), "id")),
     maxAge: integer(own(raw, "max_age")), maxUses: integer(own(raw, "max_uses")),
     temporary: raw.temporary as boolean, uses: integer(own(raw, "uses")), flags: integer(own(raw, "flags")),
-    roleIds, targetApplicationId: null, targetType: isEvent(request) ? null : 1, targetUserId: isEvent(request) ? null : request.specialTarget.userId,
+    roleIds, targetApplicationId: isEmbedded(request) ? request.specialTarget.applicationId : null, targetType: isEvent(request) ? null : isStream(request) ? 1 : 2, targetUserId: isStream(request) ? request.specialTarget.userId : null,
     createdAt: own(raw, "created_at") as string, expiresAt: own(raw, "expires_at") as string,
   }
   const expectedRoles = request.roleAssignment.kind === "grant" ? request.roleAssignment.roleIds : []
@@ -330,8 +391,35 @@ function streamCapabilityContent(
     ],
   }, null, 2)}\n`
 }
+function embeddedCapabilityContent(
+  invite: Pick<DiscordInviteSummary, "code" | "createdAt" | "expiresAt">,
+  request: NormalizedEmbeddedInviteCreationRequest,
+): string {
+  return `${JSON.stringify({
+    kind: "discord-invite-capability",
+    schemaVersion: 6,
+    code: invite.code,
+    url: streamInviteUrl(invite.code),
+    guildId: request.guildId,
+    channelId: request.channelId,
+    createdAt: invite.createdAt,
+    expiresAt: invite.expiresAt,
+    maxAgeSeconds: request.maxAgeSeconds,
+    maxUses: request.maxUses,
+    temporaryMembership: request.temporaryMembership,
+    acceptance: acceptance(request),
+    roleAssignment: assignment(request),
+    specialTarget: request.specialTarget,
+    targetType: 2,
+    warnings: [
+      "Matching application metadata observations do not verify recipient, guild or region eligibility, installation or successful launch",
+      "The selected application is independent of invite acceptance restrictions and is not installed or started by the connector",
+      "Existing members may accept and granted roles survive invite expiry or deletion; later role or overwrite edits can change authority",
+    ],
+  }, null, 2)}\n`
+}
 function selectedCapabilityContent(invite: Pick<DiscordInviteSummary, "code" | "createdAt" | "expiresAt">, request: NormalizedSelectedInviteCreationRequest): string {
-  return isEvent(request) ? eventCapabilityContent(invite, request) : streamCapabilityContent(invite, request)
+  return isEvent(request) ? eventCapabilityContent(invite, request) : isStream(request) ? streamCapabilityContent(invite, request) : embeddedCapabilityContent(invite, request)
 }
 
 function capabilityByteBound(request: NormalizedSelectedInviteCreationRequest): number {
@@ -349,13 +437,17 @@ export function streamInviteCapabilityByteBound(value: StreamInviteCreationReque
   return capabilityByteBound(normalizeStreamInviteCreationRequest(value))
 }
 
+export function embeddedInviteCapabilityByteBound(value: EmbeddedInviteCreationRequest): number {
+  return capabilityByteBound(normalizeEmbeddedInviteCreationRequest(value))
+}
+
 export class SelectedInviteService {
   readonly #client: SelectedInviteServiceClient
   readonly #policy: SelectedInviteServiceOptions["policy"]
   readonly #store: OperationStore
   readonly #activity: ActivityStore
   readonly #authority: InviteService
-  readonly #streamAuthority: InviteService
+  readonly #specialVoiceAuthority: InviteService
   readonly #key: Uint8Array
   readonly #app: string | undefined
   readonly #bot: string | undefined
@@ -431,7 +523,7 @@ export class SelectedInviteService {
     const authorityOptions = { ...options, ...(layoutSource ? { layoutSource } : {}), planKey: this.#key, clock: () => new Date(0) }
     // Both immutable adapters use the same OperationStore-owned creation lock map
     this.#authority = new InviteService({ ...authorityOptions, client: authorityClient("event") })
-    this.#streamAuthority = new InviteService({ ...authorityOptions, client: authorityClient("stream") })
+    this.#specialVoiceAuthority = new InviteService({ ...authorityOptions, client: authorityClient("special-voice") })
   }
 
   #timestamp(request?: NormalizedSelectedInviteCreationRequest): string {
@@ -451,12 +543,16 @@ export class SelectedInviteService {
     }
   }
 
+  async #readEmbeddedApplication(operation: () => Promise<unknown>, options: RequestOptions): Promise<Data> {
+    try { return object(await this.#read(operation, options)) } catch { throw new EmbeddedInviteEvidenceError("eligibility-unavailable") }
+  }
+
   #pins(applicationId: string, botId: string): void {
     if (id(applicationId) !== id(this.#app) || id(botId) !== id(this.#bot)) fail()
   }
 
   #requestProof(applicationId: string, botId: string, request: NormalizedSelectedInviteCreationRequest): string {
-    return reviewedPlanDigest(this.#key, { domain: isEvent(request) ? REQUEST_DOMAIN : STREAM_REQUEST_DOMAIN, applicationId, botId, request })
+    return reviewedPlanDigest(this.#key, { domain: isEvent(request) ? REQUEST_DOMAIN : isStream(request) ? STREAM_REQUEST_DOMAIN : EMBEDDED_REQUEST_DOMAIN, applicationId, botId, request })
   }
 
   async #review(applicationId: string, botId: string, request: NormalizedSelectedInviteCreationRequest, options: RequestOptions, pending?: OperationReceipt, file?: PrivateCapabilityFileReservation): Promise<Review> {
@@ -466,13 +562,18 @@ export class SelectedInviteService {
     if (file) await file.verifyUnwritten()
     abort(options)
     const requiredMethods: (keyof SelectedInviteServiceClient)[] = [
-      ...(isEvent(request) ? ["getScheduledEventForInvite", "createChannelEventInvite", "getEventInvite"] as const : ["getInviteTargetVoiceState", "createChannelSpecialInvite", "getSpecialInvite"] as const),
+      ...(isEvent(request) ? ["getScheduledEventForInvite", "createChannelEventInvite", "getEventInvite"] as const : isStream(request)
+        ? ["getInviteTargetVoiceState", "createChannelSpecialInvite", "getSpecialInvite"] as const
+        : ["getCurrentApplicationForInvite", "createChannelSpecialInvite", "getSpecialInvite", ...(request.specialTarget.applicationId === applicationId ? [] : ["getInviteTargetApplication"] as const)] as const),
       ...(request.acceptance.kind === "exact-users" ? ["getEventInviteTargetUsersJobStatus", "getEventInviteTargetUserIds"] as const : []),
       ...(request.acceptance.kind === "exact-users" || request.roleAssignment.kind === "grant" ? ["listGuildEventInvites"] as const : []),
     ]
-    for (const method of requiredMethods) if (typeof this.#client[method] !== "function") fail()
+    for (const method of requiredMethods) if (typeof this.#client[method] !== "function") {
+      if (isEmbedded(request) && (method === "getCurrentApplicationForInvite" || method === "getInviteTargetApplication")) throw new EmbeddedInviteEvidenceError("eligibility-unavailable")
+      fail(request)
+    }
     this.#assertPolicy(request)
-    const authorityService = isEvent(request) ? this.#authority : this.#streamAuthority
+    const authorityService = isEvent(request) ? this.#authority : this.#specialVoiceAuthority
     const authority = await authorityService.reviewSelectedCreationAuthority(applicationId, botId, baseRequest(request), options, {
       ...(pending ? { expectedPendingReceipt: pending } : {}),
       ...(file ? { deliveryReservation: file } : {}),
@@ -482,7 +583,9 @@ export class SelectedInviteService {
         if (Object.hasOwn(channel, "flags") && (BigInt(integer(channel.flags)) & BigInt(DISCORD_CHANNEL_FLAGS.channelObfuscated)) !== 0n) fail()
       }
     }
-    const application = object(await this.#read(() => this.#client.getCurrentApplication(options), options))
+    const application = isEmbedded(request)
+      ? await this.#readEmbeddedApplication(() => this.#client.getCurrentApplicationForInvite!(options), options)
+      : object(await this.#read(() => this.#client.getCurrentApplication(options), options))
     const bot = object(await this.#read(() => this.#client.getCurrentUser(options), options))
     const applicationBot = object(own(application, "bot"))
     if (Object.hasOwn(applicationBot, "bot") && applicationBot.bot !== true || Object.hasOwn(applicationBot, "system") && applicationBot.system !== false || Object.hasOwn(bot, "system") && bot.system !== false) fail()
@@ -507,6 +610,24 @@ export class SelectedInviteService {
       return Object.freeze({ plan: freeze(plan), authority, target: { kind: "event" as const, event } })
     }
     const access = proveStreamInviteBotAccess({ channel: authority.authorityWitness.channel, access: authority.basePlan.access, guildId: request.guildId, channelId: request.channelId })
+    if (isEmbedded(request)) {
+      const ownTarget = request.specialTarget.applicationId === applicationId
+      const rawApplication = ownTarget ? application : await this.#readEmbeddedApplication(() => this.#client.getInviteTargetApplication!(request.specialTarget.applicationId, options), options)
+      const targetApplication = snapshotEmbeddedInviteApplication(rawApplication, { applicationId: request.specialTarget.applicationId, metadataSource: ownTarget ? "current-application" : "exact-application" })
+      this.#assertPolicy(request)
+      abort(options)
+      const digest = reviewedPlanDigest(this.#key, { domain: EMBEDDED_PLAN_DOMAIN, applicationId, botId, request, deliveryFormat: EMBEDDED_CAPABILITY_FORMAT, deliveryByteLimit: SELECTED_CAPABILITY_FILE_BYTES, baseDigest: authority.basePlan.digest, authority: authority.authorityWitness, application: embeddedInviteApplicationWitness(targetApplication), access })
+      const plan: EmbeddedInviteCreationPlan = {
+        ...selectedBasePlan(authority.basePlan), createdAt, digest, specialTarget: request.specialTarget,
+        delivery: { ...authority.basePlan.delivery, format: EMBEDDED_CAPABILITY_FORMAT },
+        embeddedProof: { application: embeddedInviteApplicationView(targetApplication), access, basis: "matching-application-metadata-observations" },
+        warnings: [...authority.basePlan.warnings.filter(warning => !warning.startsWith("Same-channel serialization")),
+          "Matching application metadata observations do not verify recipient, guild or region eligibility, installation or successful launch",
+          "The application target is independent of invite acceptance restrictions and is not installed or started by the connector",
+          "Application metadata, permissions and availability can change after every observed check; third-party metadata access remains provider-dependent"],
+      }
+      return Object.freeze({ plan: freeze(plan), authority, target: { kind: "embedded-application" as const, application: targetApplication } })
+    }
     const rawVoice = await this.#read(() => this.#client.getInviteTargetVoiceState!(request.guildId, request.specialTarget.userId, options), options)
     const voice = snapshotStreamInviteVoice(rawVoice, expectedStream(request))
     this.#assertPolicy(request)
@@ -528,29 +649,38 @@ export class SelectedInviteService {
     if (isEvent(request)) {
       if (typeof this.#policy.assertEventInviteCreationAllowed !== "function") fail()
       this.#policy.assertEventInviteCreationAllowed(request.guildId, request.channelId, request.eventAssociation.scheduledEventId)
-    } else {
+    } else if (isStream(request)) {
       if (typeof this.#policy.assertStreamInviteCreationAllowed !== "function") fail()
       this.#policy.assertStreamInviteCreationAllowed(request.guildId, request.channelId, request.specialTarget.userId)
+    } else {
+      if (typeof this.#policy.assertEmbeddedAppInviteCreationAllowed !== "function") fail(request)
+      this.#policy.assertEmbeddedAppInviteCreationAllowed(request.guildId, request.channelId, request.specialTarget.applicationId)
     }
   }
 
   plan(applicationId: string, botId: string, value: EventInviteCreationRequest, options?: RequestOptions): Promise<EventInviteCreationPlan>
   plan(applicationId: string, botId: string, value: StreamInviteCreationRequest, options?: RequestOptions): Promise<StreamInviteCreationPlan>
+  plan(applicationId: string, botId: string, value: EmbeddedInviteCreationRequest, options?: RequestOptions): Promise<EmbeddedInviteCreationPlan>
   plan(applicationId: string, botId: string, value: InviteCreationRequest, options?: RequestOptions): Promise<SelectedInviteCreationPlan>
   async plan(applicationId: string, botId: string, value: InviteCreationRequest, options: RequestOptions = {}): Promise<SelectedInviteCreationPlan> {
     const request = normalizeSelectedInviteCreationRequest(value), capturedOptions = selectedRequestOptions(request, options)
-    try { return (await this.#review(applicationId, botId, request, capturedOptions)).plan } catch { throw new InviteEvidenceError(`Discord ${selectedLabel(request)} invite evidence is invalid or unavailable`) }
+    try { return (await this.#review(applicationId, botId, request, capturedOptions)).plan } catch (error) {
+      const reason = isEmbedded(request) ? embeddedEligibilityReason(error) : null
+      if (reason) throw new EmbeddedInviteEvidenceError(reason)
+      throw new InviteEvidenceError(`Discord ${selectedLabel(request)} invite evidence is invalid or unavailable`)
+    }
   }
 
   execute(applicationId: string, botId: string, value: EventInviteCreationRequest, digest: string, options?: RequestOptions): Promise<EventInviteCreationResult>
   execute(applicationId: string, botId: string, value: StreamInviteCreationRequest, digest: string, options?: RequestOptions): Promise<StreamInviteCreationResult>
+  execute(applicationId: string, botId: string, value: EmbeddedInviteCreationRequest, digest: string, options?: RequestOptions): Promise<EmbeddedInviteCreationResult>
   execute(applicationId: string, botId: string, value: InviteCreationRequest, digest: string, options?: RequestOptions): Promise<SelectedInviteCreationResult>
   execute(applicationId: string, botId: string, value: InviteCreationRequest, digest: string, options: RequestOptions = {}): Promise<SelectedInviteCreationResult> {
     const request = normalizeSelectedInviteCreationRequest(value), capturedOptions = selectedRequestOptions(request, options)
     if (typeof digest !== "string" || !REVIEWED_PLAN_DIGEST_PATTERN.test(digest)) throw new RangeError(`Discord ${selectedLabel(request)} invite plan digest is invalid`)
     try { this.#pins(applicationId, botId) } catch (error) {
       if (isEvent(request)) throw error
-      throw streamEvidenceFailure()
+      throw isStream(request) ? streamEvidenceFailure() : embeddedEvidenceFailure()
     }
     return this.#authority.withSelectedCreationLock(request.guildId, request.channelId,
       () => this.#execute(applicationId, botId, request, digest, capturedOptions),
@@ -570,7 +700,7 @@ export class SelectedInviteService {
       id: pending.activityId, inviteRef, kind: "invite-creation", operationKeyHash: request.operationKeyHash,
       planDigest: pending.planDigest, schemaVersion: SCHEMA_VERSION, status, timestamp,
       verification: status === "completed" ? "match" : null,
-      ...(isEvent(request) ? { scheduledEventId: request.eventAssociation.scheduledEventId } : { streamTargetUserId: request.specialTarget.userId }),
+      ...(isEvent(request) ? { scheduledEventId: request.eventAssociation.scheduledEventId } : isStream(request) ? { streamTargetUserId: request.specialTarget.userId } : { embeddedTargetApplicationId: request.specialTarget.applicationId }),
     }
   }
 
@@ -624,7 +754,7 @@ export class SelectedInviteService {
 
   async #execute(applicationId: string, botId: string, request: NormalizedSelectedInviteCreationRequest, digest: string, options: RequestOptions): Promise<SelectedInviteCreationResult> {
     let baseline: Review
-    try { baseline = await this.#review(applicationId, botId, request, options) } catch { throw new InviteCreationPlanChangedError(digest, selectedFailure(request)) }
+    try { baseline = await this.#review(applicationId, botId, request, options) } catch (error) { throw new InviteCreationPlanChangedError(digest, selectedFailure(request, error)) }
     if (baseline.plan.digest !== digest) throw new InviteCreationPlanChangedError(digest, baseline.plan.digest)
     const proof = this.#requestProof(applicationId, botId, request)
     let activityId: string
@@ -657,7 +787,7 @@ export class SelectedInviteService {
         dispatch = () => mutate(request.channelId, input, request.auditReason, options)
       } else {
         const mutate = this.#client.createChannelSpecialInvite!.bind(this.#client)
-        const selectedInput: CreateChannelSpecialInviteInput = freeze({ ...input, specialTarget: { kind: "stream", userId: request.specialTarget.userId } })
+        const selectedInput: CreateChannelSpecialInviteInput = freeze({ ...input, specialTarget: isStream(request) ? { kind: "stream", userId: request.specialTarget.userId } : { kind: "embedded-application", applicationId: request.specialTarget.applicationId } })
         dispatch = () => mutate(request.channelId, selectedInput, request.auditReason, options)
       }
       await this.#owned(pending, proof, applicationId, botId, request)
@@ -675,6 +805,7 @@ export class SelectedInviteService {
       if (final.plan.digest !== digest) fail()
       if (baseline.target.kind === "event" && final.target.kind === "event") assertEventInviteEventsMatch(baseline.target.event, final.target.event)
       else if (baseline.target.kind === "stream" && final.target.kind === "stream") assertStreamInviteVoiceMatches(baseline.target.voice, final.target.voice)
+      else if (baseline.target.kind === "embedded-application" && final.target.kind === "embedded-application") assertEmbeddedInviteApplicationsMatch(baseline.target.application, final.target.application)
       else fail()
       const content = selectedCapabilityContent(invite, request)
       await this.#owned(pending, proof, applicationId, botId, request)
@@ -682,11 +813,12 @@ export class SelectedInviteService {
       await file.write(content)
       written = true
     } catch (error) {
+      const failure = selectedFailure(request, error)
       const statusCode = apiStatus(error)
       const definite = !dispatched || !acknowledged && statusCode !== null && statusCode < 500 && statusCode !== 408 && statusCode !== 429
       const status = definite ? "failed" : "uncertain"
       const terminalTimestamp = new Date(nativeNow()).toISOString()
-      const terminal: OperationReceipt = { ...pending, error: selectedFailure(request), resourceId: status === "uncertain" ? inviteRef : null, status, timestamp: terminalTimestamp }
+      const terminal: OperationReceipt = { ...pending, error: failure, resourceId: status === "uncertain" ? inviteRef : null, status, timestamp: terminalTimestamp }
       if (file && !written) { try { await file.discard() } catch {} }
       let operationRecordError: string | null = null
       if (reserved) {
@@ -698,12 +830,12 @@ export class SelectedInviteService {
       }
       let activityRecordError: string | null = null
       if (reserved) {
-        try { await this.#activity.append(this.#activityEntry(pending, request, status, terminalTimestamp, status === "uncertain" ? inviteRef : null, written, selectedFailure(request))) } catch { activityRecordError = selectedRecordFailure(request) }
+        try { await this.#activity.append(this.#activityEntry(pending, request, status, terminalTimestamp, status === "uncertain" ? inviteRef : null, written, failure)) } catch { activityRecordError = selectedRecordFailure(request) }
       }
       throw new InviteCreationExecutionError(`Discord ${selectedLabel(request)} invite creation did not complete with verified private delivery`, {
         ...this.#baseResult(request, digest), activityId, capabilityFileWritten: written, inviteRef,
         status: !pendingRecorded && reserved ? "blocked-audit-failed" : status,
-        error: selectedFailure(request), operationRecordError, activityRecordError,
+        error: failure, operationRecordError, activityRecordError,
       })
     }
     const commonResult = { ...this.#baseResult(request, digest), activityId, capabilityFileWritten: true as const, inviteRef: inviteRef!, status: "completed" as const, verified: true as const }
@@ -711,10 +843,14 @@ export class SelectedInviteService {
       ...commonResult,
       eventAssociation: request.eventAssociation,
       eventProof: { association: "url-query", eventQueryMatched: true, nativeEventReadbackMatched: true, recipientEligibilityVerified: false, independentOptionalMetadata: "reported-or-unavailable" },
-    } : {
+    } : isStream(request) ? {
       ...commonResult,
       specialTarget: request.specialTarget,
       streamProof: { targetType: 1, targetResponseMatched: true, targetReadbackMatched: true, voiceReadbackMatched: true, uninterruptedStreamVerified: false, subjectConsentVerified: false, recipientEligibilityVerified: false, independentOptionalMetadata: "reported-or-unavailable" },
+    } : {
+      ...commonResult,
+      specialTarget: request.specialTarget,
+      embeddedProof: { targetType: 2, targetResponseMatched: true, targetReadbackMatched: true, applicationReadbackMatched: true, recipientEligibilityVerified: false, guildEligibilityVerified: false, regionEligibilityVerified: false, installationVerified: false, launchVerified: false, independentOptionalMetadata: "reported-or-unavailable" },
     }
     const completedTimestamp = new Date(nativeNow()).toISOString()
     const complete: OperationReceipt = { ...pending, resourceId: inviteRef, status: "completed", timestamp: completedTimestamp, verification: "match" }

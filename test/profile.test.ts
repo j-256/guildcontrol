@@ -724,3 +724,10 @@ test("stream invitation write authority and even empty subject scope stay outsid
   assert.doesNotThrow(() => profile({ capabilities: { streamInviteCreation: false } }))
   for (const ids of [[], [GUILD_ID]]) assert.throws(() => profile({ capabilities: { streamInviteCreation: false }, scopes: { inviteStreamUserIds: ids } }), /outside portable profiles/u)
 })
+
+
+test("embedded invitation write authority and even empty application scope stay outside portable profiles", () => {
+  assert.throws(() => profile({ capabilities: { embeddedAppInviteCreation: true } }), /outside portable profiles/u)
+  assert.doesNotThrow(() => profile({ capabilities: { embeddedAppInviteCreation: false } }))
+  for (const ids of [[], [GUILD_ID]]) assert.throws(() => profile({ capabilities: { embeddedAppInviteCreation: false }, scopes: { inviteTargetApplicationIds: ids } }), /outside portable profiles/u)
+})
