@@ -292,6 +292,9 @@ export type McpToolName = keyof typeof MCP_TOOL_RISK_CLASSES
 export type McpToolRiskClass = typeof MCP_TOOL_RISK_CLASSES[McpToolName]
 
 export const DISCORD_REST_OPERATIONS = Object.freeze({
+  get_invite_target_voice_state: "GET",
+  create_channel_special_invite: "POST",
+  get_special_invite: "GET",
   get_scheduled_event_for_invite: "GET",
   create_channel_event_invite: "POST",
   get_event_invite: "GET",

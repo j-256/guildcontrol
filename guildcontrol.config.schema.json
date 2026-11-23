@@ -299,6 +299,10 @@
           "type": "boolean",
           "description": "Allow separately reviewed finite private-file event invites with exact event scopes and public hosted-event visibility proof"
         },
+        "streamInviteCreation": {
+          "type": "boolean",
+          "description": "Allow separately reviewed finite private-file stream invitations to exact scoped subjects with fresh streaming evidence"
+        },
         "inviteRoleAssignment": {
           "type": "boolean",
           "description": "Enable reviewed persistent role assignment through finite privately delivered invites"
@@ -2090,6 +2094,24 @@
             "pattern": "^[0-9]{1,20}$"
           },
           "description": "Exact canonical positive scheduled event IDs for separately enabled reviewed event-associated invite creation"
+        },
+        "inviteStreamUserIds": {
+          "minItems": 0,
+          "maxItems": 100,
+          "type": "array",
+          "items": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[0-9]{1,20}$"
+              },
+              {
+                "type": "string",
+                "pattern": "^@[a-z0-9](?:[a-z0-9._-]{0,62}[a-z0-9])?$"
+              }
+            ]
+          },
+          "description": "Exact canonical positive stream-subject user IDs for separately enabled reviewed stream invitations; distinct from acceptance recipients; exact users groups may be referenced as @name"
         },
         "inviteRoleIds": {
           "minItems": 0,

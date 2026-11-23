@@ -15221,3 +15221,248 @@ test("Discord event-invite selected audit reasons discard invalid Unicode causes
   })
   assert.equal(calls, 0)
 }))
+
+const STREAM_INVITE_INPUT = {
+  maxAgeSeconds: 600,
+  maxUses: 3,
+  temporaryMembership: false,
+  roleIds: [] as string[],
+  targetUserIds: null as string[] | null,
+  specialTarget: { kind: "stream" as const, userId: "400" },
+}
+const STREAM_INVITE_RAW = {
+  type: 0,
+  code: "synthetic-stream-invite-code",
+  guild: { id: "100", name: "private-stream-invite-guild" },
+  guild_id: "100",
+  channel: { id: "200", type: 2 },
+  target_type: 1,
+  target_user: { id: "400", username: "private-stream-invite-subject" },
+  expires_at: "2026-11-23T00:10:00.123456789Z",
+}
+const STREAM_INVITE_VOICE = {
+  guild_id: "100", user_id: "400", channel_id: "200", session_id: "private-stream-session",
+  self_stream: true, deaf: false, mute: false, self_deaf: false, self_mute: false,
+  self_video: false, suppress: false, request_to_speak_timestamp: null,
+  member: { user: { id: "400", username: "private-stream-invite-member" } },
+}
+type StreamInviteTransportMethod = "voice" | "create" | "resolve"
+const STREAM_INVITE_METHODS: readonly StreamInviteTransportMethod[] = ["voice", "create", "resolve"]
+function streamInviteClient(fetchImplementation: typeof fetch, observer?: ConstructorParameters<typeof DiscordClient>[0]["observer"]) {
+  return new DiscordClient({
+    token: "synthetic-stream-invite-token", apiBaseUrl: "https://stream-invite-client.invalid/api/v10",
+    fetchImplementation: async (input, options) => {
+      assert.equal(new URL(String(input)).hostname, "stream-invite-client.invalid")
+      assert.equal(options?.redirect, "error")
+      assert.equal(new Headers(options.headers).get("Authorization"), "Bot synthetic-stream-invite-token")
+      return fetchImplementation(input, options)
+    },
+    maxRetries: 3,
+    sleep: async () => assert.fail("A selected stream-invite request must never retry"),
+    ...(observer ? { observer } : {}),
+  })
+}
+function invokeStreamInvite(client: DiscordClient, method: StreamInviteTransportMethod, options: { signal?: AbortSignal } = {}) {
+  if (method === "voice") return client.getInviteTargetVoiceState("100", "400", options)
+  if (method === "create") return client.createChannelSpecialInvite("200", STREAM_INVITE_INPUT, "local stream review", options)
+  return client.getSpecialInvite(STREAM_INVITE_RAW.code, options)
+}
+function streamInviteRaw(method: StreamInviteTransportMethod): unknown {
+  return method === "voice" ? STREAM_INVITE_VOICE : STREAM_INVITE_RAW
+}
+
+test("Discord stream-invite transport preserves private raw voice and explicit invite targets on exact query-free routes", () => withEventInviteOfflineTraffic(async () => {
+  const trace: Array<{ method: string | undefined; path: string; query: string; body: unknown }> = []
+  const client = streamInviteClient(async (input, options) => {
+    const url = new URL(String(input))
+    trace.push({ method: options?.method, path: url.pathname, query: url.search, body: options?.body ? JSON.parse(String(options.body)) : undefined })
+    return jsonResponse(url.pathname.includes("voice-states") ? STREAM_INVITE_VOICE : STREAM_INVITE_RAW)
+  })
+  assert.equal(typeof client.getInviteTargetVoiceState, "function", "The selected raw voice API must exist")
+  for (const method of STREAM_INVITE_METHODS) {
+    const observed = await invokeStreamInvite(client, method)
+    assert.deepEqual(observed, streamInviteRaw(method))
+    assert.equal(Object.isFrozen(observed), true)
+    assert.equal(Object.isFrozen((observed as { target_user?: unknown }).target_user ?? (observed as { member: unknown }).member), true)
+  }
+  assert.deepEqual(trace, [
+    { method: "GET", path: "/api/v10/guilds/100/voice-states/400", query: "", body: undefined },
+    { method: "POST", path: "/api/v10/channels/200/invites", query: "", body: { max_age: 600, max_uses: 3, temporary: false, unique: true, target_type: 1, target_user_id: "400" } },
+    { method: "GET", path: "/api/v10/invites/synthetic-stream-invite-code", query: "", body: undefined },
+  ])
+  const sparse = { type: 0, code: STREAM_INVITE_RAW.code, guild: { id: "100" }, channel: { id: "200" }, expires_at: null }
+  const raw = await streamInviteClient(async () => jsonResponse(sparse)).getSpecialInvite(STREAM_INVITE_RAW.code)
+  assert.deepEqual(raw, sparse)
+  for (const key of ["target_type", "target_user", "target_application", "roles", "max_age"]) assert.equal(Object.hasOwn(raw as object, key), false)
+  const contradictory = { ...STREAM_INVITE_RAW, target_type: 2, target_application: { id: "700" }, target_user_id: "999" }
+  assert.deepEqual(await streamInviteClient(async () => jsonResponse(contradictory)).getSpecialInvite(STREAM_INVITE_RAW.code), contradictory)
+}))
+
+test("Discord stream-invite transport preserves the independent acceptance and persistent-role payload matrix from captured input", () => withEventInviteOfflineTraffic(async () => {
+  for (const acceptance of [null, ["300", "301"]]) {
+    for (const roles of [[], ["500", "501"]]) {
+      const input = { ...STREAM_INVITE_INPUT, specialTarget: { kind: "stream" as const, userId: "400" }, roleIds: [...roles], targetUserIds: acceptance ? [...acceptance] : null }
+      let calls = 0
+      const client = streamInviteClient(async (url, options) => {
+        calls++
+        input.specialTarget.userId = "999"
+        input.roleIds[0] = "998"
+        if (input.targetUserIds) input.targetUserIds[0] = "997"
+        assert.equal(new Headers(options?.headers).get("X-Audit-Log-Reason"), "local%20stream%20review")
+        const expected = { max_age: 600, max_uses: 3, temporary: false, unique: true, target_type: 1, target_user_id: "400", ...(roles.length ? { role_ids: roles } : {}) }
+        if (acceptance === null) {
+          assert.equal(new Headers(options?.headers).get("Content-Type"), "application/json")
+          assert.deepEqual(JSON.parse(String(options?.body)), expected)
+        } else {
+          assert.equal(new Headers(options?.headers).has("Content-Type"), false)
+          assert.ok(options?.body instanceof FormData)
+          assert.deepEqual([...options.body.keys()], ["payload_json", "target_users_file"])
+          const serialized = new Request(url, options)
+          const parsed = await serialized.formData()
+          assert.deepEqual([...parsed.keys()], ["payload_json", "target_users_file"])
+          assert.deepEqual(JSON.parse(String(parsed.get("payload_json"))), expected)
+          const file = parsed.get("target_users_file")
+          assert.ok(file instanceof File)
+          assert.equal(file.name, "target-users.csv")
+          assert.equal(file.type, "text/csv")
+          assert.equal(await file.text(), "user_id\n300\n301\n")
+        }
+        return jsonResponse(STREAM_INVITE_RAW)
+      })
+      await client.createChannelSpecialInvite("200", input, "local stream review")
+      assert.equal(calls, 1)
+    }
+  }
+}))
+
+test("Discord stream-invite transport refuses closed input and hostile options without callbacks or HTTP", () => withEventInviteOfflineTraffic(async () => {
+  let calls = 0, callbacks = 0
+  const client = streamInviteClient(async () => { calls++; return jsonResponse(STREAM_INVITE_RAW) })
+  const badTargets: unknown[] = [undefined, null, false, {}, { kind: "stream" }, { kind: "application", userId: "400" }, { kind: "stream", userId: "0400" }, { kind: "stream", userId: "18446744073709551616" }, { kind: "stream", userId: "400", acknowledgeStreamExposure: true }, { kind: "stream", userId: "400", applicationId: "500" }, Object.assign(Object.create({ userId: "400" }), { kind: "stream" }), new Proxy({}, { ownKeys() { callbacks++; return [] } }), Object.defineProperty({ kind: "stream" }, "userId", { enumerable: true, get() { callbacks++; return "400" } })]
+  const badInputs: unknown[] = [null, undefined, [], ...badTargets.map(specialTarget => ({ ...STREAM_INVITE_INPUT, specialTarget })), { ...STREAM_INVITE_INPUT, target_type: 1 }, { ...STREAM_INVITE_INPUT, eventAssociation: {} }, { ...STREAM_INVITE_INPUT, maxAgeSeconds: 0 }, { ...STREAM_INVITE_INPUT, maxAgeSeconds: 604_801 }, { ...STREAM_INVITE_INPUT, maxUses: 0 }, { ...STREAM_INVITE_INPUT, maxUses: 101 }, { ...STREAM_INVITE_INPUT, temporaryMembership: null }, { ...STREAM_INVITE_INPUT, roleIds: ["0500"] }, { ...STREAM_INVITE_INPUT, roleIds: ["501", "500"] }, { ...STREAM_INVITE_INPUT, roleIds: ["500", "500"] }, { ...STREAM_INVITE_INPUT, targetUserIds: [] }, { ...STREAM_INVITE_INPUT, targetUserIds: ["300", "300"] }, { ...STREAM_INVITE_INPUT, targetUserIds: ["301", "300"] }, new Proxy({}, { ownKeys() { callbacks++; return [] } }), Object.defineProperty({ ...STREAM_INVITE_INPUT }, "maxUses", { enumerable: true, get() { callbacks++; return 3 } }), { ...STREAM_INVITE_INPUT, roleIds: new Array(1) }]
+  const absent = { ...STREAM_INVITE_INPUT } as Partial<typeof STREAM_INVITE_INPUT>
+  delete absent.specialTarget
+  badInputs.push(absent, Object.assign(Object.create({ specialTarget: STREAM_INVITE_INPUT.specialTarget }), { ...STREAM_INVITE_INPUT }), { ...STREAM_INVITE_INPUT, toJSON() { callbacks++; return STREAM_INVITE_INPUT } })
+  badInputs.push(
+    { ...STREAM_INVITE_INPUT, roleIds: Array.from({ length: 251 }, (_, index) => String(500 + index)) },
+    { ...STREAM_INVITE_INPUT, targetUserIds: Array.from({ length: 101 }, (_, index) => String(300 + index)) },
+    { ...STREAM_INVITE_INPUT, roleIds: ["500"], temporaryMembership: true },
+  )
+  for (const input of badInputs) await assert.rejects(client.createChannelSpecialInvite("200", input as never, "local stream review"))
+  for (const id of ["0", "0100", "18446744073709551616", "", "1/../../invites", { toString() { callbacks++; return "100" } }]) {
+    await assert.rejects(client.getInviteTargetVoiceState(id as never, "400"))
+    await assert.rejects(client.getInviteTargetVoiceState("100", id as never))
+    await assert.rejects(client.createChannelSpecialInvite(id as never, STREAM_INVITE_INPUT, "local stream review"))
+  }
+  for (const code of ["", ".", "..", "\ud800", "private\ncode", "x".repeat(257), { toString() { callbacks++; return "code" } }]) await assert.rejects(client.getSpecialInvite(code as never))
+  for (const method of STREAM_INVITE_METHODS) {
+    for (const options of [{ expectedSuccessStatus: 204 }, { authentication: "none" }, { automaticRateLimitRetry: true }, { body: {} }, { auditReason: "private-stream-invite" }, Object.defineProperty({}, "signal", { enumerable: true, get() { callbacks++; return new AbortController().signal } }), new Proxy({}, { ownKeys() { callbacks++; return [] } }), Object.create({ signal: new AbortController().signal })]) await assert.rejects(invokeStreamInvite(client, method, options as never))
+  }
+  for (const reason of [undefined, null, "", "x".repeat(513), "private-stream-invite-\ud800"]) await assert.rejects(client.createChannelSpecialInvite("200", STREAM_INVITE_INPUT, reason as never), error => {
+    assert.ok(error instanceof Error)
+    assert.equal("cause" in error, false)
+    assert.doesNotMatch(String(error), /private-stream-invite|URIError/u)
+    return true
+  })
+  assert.equal(callbacks, 0)
+  assert.equal(calls, 0)
+}))
+
+test("Discord stream-invite transport requires exact200 and sanitizes fixed-route numeric diagnostics without retry", () => withEventInviteOfflineTraffic(async () => {
+  for (const method of STREAM_INVITE_METHODS) {
+    for (const status of [201, 202, 204, 400, 408, 429, 503]) {
+      for (const code of [50013, "50013", -1, 1.5, Number.MAX_SAFE_INTEGER + 1, null]) {
+        let calls = 0
+        const observations: RecordedObservation[] = []
+        const client = streamInviteClient(async () => { calls++; return status === 204 ? new Response(null, { status }) : jsonResponse({ code, message: "private-stream-invite-provider", retry_after: 0.001 }, status) }, recordingObserver(observations))
+        await assert.rejects(invokeStreamInvite(client, method), error => {
+          assert.ok(error instanceof Error)
+          assert.equal("cause" in error, false)
+          if (error instanceof DiscordApiError) assert.equal(error.code, code === 50013 ? 50013 : undefined)
+          assert.doesNotMatch(String(error) + JSON.stringify(error) + JSON.stringify(observations), /synthetic-stream-invite|private-stream|\/100|\/200|\/400/u)
+          return true
+        })
+        assert.equal(calls, 1)
+      }
+    }
+    for (const bodyFailure of [false, true]) {
+      let calls = 0
+      const client = streamInviteClient(async () => {
+        calls++
+        if (!bodyFailure) throw new Error("private-stream-invite-network")
+        const response = new Response(null, { status: 200 })
+        Object.defineProperty(response, "text", { value: async () => { throw new Error("private-stream-invite-body") } })
+        return response
+      })
+      await assert.rejects(invokeStreamInvite(client, method), error => {
+        assert.ok(error instanceof Error)
+        assert.equal("cause" in error, false)
+        assert.doesNotMatch(String(error) + JSON.stringify(error), /private-stream|synthetic-stream-invite/u)
+        return true
+      })
+      assert.equal(calls, 1)
+    }
+  }
+}))
+
+test("Discord stream-invite transport bounds raw UTF8 records and graph shape without defaulting absent proof", () => withEventInviteOfflineTraffic(async () => {
+  for (const method of STREAM_INVITE_METHODS) {
+    const cap = method === "voice" ? 65_536 : 262_144
+    const body = JSON.stringify({ future: "" }).replace('"future":""', `"future":"${"x".repeat(cap - Buffer.byteLength(JSON.stringify({ future: "" })) - 2)}é"`)
+    assert.equal(Buffer.byteLength(body), cap)
+    let value = body, calls = 0
+    const client = streamInviteClient(async () => { calls++; return new Response(value, { status: 200 }) })
+    assert.deepEqual(await invokeStreamInvite(client, method), JSON.parse(body))
+    value = body.replace("é", "éx")
+    await assert.rejects(invokeStreamInvite(client, method), /local response bound/u)
+    for (const raw of [null, [], "private-stream-invite", { future: "\ud800" }, { future: Array.from({ length: 1001 }, () => 0) }, Object.fromEntries(Array.from({ length: 129 }, (_, index) => [String(index), 0]))]) {
+      value = JSON.stringify(raw)
+      await assert.rejects(invokeStreamInvite(client, method))
+    }
+    for (const raw of ["", "{malformed", '{"toJSON":"private-stream-invite"}', '{"__proto__":{}}']) {
+      value = raw
+      await assert.rejects(invokeStreamInvite(client, method))
+    }
+    let nested: unknown = null
+    for (let i = 0; i < 18; i++) nested = { nested }
+    value = JSON.stringify(nested)
+    await assert.rejects(invokeStreamInvite(client, method))
+    assert.equal(calls, 13)
+  }
+}))
+
+test("Discord stream-invite transport preserves native private cancellation across mutable caller options", () => withEventInviteOfflineTraffic(async () => {
+  let callbacks = 0
+  for (const method of STREAM_INVITE_METHODS) {
+    let calls = 0
+    const early = new AbortController()
+    early.abort(new Error("private-stream-invite-abort"))
+    const client = streamInviteClient(async () => { calls++; return jsonResponse(streamInviteRaw(method)) })
+    await assert.rejects(invokeStreamInvite(client, method, { signal: early.signal }))
+    assert.equal(calls, 0)
+    const late = new AbortController(), options: { signal?: AbortSignal } = { signal: late.signal }
+    const delayed = streamInviteClient(async () => {
+      calls++
+      const response = new Response(null, { status: 200 })
+      Object.defineProperty(response, "text", { value: async () => {
+        delete options.signal
+        Object.defineProperty(late.signal, "aborted", { get() { callbacks++; return false } })
+        Object.defineProperty(late.signal, "throwIfAborted", { value() { callbacks++ } })
+        late.abort(new Error("private-stream-invite-abort"))
+        return JSON.stringify(streamInviteRaw(method))
+      } })
+      return response
+    })
+    await assert.rejects(invokeStreamInvite(delayed, method, options), error => {
+      assert.ok(error instanceof Error)
+      assert.equal("cause" in error, false)
+      assert.doesNotMatch(String(error) + JSON.stringify(error), /private-stream|synthetic-stream-invite/u)
+      return true
+    })
+    assert.equal(calls, 1)
+    const hostile = new AbortController().signal
+    Object.setPrototypeOf(hostile, new Proxy(AbortSignal.prototype, { getPrototypeOf() { callbacks++; return AbortSignal.prototype } }))
+    await assert.rejects(invokeStreamInvite(client, method, { signal: hostile }))
+  }
+  assert.equal(callbacks, 0)
+}))

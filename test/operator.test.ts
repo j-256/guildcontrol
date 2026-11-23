@@ -389,6 +389,8 @@ function status(
       inviteCreationChannelIds: [],
       inviteCreationEnabled: false,
       eventInviteCreationEnabled: false,
+      streamInviteCreationEnabled: false,
+      inviteStreamUserIds: [],
       eventInviteGuildIds: [],
       eventInviteIds: [],
       inviteDeletionsEnabled: false,

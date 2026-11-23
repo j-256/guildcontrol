@@ -233,7 +233,7 @@ const CAPPYEO_GROUPS = Object.freeze([
   {
     disposition: "review-required",
     id: "invites",
-    instruction: "Inspect redacted invite evidence or use the exact-channel reviewed creation and exact-invite deletion workflows.",
+    instruction: "Inspect redacted invite evidence or use the exact-channel reviewed creation and exact-invite deletion workflows. Reauthor target_type 1 and target_user_id as specialTarget:{kind:\"stream\",userId,acknowledgeStreamExposure:true}, with separate streamInviteCreation and exact inviteStreamUserIds inside ordinary invite channel/read scope. The stream subject never replaces acceptance recipients. Fresh voice type 2 streaming/session observations and CONNECT precede mutation and private delivery; all finite limits, exact-user acceptance and optional persistent-role review remain. No uninterrupted stream, subject consent, recipient eligibility or launch outcome is certified. Embedded-application targets, event-plus-stream composition and other channel families remain unfinished or unverified; do not convert them into ordinary invites.",
     outcome: "Invite inspection, creation, and deletion",
     recipes: [],
     sourceNames: ["invites_create_channel", "invites_delete", "invites_get", "invites_list_channel"],
@@ -1281,7 +1281,7 @@ const QUNGTAI_GROUPS = Object.freeze([
   {
     disposition: "review-required",
     id: "invites",
-    instruction: "Review the exact source outcome and independently configure only the named target route. Invite codes and URLs become private capabilities, not ordinary MCP output; creation is finite and writes require exact reviewed scope.",
+    instruction: "Review the exact source outcome and independently configure only the named target route. Invite codes and URLs become private capabilities, not ordinary MCP output; creation is finite and writes require exact reviewed scope. Reauthor target_type 1 and target_user_id as specialTarget:{kind:\"stream\",userId,acknowledgeStreamExposure:true}, with separate streamInviteCreation and exact inviteStreamUserIds inside ordinary invite channel/read scope. The stream subject never replaces acceptance recipients. Fresh voice type 2 streaming/session observations and CONNECT precede mutation and private delivery; all finite limits, exact-user acceptance and optional persistent-role review remain. No uninterrupted stream, subject consent, recipient eligibility or launch outcome is certified. Embedded-application targets, event-plus-stream composition and other channel families remain unfinished or unverified; do not convert them into ordinary invites.",
     outcome: "Invite inspection, creation and deletion",
     recipes: [],
     sourceNames: ["discord_create_channel_invite", "discord_delete_invite", "discord_get_invite", "discord_list_channel_invites", "discord_list_guild_invites"],

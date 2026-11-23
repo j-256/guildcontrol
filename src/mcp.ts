@@ -580,8 +580,8 @@ import {
 import { encodeMessageAttachmentForMcp } from "./message-attachment-mcp.js"
 import { isMainModule } from "./entrypoint.js"
 import { z } from "./lazy-z.js"
-import { hasEventInviteAssociation } from "./event-invite.js"
-import { normalizeEventInviteCreationRequest } from "./event-invite-service.js"
+import { classifyInviteCreationSelection } from "./stream-invite.js"
+import { normalizeSelectedInviteCreationRequest } from "./selected-invite-service.js"
 import {
   normalizeInviteCreationRequest,
   normalizeInviteDeletionRequest,
@@ -3281,6 +3281,21 @@ const inviteEventAssociationSchema = z.strictObject({
   scheduledEventId: canonicalPositiveSnowflakeSchema,
   acknowledgeEventExposure: z.literal(true),
 })
+const inviteStreamTargetSchema = z.strictObject({
+  kind: z.literal("stream"),
+  userId: canonicalPositiveSnowflakeSchema,
+  acknowledgeStreamExposure: z.literal(true),
+})
+const inviteStreamResultProofSchema = z.strictObject({
+  targetType: z.literal(1),
+  targetResponseMatched: z.literal(true),
+  targetReadbackMatched: z.literal(true),
+  voiceReadbackMatched: z.literal(true),
+  uninterruptedStreamVerified: z.literal(false),
+  subjectConsentVerified: z.literal(false),
+  recipientEligibilityVerified: z.literal(false),
+  independentOptionalMetadata: z.literal("reported-or-unavailable"),
+})
 const inviteEventResultProofSchema = z.strictObject({
   association: z.literal("url-query"),
   eventQueryMatched: z.literal(true),
@@ -3289,6 +3304,8 @@ const inviteEventResultProofSchema = z.strictObject({
   independentOptionalMetadata: z.literal("reported-or-unavailable"),
 })
 const inviteCreationFields = {
+  specialTarget: inviteStreamTargetSchema.optional()
+    .describe("Separately enabled exact stream subject; independent from acceptance recipients and mutually exclusive with eventAssociation"),
   eventAssociation: inviteEventAssociationSchema.optional()
     .describe("Separately enabled exact scheduled-event association, delivered only as a private URL query with fresh event evidence"),
   acceptance: inviteAcceptanceSchema
@@ -3322,9 +3339,13 @@ const inviteCreationFields = {
     .describe("Explicit Discord temporary-membership intent"),
 }
 function validateInviteCreationRoleIntent(
-  input: { roleAssignment: { kind: "none" | "grant" }; temporaryMembership: boolean },
+  input: { roleAssignment: { kind: "none" | "grant" }; temporaryMembership: boolean; eventAssociation?: unknown; specialTarget?: unknown },
   context: z.RefinementCtx,
 ): void {
+  for (const selector of ["eventAssociation", "specialTarget"] as const) {
+    if (Object.hasOwn(input, selector) && input[selector] === undefined) context.addIssue({ code: "custom", message: "Present invite selectors cannot be undefined", path: [selector] })
+  }
+  if (Object.hasOwn(input, "eventAssociation") && Object.hasOwn(input, "specialTarget")) context.addIssue({ code: "custom", message: "Event association and special target cannot be combined", path: ["specialTarget"] })
   if (input.roleAssignment.kind === "grant" && input.temporaryMembership) {
     context.addIssue({
       code: "custom",
@@ -9478,6 +9499,7 @@ const guildDepartureRequestStateSchema = z.strictObject({
     .max(CONNECTOR_LIMITS.guildDepartureReviewReasonCharacters),
 })
 const inviteCreationRequestStateSchema = z.strictObject({
+  specialTarget: inviteStreamTargetSchema.optional(),
   eventAssociation: inviteEventAssociationSchema.optional(),
   acceptance: inviteAcceptanceSchema,
   acknowledgeBearerCapability: z.literal(true),
@@ -9494,7 +9516,7 @@ const inviteCreationRequestStateSchema = z.strictObject({
   planDigest: z.string().regex(REVIEWED_PLAN_DIGEST_PATTERN),
   roleAssignment: inviteRoleAssignmentSchema,
   temporaryMembership: z.boolean(),
-})
+}).superRefine(validateInviteCreationRoleIntent)
 const inviteDeletionRequestStateSchema = z.strictObject({
   auditReason: auditReasonSchema,
   guildId: positiveSnowflakeSchema,
@@ -10798,7 +10820,25 @@ const inviteCreationRoleAssignmentResultSchema = z.discriminatedUnion("kind", [
     roleIds: inviteRoleIdsSchema,
   }),
 ])
+function inviteCreationResultPurposeRules(
+  result: { eventAssociation?: unknown; eventProof?: unknown; specialTarget?: unknown; streamProof?: unknown },
+  context: z.RefinementCtx,
+): void {
+  const associationReported = Object.hasOwn(result, "eventAssociation")
+  const proofReported = Object.hasOwn(result, "eventProof")
+  const streamReported = Object.hasOwn(result, "specialTarget")
+  const streamProofReported = Object.hasOwn(result, "streamProof")
+  if (streamReported !== streamProofReported || streamReported && (result.specialTarget === undefined || result.streamProof === undefined)) {
+    context.addIssue({ code: "custom", message: "Stream invite results require both target and proof" })
+  }
+  if ((associationReported || proofReported) && (streamReported || streamProofReported)) context.addIssue({ code: "custom", message: "Invite result purposes cannot be combined" })
+  if (associationReported !== proofReported || associationReported && (result.eventAssociation === undefined || result.eventProof === undefined)) {
+    context.addIssue({ code: "custom", message: "Event invite results require both association and proof" })
+  }
+}
 const inviteCreationResultSchema = z.strictObject({
+  specialTarget: inviteStreamTargetSchema.optional(),
+  streamProof: inviteStreamResultProofSchema.optional(),
   eventAssociation: inviteEventAssociationSchema.optional(),
   eventProof: inviteEventResultProofSchema.optional(),
   acceptance: inviteCreationAcceptanceResultSchema,
@@ -10814,13 +10854,7 @@ const inviteCreationResultSchema = z.strictObject({
   schemaVersion: z.literal(SCHEMA_VERSION),
   status: z.literal("completed"),
   verified: z.literal(true),
-}).superRefine((result, context) => {
-  const associationReported = Object.hasOwn(result, "eventAssociation")
-  const proofReported = Object.hasOwn(result, "eventProof")
-  if (associationReported !== proofReported || associationReported && (result.eventAssociation === undefined || result.eventProof === undefined)) {
-    context.addIssue({ code: "custom", message: "Event invite results require both association and proof" })
-  }
-})
+}).superRefine(inviteCreationResultPurposeRules)
 const inviteCreationExecutionStatusSchema = z.enum([
   "blocked-audit-failed",
   "blocked-prior-uncertain",
@@ -10830,6 +10864,8 @@ const inviteCreationExecutionStatusSchema = z.enum([
   "uncertain",
 ])
 const inviteCreationExecutionResultSchema = z.strictObject({
+  specialTarget: inviteStreamTargetSchema.optional(),
+  streamProof: inviteStreamResultProofSchema.optional(),
   eventAssociation: inviteEventAssociationSchema.optional(),
   eventProof: inviteEventResultProofSchema.optional(),
   acceptance: inviteCreationAcceptanceResultSchema,
@@ -10850,7 +10886,7 @@ const inviteCreationExecutionResultSchema = z.strictObject({
   schemaVersion: z.literal(SCHEMA_VERSION),
   status: inviteCreationExecutionStatusSchema,
   verified: z.literal(true).optional(),
-})
+}).superRefine(inviteCreationResultPurposeRules)
 const inviteDeletionConflictReceiptSchema = z.strictObject({
   activityId: z.string().regex(CONTENT_FREE_IDENTIFIER_PATTERN),
   error: z.string().regex(CONTENT_FREE_ERROR_PATTERN).nullable(),
@@ -15747,6 +15783,7 @@ function inviteCreationRequest(
 ): InviteCreationRequest {
   return {
     ...(input.eventAssociation === undefined ? {} : { eventAssociation: input.eventAssociation }),
+    ...(input.specialTarget === undefined ? {} : { specialTarget: input.specialTarget }),
     acceptance: input.acceptance,
     acknowledgeBearerCapability: input.acknowledgeBearerCapability,
     auditReason: input.auditReason,
@@ -15767,6 +15804,21 @@ function inviteCreationConfirmationMessage(
   return [
     "Approve creating and privately delivering this exact Discord invite capability?",
     `Action: ${plan.action}`,
+    ...(plan.specialTarget && plan.streamProof ? [
+      `Stream subject user ID: ${plan.specialTarget.userId}`,
+      `Stream evidence basis: ${plan.streamProof.basis}`,
+      `Streaming observed: ${plan.streamProof.voice.streamingObserved}`,
+      `Voice session observed privately: ${plan.streamProof.voice.sessionObserved}`,
+      `Stream channel type: ${plan.streamProof.access.channelType}`,
+      `Stream VIEW_CHANNEL: ${plan.streamProof.access.viewChannel}`,
+      `Stream CONNECT: ${plan.streamProof.access.connect}`,
+      `Stream CREATE_INSTANT_INVITE: ${plan.streamProof.access.createInstantInvite}`,
+      `Stream unknown voice field count: ${plan.streamProof.voice.unknownFieldCount}`,
+      `Uninterrupted stream verified: ${plan.streamProof.voice.uninterruptedStreamVerified}`,
+      `Subject consent verified: ${plan.streamProof.voice.subjectConsentVerified}`,
+      `Recipient eligibility verified: ${plan.streamProof.voice.recipientEligibilityVerified}`,
+      "The stream subject is separate from acceptance recipients; the acknowledgement does not establish the subject's consent.",
+    ] : []),
     ...(plan.eventAssociation && plan.eventProof ? [
       `Scheduled event ID: ${plan.eventAssociation.scheduledEventId}`,
       `Event association: ${plan.eventProof.association}`,
@@ -15859,11 +15911,12 @@ function inviteCreationConfirmationMessage(
 }
 
 function inviteCreationRequestStatePayload(request: InviteCreationRequest) {
-  const normalized = hasEventInviteAssociation(request)
-    ? normalizeEventInviteCreationRequest(request)
-    : normalizeInviteCreationRequest(request)
+  const normalized = classifyInviteCreationSelection(request) === "ordinary"
+    ? normalizeInviteCreationRequest(request)
+    : normalizeSelectedInviteCreationRequest(request)
   return {
     ...("eventAssociation" in normalized ? { eventAssociation: normalized.eventAssociation } : {}),
+    ...("specialTarget" in normalized ? { specialTarget: normalized.specialTarget } : {}),
     acceptance: normalized.acceptance,
     acknowledgeBearerCapability: normalized.acknowledgeBearerCapability,
     auditReason: normalized.auditReason,
@@ -15897,9 +15950,9 @@ function inviteCreationConfirmationOutcome(
   status: string,
   reason: string,
 ) {
-  const normalized = hasEventInviteAssociation(request)
-    ? normalizeEventInviteCreationRequest(request)
-    : normalizeInviteCreationRequest(request)
+  const normalized = classifyInviteCreationSelection(request) === "ordinary"
+    ? normalizeInviteCreationRequest(request)
+    : normalizeSelectedInviteCreationRequest(request)
   return {
     channelId: normalized.channelId,
     guildId: normalized.guildId,
@@ -28628,7 +28681,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "plan_invite_creation",
     {
       annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
-      description: "Prepare a process-bound keyed plan to create one finite unique Discord invite with explicit bearer or exact-user acceptance and optional separately gated persistent role assignment in an allowlisted direct guild channel. Verifies pinned identity, complete guild, member, role, channel, overwrite, VIEW_CHANNEL, and CREATE_INSTANT_INVITE evidence; conditional MANAGE_GUILD and MANAGE_ROLES authority; role hierarchy, permission subset, minimum new-member channel impact, and an absent canonical private output target, without creating a capability or file. Optional eventAssociation requires separate exact event scope, public hosted-event visibility proof, fresh native event and independent event-query resolution; it does not select an occurrence or establish recipient eligibility.",
+      description: "Prepare a process-bound keyed plan to create one finite unique Discord invite with explicit bearer or exact-user acceptance and optional separately gated persistent role assignment in an allowlisted direct guild channel. Verifies pinned identity, complete guild, member, role, channel, overwrite, VIEW_CHANNEL, and CREATE_INSTANT_INVITE evidence; conditional MANAGE_GUILD and MANAGE_ROLES authority; role hierarchy, permission subset, minimum new-member channel impact, and an absent canonical private output target, without creating a capability or file. Optional eventAssociation requires separate exact event scope, public hosted-event visibility proof, fresh native event and independent event-query resolution; it does not select an occurrence or establish recipient eligibility. Mutually exclusive specialTarget stream requests require separately scoped subject authority, CONNECT and fresh exact streaming/session observations, without a voice join or continuous-stream/consent claim.",
       inputSchema: inviteCreationPlanInputSchema,
       outputSchema: toolOutputSchema,
       title: "Plan private Discord invite creation",
@@ -28652,7 +28705,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "execute_invite_creation",
     {
       annotations: NON_IDEMPOTENT_WRITE_ANNOTATIONS,
-      description: "Create one reviewed finite unique Discord invite after a fresh matching plan, signed interactive approval, durable channel, invite-collection, and selected-role exclusion, one-shot records, exclusive 0600 private-file reservation, one non-retried mutation, exact identity and assigned-role verification, optional bounded target-user job polling and CSV readback, and a final private capability write. Optional eventAssociation additionally binds the exact event, public hosted-event visibility, fresh authority and independent event-query readback; only the private URL receives the event query. The invite code, URL, and target-user CSV never enter MCP results, errors, diagnostics, observability, receipts, or activity records.",
+      description: "Create one reviewed finite unique Discord invite after a fresh matching plan, signed interactive approval, durable channel, invite-collection, and selected-role exclusion, one-shot records, exclusive 0600 private-file reservation, one non-retried mutation, exact identity and assigned-role verification, optional bounded target-user job polling and CSV readback, and a final private capability write. Optional eventAssociation additionally binds the exact event, public hosted-event visibility, fresh authority and independent event-query readback; only the private URL receives the event query. Mutually exclusive stream specialTarget additionally requires exact subject scope, CONNECT, matching fresh streaming observations, explicit target response/readback, and private session evidence before custody; it does not prove continuity, consent or recipient eligibility. The invite code, URL, and target-user CSV never enter MCP results, errors, diagnostics, observability, receipts, or activity records.",
       inputSchema: inviteCreationExecuteInputSchema,
       outputSchema: toolOutputSchema,
       title: "Execute reviewed private Discord invite creation",
@@ -28727,8 +28780,9 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
           )
         }
         const result = parsedResult.data
-        if (stableString(result.eventAssociation ?? null) !== stableString(request.eventAssociation ?? null)) {
-          throw new Error("Discord invite creation returned mismatched event association evidence")
+        if (stableString(result.eventAssociation ?? null) !== stableString(request.eventAssociation ?? null)
+          || stableString(result.specialTarget ?? null) !== stableString(request.specialTarget ?? null)) {
+          throw new Error("Discord invite creation returned mismatched selected-purpose evidence")
         }
         const acceptanceSummary = result.acceptance.kind === "exact-users"
           ? `exact-user acceptance for ${result.acceptance.targetUserCount} reviewed users`

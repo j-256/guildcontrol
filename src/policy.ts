@@ -155,6 +155,8 @@ export interface PolicyDescription {
   inviteCreationChannelIds: string[]
   inviteCreationEnabled: boolean
   eventInviteCreationEnabled: boolean
+  streamInviteCreationEnabled: boolean
+  inviteStreamUserIds: string[]
   eventInviteGuildIds: string[]
   eventInviteIds: string[]
   inviteRoleAssignmentEnabled: boolean
@@ -385,6 +387,9 @@ export class ScopePolicy {
   readonly #allowInteractions: boolean
   readonly #allowInviteAudit: boolean
   readonly #allowInviteCreation: boolean
+  readonly #allowStreamInviteCreation: boolean
+  readonly #inviteStreamUserIds: ReadonlySet<string>
+  readonly #streamInviteScopeValid: boolean
   readonly #eventInviteScopeValid: boolean
   readonly #allowEventInviteCreation: boolean
   readonly #eventInviteGuildIds: ReadonlySet<string>
@@ -678,6 +683,8 @@ export class ScopePolicy {
     | "allowInviteAudit"
     | "allowInviteCreation"
     | "allowEventInviteCreation"
+    | "allowStreamInviteCreation"
+    | "inviteStreamUserIds"
     | "eventInviteGuildIds"
     | "eventInviteIds"
     | "allowInviteRoleAssignment"
@@ -946,6 +953,10 @@ export class ScopePolicy {
     this.#allowInteractions = config.allowInteractions
     this.#allowInviteAudit = config.allowInviteAudit ?? false
     this.#allowInviteCreation = config.allowInviteCreation ?? false
+    this.#allowStreamInviteCreation = config.allowStreamInviteCreation ?? false
+    this.#inviteStreamUserIds = new Set(config.inviteStreamUserIds ?? [])
+    this.#streamInviteScopeValid = this.#inviteStreamUserIds.size <= CONNECTOR_LIMITS.inviteStreamUserAllowlist
+      && [...this.#inviteStreamUserIds].every(id => typeof id === "string" && /^[1-9][0-9]{0,19}$/u.test(id) && BigInt(id) <= DISCORD_SNOWFLAKE_MAX)
     this.#allowEventInviteCreation = config.allowEventInviteCreation ?? false
     this.#eventInviteGuildIds = new Set(config.eventInviteGuildIds ?? [])
     this.#eventInviteIds = new Set(config.eventInviteIds ?? [])
@@ -1423,6 +1434,9 @@ export class ScopePolicy {
       eventInviteCreationEnabled: this.#eventInviteScopeValid && this.#allowEventInviteCreation && this.#allowInviteCreation
         && this.#eventInviteGuildIds.size > 0 && this.#eventInviteIds.size > 0
         && this.#inviteCreationChannelIds.size > 0 && this.#inviteCapabilityRoots.length > 0,
+      streamInviteCreationEnabled: this.#streamInviteScopeValid && this.#allowStreamInviteCreation && this.#allowInviteCreation
+        && this.#inviteStreamUserIds.size > 0 && this.#inviteCreationChannelIds.size > 0 && this.#inviteCapabilityRoots.length > 0,
+      inviteStreamUserIds: this.#streamInviteScopeValid ? [...this.#inviteStreamUserIds].sort() : [],
       eventInviteGuildIds: [...this.#eventInviteGuildIds].sort(),
       eventInviteIds: [...this.#eventInviteIds].sort(),
       inviteCreationEnabled: this.#allowInviteCreation
@@ -1976,6 +1990,16 @@ export class ScopePolicy {
     if (!this.#eventInviteScopeValid) throw new PolicyError("Discord event invite scopes are invalid or exceed the configured bound")
     if (!this.#allowEventInviteCreation) throw new PolicyError("Discord event invite creation is disabled by connector configuration")
     if (!this.#eventInviteGuildIds.has(guildId) || !this.#eventInviteIds.has(scheduledEventId)) throw new PolicyError("Discord event invite is outside the exact event scope")
+  }
+
+  assertStreamInviteCreationAllowed(guildId: string, channelId: string, userId: string): void {
+    for (const id of [guildId, channelId, userId]) {
+      if (typeof id !== "string" || !/^[1-9][0-9]{0,19}$/u.test(id) || BigInt(id) > DISCORD_SNOWFLAKE_MAX) throw new PolicyError("Stream invite targets require canonical positive uint64 IDs")
+    }
+    this.assertGuildInviteCreatable(guildId, channelId)
+    if (!this.#streamInviteScopeValid) throw new PolicyError("Discord stream invite subject scope is invalid or exceeds its bound")
+    if (!this.#allowStreamInviteCreation) throw new PolicyError("Discord stream invite creation is disabled by connector configuration")
+    if (!this.#inviteStreamUserIds.has(userId)) throw new PolicyError("Discord stream subject is outside the exact invite scope")
   }
 
   assertInviteRoleAssignmentAllowed(roleIds: readonly string[]): void {

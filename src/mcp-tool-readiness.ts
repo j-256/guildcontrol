@@ -496,6 +496,8 @@ const MCP_TOOLSET_REQUIREMENTS = Object.freeze({
     "$.capabilities.inviteAudit",
     "$.capabilities.inviteCreation",
     "$.capabilities.eventInviteCreation",
+    "$.capabilities.streamInviteCreation",
+    "$.scopes.inviteStreamUserIds",
     "$.scopes.eventInviteGuildIds",
     "$.scopes.eventInviteIds",
     "$.capabilities.inviteDeletions",
@@ -507,10 +509,13 @@ const MCP_TOOLSET_REQUIREMENTS = Object.freeze({
   ], [], {
     conditions: [
       condition("create", ["VIEW_CHANNEL", "CREATE_INSTANT_INVITE"]),
+      condition("stream-target", ["VIEW_CHANNEL", "CONNECT", "CREATE_INSTANT_INVITE"]),
+      condition("role-assignment", ["MANAGE_ROLES"]),
       condition("exact-user-acceptance", ["MANAGE_GUILD"]),
       condition("guild-audit", ["MANAGE_GUILD"]),
       condition("delete", ["MANAGE_CHANNELS"]),
     ],
+    hierarchy: "conditional",
     intents: [intent("GUILDS", "conditional")],
     permissionMode: "conditional",
   }),

@@ -363,6 +363,8 @@ test("configuration strictly parses the MCP tool surface and risk-separated tool
     inviteCreationChannelIds: [],
     inviteCreationEnabled: false,
     eventInviteCreationEnabled: false,
+    streamInviteCreationEnabled: false,
+    inviteStreamUserIds: [],
     eventInviteGuildIds: [],
     eventInviteIds: [],
     inviteDeletionsEnabled: false,
@@ -1934,6 +1936,8 @@ test("configuration and policy require an exact administration guild and protect
     inviteCreationChannelIds: [],
     inviteCreationEnabled: false,
     eventInviteCreationEnabled: false,
+    streamInviteCreationEnabled: false,
+    inviteStreamUserIds: [],
     eventInviteGuildIds: [],
     eventInviteIds: [],
     inviteDeletionsEnabled: false,
@@ -6020,6 +6024,8 @@ test("scope policy enforces guild, read channel, and deletion channel allowlists
     inviteCreationChannelIds: [],
     inviteCreationEnabled: false,
     eventInviteCreationEnabled: false,
+    streamInviteCreationEnabled: false,
+    inviteStreamUserIds: [],
     eventInviteGuildIds: [],
     eventInviteIds: [],
     inviteDeletionsEnabled: false,
@@ -7498,4 +7504,46 @@ test("event invite creation requires separate local event and ordinary invite au
   }
   assert.throws(() => loadConnectorConfig({ ...enabled, capabilities: { eventInviteCreation: true } }), /inviteCreation/u)
   assert.throws(() => loadConnectorConfig({ ...base, readScope: { guildIds: [OTHER_GUILD_ID], channelIds: [CHANNEL_ID] } }), /subset/u)
+})
+
+
+test("stream invite authority is separate from ordinary creation and exact acceptance recipients", async context => {
+  const capabilityRoot = await realpath(await mkdtemp(join(tmpdir(), "guildcontrol-stream-invite-policy-")))
+  context.after(() => rm(capabilityRoot, { recursive: true, force: true }))
+  const base = { token: TOKEN, capabilities: { inviteCreation: true }, readScope: { guildIds: [GUILD_ID], channelIds: [CHANNEL_ID] }, scopes: { inviteCreationChannelIds: [CHANNEL_ID], inviteStreamUserIds: [USER_ID] }, storage: { inviteCapabilityRoots: [capabilityRoot] } }
+  const ordinary = loadConnectorConfig(base)
+  assert.equal(ordinary.allowStreamInviteCreation, false)
+  assert.doesNotThrow(() => new ScopePolicy(ordinary).assertGuildInviteCreatable(GUILD_ID, CHANNEL_ID))
+  assert.throws(() => new ScopePolicy(ordinary).assertStreamInviteCreationAllowed(GUILD_ID, CHANNEL_ID, USER_ID), PolicyError)
+  const enabled = { ...base, capabilities: { ...base.capabilities, streamInviteCreation: true } }
+  const loaded = loadConnectorConfig(enabled), policy = new ScopePolicy(loaded)
+  assert.doesNotThrow(() => policy.assertStreamInviteCreationAllowed(GUILD_ID, CHANNEL_ID, USER_ID))
+  assert.equal(policy.describe().streamInviteCreationEnabled, true)
+  assert.deepEqual(policy.describe().inviteStreamUserIds, [USER_ID])
+  assert.equal(policy.describe().inviteRoleAssignmentEnabled, false)
+  assert.equal(policy.describe().eventInviteCreationEnabled, false)
+  for (const [guild, channel, user] of [[OTHER_GUILD_ID, CHANNEL_ID, USER_ID], [GUILD_ID, OTHER_CHANNEL_ID, USER_ID], [GUILD_ID, CHANNEL_ID, OTHER_USER_ID], [GUILD_ID, CHANNEL_ID, "01"]]) assert.throws(() => policy.assertStreamInviteCreationAllowed(guild!, channel!, user!), PolicyError)
+  for (const value of ["0", "01", "18446744073709551616"]) assert.throws(() => loadConnectorConfig({ ...base, scopes: { ...base.scopes, inviteStreamUserIds: [value] } }))
+  assert.throws(() => loadConnectorConfig({ ...enabled, scopes: { ...base.scopes, inviteStreamUserIds: [] } }))
+  assert.throws(() => loadConnectorConfig({ ...enabled, capabilities: { streamInviteCreation: true } }), /inviteCreation/u)
+  assert.throws(() => loadConnectorConfig({ ...enabled, readScope: { guildIds: [GUILD_ID], channelIds: [OTHER_CHANNEL_ID] } }), /subset/u)
+  const many = Array.from({ length: 101 }, (_, index) => (400000000000000000n + BigInt(index)).toString())
+  assert.throws(() => loadConnectorConfig({ ...base, scopes: { ...base.scopes, inviteStreamUserIds: many } }))
+  for (const ids of [new Set([USER_ID, "01"]), new Set(many)]) {
+    const invalid = new ScopePolicy({ ...loaded, inviteStreamUserIds: ids })
+    assert.throws(() => invalid.assertStreamInviteCreationAllowed(GUILD_ID, CHANNEL_ID, USER_ID), PolicyError)
+    assert.equal(invalid.describe().streamInviteCreationEnabled, false)
+  }
+  let callbacks = 0
+  for (const invalidValue of [Symbol("invalid-stream-subject"), { toString() { callbacks++; return USER_ID } }]) {
+    const invalid = new ScopePolicy({ ...loaded, inviteStreamUserIds: new Set([USER_ID, invalidValue]) as unknown as ReadonlySet<string> })
+    assert.equal(invalid.describe().streamInviteCreationEnabled, false)
+    assert.deepEqual(invalid.describe().inviteStreamUserIds, [])
+    assert.throws(() => invalid.assertStreamInviteCreationAllowed(GUILD_ID, CHANNEL_ID, USER_ID), PolicyError)
+  }
+  assert.equal(callbacks, 0)
+  const ids = new Set([USER_ID]), copied = new ScopePolicy({ ...loaded, inviteStreamUserIds: ids })
+  ids.clear(); ids.add(OTHER_USER_ID)
+  assert.doesNotThrow(() => copied.assertStreamInviteCreationAllowed(GUILD_ID, CHANNEL_ID, USER_ID))
+  assert.throws(() => copied.assertStreamInviteCreationAllowed(GUILD_ID, CHANNEL_ID, OTHER_USER_ID), PolicyError)
 })
