@@ -358,6 +358,8 @@ function status(
       guildSettingsAuditEnabled: false,
       guildSettingsChangesEnabled: false,
       guildSettingsGuildIds: [],
+      publicTemplateAuditEnabled: false,
+      publicTemplateSourceCount: 0,
       guildTemplateAuditEnabled: false,
       guildTemplateChangesEnabled: false,
       guildTemplateGuildIds: [],
@@ -563,6 +565,9 @@ function toolService(
     throw new Error("Unexpected smoke service call")
   }
   return {
+    listPublicTemplateSources: unexpected,
+    inspectPublicGuildTemplate: unexpected,
+    compareGuildTemplateStructures: unexpectedSync,
     getCurrentApplicationTags: unexpected,
     planApplicationTagChange: unexpected,
     executeApplicationTagChange: unexpected,

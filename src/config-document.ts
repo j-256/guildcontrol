@@ -12,7 +12,7 @@ import {
   isAbsolute,
   resolve,
 } from "node:path"
-import { TextDecoder } from "node:util"
+import { TextDecoder, types as publicTemplateConfigTypes } from "node:util"
 
 import { z } from "zod"
 import { GUILD_RICH_EMBED_LIMITS, normalizeGuildRichEmbedOrigin } from "./guild-rich-embed.js"
@@ -245,6 +245,7 @@ export const CONFIG_CAPABILITY_NAMES = Object.freeze([
   "guildSettingsAudit",
   "guildSettingsChanges",
   "guildTemplateAudit",
+  "publicTemplateAudit",
   "guildTemplateChanges",
   "integrationAudit",
   "integrationDeletions",
@@ -466,6 +467,7 @@ export const CONFIG_STORAGE_NAMES = Object.freeze([
   "applicationEmojiRoots",
   "attachmentRoots",
   "auditFile",
+  "publicTemplateCodeFiles",
   "guildBotProfileRoots",
   "guildMediaRoots",
   "botProfileRoots",
@@ -626,6 +628,7 @@ export interface ConnectorConfigDocumentStorage {
   applicationEmojiRoots?: readonly string[]
   attachmentRoots?: readonly string[]
   auditFile?: string
+  publicTemplateCodeFiles?: readonly string[]
   guildBotProfileRoots?: readonly string[]
   guildMediaRoots?: readonly string[]
   botProfileRoots?: readonly string[]
@@ -635,6 +638,23 @@ export interface ConnectorConfigDocumentStorage {
   soundboardRoots?: readonly string[]
   webhookAvatarRoots?: readonly string[]
   webhookCredentialRoot?: string
+}
+
+export const PUBLIC_TEMPLATE_CODE_FILE_LIMITS = Object.freeze({ files: 8, pathCharacters: CONFIG_STRING_CHARACTERS })
+
+export function normalizePublicTemplateCodeFiles(value: unknown): readonly string[] {
+  const invalid = () => new ConfigDocumentError("Public template source registration is invalid")
+  if (publicTemplateConfigTypes.isProxy(value) || !Array.isArray(value) || Object.getPrototypeOf(value) !== Array.prototype) throw invalid()
+  const length = Object.getOwnPropertyDescriptor(value, "length")?.value as unknown
+  if (typeof length !== "number" || length > PUBLIC_TEMPLATE_CODE_FILE_LIMITS.files || Reflect.ownKeys(value).length !== length + 1) throw invalid()
+  const files: string[] = []
+  for (let index = 0; index < length; index++) {
+    const descriptor = Object.getOwnPropertyDescriptor(value, String(index))
+    const file: unknown = descriptor && Object.hasOwn(descriptor, "value") ? descriptor.value : undefined
+    if (typeof file !== "string" || file.length === 0 || file.length > PUBLIC_TEMPLATE_CODE_FILE_LIMITS.pathCharacters || file.trim() !== file || /[\u0000-\u001F\u007F]/u.test(file) || !isAbsolute(file) || resolve(file) !== file || files.includes(file)) throw invalid()
+    files.push(file)
+  }
+  return Object.freeze(files)
 }
 
 function canonicalArray<T extends string>(
@@ -1059,6 +1079,7 @@ function authoredScopeDescription(name: ConnectorConfigScopeName): string {
 }
 
 function storageDescription(documentKey: string): string {
+  if (documentKey === "publicTemplateCodeFiles") return "Exact private code-file registrations for anonymous public template inspection; paths only, never reusable codes"
   if (documentKey === "guildMediaRoots") return "Owned local image roots for separately reviewed exact-guild server media changes"
   if (documentKey === "guildBotProfileRoots") return "Owned local image roots for reviewed guild-specific bot avatar/banner changes"
   if (documentKey === "botProfileRoots") {
@@ -1185,7 +1206,9 @@ const limitShape = Object.fromEntries(
 const storageShape = Object.fromEntries(
   CONFIG_STORAGE_NAMES.map((name) => [
     name,
-    name === "auditFile" || name === "webhookCredentialRoot"
+    name === "publicTemplateCodeFiles"
+      ? z.array(absolutePathSchema).max(PUBLIC_TEMPLATE_CODE_FILE_LIMITS.files).refine(values => new Set(values).size === values.length, "must contain unique paths").describe(storageDescription(name)).optional()
+      : name === "auditFile" || name === "webhookCredentialRoot"
       ? absolutePathSchema
         .describe(name === "auditFile"
           ? "Absolute path for the content-free activity log"
@@ -1530,6 +1553,28 @@ export function parseConnectorConfigDocument(
   value: unknown,
   expectedName?: string,
 ): ConnectorConfigDocument {
+  if (value && typeof value === "object") {
+    if (publicTemplateConfigTypes.isProxy(value)) throw new ConfigDocumentError("Public template configuration is invalid")
+    for (const [containerKey, selectedKey] of [["capabilities", "publicTemplateAudit"], ["storage", "publicTemplateCodeFiles"]] as const) {
+      const container = Object.getOwnPropertyDescriptor(value, containerKey)
+      if (!container) {
+        for (let parent = Object.getPrototypeOf(value) as object | null; parent; parent = Object.getPrototypeOf(parent) as object | null) {
+          if (publicTemplateConfigTypes.isProxy(parent) || Object.getOwnPropertyDescriptor(parent, containerKey)) throw new ConfigDocumentError("Public template configuration is invalid")
+        }
+      }
+      if (container && !Object.hasOwn(container, "value")) throw new ConfigDocumentError("Public template configuration is invalid")
+      const object: unknown = container?.value
+      if (object && typeof object === "object") {
+        if (publicTemplateConfigTypes.isProxy(object)) throw new ConfigDocumentError("Public template configuration is invalid")
+        const selection = Object.getOwnPropertyDescriptor(object, selectedKey)
+        for (let parent = Object.getPrototypeOf(object) as object | null; parent; parent = Object.getPrototypeOf(parent) as object | null) {
+          if (publicTemplateConfigTypes.isProxy(parent) || Object.getOwnPropertyDescriptor(parent, selectedKey)) throw new ConfigDocumentError("Public template configuration is invalid")
+        }
+        if (selection && !Object.hasOwn(selection, "value")) throw new ConfigDocumentError("Public template configuration is invalid")
+        if (selection && selectedKey === "publicTemplateCodeFiles") normalizePublicTemplateCodeFiles(selection.value)
+      }
+    }
+  }
   if (isRecord(value) && value.schemaVersion !== CONFIG_DOCUMENT_SCHEMA_VERSION) {
     throw new ConfigDocumentError(
       `Unsupported configuration schema version: ${String(value.schemaVersion)}`,

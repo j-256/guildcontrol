@@ -36,6 +36,8 @@ const GUILD_RICH_EMBED_MIGRATION_INSTRUCTION = " Reauthor the supported HTTP(S) 
 
 const SILENT_EMBED_MIGRATION_INSTRUCTION = " For the supported static-embed publication subcase, reconstruct silent intent as optional delivery:silent with action:create through plan_embed_message, execute_embed_message and verify_embed_message. Retain exact publication and user/reply notification authority, configured identity pins, signed review, fresh pending/LAST proof, one-shot records and strict flags4096/TTSfalse response plus independent readback. Badges and actual client effects remain qualified. This does not import plaintext silent sends, stickers, TTS, suppression controls, edits or mixed source combinations; caller arguments are reauthored rather than translated."
 
+const PUBLIC_TEMPLATE_MIGRATION_INSTRUCTION = "Inspect the supported public-template subset with capabilities.publicTemplateAudit and exact private storage.publicTemplateCodeFiles, then list_public_template_sources and inspect_public_guild_template. Never paste codes, use URLs or file paths into MCP. Compare retained analyses or an independently obtained supported guild capture with compare_guild_template_structures; evidence is caller-retained, not fresh live state. Known resolved codes, configured secrets and URL forms are withheld; unknown bare codes cannot be identified in arbitrary labels. Reported integer placeholders are not live IDs and do not establish cross-snapshot matches. Missing, unsupported or ambiguous data remains explicit. Template import into a planner, visual sidebar/access-grid preview, live diff freshness, applying changes and recovery are not supplied by this read-only route."
+
 const CAPPYEO_GROUPS = Object.freeze([
   {
     disposition: "review-required",
@@ -382,6 +384,16 @@ const CAPPYEO_GROUPS = Object.freeze([
 const ORYGN_GROUPS = Object.freeze([
   {
     disposition: "review-required",
+    id: "public-template-analysis",
+    instruction: PUBLIC_TEMPLATE_MIGRATION_INSTRUCTION,
+    outcome: "Public-template inspection and retained structural comparison with qualified coverage",
+    recipes: [],
+    sourceNames: ["diff_blueprint", "import_server_template"],
+    targetTools: ["compare_guild_template_structures", "inspect_public_guild_template", "list_public_template_sources"],
+    trustChange: "Reusable source codes stay in private local files; opaque process references grant only bounded read access, while caller-retained comparison grants no write or live-state authority",
+  },
+  {
+    disposition: "review-required",
     id: "application-commands",
     instruction: "Review the exact source outcome and independently configure only the named target route. Rebuild complete command definitions with exact contexts/install types and exact update/deletion IDs. Source name-upsert behavior is not supported; global exposure and permission reset require review." + COMMAND_DEFINITION_READ_MIGRATION_INSTRUCTION,
     outcome: "Global or guild application commands",
@@ -656,7 +668,7 @@ const ORYGN_GROUPS = Object.freeze([
     instruction: "Review the exact source outcome and independently configure only the named target route. Keep this outcome outside GuildControl; the manual alternatives below do not supply complete equivalence.",
     outcome: "Source-specific operations without a complete target equivalent",
     recipes: [],
-    sourceNames: ["cancel_scheduled_message", "delete_blueprint", "diff_blueprint", "execute_build_plan", "get_blueprint", "get_reference_layout", "import_server_template", "list_blueprints", "list_changes", "list_reference_layouts", "list_scheduled_messages", "plan_server_build", "save_blueprint", "schedule_message", "set_bot_presence", "undo_change"],
+    sourceNames: ["cancel_scheduled_message", "delete_blueprint", "execute_build_plan", "get_blueprint", "get_reference_layout", "list_blueprints", "list_changes", "list_reference_layouts", "list_scheduled_messages", "plan_server_build", "save_blueprint", "schedule_message", "set_bot_presence", "undo_change"],
     targetTools: [],
     trustChange: "Retain or replace these outcomes outside GuildControl after explicit review; no target tool or recipe is a drop-in replacement",
   },
@@ -943,6 +955,16 @@ const PASYMPA_270_GROUPS = Object.freeze(PASYMPA_262_GROUPS.map((group) => {
 
 const PR5IAS_GROUPS = Object.freeze([
   {
+    disposition: "review-required",
+    id: "public-template-analysis",
+    instruction: PUBLIC_TEMPLATE_MIGRATION_INSTRUCTION,
+    outcome: "Public-template inspection and retained structural comparison with qualified coverage",
+    recipes: [],
+    sourceNames: ["import_discord_template"],
+    targetTools: ["compare_guild_template_structures", "inspect_public_guild_template", "list_public_template_sources"],
+    trustChange: "Reusable source codes stay in private local files; opaque process references grant only bounded read access, while caller-retained comparison grants no write or live-state authority",
+  },
+  {
     disposition: "intentionally-excluded",
     id: "automation-runtime",
     instruction: "Keep these source services separately if they are required. Do not claim a private request button or reviewed role tool replaces an autonomous role menu, welcome, moderation rule, schedule, or ticket service. Not migrated: All source runtime automation behavior, dynamic command replies, retained transcripts and log searches, background schedules, and automatic role grants/removal.",
@@ -968,7 +990,7 @@ const PR5IAS_GROUPS = Object.freeze([
     instruction: "Do not import source templates or resume source jobs. A new, manually authored typed target blueprint can request additive reviewed reconstruction through plan_guild_blueprint and execute_guild_blueprint, with every frontier reviewed. Not migrated: No source template gallery/importer, direct cross-guild clone, update_existing convergence, automatic for_bots role assignment, background apply, or source-job resumption; Target additive structural reconstruction does not move, edit, assign, delete, or rollback through the scaffold workflow.",
     outcome: "Built-in and remote-template ingestion plus automatic name-matching guild builds",
     recipes: [],
-    sourceNames: ["apply_blueprint", "import_discord_template", "list_templates"],
+    sourceNames: ["apply_blueprint", "list_templates"],
     targetTools: [],
     trustChange: "Source automatic name-matching convergence is not offered by GuildControl.",
   },
@@ -1125,11 +1147,11 @@ const PR5IAS_GROUPS = Object.freeze([
   {
     disposition: "review-required",
     id: "local-blueprint-review",
-    instruction: "Inspect exact source intent, author new exact scope, and follow the named reviewed target lifecycle; do not copy arguments or authority. Not migrated: No source JSON importer, built-in gallery equivalence, discord.new URL import, or direct copy_from_server path; A source sidebar/visibility-grid preview is not reproduced by target preview; author a target typed artifact and inspect its explicit omissions; Caller custody replaces source save_to filesystem output.",
+    instruction: "Inspect exact source intent, author new exact scope, and follow the named reviewed target lifecycle; do not copy arguments or authority. Not migrated: No source JSON importer, built-in gallery equivalence, discord.new URL import, or direct copy_from_server path; A source sidebar/visibility-grid preview is not reproduced by target preview; author a target typed artifact and inspect its explicit omissions; Caller custody replaces source save_to filesystem output." + " " + PUBLIC_TEMPLATE_MIGRATION_INSTRUCTION,
     outcome: "Manual structural capture and preview",
     recipes: [],
     sourceNames: ["export_server_structure", "preview_blueprint"],
-    targetTools: ["capture_guild_blueprint", "compile_guild_blueprint_starter", "preview_guild_blueprint"],
+    targetTools: ["compare_guild_template_structures", "capture_guild_blueprint", "compile_guild_blueprint_starter", "preview_guild_blueprint"],
     trustChange: "Direct source requests become exact-scope operations with fresh authority and review, signed confirmation where required, durable content-free coordination, and independent readback.",
   },
   {
@@ -1216,6 +1238,16 @@ const PR5IAS_GROUPS = Object.freeze([
 
 const QUNGTAI_GROUPS = Object.freeze([
   {
+    disposition: "review-required",
+    id: "public-template-analysis",
+    instruction: PUBLIC_TEMPLATE_MIGRATION_INSTRUCTION,
+    outcome: "Public-template inspection and retained structural comparison with qualified coverage",
+    recipes: [],
+    sourceNames: ["discord_get_guild_template"],
+    targetTools: ["compare_guild_template_structures", "inspect_public_guild_template", "list_public_template_sources"],
+    trustChange: "Reusable source codes stay in private local files; opaque process references grant only bounded read access, while caller-retained comparison grants no write or live-state authority",
+  },
+  {
     disposition: "intentionally-excluded",
     id: "arbitrary-typing",
     instruction: "Native command processing feedback is command-bound and cannot replace arbitrary channel typing.",
@@ -1281,7 +1313,7 @@ const QUNGTAI_GROUPS = Object.freeze([
     instruction: "Review the exact source outcome and independently configure only the named target route. Use narrow exact-guild lifecycles, explicit consequence review, complete fresh state, durable coordination and independent readback; source raw guild objects are not configuration. Choose the exact settings or Community lifecycle when the intended source field belongs to it. Exact documented preferred-locale strings use reviewed guild settings with or without Community, preserving exact features and requiring HTTP 200 plus independent full modeled readback; provider eligibility, null/reset, preview-only ar/he, and blueprint locale remain unclaimed. Ownership transfer, arbitrary features, and Community disable are not imported. Server icon, banner, invite splash and discovery splash use the independent exact-guild media lifecycle with owned local files, explicit observation, feature eligibility and strict metadata response/readback. Remote inputs require caller-side reconstruction; remote byte equality, restoration, feature-loss clears, unsupported formats and home_header remain unclaimed." + AUDIT_QUERY_MIGRATION_INSTRUCTION,
     outcome: "Guild settings, onboarding, widget settings, incidents, integrations and Guild Templates",
     recipes: [],
-    sourceNames: ["discord_create_guild_template", "discord_delete_guild_integration", "discord_delete_guild_template", "discord_get_guild", "discord_get_guild_onboarding", "discord_get_guild_template", "discord_get_guild_vanity_url", "discord_get_guild_welcome_screen", "discord_get_guild_widget_settings", "discord_list_guild_audit_log_entries", "discord_list_guild_integrations", "discord_list_guild_templates", "discord_sync_guild_template", "discord_update_guild", "discord_update_guild_incident_actions", "discord_update_guild_onboarding", "discord_update_guild_template", "discord_update_guild_welcome_screen", "discord_update_guild_widget_settings"],
+    sourceNames: ["discord_create_guild_template", "discord_delete_guild_integration", "discord_delete_guild_template", "discord_get_guild", "discord_get_guild_onboarding", "discord_get_guild_vanity_url", "discord_get_guild_welcome_screen", "discord_get_guild_widget_settings", "discord_list_guild_audit_log_entries", "discord_list_guild_integrations", "discord_list_guild_templates", "discord_sync_guild_template", "discord_update_guild", "discord_update_guild_incident_actions", "discord_update_guild_onboarding", "discord_update_guild_template", "discord_update_guild_welcome_screen", "discord_update_guild_widget_settings"],
     targetTools: ["audit_guild_community", "execute_guild_community_change", "execute_guild_incident_action_change", "execute_guild_integration_deletion", "execute_guild_media_change", "execute_guild_profile_change", "execute_guild_settings_change", "execute_guild_template_change", "execute_guild_welcome_screen_change", "execute_guild_widget_settings_change", "execute_onboarding_change", "get_guild_incident_actions", "get_guild_media", "get_guild_onboarding", "get_guild_profile", "get_guild_settings", "get_guild_vanity_url", "get_guild_welcome_screen", "get_guild_widget_settings", "list_guild_audit_entries", "list_guild_integrations", "list_guild_templates", "plan_guild_community_change", "plan_guild_incident_action_change", "plan_guild_integration_deletion", "plan_guild_media_change", "plan_guild_profile_change", "plan_guild_settings_change", "plan_guild_template_change", "plan_guild_welcome_screen_change", "plan_guild_widget_settings_change", "plan_onboarding_change"],
     trustChange: "Use narrow exact-guild lifecycles, explicit consequence review, complete fresh state, durable coordination and independent readback; source raw guild objects are not configuration",
   },

@@ -1161,6 +1161,18 @@ export const MCP_TOOL_CATALOG = Object.freeze({
     keywords: ["audio", "guild", "inventory", "list", "sound", "soundboard"],
     toolset: "soundboard",
   },
+  list_public_template_sources: {
+    keywords: ["local", "opaque", "private", "public", "source", "template"],
+    toolset: "guild-templates",
+  },
+  inspect_public_guild_template: {
+    keywords: ["analysis", "channel", "inspect", "public", "role", "structure", "template"],
+    toolset: "guild-templates",
+  },
+  compare_guild_template_structures: {
+    keywords: ["blueprint", "capture", "compare", "difference", "structure", "template"],
+    toolset: "guild-templates",
+  },
   list_guild_templates: {
     keywords: ["audit", "blueprint", "capability", "guild", "snapshot", "template"],
     toolset: "guild-templates",

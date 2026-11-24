@@ -363,6 +363,9 @@ function guidanceService(options: {
     throw new Error("Unexpected service call")
   }
   const service: DiscordToolService = {
+    listPublicTemplateSources: unexpected,
+    inspectPublicGuildTemplate: unexpected,
+    compareGuildTemplateStructures: unexpectedSync,
     getCurrentApplicationTags: unexpected,
     planApplicationTagChange: unexpected,
     executeApplicationTagChange: unexpected,
@@ -2430,6 +2433,8 @@ function guidanceService(options: {
         guildSettingsAuditEnabled: false,
         guildSettingsChangesEnabled: false,
         guildSettingsGuildIds: [],
+        publicTemplateAuditEnabled: false,
+        publicTemplateSourceCount: 0,
         guildTemplateAuditEnabled: false,
         guildTemplateChangesEnabled: false,
         guildTemplateGuildIds: [],

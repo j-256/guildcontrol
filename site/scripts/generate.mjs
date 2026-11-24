@@ -106,6 +106,7 @@ const REFERENCE_GROUPS = Object.freeze([
       "Privacy-safe guild integration audit and reviewed deletion",
       "Reviewed exact guild departure",
       "Capability-safe guild invite creation, audit, and revocation",
+      "Public template inspection and structural comparison",
       "Capability-safe native Guild Template lifecycle",
       "Privacy-minimized guild onboarding and reviewed replacement",
       "Privacy-minimized Welcome Screens and reviewed replacement",

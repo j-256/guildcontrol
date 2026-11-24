@@ -1,3 +1,7 @@
+import { normalizePublicTemplateCodeFiles } from "./config-document.js"
+import { PublicGuildTemplateClient, PublicTemplateError } from "./public-template-client.js"
+import { PublicTemplateService, type PublicTemplateSourceInventory } from "./public-template-service.js"
+import { compareGuildTemplateStructures, type PublicGuildTemplateAnalysis, type PublicTemplateComparisonInput, type PublicTemplateComparisonResult } from "./public-template-analysis.js"
 import { MessageAttachmentEditService, captureMessageAttachmentEditRequest, type MessageAttachmentEditRequest, type MessageAttachmentEditPlan, type MessageAttachmentEditResult, type MessageAttachmentEditServiceOptions } from "./message-attachment-edit-service.js"
 import { captureMessageAttachmentEditRequestOptions } from "./message-attachment-edit-evidence.js"
 import { types as nodeUtilTypes } from "node:util"
@@ -1364,6 +1368,7 @@ export interface DirectMessageListOptions extends RequestOptions {
 }
 
 export interface ConnectorServiceOptions {
+  publicTemplateClient?: Pick<PublicGuildTemplateClient, "getTemplate">
   administrationOptions?: Pick<
     AdministrationServiceOptions,
     "clock" | "planKey" | "randomId"
@@ -1935,6 +1940,8 @@ function capturedInviteTargetManagementRequest(value: InviteTargetManagementRequ
 }
 
 export class ConnectorService {
+  readonly #publicTemplateService: PublicTemplateService
+  readonly #publicTemplateForbiddenTexts: readonly string[]
   readonly #administrationService: AdministrationService
   readonly #activityStore: ActivityStore
   readonly #broadcastMessageService: BroadcastMessageService
@@ -2059,6 +2066,18 @@ export class ConnectorService {
       token: options.config.token,
     })
     this.#policy = options.policy || new ScopePolicy(options.config)
+    const publicTemplateFiles = Object.getOwnPropertyDescriptor(options.config, "publicTemplateCodeFiles")
+    let codeFiles: readonly string[] = []
+    try { codeFiles = normalizePublicTemplateCodeFiles(publicTemplateFiles && Object.hasOwn(publicTemplateFiles, "value") ? publicTemplateFiles.value : []) } catch { /* Invalid source registrations remain disabled by policy */ }
+    const publicTemplateToken = Object.getOwnPropertyDescriptor(options.config, "token")
+    this.#publicTemplateForbiddenTexts = Object.freeze(publicTemplateToken && Object.hasOwn(publicTemplateToken, "value") && typeof publicTemplateToken.value === "string" ? [publicTemplateToken.value] : [])
+    const publicTemplateClient = Object.getOwnPropertyDescriptor(options, "publicTemplateClient")
+    if (publicTemplateClient && !Object.hasOwn(publicTemplateClient, "value")) throw new PublicTemplateError("invalid-input")
+    this.#publicTemplateService = new PublicTemplateService({
+      assertReadable: () => this.#policy.assertPublicTemplateReadable(), codeFiles,
+      client: publicTemplateClient?.value ?? new PublicGuildTemplateClient(),
+      forbiddenTexts: this.#publicTemplateForbiddenTexts,
+    })
     if (options.config.allowVoiceDirectory) {
       let collector = options.voiceDirectoryCollector
       if (!collector) {
@@ -3714,6 +3733,18 @@ export class ConnectorService {
       guildId,
       options,
     )
+  }
+
+  async listPublicTemplateSources(options: RequestOptions = {}): Promise<PublicTemplateSourceInventory> {
+    return this.#publicTemplateService.listSources(options)
+  }
+
+  async inspectPublicGuildTemplate(sourceRef: string, options: RequestOptions = {}): Promise<PublicGuildTemplateAnalysis> {
+    return this.#publicTemplateService.inspect(sourceRef, options)
+  }
+
+  compareGuildTemplateStructures(input: PublicTemplateComparisonInput): PublicTemplateComparisonResult {
+    return compareGuildTemplateStructures(input, { forbiddenTexts: this.#publicTemplateForbiddenTexts })
   }
 
   async listGuildTemplates(
