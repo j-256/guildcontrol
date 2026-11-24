@@ -1,3 +1,4 @@
+import { SILENT_EMBED_PUBLICATION_LIMITS, captureSilentEmbedPublicationValue, captureSilentEmbedPublicationRequestOptions, canonicalSilentEmbedPublicationId } from "./silent-embed-publication.js"
 import { APPLICATION_TAG_LIMITS, normalizeApplicationTags, projectApplicationTagEvidence, type ApplicationTagEvidence } from "./application-tags.js"
 import { parseStrictConfigJson } from "./config-document.js"
 import {
@@ -165,6 +166,7 @@ import {
 } from "./webhook-avatar.js"
 import {
   assertCompiledEmbedLayout,
+  parseDiscordEmbedPresentation,
   type DiscordStaticEmbed,
 } from "./embed-layout.js"
 import {
@@ -2042,6 +2044,8 @@ const DIRECT_STATIC_EMBED_SNAPSHOT_LIMITS = Object.freeze({
 })
 
 const PRIVATE_OWN_DATA_RESPONSE_OPERATIONS: ReadonlySet<DiscordRestOperation> = new Set([
+  "create_silent_embed_message",
+  "get_silent_embed_message",
   "get_current_application_tag_evidence",
   "modify_current_application_tags",
   "create_direct_rich_embed_message",
@@ -2050,6 +2054,8 @@ const PRIVATE_OWN_DATA_RESPONSE_OPERATIONS: ReadonlySet<DiscordRestOperation> = 
 ])
 
 const NUMERIC_PROVIDER_CODE_OPERATIONS: ReadonlySet<DiscordRestOperation> = new Set([
+  "create_silent_embed_message",
+  "get_silent_embed_message",
   "get_current_application_tag_evidence",
   "modify_current_application_tags",
   "create_direct_rich_embed_message",
@@ -2116,6 +2122,8 @@ const NUMERIC_PROVIDER_CODE_OPERATIONS: ReadonlySet<DiscordRestOperation> = new 
 ])
 
 const CONTENT_SENSITIVE_REST_OPERATIONS: ReadonlySet<DiscordRestOperation> = new Set([
+  "create_silent_embed_message",
+  "get_silent_embed_message",
   "get_current_application_tag_evidence",
   "modify_current_application_tags",
   "create_direct_rich_embed_message",
@@ -7650,6 +7658,52 @@ function directStaticEmbedBody(
   } catch {
     throw new RangeError("Discord direct static embed input is invalid")
   }
+}
+
+function silentEmbedBody(value: CreateEmbedMessageInput, channelId: string): Readonly<Record<string, unknown>> {
+  try {
+    const input = captureSilentEmbedPublicationValue(value)
+    const allowed = ["allowedMentions", "content", "embeds", "nonce", "reply"]
+    if (!input || typeof input !== "object" || Array.isArray(input)
+      || Object.keys(input).some(key => !allowed.includes(key))
+      || ["allowedMentions", "embeds", "nonce"].some(key => !Object.hasOwn(input, key))) throw new RangeError()
+    assertCompiledEmbedLayout(input.embeds)
+    if (Object.hasOwn(input, "content")) assertMessageContent(input.content!)
+    parseDiscordEmbedPresentation(Object.hasOwn(input, "content") ? input.content : "", input.embeds)
+    if (typeof input.nonce !== "string" || !/^[A-Za-z0-9_-]+$/u.test(input.nonce) || input.nonce.length > DISCORD_LIMITS.messageNonceCharacters) throw new RangeError()
+    assertAllowedMentions(input.allowedMentions)
+    if ("users" in input.allowedMentions) for (const id of input.allowedMentions.users) canonicalSilentEmbedPublicationId(id)
+    let reference: Record<string, unknown> | undefined
+    if (Object.hasOwn(input, "reply")) {
+      const reply = input.reply
+      if (!reply || typeof reply !== "object" || Array.isArray(reply) || Object.keys(reply).sort().join("\0") !== "guildId\0messageId") throw new RangeError()
+      reference = { channel_id: channelId, fail_if_not_exists: true, guild_id: canonicalSilentEmbedPublicationId(reply.guildId), message_id: canonicalSilentEmbedPublicationId(reply.messageId), type: DISCORD_MESSAGE_REFERENCE_TYPES.default }
+    }
+    const body = Object.assign(Object.create(null) as Record<string, unknown>, {
+      allowed_mentions: input.allowedMentions,
+      ...(Object.hasOwn(input, "content") ? { content: input.content } : {}),
+      embeds: input.embeds,
+      enforce_nonce: true,
+      flags: DISCORD_MESSAGE_FLAGS.suppressNotifications,
+      ...(reference ? { message_reference: reference } : {}),
+      nonce: input.nonce,
+      tts: false,
+    })
+    if (Buffer.byteLength(JSON.stringify(body)) > SILENT_EMBED_PUBLICATION_LIMITS.requestBytes) throw new RangeError()
+    return Object.freeze(body)
+  } catch { throw new RangeError("Silent embed publication input is invalid or unavailable") }
+}
+function assertSilentEmbedNotAborted(options: Readonly<RequestOptions>): void {
+  const signal = Object.getOwnPropertyDescriptor(options, "signal")?.value as AbortSignal | undefined
+  if (signal && NATIVE_CREATION_SIGNAL_ABORTED.call(signal)) throw new DiscordTransportError("Silent embed publication request was cancelled", "cancelled")
+}
+function silentEmbedResponse(value: unknown): DiscordMessage {
+  try {
+    if (typeof value !== "string") throw new RangeError()
+    const response: unknown = captureSilentEmbedPublicationValue(parseStrictConfigJson(value.endsWith("\n") ? value : `${value}\n`))
+    if (!response || typeof response !== "object" || Array.isArray(response)) throw new RangeError()
+    return response as DiscordMessage
+  } catch { throw new DiscordTransportError("Silent embed publication response is invalid or unavailable", "discord-client-error") }
 }
 
 function applicationTagOptions(value: RequestOptions): Readonly<RequestOptions> {
@@ -16965,6 +17019,25 @@ export class DiscordClient {
     )
   }
 
+  async getSilentEmbedMessage(channelId: string, messageId: string, options: RequestOptions = {}): Promise<DiscordMessage> {
+    const channel = canonicalSilentEmbedPublicationId(channelId), message = canonicalSilentEmbedPublicationId(messageId)
+    const capturedOptions = captureSilentEmbedPublicationRequestOptions(options)
+    assertSilentEmbedNotAborted(capturedOptions)
+    const response = await this.#request<unknown>("get_silent_embed_message", `/channels/${channel}/messages/${message}`, Object.assign(Object.create(null) as RequestParameters, {
+      ...capturedOptions,
+      automaticRateLimitRetry: false,
+      diagnosticRoute: "/channels/{channel.id}/messages/{message.id}",
+      expectedSuccessStatus: 200,
+      maxResponseBytes: SILENT_EMBED_PUBLICATION_LIMITS.responseBytes,
+      responseFormat: "text" as const,
+      suppressFailureCause: true,
+    }))
+    assertSilentEmbedNotAborted(capturedOptions)
+    const result = silentEmbedResponse(response)
+    assertSilentEmbedNotAborted(capturedOptions)
+    return result
+  }
+
   getMessage(
     channelId: string,
     messageId: string,
@@ -17452,6 +17525,26 @@ export class DiscordClient {
         },
       },
     )
+  }
+
+  async createSilentEmbedMessage(channelId: string, input: CreateEmbedMessageInput, options: RequestOptions = {}): Promise<DiscordMessage> {
+    const channel = canonicalSilentEmbedPublicationId(channelId), body = silentEmbedBody(input, channel)
+    const capturedOptions = captureSilentEmbedPublicationRequestOptions(options)
+    assertSilentEmbedNotAborted(capturedOptions)
+    const response = await this.#request<unknown>("create_silent_embed_message", `/channels/${channel}/messages`, Object.assign(Object.create(null) as RequestParameters, {
+      ...capturedOptions,
+      automaticRateLimitRetry: false,
+      body,
+      diagnosticRoute: "/channels/{channel.id}/messages",
+      expectedSuccessStatus: 200,
+      maxResponseBytes: SILENT_EMBED_PUBLICATION_LIMITS.responseBytes,
+      responseFormat: "text" as const,
+      suppressFailureCause: true,
+    }))
+    assertSilentEmbedNotAborted(capturedOptions)
+    const result = silentEmbedResponse(response)
+    assertSilentEmbedNotAborted(capturedOptions)
+    return result
   }
 
   createEmbedMessage(

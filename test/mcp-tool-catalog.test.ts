@@ -143,6 +143,18 @@ test("tool discovery rewards distinct token evidence without substring collision
   assert.equal(collision.matches.some(({ name }) => name === "plan_role_order"), false)
 })
 
+test("silent embed discovery exposes only configured companions and honors the read-only risk filter", () => {
+  const catalog = createDiscordToolDiscoveryCatalog([
+    trackedTool({ name: "plan_embed_message" }),
+    trackedTool({ name: "execute_embed_message", annotations: DESTRUCTIVE_ANNOTATIONS }),
+    trackedTool({ name: "verify_embed_message" }),
+  ], "progressive")
+  const result = discoverDiscordTools({ query: "silent", detail: "compact", limit: 5 }, catalog)
+  assert.deepEqual(result.matches.map(row => row.name).sort(), ["execute_embed_message", "plan_embed_message", "verify_embed_message"])
+  const reads = discoverDiscordTools({ query: "silent", detail: "compact", limit: 5, risk: "external-read" }, catalog)
+  assert.deepEqual(reads.matches.map(row => row.name).sort(), ["plan_embed_message", "verify_embed_message"])
+})
+
 test("tool discovery prefers caller-retained multi-channel catch-up", () => {
   const catalog = createDiscordToolDiscoveryCatalog([
     trackedTool({

@@ -1,3 +1,8 @@
+import { AsyncLocalStorage } from "node:async_hooks"
+import { isDeepStrictEqual, types as silentTypes } from "node:util"
+import { projectApplicationPrivilegedIntents } from "./application-posture.js"
+import { hasSilentEmbedDeliverySelection, captureSilentEmbedPublicationValue, captureSilentEmbedPublicationRequestOptions, canonicalSilentEmbedPublicationId } from "./silent-embed-publication.js"
+import { writeResourceTarget, type WriteCoordinator } from "./write-coordination.js"
 import {
   createHash,
   createHmac,
@@ -27,6 +32,7 @@ import {
   DISCORD_CHANNEL_TYPES,
   DISCORD_LIMITS,
   DISCORD_MESSAGE_REFERENCE_TYPES,
+  DISCORD_MESSAGE_FLAGS,
   DISCORD_MESSAGE_TYPES,
   DISCORD_SNOWFLAKE_MAX,
   DISCORD_SNOWFLAKE_PATTERN,
@@ -43,6 +49,7 @@ import {
   EmbedMessageOperationConflictError,
   EmbedMessagePlanChangedError,
   DiscordApiError,
+  PolicyError, InteractionRateLimitError, WriteCoordinationConflictError, WriteCoordinationQuarantinedError,
 } from "./errors.js"
 import { InteractionLimiter } from "./interaction-limiter.js"
 import {
@@ -142,6 +149,7 @@ const EDIT_REQUEST_KEYS: ReadonlySet<string> = new Set([
 ])
 
 export interface EmbedMessageRequest {
+  delivery?: "silent"
   action: EmbedMessageAction
   channelId: string
   content?: string
@@ -154,6 +162,7 @@ export interface EmbedMessageRequest {
 }
 
 export interface NormalizedEmbedMessageRequest {
+  delivery?: "silent"
   action: EmbedMessageAction
   channelId: string
   messageId: string | null
@@ -186,6 +195,7 @@ export interface EmbedMessagePermissionEvidence {
 }
 
 export interface EmbedMessagePlan {
+  delivery?: "silent"
   action: EmbedMessageAction
   applicationId: string
   botId: string
@@ -291,9 +301,16 @@ export interface EmbedMessageServiceClient extends Pick<
   | "getGuildRoles"
   | "getMessage"
   | "getThreadMember"
-> {}
+> {
+  createSilentEmbedMessage?: DiscordClient["createSilentEmbedMessage"]
+  getSilentEmbedMessage?: DiscordClient["getSilentEmbedMessage"]
+  getCurrentApplication?: DiscordClient["getCurrentApplication"]
+  getCurrentUser?: DiscordClient["getCurrentUser"]
+}
 
 export interface EmbedMessageServiceOptions {
+  silentIdentity?: Readonly<{applicationId:string;botId:string}>
+  writeCoordinator?: WriteCoordinator
   activityStore: ActivityStore
   client: EmbedMessageServiceClient
   clock?: () => Date
@@ -387,16 +404,29 @@ function onlyKnownKeys(
   return Object.keys(value).every((key) => keys.has(key))
 }
 
+function hasOwnSilentEmbedDelivery(request: EmbedMessageRequest | NormalizedEmbedMessageRequest): boolean {
+  if (silentTypes.isProxy(request)) throw silentEvidence()
+  if (!Object.hasOwn(request,"delivery")) return false
+  const descriptor = Object.getOwnPropertyDescriptor(request,"delivery")!
+  if (!Object.hasOwn(descriptor,"value") || !descriptor.enumerable || descriptor.value !== "silent") throw new RangeError("Silent embed delivery requires an exact create request")
+  return true
+}
+
 export function normalizeEmbedMessageRequest(
   request: EmbedMessageRequest,
 ): NormalizedEmbedMessageRequest {
+  const silent = hasSilentEmbedDeliverySelection(request)
+  if (silent) {
+    request = captureSilentEmbedPublicationValue(request)
+    if (!hasOwnSilentEmbedDelivery(request) || request.action !== "create") throw new RangeError("Silent embed delivery requires an exact create request")
+  }
   if (!request || typeof request !== "object" || Array.isArray(request)) {
     throw new RangeError("Discord embed-message request must be an object")
   }
   if (!EMBED_MESSAGE_ACTIONS.includes(request.action)) {
     throw new RangeError("Discord embed-message action must be create or edit")
   }
-  const allowedKeys = request.action === "create" ? CREATE_REQUEST_KEYS : EDIT_REQUEST_KEYS
+  const allowedKeys = silent ? new Set([...CREATE_REQUEST_KEYS,"delivery"]) : request.action === "create" ? CREATE_REQUEST_KEYS : EDIT_REQUEST_KEYS
   if (!onlyKnownKeys(request as unknown as Record<string, unknown>, allowedKeys)) {
     throw new RangeError("Discord embed-message request contains unsupported action fields")
   }
@@ -424,7 +454,9 @@ export function normalizeEmbedMessageRequest(
     { content: request.content, embeds: request.embeds },
     request.notifyUserIds,
   )
+  if (silent) for (const value of [request.channelId,...(replyToMessageId ? [replyToMessageId] : []),...review.notificationUserIds]) canonicalSilentEmbedPublicationId(value)
   return {
+    ...(silent ? {delivery:"silent" as const} : {}),
     action: request.action,
     channelId: request.channelId,
     messageId,
@@ -441,9 +473,10 @@ export function normalizeEmbedMessageRequest(
 export function embedMessageNonce(
   channelId: string,
   operationKey: string,
+  delivery?: "silent",
 ): string {
   return createHash("sha256")
-    .update("guildcontrol-embed-message.v1\0")
+    .update(delivery === "silent" ? "guildcontrol-silent-embed-message-nonce.v1\0" : "guildcontrol-embed-message.v1\0")
     .update(channelId)
     .update("\0")
     .update(operationKey)
@@ -471,8 +504,9 @@ export function embedMessageRequestDigest(
   return reviewedPlanDigest(key, {
     applicationId,
     botId,
-    domain: "guildcontrol-embed-message-request.v1",
+    domain: hasOwnSilentEmbedDelivery(request) ? "guildcontrol-silent-embed-message-request.v1" : "guildcontrol-embed-message-request.v1",
     request: {
+      ...(hasOwnSilentEmbedDelivery(request) ? {delivery:"silent"} : {}),
       action: request.action,
       channelId: request.channelId,
       messageId: request.messageId,
@@ -925,14 +959,14 @@ function exactCreatedMessage(
     : 19
   if (
     message.type !== expectedType
-    || exactFlags(message.flags) !== 0
+    || (hasOwnSilentEmbedDelivery(request) ? !Object.hasOwn(message,"flags") || message.flags !== DISCORD_MESSAGE_FLAGS.suppressNotifications || !Object.hasOwn(message,"tts") : exactFlags(message.flags) !== 0)
     || typeof message.pinned !== "boolean"
     || message.pinned
     || !(message.edited_timestamp === undefined || message.edited_timestamp === null)
   ) {
     throw evidenceError("Discord created embed-message state that does not match the plan")
   }
-  const nonce = embedMessageNonce(request.channelId, request.operationKey)
+  const nonce = embedMessageNonce(request.channelId, request.operationKey, hasOwnSilentEmbedDelivery(request) ? "silent" : undefined)
   if (message.nonce !== nonce && (requireNonce || message.nonce !== undefined)) {
     throw evidenceError("Discord embed-message nonce does not match the operation key")
   }
@@ -956,7 +990,7 @@ function exactCreatedMessage(
   assertParsedMentionsVisible(presentation, request.notifyUserIds)
   return {
     editedTimestamp: null,
-    flags: 0,
+    flags: hasOwnSilentEmbedDelivery(request) ? DISCORD_MESSAGE_FLAGS.suppressNotifications : 0,
     message,
     parsedUserMentionIds,
     pinned: false,
@@ -1138,7 +1172,7 @@ function createInput(
       ? {}
       : { content: request.presentation.content }),
     embeds: compileNormalizedEmbedLayout(request.presentation.embeds),
-    nonce: embedMessageNonce(request.channelId, request.operationKey),
+    nonce: embedMessageNonce(request.channelId, request.operationKey, hasOwnSilentEmbedDelivery(request) ? "silent" : undefined),
     ...(request.replyToMessageId === null
       ? {}
       : {
@@ -1170,6 +1204,63 @@ function expectedCreateParsedUserMentionIds(
   ])].sort()
 }
 
+interface SilentSavedFailure { kind:"execution"|"plan"|"conflict"; value?:unknown; expected?:string; actual?:string }
+interface SilentEmbedContext {
+  client:EmbedMessageServiceClient; policy:ScopePolicy; store:OperationStore
+  planKey:Uint8Array; verificationKey:Uint8Array; identity:Readonly<{applicationId:string;botId:string}>
+  identityWitness?:unknown; options:Readonly<RequestOptions>; admitted:WeakMap<object,SilentSavedFailure>
+  coordinate?:WriteCoordinator["run"]; append?:ActivityStore["append"]; limit?:InteractionLimiter["reserve"]
+}
+const SILENT_RUNTIME_LIMITS = Object.freeze({keyBytes:32,prototypeDepth:16})
+const SILENT_CLAIM = /^claim_[a-f0-9]{32}$/
+const SILENT_BYTES_PROTOTYPE = Object.getPrototypeOf(Uint8Array.prototype) as object
+const SILENT_BYTE_LENGTH = Object.getOwnPropertyDescriptor(SILENT_BYTES_PROTOTYPE,"byteLength")!.get!
+const SILENT_BUFFER = Object.getOwnPropertyDescriptor(SILENT_BYTES_PROTOTYPE,"buffer")!.get!
+const SILENT_SET = Uint8Array.prototype.set
+function silentEvidence():EmbedMessageEvidenceError { return new EmbedMessageEvidenceError("Silent embed publication evidence is invalid or unavailable") }
+function silentKey(value:Uint8Array):Uint8Array {
+  try {
+    if (silentTypes.isProxy(value) || !silentTypes.isUint8Array(value) || ![Uint8Array.prototype,Buffer.prototype].includes(Object.getPrototypeOf(value)) || SILENT_BYTE_LENGTH.call(value) !== SILENT_RUNTIME_LIMITS.keyBytes || silentTypes.isSharedArrayBuffer(SILENT_BUFFER.call(value))) throw silentEvidence()
+    const result = new Uint8Array(SILENT_RUNTIME_LIMITS.keyBytes); SILENT_SET.call(result,value); return result
+  } catch { throw silentEvidence() }
+}
+function silentOwn(value:object,key:string):unknown { const descriptor=Object.getOwnPropertyDescriptor(value,key);return descriptor && Object.hasOwn(descriptor,"value") ? descriptor.value as unknown : undefined }
+function silentMetadata(error:unknown):{status:number|null;code:number|null;kind:string} {
+  if (!error || typeof error !== "object" || silentTypes.isProxy(error)) return {status:null,code:null,kind:"Error"}
+  const prototype=Object.getPrototypeOf(error),status=silentOwn(error,"status"),code=silentOwn(error,"code")
+  if (prototype === DiscordApiError.prototype && typeof status === "number" && Number.isSafeInteger(status) && status>=100 && status<=599) return {status,code:typeof code === "number" && Number.isSafeInteger(code) && code>=0 ? code : null,kind:"DiscordApiError"}
+  return {status:null,code:null,kind:prototype === PolicyError.prototype ? "PolicyError" : prototype === InteractionRateLimitError.prototype ? "InteractionRateLimitError" : prototype === EmbedMessageEvidenceError.prototype ? "EmbedMessageEvidenceError" : "Error"}
+}
+function silentErrorCode(error:unknown):string { const value=silentMetadata(error);return value.status === null ? value.kind : `DiscordApiError.${value.status}.${value.code ?? "unknown"}` }
+function silentBoundary(error:unknown):Error {
+  const value=silentMetadata(error)
+  if (value.status !== null) return new DiscordApiError(Object.assign(Object.create(null) as {status:number;method:string;route:string;message:string;code?:number},{status:value.status,method:"POST",route:"/channels/{channel.id}/messages",message:"Discord silent embed request failed",...(value.code === null ? {} : {code:value.code})}))
+  if (value.kind === "PolicyError") return new PolicyError("Silent embed publication policy is denied or unavailable")
+  if (value.kind === "InteractionRateLimitError" && error && typeof error === "object") { const retry=silentOwn(error,"retryAfterMs");if(typeof retry === "number" && Number.isSafeInteger(retry) && retry>=0)return new InteractionRateLimitError(retry) }
+  if (error && typeof error === "object" && !silentTypes.isProxy(error)) {
+    const prototype=Object.getPrototypeOf(error),claim=silentOwn(error,"claimId")
+    if (typeof claim === "string" && SILENT_CLAIM.test(claim)) {
+      if (prototype === WriteCoordinationConflictError.prototype) return new WriteCoordinationConflictError(claim)
+      if (prototype === WriteCoordinationQuarantinedError.prototype) return new WriteCoordinationQuarantinedError(claim)
+    }
+  }
+  return silentEvidence()
+}
+function silentRestore(saved:SilentSavedFailure):Error {
+  return Object.freeze(saved.kind === "execution" ? new EmbedMessageExecutionError("Silent embed publication did not complete with a verified outcome",captureSilentEmbedPublicationValue(saved.value)) : saved.kind === "plan" ? new EmbedMessagePlanChangedError(saved.expected!,saved.actual!) : new EmbedMessageOperationConflictError({status:"existing-or-unowned-operation"}))
+}
+function silentPort<T extends (...args:never[])=>unknown>(object:unknown,name:string,capture:boolean):T {
+  if (!object || typeof object !== "object" || silentTypes.isProxy(object)) throw silentEvidence()
+  let current:object|null=object,descriptor:PropertyDescriptor|undefined
+  for(let depth=0;current && current!==Object.prototype && depth<SILENT_RUNTIME_LIMITS.prototypeDepth;depth++) {if(silentTypes.isProxy(current))throw silentEvidence();descriptor=Object.getOwnPropertyDescriptor(current,name);if(descriptor)break;current=Object.getPrototypeOf(current) as object|null}
+  if (!descriptor || !Object.hasOwn(descriptor,"value") || typeof descriptor.value !== "function" || silentTypes.isProxy(descriptor.value)) throw silentEvidence()
+  const method=descriptor.value as (...args:unknown[])=>unknown,apply=Reflect.apply
+  return ((...args:unknown[])=>{
+    if (!capture) return apply(method,object,args)
+    return (async()=>{try {const value=await apply(method,object,args);return value === undefined ? undefined : captureSilentEmbedPublicationValue(value)} catch(error) {throw silentBoundary(error)}})()
+  }) as unknown as T
+}
+
 export class EmbedMessageService {
   readonly #activityStore: ActivityStore
   readonly #client: EmbedMessageServiceClient
@@ -1180,8 +1271,28 @@ export class EmbedMessageService {
   readonly #policy: ScopePolicy
   readonly #randomId: () => string
   readonly #verificationKey: Uint8Array
+  readonly #silentIdentity: Readonly<{applicationId:string;botId:string}> | null
+  readonly #silentPlanKey: Uint8Array | null
+  readonly #silentVerificationKey: Uint8Array | null
+  readonly #silentCoordinator: WriteCoordinator | undefined
+  readonly #silentContext = new AsyncLocalStorage<SilentEmbedContext>()
 
   constructor(options: EmbedMessageServiceOptions) {
+    if (silentTypes.isProxy(options)) throw silentEvidence()
+    const selectedOption = (key:string):unknown => {
+      const descriptor=Object.getOwnPropertyDescriptor(options,key)
+      if (!descriptor) return undefined
+      if (!Object.hasOwn(descriptor,"value") || !descriptor.enumerable) throw silentEvidence()
+      return descriptor.value as unknown
+    }
+    const silentIdentity=selectedOption("silentIdentity"),silentCoordinator=selectedOption("writeCoordinator")
+    if (silentIdentity !== undefined) {
+      if (![Object.prototype,null].includes(Object.getPrototypeOf(options))) throw silentEvidence()
+      for (const key of ["client","policy","operationStore","activityStore","limiter","planKey","verificationKey","clock","randomId"]) {
+        selectedOption(key)
+        if (!Object.hasOwn(options,key) && key in options) throw silentEvidence()
+      }
+    }
     this.#activityStore = options.activityStore
     this.#client = options.client
     this.#clock = options.clock || (() => new Date())
@@ -1191,6 +1302,52 @@ export class EmbedMessageService {
     this.#policy = options.policy
     this.#randomId = options.randomId || randomUUID
     this.#verificationKey = options.verificationKey || this.#planKey
+    this.#silentCoordinator = silentCoordinator as WriteCoordinator | undefined
+    try {
+      const identity = captureSilentEmbedPublicationValue(silentIdentity) as Record<string,unknown> | undefined
+      this.#silentIdentity = identity && Object.keys(identity).sort().join("\0") === "applicationId\0botId" ? Object.freeze({applicationId:canonicalSilentEmbedPublicationId(identity.applicationId),botId:canonicalSilentEmbedPublicationId(identity.botId)}) : null
+    } catch { this.#silentIdentity = null }
+    try { this.#silentPlanKey = silentKey(this.#planKey) } catch { this.#silentPlanKey = null }
+    try { this.#silentVerificationKey = options.verificationKey ? silentKey(options.verificationKey) : null } catch { this.#silentVerificationKey = null }
+  }
+
+  #clientForRequest(): EmbedMessageServiceClient { return this.#silentContext.getStore()?.client ?? this.#client }
+  #policyForRequest(): ScopePolicy { return this.#silentContext.getStore()?.policy ?? this.#policy }
+  #storeForRequest(): OperationStore { return this.#silentContext.getStore()?.store ?? this.#operationStore }
+  #planKeyForRequest(): Uint8Array { return this.#silentContext.getStore()?.planKey ?? this.#planKey }
+  #verificationKeyForRequest(): Uint8Array { return this.#silentContext.getStore()?.verificationKey ?? this.#verificationKey }
+
+  #withSilent<T>(applicationId:string,botId:string,options:RequestOptions,execute:boolean,operation:(captured:RequestOptions)=>Promise<T>):Promise<T> {
+    if (!this.#silentIdentity || !this.#silentPlanKey || !this.#silentVerificationKey || canonicalSilentEmbedPublicationId(applicationId) !== this.#silentIdentity.applicationId || canonicalSilentEmbedPublicationId(botId) !== this.#silentIdentity.botId) throw silentEvidence()
+    const captured = captureSilentEmbedPublicationRequestOptions(options)
+    const client = Object.create(null) as Record<string,unknown>
+    for (const name of ["getCurrentApplication","getCurrentUser","getChannel","getGuild","getGuildMember","getGuildRoles","getThreadMember"]) client[name]=silentPort(this.#client,name,true)
+    client.getMessage=silentPort(this.#client,"getSilentEmbedMessage",true)
+    if (execute) client.createSilentEmbedMessage=silentPort(this.#client,"createSilentEmbedMessage",true)
+    const policy=Object.create(null) as Record<string,unknown>
+    for (const name of ["assertChannelEmbedMessageAllowed","assertChannelReadable","assertNotificationUsers","notificationAuthorization"]) policy[name]=silentPort(this.#policy,name,false)
+    const store=Object.create(null) as Record<string,unknown>
+    for (const name of execute ? ["get","reserve","finish"] : ["get"]) store[name]=silentPort(this.#operationStore,name,true)
+    const context:SilentEmbedContext={client:client as unknown as EmbedMessageServiceClient,policy:policy as unknown as ScopePolicy,store:store as unknown as OperationStore,planKey:this.#silentPlanKey,verificationKey:this.#silentVerificationKey,admitted:new WeakMap(),identity:this.#silentIdentity,options:captured,
+      ...(execute ? {coordinate:silentPort(this.#silentCoordinator,"run",false),append:silentPort(this.#activityStore,"append",false),limit:silentPort(this.#limiter,"reserve",false)} : {})}
+    return this.#silentContext.run(context,async()=>{try{return await operation(captured)}catch(error){if(error && typeof error === "object" && !silentTypes.isProxy(error)){const saved=context.admitted.get(error);if(saved)throw silentRestore(saved)}throw silentBoundary(error)}})
+  }
+
+  #admitSilent<T extends Error>(error:T):T {
+    const context=this.#silentContext.getStore()
+    if (!context) return error
+    if (Object.getPrototypeOf(error) === EmbedMessageExecutionError.prototype) context.admitted.set(error,{kind:"execution",value:captureSilentEmbedPublicationValue((error as unknown as EmbedMessageExecutionError).result)})
+    else if (Object.getPrototypeOf(error) === EmbedMessagePlanChangedError.prototype) {const value=error as unknown as EmbedMessagePlanChangedError;context.admitted.set(error,{kind:"plan",expected:value.expectedDigest,actual:value.actualDigest})}
+    else context.admitted.set(error,{kind:"conflict"})
+    return error
+  }
+
+  async #freshSilentIdentity():Promise<void> {
+    const context=this.#silentContext.getStore()
+    if (!context) return
+    const app=await context.client.getCurrentApplication!(context.options),user=await context.client.getCurrentUser!(context.options)
+    if (canonicalSilentEmbedPublicationId(app.id) !== context.identity.applicationId || !Object.hasOwn(app,"bot") || app.bot?.id !== context.identity.botId || app.bot.bot !== true || canonicalSilentEmbedPublicationId(user.id) !== context.identity.botId || user.bot !== true || user.system !== undefined && user.system !== false || projectApplicationPrivilegedIntents(app).messageContent !== "enabled") throw silentEvidence()
+    context.identityWitness={applicationId:app.id,botId:user.id,flags:app.flags ?? null,flagsNew:app.flags_new ?? null}
   }
 
   async #state(
@@ -1201,13 +1358,14 @@ export class EmbedMessageService {
     stateOptions: EmbedMessageStateOptions = {},
   ): Promise<EmbedMessageState> {
     assertPositiveSnowflake(botId, "Discord connector bot ID")
+    if (this.#silentContext.getStore()) { await this.#freshSilentIdentity(); intent = "enabled" }
     if (intent !== "enabled") {
       throw evidenceError(
         "Discord embed-message planning requires confirmed Message Content intent",
       )
     }
     if (!stateOptions.allowOperationReceipt) {
-      const receipt = await this.#operationStore.get(
+      const receipt = await this.#storeForRequest().get(
         "embed-message",
         request.operationKeyHash,
       )
@@ -1216,24 +1374,25 @@ export class EmbedMessageService {
       }
     }
     const channel = exactChannel(
-      await this.#client.getChannel(request.channelId, options),
+      await this.#clientForRequest().getChannel(request.channelId, options),
       request.channelId,
       "embed-message target",
     )
-    const guildId = this.#policy.assertChannelEmbedMessageAllowed(channel)
+    const guildId = this.#policyForRequest().assertChannelEmbedMessageAllowed(channel)
+    if (hasOwnSilentEmbedDelivery(request) && this.#policyForRequest().assertChannelReadable(channel) !== guildId) throw silentEvidence()
     let parent: DiscordChannel | null = null
     if (THREAD_CHANNEL_TYPES.has(channel.type)) {
       parent = exactParent(
-        await this.#client.getChannel(channel.parent_id as string, options),
+        await this.#clientForRequest().getChannel(channel.parent_id as string, options),
         channel,
         guildId,
       )
-      if (this.#policy.assertChannelReadable(parent) !== guildId) {
+      if (this.#policyForRequest().assertChannelReadable(parent) !== guildId) {
         throw evidenceError("Discord embed-message parent belongs to another guild")
       }
       if (channel.type === DISCORD_CHANNEL_TYPES.privateThread) {
         exactPrivateThreadMember(
-          await this.#client.getThreadMember(channel.id, botId, options),
+          await this.#clientForRequest().getThreadMember(channel.id, botId, options),
           channel.id,
           botId,
         )
@@ -1241,15 +1400,15 @@ export class EmbedMessageService {
     }
 
     const [rawGuild, rawMember, rawRoles, rawReply, rawCurrent] = await Promise.all([
-      this.#client.getGuild(guildId, options),
-      this.#client.getGuildMember(guildId, botId, options),
-      this.#client.getGuildRoles(guildId, options),
+      this.#clientForRequest().getGuild(guildId, options),
+      this.#clientForRequest().getGuildMember(guildId, botId, options),
+      this.#clientForRequest().getGuildRoles(guildId, options),
       request.replyToMessageId === null
         ? Promise.resolve(null)
-        : this.#client.getMessage(request.channelId, request.replyToMessageId, options),
+        : this.#clientForRequest().getMessage(request.channelId, request.replyToMessageId, options),
       request.messageId === null || stateOptions.includeCurrent === false
         ? Promise.resolve(null)
-        : this.#client.getMessage(request.channelId, request.messageId, options),
+        : this.#clientForRequest().getMessage(request.channelId, request.messageId, options),
     ])
     const guild = exactGuild(rawGuild, guildId)
     const botMember = exactBotMember(rawMember, botId)
@@ -1282,9 +1441,10 @@ export class EmbedMessageService {
         )
     const notificationAuthorization = discordReviewedNotificationAuthorization(
       request.notifyUserIds,
-      this.#policy,
+      this.#policyForRequest(),
       reply && request.notifyReplyAuthor ? reply.author.id : undefined,
     )
+    if (hasOwnSilentEmbedDelivery(request)) this.#policyForRequest().assertNotificationUsers([...request.notifyUserIds,...(reply && request.notifyReplyAuthor ? [reply.author.id] : [])])
     const current = rawCurrent === null
       ? null
       : exactExistingMessage(
@@ -1314,9 +1474,10 @@ export class EmbedMessageService {
     intent: EmbedMessageContentIntentStatus,
     request: NormalizedEmbedMessageRequest,
     options: RequestOptions,
+    stateOptions: EmbedMessageStateOptions = {},
   ): Promise<BuiltEmbedMessagePlan> {
     assertPositiveSnowflake(applicationId, "Discord connector application ID")
-    const state = await this.#state(botId, intent, request, options)
+    const state = await this.#state(botId, intent, request, options,stateOptions)
     const writeRequired = request.action === "create"
       || state.current === null
       || !embedPresentationsEqual(state.current.presentation, request.presentation)
@@ -1327,6 +1488,7 @@ export class EmbedMessageService {
     const permission = permissionEvidence(state.permission, state.channel)
     const warnings = [
       ...request.review.warnings,
+      ...(hasOwnSilentEmbedDelivery(request) ? [`Silent requests SUPPRESS_NOTIFICATIONS (${DISCORD_MESSAGE_FLAGS.suppressNotifications}); push and desktop notifications are suppressed by the documented contract, badges may remain, and actual delivery is unverified`, "Silent does not authorize any user or reply-author notification"] : []),
       ...(state.permission.administrator
         ? ["Discord connector bot has ADMINISTRATOR; replace it with the exact channel permissions listed in this plan"]
         : []),
@@ -1354,14 +1516,15 @@ export class EmbedMessageService {
           timestamp: state.current.timestamp,
           type: state.current.message.type,
         }
-    const digest = reviewedPlanDigest(this.#planKey, {
+    const digest = reviewedPlanDigest(this.#planKeyForRequest(), {
       action: request.action,
       applicationId,
       botId,
       botMemberRoleIds: [...state.botMember.roles].sort(),
       channel: channelSnapshot(state.channel),
       current: currentSnapshot,
-      domain: "guildcontrol-embed-message-plan.v1",
+      domain: hasOwnSilentEmbedDelivery(request) ? "guildcontrol-silent-embed-message-plan.v1" : "guildcontrol-embed-message-plan.v1",
+      ...(hasOwnSilentEmbedDelivery(request) ? {silentState:{state,identity:this.#silentContext.getStore()?.identityWitness}} : {}),
       guild: {
         id: state.guild.id,
         name: state.guild.name,
@@ -1383,6 +1546,7 @@ export class EmbedMessageService {
             type: state.reply.type,
           },
       request: {
+        ...(hasOwnSilentEmbedDelivery(request) ? {delivery:"silent"} : {}),
         action: request.action,
         channelId: request.channelId,
         messageId: request.messageId,
@@ -1397,6 +1561,7 @@ export class EmbedMessageService {
       writeRequired,
     })
     const plan: EmbedMessagePlan = {
+      ...(hasOwnSilentEmbedDelivery(request) ? {delivery:"silent" as const} : {}),
       action: request.action,
       applicationId,
       botId,
@@ -1462,6 +1627,12 @@ export class EmbedMessageService {
     request: EmbedMessageRequest,
     options: RequestOptions = {},
   ): Promise<EmbedMessagePlan> {
+    if (!hasSilentEmbedDeliverySelection(request) && this.#silentContext.getStore()) return this.#silentContext.exit(()=>this.plan(applicationId,botId,intent,request,options))
+    if (hasSilentEmbedDeliverySelection(request) && !this.#silentContext.getStore()) {
+      request = captureSilentEmbedPublicationValue(request)
+      const normalized = normalizeEmbedMessageRequest(request)
+      return this.#withSilent(applicationId,botId,options,false,captured=>this.#buildPlan(applicationId,botId,"enabled",normalized,captured).then(({plan})=>plan))
+    }
     return this.#buildPlan(
       applicationId,
       botId,
@@ -1478,6 +1649,12 @@ export class EmbedMessageService {
     request: EmbedMessageRequest,
     options: RequestOptions = {},
   ): Promise<EmbedMessageVerificationResult> {
+    if (!hasSilentEmbedDeliverySelection(request) && this.#silentContext.getStore()) return this.#silentContext.exit(()=>this.verify(applicationId,botId,intent,request,options))
+    if (hasSilentEmbedDeliverySelection(request) && !this.#silentContext.getStore()) {
+      request = captureSilentEmbedPublicationValue(request)
+      normalizeEmbedMessageRequest(request)
+      return this.#withSilent(applicationId,botId,options,false,captured=>this.verify(applicationId,botId,"enabled",request,captured))
+    }
     const normalized = normalizeEmbedMessageRequest(request)
     if (intent !== "enabled") {
       throw evidenceError(
@@ -1485,7 +1662,7 @@ export class EmbedMessageService {
       )
     }
     const requestDigest = embedMessageRequestDigest(
-      this.#verificationKey,
+      this.#verificationKeyForRequest(),
       applicationId,
       botId,
       normalized,
@@ -1496,7 +1673,7 @@ export class EmbedMessageService {
       operationKeyHash: normalized.operationKeyHash,
       schemaVersion: SCHEMA_VERSION,
     }
-    const receipt = await this.#operationStore.get(
+    const receipt = await this.#storeForRequest().get(
       "embed-message",
       normalized.operationKeyHash,
     )
@@ -1606,7 +1783,7 @@ export class EmbedMessageService {
     }
 
     try {
-      const rawMessage = await this.#client.getMessage(
+      const rawMessage = await this.#clientForRequest().getMessage(
         normalized.channelId,
         messageId,
         options,
@@ -1680,6 +1857,71 @@ export class EmbedMessageService {
     }
   }
 
+  async #executeSilent(applicationId:string,botId:string,request:NormalizedEmbedMessageRequest,expectedDigest:string,options:RequestOptions):Promise<EmbedMessageResult> {
+    const context=this.#silentContext.getStore()!
+    const conflict=()=>this.#admitSilent(new EmbedMessageOperationConflictError({status:"existing-or-unowned-operation"}))
+    if (await context.store.get("embed-message",request.operationKeyHash) !== undefined) throw conflict()
+    const built=await this.#buildPlan(applicationId,botId,"enabled",request,options)
+    if (built.plan.digest !== expectedDigest) throw this.#admitSilent(new EmbedMessagePlanChangedError(expectedDigest,built.plan.digest))
+    const plan=captureSilentEmbedPublicationValue(built.plan)
+    const requestDigest=embedMessageRequestDigest(context.verificationKey,applicationId,botId,request)
+    return context.coordinate!({kind:"embed-message",operationKeyHash:request.operationKeyHash,planDigest:plan.digest,targets:[writeResourceTarget("channel",request.channelId)]},async()=>{
+      if (await context.store.get("embed-message",request.operationKeyHash) !== undefined) throw conflict()
+      context.limit!(request.channelId)
+      const activityId=this.#randomId()
+      if (typeof activityId !== "string" || !/^[A-Za-z0-9._:-]{1,128}$/.test(activityId)) throw silentEvidence()
+      const pending=captureSilentEmbedPublicationValue(operationReceipt({activityId,plan,request,requestDigest,status:"pending",timestamp:this.#clock().toISOString()}))
+      const reserved=await context.store.reserve(pending)
+      if (!reserved || reserved.created !== true || !isDeepStrictEqual(captureSilentEmbedPublicationValue(reserved.receipt),pending)) throw conflict()
+      const base={action:request.action,activityId,channelId:request.channelId,guildId:plan.channel.guildId,operationKeyHash:request.operationKeyHash,planDigest:plan.digest,schemaVersion:SCHEMA_VERSION}
+      let dispatched=false,returned=false,ownershipLost=false,messageId:string|null=null,responseMatched:true|null=null,readbackMatched:true|null=null
+      const assertOwned=async()=>{
+        try {const receipt=await context.store.get("embed-message",request.operationKeyHash);if(!isDeepStrictEqual(captureSilentEmbedPublicationValue(receipt),pending)){ownershipLost=true;throw conflict()}return receipt}
+        catch(error){ownershipLost=true;throw error}
+      }
+      try {
+        await context.append!(activityEntry({activityId,plan,request,status:"pending",timestamp:pending.timestamp}))
+        const fresh=await this.#buildPlan(applicationId,botId,"enabled",request,options,{allowOperationReceipt:true})
+        if (fresh.plan.digest !== expectedDigest) throw this.#admitSilent(new EmbedMessagePlanChangedError(expectedDigest,fresh.plan.digest))
+        const proof=reviewedPlanDigest(context.planKey,{domain:"guildcontrol-silent-embed-message-stage.v1",request,plan:plan.digest,pending,state:fresh.state})
+        const last = await assertOwned()
+        if (!matchingDigest(proof,reviewedPlanDigest(context.planKey,{domain:"guildcontrol-silent-embed-message-stage.v1",request,plan:plan.digest,pending:last,state:fresh.state}))) throw silentEvidence()
+        if (context.policy.assertChannelEmbedMessageAllowed(fresh.state.channel) !== plan.channel.guildId || context.policy.assertChannelReadable(fresh.state.channel) !== plan.channel.guildId) throw silentEvidence()
+        if (fresh.state.parent) context.policy.assertChannelReadable(fresh.state.parent)
+        context.policy.assertNotificationUsers([...request.notifyUserIds,...(fresh.state.reply && request.notifyReplyAuthor ? [fresh.state.reply.author.id] : [])])
+        captureSilentEmbedPublicationRequestOptions(options)
+        dispatched=true
+        const raw=await context.client.createSilentEmbedMessage!(request.channelId,createInput(request,plan.channel.guildId),options)
+        returned=true
+        if (Object.hasOwn(raw,"id")) {try{messageId=canonicalSilentEmbedPublicationId(raw.id)}catch{}}
+        const expectedMentions=expectedCreateParsedUserMentionIds(request,fresh.state.reply)
+        const response=exactCreatedMessage(raw,botId,request,plan.channel.guildId,canonicalSilentEmbedPublicationId(raw.id),expectedMentions,true)
+        responseMatched=true
+        const readback=exactCreatedMessage(await context.client.getMessage(request.channelId,messageId!,options),botId,request,plan.channel.guildId,messageId!,expectedMentions,false)
+        exactReadbackMatch(response,readback)
+        readbackMatched=true
+        captureSilentEmbedPublicationRequestOptions(options)
+        await assertOwned()
+        captureSilentEmbedPublicationRequestOptions(options)
+      } catch(error) {
+        if (!ownershipLost) {try{await assertOwned()}catch{ownershipLost=true}}
+        const metadata=silentMetadata(error),definite=dispatched && !returned && metadata.status!==null && metadata.status>=400 && metadata.status<500 && metadata.status!==408 && metadata.status!==429
+        const status=ownershipLost ? "uncertain" : !dispatched || definite ? "failed" : "uncertain"
+        if(status === "failed")messageId=null
+        let operationRecordError:string|null=ownershipLost?"EmbedMessageOperationConflictError":null,activityRecordError:string|null=null
+        if(!ownershipLost){
+          try {await context.store.finish(operationReceipt({activityId,plan,request,requestDigest,status,error:silentErrorCode(error),messageId,timestamp:this.#clock().toISOString()}))}catch(failure){operationRecordError=silentErrorCode(failure)}
+          try {await context.append!(activityEntry({activityId,plan,request,status,error:silentErrorCode(error),messageId,timestamp:this.#clock().toISOString()}))}catch(failure){activityRecordError=silentErrorCode(failure)}
+        }
+        throw this.#admitSilent(new EmbedMessageExecutionError("Silent embed publication did not complete with a verified outcome",captureSilentEmbedPublicationValue({...base,status,messageId,responseMatched,readbackMatched,operationRecordError,activityRecordError,error:silentErrorCode(error)})))
+      }
+      const result:EmbedMessageResult={...base,messageId:messageId!,status:"completed",responseMatched:true,readbackMatched:true,url:discordMessageUrl(plan.channel.guildId,request.channelId,messageId!)}
+      try{await context.store.finish(operationReceipt({activityId,plan,request,requestDigest,status:"completed",messageId,timestamp:this.#clock().toISOString(),verification:"match"}))}catch(error){throw this.#admitSilent(new EmbedMessageExecutionError("Silent embed publication receipt failed",captureSilentEmbedPublicationValue({...result,status:"completed-operation-record-failed",operationRecordError:silentErrorCode(error)})))}
+      try{await context.append!(activityEntry({activityId,plan,request,status:"completed",messageId,timestamp:this.#clock().toISOString(),verification:"match"}))}catch(error){throw this.#admitSilent(new EmbedMessageExecutionError("Silent embed publication activity failed",captureSilentEmbedPublicationValue({...result,status:"completed-audit-failed",activityRecordError:silentErrorCode(error)})))}
+      return result
+    })
+  }
+
   async execute(
     applicationId: string,
     botId: string,
@@ -1688,9 +1930,16 @@ export class EmbedMessageService {
     expectedDigest: string,
     options: RequestOptions = {},
   ): Promise<EmbedMessageResult> {
+    if (!hasSilentEmbedDeliverySelection(request) && this.#silentContext.getStore()) return this.#silentContext.exit(()=>this.execute(applicationId,botId,intent,request,expectedDigest,options))
+    if (hasSilentEmbedDeliverySelection(request)) {
+      request = captureSilentEmbedPublicationValue(request)
+      const normalized = normalizeEmbedMessageRequest(request)
+      if (typeof expectedDigest !== "string" || !REVIEWED_PLAN_DIGEST_PATTERN.test(expectedDigest)) throw silentEvidence()
+      return this.#withSilent(applicationId,botId,options,true,captured=>this.#executeSilent(applicationId,botId,normalized,expectedDigest,captured))
+    }
     const normalized = normalizeEmbedMessageRequest(request)
     const requestDigest = embedMessageRequestDigest(
-      this.#verificationKey,
+      this.#verificationKeyForRequest(),
       applicationId,
       botId,
       normalized,
@@ -1746,7 +1995,7 @@ export class EmbedMessageService {
 
     this.#limiter.reserve(normalized.channelId)
     const activityId = this.#randomId()
-    const reservation = await this.#operationStore.reserve(operationReceipt({
+    const reservation = await this.#storeForRequest().reserve(operationReceipt({
       activityId,
       plan,
       requestDigest,
@@ -1768,7 +2017,7 @@ export class EmbedMessageService {
     } catch (error) {
       let operationRecordError: string | null = null
       try {
-        await this.#operationStore.finish(operationReceipt({
+        await this.#storeForRequest().finish(operationReceipt({
           activityId,
           error: safeErrorCode(error),
           plan,
@@ -1806,7 +2055,7 @@ export class EmbedMessageService {
     try {
       let response: ExistingEmbedMessage
       if (normalized.action === "create") {
-        const created = await this.#client.createEmbedMessage(
+        const created = await this.#clientForRequest().createEmbedMessage(
           normalized.channelId,
           createInput(normalized, state.guildId),
           options,
@@ -1826,7 +2075,7 @@ export class EmbedMessageService {
         if (!state.current || !normalized.messageId) {
           throw evidenceError("Discord embed-message edit state is unavailable")
         }
-        const edited = await this.#client.editEmbedMessage(
+        const edited = await this.#clientForRequest().editEmbedMessage(
           normalized.channelId,
           normalized.messageId,
           editInput(normalized),
@@ -1845,7 +2094,7 @@ export class EmbedMessageService {
       if (!messageId) {
         throw evidenceError("Discord embed-message response omitted its exact message ID")
       }
-      const rawReadback = await this.#client.getMessage(
+      const rawReadback = await this.#clientForRequest().getMessage(
         normalized.channelId,
         messageId,
         options,
@@ -1881,7 +2130,7 @@ export class EmbedMessageService {
       const errorCode = safeErrorCode(error)
       let operationRecordError: string | null = null
       try {
-        await this.#operationStore.finish(operationReceipt({
+        await this.#storeForRequest().finish(operationReceipt({
           activityId,
           error: errorCode,
           messageId,
@@ -1951,7 +2200,7 @@ export class EmbedMessageService {
       url: discordMessageUrl(state.guildId, normalized.channelId, messageId),
     }
     try {
-      await this.#operationStore.finish(operationReceipt({
+      await this.#storeForRequest().finish(operationReceipt({
         activityId,
         messageId,
         plan,

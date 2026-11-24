@@ -483,7 +483,7 @@ export const MCP_TOOL_CATALOG = Object.freeze({
     workflow: "component-message",
   },
   execute_embed_message: {
-    keywords: ["create", "edit", "embed", "execute", "field", "message", "rich"],
+    keywords: ["create", "edit", "embed", "execute", "field", "message", "rich", "silent"],
     toolset: "embed-messages",
     workflow: "embed-message",
   },
@@ -1269,7 +1269,7 @@ export const MCP_TOOL_CATALOG = Object.freeze({
     workflow: "component-message",
   },
   plan_embed_message: {
-    keywords: ["create", "edit", "embed", "field", "message", "plan", "review", "rich"],
+    keywords: ["create", "edit", "embed", "field", "message", "plan", "review", "rich", "silent"],
     toolset: "embed-messages",
     workflow: "embed-message",
   },
@@ -1611,7 +1611,7 @@ export const MCP_TOOL_CATALOG = Object.freeze({
     workflow: "component-message",
   },
   verify_embed_message: {
-    keywords: ["drift", "embed", "message", "receipt", "recover", "rich", "verify"],
+    keywords: ["drift", "embed", "message", "receipt", "recover", "rich", "silent", "verify"],
     toolset: "embed-messages",
     workflow: "embed-message",
   },

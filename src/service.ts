@@ -156,6 +156,7 @@ import {
   ApplicationIntentService,
   normalizeApplicationIntentEnablementRequest,
 } from "./application-intent-service.js"
+import { hasSilentEmbedDeliverySelection, captureSilentEmbedPublicationValue, captureSilentEmbedPublicationRequestOptions, canonicalSilentEmbedPublicationId } from "./silent-embed-publication.js"
 import {
   ApplicationTagService,
   captureApplicationTagChangeRequest,
@@ -1152,6 +1153,8 @@ export interface DiscordServiceClient {
   getGuildChannelMetadata: DiscordClient["getGuildChannelMetadata"]
   getGatewayBot?: DiscordClient["getGatewayBot"]
   getCurrentApplication: DiscordClient["getCurrentApplication"]
+  createSilentEmbedMessage?: DiscordClient["createSilentEmbedMessage"]
+  getSilentEmbedMessage?: DiscordClient["getSilentEmbedMessage"]
   getCurrentApplicationTagEvidence?: DiscordClient["getCurrentApplicationTagEvidence"]
   modifyCurrentApplicationTags?: DiscordClient["modifyCurrentApplicationTags"]
   getGuildBotProfile?: DiscordClient["getGuildBotProfile"]
@@ -1806,7 +1809,7 @@ function snapshotDirectMessageChangeRequest(request: DirectMessageChangeRequest)
   return captured
 }
 
-function snapshotApplicationTagIdentity(config: ConnectorConfig): Readonly<{ applicationId: string; botId: string }> | null {
+function snapshotConfiguredWriteIdentity(config: ConnectorConfig): Readonly<{ applicationId: string; botId: string }> | null {
   if (!config || typeof config !== "object" || nodeUtilTypes.isProxy(config)) return null
   const application = Object.getOwnPropertyDescriptor(config, "expectedApplicationId")
   const bot = Object.getOwnPropertyDescriptor(config, "expectedBotId")
@@ -1950,7 +1953,7 @@ export class ConnectorService {
   readonly #applicationMonetizationAuditService: ApplicationMonetizationAuditService
   readonly #applicationIntentService: ApplicationIntentService
   readonly #applicationTagService: ApplicationTagService
-  readonly #applicationTagIdentity: Readonly<{ applicationId: string; botId: string }> | null
+  readonly #configuredWriteIdentity: Readonly<{ applicationId: string; botId: string }> | null
   readonly #guildBotProfileService: GuildBotProfileService
   readonly #guildMediaService: GuildMediaService
   readonly #botProfileService: BotProfileService
@@ -2249,7 +2252,7 @@ export class ConnectorService {
       policy: this.#policy,
       ...options.applicationIntentOptions,
     })
-    this.#applicationTagIdentity = snapshotApplicationTagIdentity(options.config)
+    this.#configuredWriteIdentity = snapshotConfiguredWriteIdentity(options.config)
     this.#applicationTagService = new ApplicationTagService({
       activityStore: this.#activityStore,
       client: this.#client as ApplicationTagServiceClient,
@@ -2478,6 +2481,8 @@ export class ConnectorService {
       policy: this.#policy,
       ...options.embedMessageOptions,
       verificationKey: embedMessageVerificationKey(options.config.token),
+      ...(this.#configuredWriteIdentity ? { silentIdentity: this.#configuredWriteIdentity } : {}),
+      writeCoordinator: this.#writeCoordinator,
     })
     this.#automodService = new AutoModerationService({
       activityStore: this.#activityStore,
@@ -5215,8 +5220,8 @@ export class ConnectorService {
   }
 
   #applicationTagPins(): Readonly<{ applicationId: string; botId: string }> {
-    if (!this.#applicationTagIdentity) throw new RangeError("Application tags require configured application and bot identity pins")
-    return this.#applicationTagIdentity
+    if (!this.#configuredWriteIdentity) throw new RangeError("Application tags require configured application and bot identity pins")
+    return this.#configuredWriteIdentity
   }
 
   async getCurrentApplicationTags(options: RequestOptions = {}): Promise<ApplicationTagAudit> {
@@ -5908,10 +5913,23 @@ export class ConnectorService {
     return reviewEmbedPresentation(presentation, notifyUserIds)
   }
 
+  #silentEmbedPins(): Readonly<{ applicationId: string; botId: string }> {
+    if (!this.#configuredWriteIdentity) throw new RangeError("Silent embed publication requires configured application and bot identity pins")
+    canonicalSilentEmbedPublicationId(this.#configuredWriteIdentity.applicationId)
+    canonicalSilentEmbedPublicationId(this.#configuredWriteIdentity.botId)
+    return this.#configuredWriteIdentity
+  }
+
   async planEmbedMessage(
     request: EmbedMessageRequest,
     options: RequestOptions = {},
   ): Promise<EmbedMessagePlan> {
+    if (hasSilentEmbedDeliverySelection(request)) {
+      const capturedRequest = captureSilentEmbedPublicationValue(request)
+      const capturedOptions = captureSilentEmbedPublicationRequestOptions(options)
+      const identity = this.#silentEmbedPins()
+      return this.#embedMessageService.plan(identity.applicationId, identity.botId, "unknown", capturedRequest, capturedOptions)
+    }
     const identity = await this.#verifyIdentity(options)
     return this.#embedMessageService.plan(
       identity.application.id,
@@ -5926,6 +5944,12 @@ export class ConnectorService {
     request: EmbedMessageRequest,
     options: RequestOptions = {},
   ): Promise<EmbedMessageVerificationResult> {
+    if (hasSilentEmbedDeliverySelection(request)) {
+      const capturedRequest = captureSilentEmbedPublicationValue(request)
+      const capturedOptions = captureSilentEmbedPublicationRequestOptions(options)
+      const identity = this.#silentEmbedPins()
+      return this.#embedMessageService.verify(identity.applicationId, identity.botId, "unknown", capturedRequest, capturedOptions)
+    }
     const identity = await this.#verifyIdentity(options)
     return this.#embedMessageService.verify(
       identity.application.id,
@@ -6927,6 +6951,13 @@ export class ConnectorService {
     planDigest: string,
     options: RequestOptions = {},
   ): Promise<EmbedMessageResult> {
+    if (hasSilentEmbedDeliverySelection(request)) {
+      const capturedRequest = captureSilentEmbedPublicationValue(request)
+      if (typeof planDigest !== "string" || !REVIEWED_PLAN_DIGEST_PATTERN.test(planDigest)) throw new RangeError("Silent embed-message plan digest must be a matching string")
+      const capturedOptions = captureSilentEmbedPublicationRequestOptions(options)
+      const identity = this.#silentEmbedPins()
+      return this.#embedMessageService.execute(identity.applicationId, identity.botId, "unknown", capturedRequest, planDigest, capturedOptions)
+    }
     if (!REVIEWED_PLAN_DIGEST_PATTERN.test(planDigest)) {
       throw new RangeError("Discord embed-message plan digest is invalid")
     }
