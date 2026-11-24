@@ -16737,6 +16737,7 @@ test("MCP server advertises bounded tools with accurate write annotations", asyn
       "execute_message_attachment_edit",
       "plan_attachment_message",
       "execute_attachment_message",
+      "preview_guild_layout",
       "compile_guild_template_projection",
       "compile_guild_blueprint_starter",
       "preview_guild_blueprint",

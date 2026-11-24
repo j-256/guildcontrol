@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { previewGuildLayout, guildLayoutAnalysisInputSchema, guildLayoutBlueprintControlsSchema, guildLayoutPreviewResultSchema, captureGuildLayoutValue } from "./guild-layout-preview.js"
 import { compileGuildTemplateProjection, guildTemplateProjectionInputSchema, guildTemplateProjectionResultSchema, captureGuildTemplateProjectionValue } from "./guild-template-projection.js"
 import { PublicTemplateError, sanitizePublicTemplateError } from "./public-template-client.js"
 import { publicGuildTemplateAnalysisSchema, publicTemplateComparisonInputSchema, publicTemplateComparisonResultSchema, capturePublicTemplateValue } from "./public-template-analysis.js"
@@ -7665,6 +7666,10 @@ function guildBlueprintRules(
 }
 const guildBlueprintPlanInputSchema = z.strictObject(guildBlueprintFields)
   .superRefine(guildBlueprintRules)
+const guildLayoutWireInputSchema = z.discriminatedUnion("kind", [
+  guildLayoutAnalysisInputSchema,
+  z.strictObject({ ...guildLayoutBlueprintControlsSchema.shape, request: guildBlueprintPlanInputSchema }),
+])
 const guildBlueprintExecuteInputSchema = z.strictObject({
   ...guildBlueprintFields,
   planDigest: z.string().regex(REVIEWED_PLAN_DIGEST_PATTERN).optional(),
@@ -35253,6 +35258,47 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
       })
     }, secrets, observability),
   ))
+
+  trackCanonicalTool("preview_guild_layout", () => server.registerTool("preview_guild_layout", {
+    annotations: READ_ONLY_LOCAL_ANNOTATIONS,
+    description: "Render a complete selected retained-template or typed blueprint layout as an inert Markdown sidebar, role-colour table and per-role view/write or connect baseline. Explicitly identify the analysis everyone role or supply a hypothetical blueprint everyone baseline; missing evidence and unresolved future/adopted state stay unknown. Role columns model everyone plus one role, exclude counted member overrides and never prove actual member availability or Stage speaking. Full existing blueprint admission and fresh downstream review remain separate. No Discord, file access, persistence, scope grant or approval.",
+    inputSchema: {
+      "~standard": {
+        version: 1 as const,
+        vendor: "guildcontrol",
+        jsonSchema: guildLayoutWireInputSchema["~standard"].jsonSchema,
+        validate(input: unknown) {
+          try {
+            const parsed = guildLayoutWireInputSchema.safeParse(captureGuildLayoutValue(input))
+            if (parsed.success) return { value: parsed.data }
+          } catch {}
+          return { issues: [{ message: "Guild layout preview input is invalid or unavailable" }] }
+        },
+      },
+    },
+    outputSchema: guildLayoutPreviewResultSchema,
+    title: "Preview a retained Discord layout and role access",
+  }, safeToolHandler("preview_guild_layout", async (input: unknown) => {
+    try {
+      const parsed = guildLayoutWireInputSchema.parse(captureGuildLayoutValue(input))
+      const request = parsed.kind === "blueprint"
+        ? {
+          kind: parsed.kind,
+          request: guildBlueprintRequest(parsed.request),
+          ...(parsed.everyonePermissions === undefined ? {} : { everyonePermissions: parsed.everyonePermissions }),
+          ...(parsed.roleKeys === undefined ? {} : { roleKeys: parsed.roleKeys }),
+        }
+        : {
+          kind: parsed.kind,
+          snapshot: parsed.snapshot,
+          ...(parsed.everyoneRoleRef === undefined ? {} : { everyoneRoleRef: parsed.everyoneRoleRef }),
+          ...(parsed.roleRefs === undefined ? {} : { roleRefs: parsed.roleRefs }),
+        }
+      const preview = previewGuildLayout(request, { forbiddenTexts: secrets.filter((value): value is string => typeof value === "string" && value.length > 0) })
+      const result = guildLayoutPreviewResultSchema.parse(captureGuildLayoutValue(preview))
+      return toolResult(result, result.markdown)
+    } catch { throw new RangeError("Guild layout preview input or result is invalid or unavailable") }
+  }, secrets, observability)))
 
   trackCanonicalTool("compile_guild_template_projection", () => server.registerTool("compile_guild_template_projection", {
     annotations: READ_ONLY_LOCAL_ANNOTATIONS,
