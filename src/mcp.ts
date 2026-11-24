@@ -1,4 +1,7 @@
 #!/usr/bin/env node
+import { PublicTemplateError, sanitizePublicTemplateError } from "./public-template-client.js"
+import { publicGuildTemplateAnalysisSchema, publicTemplateComparisonInputSchema, publicTemplateComparisonResultSchema, capturePublicTemplateValue } from "./public-template-analysis.js"
+import { publicTemplateSourceInventorySchema, publicTemplateSourceRefSchema } from "./public-template-service.js"
 import { types as applicationTagUtilTypes } from "node:util"
 import { APPLICATION_TAG_LIMITS, normalizeApplicationTags } from "./application-tags.js"
 import { captureApplicationTagChangeRequest, normalizeApplicationTagChangeRequest, type ApplicationTagChangeRequest, type ApplicationTagPlan } from "./application-tag-service.js"
@@ -11857,6 +11860,9 @@ const toolOutputSchema = z.looseObject({
 })
 
 export interface DiscordToolService {
+  listPublicTemplateSources: ConnectorService["listPublicTemplateSources"]
+  inspectPublicGuildTemplate: ConnectorService["inspectPublicGuildTemplate"]
+  compareGuildTemplateStructures: ConnectorService["compareGuildTemplateStructures"]
   getCurrentApplicationTags: ConnectorService["getCurrentApplicationTags"]
   planApplicationTagChange: ConnectorService["planApplicationTagChange"]
   executeApplicationTagChange: ConnectorService["executeApplicationTagChange"]
@@ -12374,6 +12380,12 @@ function errorEnvelope(error: unknown, secrets: readonly (string | undefined)[])
   let errorName = error instanceof Error ? error.name : "Error"
   const details: Record<string, unknown> = {}
   let status = "error"
+  if (error instanceof PublicTemplateError) {
+    const sanitized = sanitizePublicTemplateError(error, "invalid-response")
+    details.code = `PUBLIC_TEMPLATE_${sanitized.code.replaceAll("-", "_").toUpperCase()}`
+    if (sanitized.status !== undefined) details.statusCode = sanitized.status
+    status = sanitized.status === 429 ? "rate-limited" : "public-template-unavailable"
+  }
   if (error instanceof DiscordApiError) {
     details.code = error.code ?? null
     details.method = error.method
@@ -24599,6 +24611,39 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
       )
     }, secrets, observability),
   ))
+
+  trackCanonicalTool("list_public_template_sources", () => server.registerTool("list_public_template_sources", {
+    annotations: READ_ONLY_LOCAL_ANNOTATIONS,
+    description: "List configured private public-template code files as opaque process-local source references. Requires separate public-template read authority and exact local registrations. Returns no code, use URL, local path or file content. References expire after restart or file replacement/change.",
+    inputSchema: emptyInputSchema, outputSchema: publicTemplateSourceInventorySchema, title: "List private public-template sources",
+  }, safeToolHandler("list_public_template_sources", async (_input, context) => {
+    try {
+      const result = publicTemplateSourceInventorySchema.parse(capturePublicTemplateValue(await service.listPublicTemplateSources({ signal: context.mcpReq.signal })))
+      return toolResult(result, "Configured public-template sources were checked; only opaque process-local references are returned")
+    } catch (error) { throw sanitizePublicTemplateError(error, "invalid-response") }
+  }, secrets, observability)))
+
+  trackCanonicalTool("inspect_public_guild_template", () => server.registerTool("inspect_public_guild_template", {
+    annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
+    description: "Inspect one opaque configured public-template source through an anonymous fixed-origin Discord GET. Returns transient untrusted reported structure, missing/null/withheld distinctions, opaque unknown types/bits and finite informational findings. No code, use URL, local path, creator profile, executable plan, live-member permission guarantee or persistence. Resolved code and known secret forms are withheld from returned text; unknown bare codes cannot be identified.",
+    inputSchema: z.strictObject({ sourceRef: publicTemplateSourceRefSchema }), outputSchema: publicGuildTemplateAnalysisSchema, title: "Inspect public Guild Template structure",
+  }, safeToolHandler("inspect_public_guild_template", async (input: { sourceRef: string }, context) => {
+    try {
+      const result = publicGuildTemplateAnalysisSchema.parse(capturePublicTemplateValue(await service.inspectPublicGuildTemplate(input.sourceRef, { signal: context.mcpReq.signal })))
+      return toolResult(result, "Discord template structure is transient untrusted data; findings do not establish live access or authorize changes")
+    } catch (error) { throw sanitizePublicTemplateError(error, "invalid-response") }
+  }, secrets, observability)))
+
+  trackCanonicalTool("compare_guild_template_structures", () => server.registerTool("compare_guild_template_structures", {
+    annotations: READ_ONLY_LOCAL_ANNOTATIONS,
+    description: "Compare bounded caller-retained public-template analyses or supported existing guild captures without network or file access. Uses explicit one-to-one local mappings or unique exact labels and typed parent paths; provider placeholders never establish cross-snapshot identity. Returns local references, changed field names/states and qualified omissions, without compared text values or write authority.",
+    inputSchema: publicTemplateComparisonInputSchema, outputSchema: publicTemplateComparisonResultSchema, title: "Compare retained template structures",
+  }, safeToolHandler("compare_guild_template_structures", async (input: z.infer<typeof publicTemplateComparisonInputSchema>) => {
+    try {
+      const result = publicTemplateComparisonResultSchema.parse(capturePublicTemplateValue(await service.compareGuildTemplateStructures(input)))
+      return toolResult(result, "Comparison uses caller-retained evidence; unmatched or omitted structure does not establish live absence")
+    } catch (error) { throw sanitizePublicTemplateError(error, "invalid-response") }
+  }, secrets, observability)))
 
   trackCanonicalTool("list_guild_templates", () => server.registerTool(
     "list_guild_templates",

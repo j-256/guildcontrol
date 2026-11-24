@@ -798,9 +798,9 @@ test("tool readiness distinguishes static setup, credentials, and live proof", (
     true,
   )
   assert.deepEqual(
-    manifest.entries.filter(({ stage, requirements }) => (
+    manifest.entries.filter(({ name, stage, requirements }) => (
       stage === "local" && requirements.authentication !== "none"
-      || stage !== "local" && requirements.authentication === "none"
+      || stage !== "local" && requirements.authentication === "none" && name !== "inspect_public_guild_template"
     )),
     [],
   )
@@ -1177,4 +1177,23 @@ test("reusable invite discovery selects recipient management", () => {
   ], "full")
   const result = discoverDiscordTools({ detail: "compact", limit: 5, query: "reusable" }, catalog)
   assert.deepEqual(result.matches.map(value => value.name).sort(), ["execute_invite_target_change", "plan_invite_target_change"])
+})
+
+
+test("public template readiness separates anonymous public reads from local custody and pure comparison", () => {
+  const byName = new Map(createMcpToolAccessManifest().entries.map(entry => [entry.name, entry]))
+  const inspection = byName.get("inspect_public_guild_template")!
+  assert.equal(inspection.stage, "live-read")
+  assert.equal(inspection.requirements.authentication, "none")
+  assert.equal(inspection.requirements.targetScope, "catalog")
+  assert.deepEqual(inspection.requirements.discord.permissions, [])
+  assert.deepEqual(inspection.requirements.configuration.policyPaths, ["$.capabilities.publicTemplateAudit", "$.storage.publicTemplateCodeFiles"])
+  const listing = byName.get("list_public_template_sources")!
+  assert.equal(listing.stage, "local")
+  assert.equal(listing.requirements.authentication, "none")
+  assert.deepEqual(listing.requirements.configuration.policyPaths, inspection.requirements.configuration.policyPaths)
+  const comparison = byName.get("compare_guild_template_structures")!
+  assert.equal(comparison.stage, "local")
+  assert.equal(comparison.requirements.authentication, "none")
+  assert.deepEqual(comparison.requirements.configuration.policyPaths, [])
 })

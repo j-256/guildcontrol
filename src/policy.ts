@@ -4,6 +4,7 @@ import { GUILD_RICH_EMBED_LIMITS, normalizeGuildRichEmbedOrigin, captureGuildRic
 import { normalizeDirectRichEmbedUrl } from "./direct-rich-embed.js"
 import { captureInviteTargetAuditData } from "./invite-target-audit.js"
 import { normalizeInviteTargetReplacementUserIds } from "./invite-target-replacement.js"
+import { normalizePublicTemplateCodeFiles } from "./config-document.js"
 import type { ConnectorConfig } from "./config.js"
 import {
   CONNECTOR_LIMITS,
@@ -48,6 +49,8 @@ function validApplicationTagPinId(value: unknown): value is string {
 }
 
 export interface PolicyDescription {
+  publicTemplateAuditEnabled: boolean
+  publicTemplateSourceCount: number
   roleNotificationsEnabled: boolean
   broadcastNotificationsEnabled: boolean
   roleNotificationGuildIds: string[]
@@ -379,6 +382,8 @@ const THREAD_CHANNEL_TYPES: ReadonlySet<number> = new Set([
 ])
 
 export class ScopePolicy {
+  readonly #allowPublicTemplateAudit: boolean
+  readonly #publicTemplateSourceCount: number
   readonly #allowRoleNotifications: boolean
   readonly #allowBroadcastNotifications: boolean
   readonly #roleNotificationGuildIds: ReadonlySet<string>
@@ -696,6 +701,8 @@ export class ScopePolicy {
     | "protectedUserIds"
   > & Partial<Pick<
     ConnectorConfig,
+    | "allowPublicTemplateAudit"
+    | "publicTemplateCodeFiles"
     | "allowAnnouncementCrossposts"
     | "allowApplicationCommandChanges"
     | "allowGlobalApplicationCommandChanges"
@@ -1128,6 +1135,12 @@ export class ScopePolicy {
     this.#allowGuildScaffolds = config.allowGuildScaffolds ?? false
     this.#allowGuildSettingsAudit = config.allowGuildSettingsAudit ?? false
     this.#allowGuildSettingsChanges = config.allowGuildSettingsChanges ?? false
+    const publicTemplateCapability = Object.getOwnPropertyDescriptor(config, "allowPublicTemplateAudit")
+    const publicTemplateFiles = Object.getOwnPropertyDescriptor(config, "publicTemplateCodeFiles")
+    let publicTemplateSourceCount = 0
+    try { publicTemplateSourceCount = normalizePublicTemplateCodeFiles(publicTemplateFiles && Object.hasOwn(publicTemplateFiles, "value") ? publicTemplateFiles.value : []).length } catch { /* Invalid registrations grant no authority */ }
+    this.#publicTemplateSourceCount = publicTemplateSourceCount
+    this.#allowPublicTemplateAudit = !!publicTemplateCapability && Object.hasOwn(publicTemplateCapability, "value") && publicTemplateCapability.value === true && publicTemplateSourceCount > 0
     this.#allowGuildTemplateAudit = config.allowGuildTemplateAudit ?? false
     this.#allowGuildTemplateChanges = config.allowGuildTemplateChanges ?? false
     this.#allowIntegrationAudit = config.allowIntegrationAudit ?? false
@@ -1529,6 +1542,8 @@ export class ScopePolicy {
         && this.#allowGuildSettingsChanges
         && this.#guildSettingsGuildIds.size > 0,
       guildSettingsGuildIds: [...this.#guildSettingsGuildIds].sort(),
+      publicTemplateAuditEnabled: this.#allowPublicTemplateAudit,
+      publicTemplateSourceCount: this.#publicTemplateSourceCount,
       guildTemplateAuditEnabled: this.#allowGuildTemplateAudit
         && this.#guildTemplateGuildIds.size > 0,
       guildTemplateChangesEnabled: this.#allowGuildTemplateAudit
@@ -2199,6 +2214,10 @@ export class ScopePolicy {
         `Discord role ${rejected} is outside the invite role-assignment scope`,
       )
     }
+  }
+
+  assertPublicTemplateReadable(): void {
+    if (!this.#allowPublicTemplateAudit) throw new PolicyError("Public template inspection is disabled or has no valid source registrations")
   }
 
   assertGuildTemplateAuditable(guildId: string): void {

@@ -287,6 +287,10 @@
           "type": "boolean",
           "description": "Enable guild template audit policy"
         },
+        "publicTemplateAudit": {
+          "type": "boolean",
+          "description": "Enable public template audit policy"
+        },
         "guildTemplateChanges": {
           "type": "boolean",
           "description": "Enable guild template changes policy"
@@ -3176,6 +3180,16 @@
           "minLength": 1,
           "maxLength": 4096,
           "description": "Absolute path for the content-free activity log"
+        },
+        "publicTemplateCodeFiles": {
+          "maxItems": 8,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 4096
+          },
+          "description": "Exact private code-file registrations for anonymous public template inspection; paths only, never reusable codes"
         },
         "guildBotProfileRoots": {
           "maxItems": 32,

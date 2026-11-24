@@ -98,6 +98,7 @@ export function parseConnectorProfile(
   if (!isRecord(value)) throw new ProfileError("Profile must be a JSON object")
   try {
     const profile = parseConnectorConfigDocument(value, expectedName)
+    if (profile.capabilities.publicTemplateAudit === true || Object.hasOwn(profile.storage, "publicTemplateCodeFiles")) throw new ProfileError("Public template source authority and private custody must remain outside portable profiles")
     if (profile.readScope.guildMode !== "allowlist") {
       throw new ProfileError("Profiles require an exact guild read allowlist")
     }

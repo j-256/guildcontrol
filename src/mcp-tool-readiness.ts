@@ -817,6 +817,8 @@ const MCP_TOOLSET_REQUIREMENTS = Object.freeze({
 } satisfies Record<McpToolsetName, RequirementSource>)
 
 const LOCAL_TOOL_NAMES: ReadonlySet<McpToolName> = new Set([
+  "list_public_template_sources",
+  "compare_guild_template_structures",
   ...MCP_ALWAYS_AVAILABLE_TOOL_NAMES,
   "compile_component_template",
   "compile_guild_blueprint_starter",
@@ -918,12 +920,15 @@ function exactRequirement(
     ) {
       return local(["$.capabilities.nativeInteractions"])
     }
+    if (name === "list_public_template_sources") return local(["$.capabilities.publicTemplateAudit", "$.storage.publicTemplateCodeFiles"])
+    if (name === "compare_guild_template_structures") return local()
     if (name === "list_activity") return local(["$.storage.auditFile"])
     if (name === "parse_discord_reference") {
       return local([GUILD_READ_SCOPE, CHANNEL_READ_SCOPE])
     }
     return local()
   }
+  if (name === "inspect_public_guild_template") return { ...local(["$.capabilities.publicTemplateAudit", "$.storage.publicTemplateCodeFiles"]), targetScope: "catalog" }
   if (name === "audit_guild_security") return guild(["$.capabilities.guildSecurityAudit", "$.scopes.guildSecurityGuildIds"], [], { conditions: [condition("onboarding-invite-metadata-and-AutoMod-sections-otherwise-unavailable", ["MANAGE_GUILD"]), condition("webhook-section-otherwise-unavailable", ["MANAGE_WEBHOOKS"])], intents: [intent("GUILDS", "recommended")], permissionMode: "conditional" })
   if (name === "get_guild_preview") return guild(["$.capabilities.guildProfileAudit", "$.scopes.guildProfileGuildIds"])
   if (STORED_WEBHOOK_TOOL_NAMES.has(name)) {

@@ -9842,6 +9842,8 @@ function fixturePolicy(): PolicyDescription {
     guildSettingsAuditEnabled: false,
     guildSettingsChangesEnabled: false,
     guildSettingsGuildIds: [],
+    publicTemplateAuditEnabled: false,
+    publicTemplateSourceCount: 0,
     guildTemplateAuditEnabled: false,
     guildTemplateChangesEnabled: false,
     guildTemplateGuildIds: [],
@@ -11081,6 +11083,9 @@ function serviceFixture(overrides: {
     }
   }
   const service: DiscordToolService = {
+    listPublicTemplateSources: async () => { throw new Error("Unexpected public template source listing") },
+    inspectPublicGuildTemplate: async () => { throw new Error("Unexpected public template inspection") },
+    compareGuildTemplateStructures: () => { throw new Error("Unexpected public template comparison") },
     getCurrentApplicationTags: async () => { throw new Error("Unexpected application tag audit") },
     planApplicationTagChange: async () => { throw new Error("Unexpected application tag plan") },
     executeApplicationTagChange: async () => { throw new Error("Unexpected application tag execution") },
@@ -16538,6 +16543,9 @@ test("MCP server advertises bounded tools with accurate write annotations", asyn
       "list_guild_invites",
       "get_guild_invite",
       "get_guild_vanity_url",
+      "list_public_template_sources",
+      "inspect_public_guild_template",
+      "compare_guild_template_structures",
       "list_guild_templates",
       "get_guild_onboarding",
       "get_guild_welcome_screen",
@@ -17177,6 +17185,7 @@ test("MCP server advertises bounded tools with accurate write annotations", asyn
     "list_guild_invites",
     "get_guild_invite",
     "get_guild_vanity_url",
+    "inspect_public_guild_template",
     "list_guild_templates",
     "get_guild_onboarding",
     "get_guild_widget_settings",

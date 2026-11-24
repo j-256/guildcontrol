@@ -27,6 +27,7 @@ import {
   type McpToolSurface,
 } from "./constants.js"
 import {
+  normalizePublicTemplateCodeFiles,
   connectorConfigSecretEnvironmentNames,
   expandedConnectorReadScope,
   expandedConnectorScope,
@@ -48,6 +49,8 @@ import {
 } from "./observability-config.js"
 
 export interface ConnectorConfig {
+  allowPublicTemplateAudit?: boolean
+  publicTemplateCodeFiles?: readonly string[]
   allowRoleNotifications: boolean
   allowBroadcastNotifications: boolean
   roleNotificationGuildIds: ReadonlySet<string>
@@ -1721,6 +1724,8 @@ export function loadConnectorConfigDocument(
     allowGuildScaffolds: configCapability(document, "guildScaffolds"),
     allowGuildSettingsAudit,
     allowGuildSettingsChanges,
+    allowPublicTemplateAudit: configCapability(document, "publicTemplateAudit"),
+    publicTemplateCodeFiles: normalizePublicTemplateCodeFiles(document.storage.publicTemplateCodeFiles ?? []),
     allowGuildTemplateAudit,
     allowGuildTemplateChanges,
     allowIntegrationAudit,
