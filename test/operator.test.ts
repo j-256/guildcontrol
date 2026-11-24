@@ -319,6 +319,8 @@ function status(
       directMessageDeliveryEnabled: false,
       directMessageEditingEnabled: false,
       directMessageUserIds: [],
+      embedMessageOrigins: [],
+      richEmbedMessagesReady: false,
       embedMessageChannelIds: [],
       embedMessagesEnabled: false,
       forumPostChannelIds: [],

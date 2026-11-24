@@ -1,3 +1,7 @@
+import { types as guildRichPolicyTypes } from "node:util"
+import { URL as GuildRichPolicyURL } from "node:url"
+import { GUILD_RICH_EMBED_LIMITS, normalizeGuildRichEmbedOrigin, captureGuildRichEmbedValue } from "./guild-rich-embed.js"
+import { normalizeDirectRichEmbedUrl } from "./direct-rich-embed.js"
 import { captureInviteTargetAuditData } from "./invite-target-audit.js"
 import { normalizeInviteTargetReplacementUserIds } from "./invite-target-replacement.js"
 import type { ConnectorConfig } from "./config.js"
@@ -13,6 +17,23 @@ import {
 } from "./constants.js"
 import { PolicyError } from "./errors.js"
 import type { DiscordChannel, DiscordGuild } from "./types.js"
+
+const GUILD_RICH_POLICY_SET_VALUES = Set.prototype.values
+const GUILD_RICH_POLICY_SET_SIZE = Object.getOwnPropertyDescriptor(Set.prototype, "size")!.get!
+const GUILD_RICH_POLICY_SET_HAS = Set.prototype.has
+function guildRichPolicyOriginValues(value: unknown): string[] {
+  if (!value || typeof value !== "object" || guildRichPolicyTypes.isProxy(value) || Object.getPrototypeOf(value) !== Set.prototype || GUILD_RICH_POLICY_SET_SIZE.call(value) > GUILD_RICH_EMBED_LIMITS.origins) throw new PolicyError("Guild rich embed origin scope is unavailable or invalid")
+  const values = Array.from(GUILD_RICH_POLICY_SET_VALUES.call(value) as SetIterator<unknown>)
+  if (values.some(origin => typeof origin !== "string" || normalizeGuildRichEmbedOrigin(origin) !== origin)) throw new PolicyError("Guild rich embed origin scope is unavailable or invalid")
+  return values as string[]
+}
+function guildRichPolicyOriginScope(config: object): ReadonlySet<string> | null {
+  if (guildRichPolicyTypes.isProxy(config)) return null
+  const descriptor = Object.getOwnPropertyDescriptor(config, "embedMessageOrigins")
+  if (!descriptor) return new Set()
+  if (!Object.hasOwn(descriptor, "value")) return null
+  try { guildRichPolicyOriginValues(descriptor.value); return descriptor.value as ReadonlySet<string> } catch { return null }
+}
 
 const INVITE_TARGET_CHANGE_POLICY_ID_PATTERN = /^[1-9][0-9]{0,19}$/u
 function validInviteTargetChangePolicyId(value: unknown): value is string { return typeof value === "string" && INVITE_TARGET_CHANGE_POLICY_ID_PATTERN.test(value) && BigInt(value) <= DISCORD_SNOWFLAKE_MAX }
@@ -122,6 +143,8 @@ export interface PolicyDescription {
   directMessageDeliveryEnabled: boolean
   directMessageEditingEnabled: boolean
   directMessageUserIds: string[]
+  embedMessageOrigins: string[]
+  richEmbedMessagesReady: boolean
   embedMessageChannelIds: string[]
   embedMessagesEnabled: boolean
   forumPostChannelIds: string[]
@@ -545,6 +568,7 @@ export class ScopePolicy {
   readonly #allowWidgetSettingsChanges: boolean
   readonly #deleteChannelIds: ReadonlySet<string>
   readonly #directMessageUserIds: ReadonlySet<string>
+  readonly #embedMessageOrigins: ReadonlySet<string> | null
   readonly #embedMessageChannelIds: ReadonlySet<string>
   readonly #announcementCrosspostChannelIds: ReadonlySet<string>
   readonly #announcementSubscriptionSourceChannelIds: ReadonlySet<string>
@@ -842,6 +866,7 @@ export class ScopePolicy {
     | "channelInitialOverwriteUserIds"
     | "directMessageUserIds"
     | "embedMessageChannelIds"
+    | "embedMessageOrigins"
     | "channelDeletionIds"
     | "channelCloneGuildIds"
     | "channelCloneSourceIds"
@@ -1158,6 +1183,7 @@ export class ScopePolicy {
     this.#deleteChannelIds = config.deleteChannelIds
     this.#directMessageUserIds = config.directMessageUserIds ?? new Set()
     this.#embedMessageChannelIds = config.embedMessageChannelIds ?? new Set()
+    this.#embedMessageOrigins = guildRichPolicyOriginScope(config)
     this.#announcementCrosspostChannelIds = config.announcementCrosspostChannelIds ?? new Set()
     this.#announcementSubscriptionSourceChannelIds = config
       .announcementSubscriptionSourceChannelIds ?? new Set()
@@ -1445,6 +1471,8 @@ export class ScopePolicy {
       directMessageEditingEnabled: this.#allowDirectMessageEditing
         && this.#directMessageUserIds.size > 0,
       directMessageUserIds: [...this.#directMessageUserIds].sort(),
+      embedMessageOrigins: this.#guildRichOriginValues().sort(),
+      richEmbedMessagesReady: this.#allowEmbedMessages === true && this.#embedMessageChannelIds.size > 0 && this.#guildRichOriginValues().length > 0,
       embedMessageChannelIds: [...this.#embedMessageChannelIds].sort(),
       embedMessagesEnabled: this.#allowEmbedMessages
         && this.#embedMessageChannelIds.size > 0,
@@ -3949,6 +3977,23 @@ export class ScopePolicy {
       )
     }
     return decision
+  }
+
+  #guildRichOriginValues(): string[] {
+    try { return guildRichPolicyOriginValues(this.#embedMessageOrigins) } catch { return [] }
+  }
+
+  assertGuildRichEmbedOrigins(urls: readonly string[]): void {
+    try {
+      if (this.#allowEmbedMessages !== true || this.#embedMessageOrigins === null) throw new PolicyError("Guild rich embed origin scope is unavailable or denied")
+      guildRichPolicyOriginValues(this.#embedMessageOrigins)
+      const captured = captureGuildRichEmbedValue(urls)
+      if (!Array.isArray(captured)) throw new PolicyError("Guild rich embed destinations are unavailable or invalid")
+      for (const url of captured) {
+        const canonical = normalizeDirectRichEmbedUrl(url)
+        if (!GUILD_RICH_POLICY_SET_HAS.call(this.#embedMessageOrigins, new GuildRichPolicyURL(canonical).origin)) throw new PolicyError("Guild rich embed destination is outside the exact configured origin scope")
+      }
+    } catch { throw new PolicyError("Guild rich embed destinations are outside the exact configured origin scope or unavailable") }
   }
 
   assertComponentLinkOrigins(origins: readonly string[]): void {

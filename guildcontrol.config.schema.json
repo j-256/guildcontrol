@@ -1833,6 +1833,16 @@
           },
           "description": "Exact Discord channel or thread ID allowlist for reviewed static rich-embed messages; exact channels groups may be referenced as @name"
         },
+        "embedMessageOrigins": {
+          "maxItems": 64,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "maxLength": 2048,
+            "pattern": "^https?:\\/\\/[^/?#@\\s]+$"
+          },
+          "description": "Exact canonical HTTP(S) origin allowlist for reviewed guild rich embed links and media; independent of component links and DM authority"
+        },
         "forumPostChannelIds": {
           "minItems": 0,
           "maxItems": 1000,
