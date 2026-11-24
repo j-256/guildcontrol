@@ -205,6 +205,7 @@ const SECURITY_GROUPS = Object.freeze([
       "Unified configuration",
       "Host configuration inspection",
       "Reviewed host configuration installation",
+      "Reviewed Codex launcher updates",
       "Migration planning",
       "MCP result boundaries",
       "Exact Discord references",

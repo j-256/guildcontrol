@@ -20,6 +20,10 @@ Host configuration inspection reads only the static JSON file the operator expli
 
 The inspector does not discover a host or home directory, resolve the connector credential, read another environment value, contact a network or Discord endpoint, start a process, edit policy or host state, create an activity or operation record, export telemetry, or retain browser state. Shared host files are projected to the connector-owned server entry and generated sensitive-input records before comparison; unrelated entries are not returned, counted, hashed, or assessed. A dedicated extension manifest is compared as a complete document because it is not a shared host configuration.
 
+## Reviewed launcher maintenance
+
+The [Codex updater](docs/reference.md#reviewed-codex-launcher-updates) reads one explicit/default private host file, potentially including unrelated credentials. Reports expose recognized versions and fixed categories, without private paths, contents or stable content hashes. Changed apply retains an exact-original private backup and returns its recovery path; no-op creates no backup/temp. No host content enters activity or telemetry. JavaScript strings cannot be reliably erased. Installed selection is offline; explicit registry-latest sends one credential-free public npm request, exposing ordinary connection metadata. It installs nothing, restarts no host, and contacts no Discord endpoint. Managed hardlinks, unsafe files and unsupported layouts refuse.
+
 ## Discord data
 
 Discord data is fetched only for an invoked operation within the exact configured scope and applicable Discord permissions. Results needed to answer the request are returned to the MCP host. The connector does not independently retain message content, attachment URLs, embeds, components, audit-log reasons, usernames, profile names, role names, channel names, topics, scaffold symbols, or avatars.

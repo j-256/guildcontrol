@@ -59,6 +59,7 @@ import {
   detectHosts,
   type HostDetectionReport,
 } from "../src/host-detection.js"
+import { applyHostLauncherUpdate, planHostLauncherUpdate } from "../src/host-launcher-update.js"
 import {
   applyHostAdapterFile,
   planHostAdapterFile,
@@ -715,6 +716,8 @@ function dependencies(overrides: Partial<CliDependencies> = {}): CliDependencies
         profile,
       }
     },
+    applyHostLauncherUpdate,
+    planHostLauncherUpdate,
     applyHostFile: applyHostAdapterFile,
     applyConfigChange,
     applyRecipe: applyConfigRecipe,
@@ -6080,4 +6083,29 @@ test("CLI redacts a custom profile credential when activation fails", async () =
   assert.match(stderr.value(), /guildctl: Operator command failed/)
   assert.match(stderr.value(), /Next: Run guildctl doctor/)
   assert.doesNotMatch(stderr.value(), new RegExp(TOKEN))
+})
+
+
+test("host launcher default target is captured before asynchronous profile loading", async context => {
+  const directory = await realpath(await mkdtemp(join(tmpdir(), "guildcontrol-launcher-profile-capture-")))
+  context.after(() => rm(directory, { recursive: true, force: true }))
+  const profile = connectorProfile()
+  const file = join(directory, "config.toml")
+  await writeFile(file, `[mcp_servers.discord]\ncommand = "npx"\nargs = ["--yes", "guildctl@1.0.0", "serve", "--profile", ${JSON.stringify(profile.name)}]\n`, { mode: 0o600 })
+  const environment = { CODEX_HOME: directory }
+  let selectedFile = "", output = ""
+  const status = await runCli({
+    args: ["host", "plan", "--profile", profile.name, "--adapter", "codex", "--npx", "--update-launcher", "--json"],
+    environment,
+    dependencies: dependencies({
+      async loadProfile() { environment.CODEX_HOME = "/must-not-read/changed-codex-home"; await Promise.resolve(); return profile },
+      async planHostLauncherUpdate(plan, options) { selectedFile = options.target.file; return planHostLauncherUpdate(plan, options) },
+    }),
+    stdout: { write(value) { output += value; return true } },
+    stderr: { write() { return true } },
+  })
+  assert.equal(status, 0)
+  assert.equal(selectedFile, file)
+  assert.equal(JSON.parse(output).targetSource, "codex-home")
+  assert.equal(output.includes(directory), false)
 })

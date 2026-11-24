@@ -1,16 +1,5 @@
-import { createHash, randomUUID } from "node:crypto"
-import {
-  closeSync,
-  constants as fsConstants,
-  fchmodSync,
-  fsyncSync,
-  linkSync,
-  openSync,
-  renameSync,
-  unlinkSync,
-  writeFileSync,
-} from "node:fs"
-import { basename, resolve } from "node:path"
+import { createHash } from "node:crypto"
+import { basename } from "node:path"
 
 import { ConfigurationError } from "./errors.js"
 import {
@@ -24,9 +13,7 @@ import {
   HOST_JSON_MAX_BYTES,
   inspectHostJsonTarget,
   readHostJsonSnapshot,
-  type HostFileBinding,
   type HostFileReview,
-  type HostJsonPresentSnapshot,
   type HostJsonSnapshot,
 } from "./host-file.js"
 import {
@@ -34,6 +21,7 @@ import {
   type HostInspectionReport,
 } from "./host-inspection.js"
 import { stableString } from "./normalize.js"
+import { publishHostFileBytes, withHostChangeLock } from "./host-file-publication.js"
 
 export const HOST_CHANGE_PLAN_FORMAT = "guildcontrol.host-change-plan.v1"
 export const HOST_CHANGE_APPLY_FORMAT = "guildcontrol.host-change-apply.v1"
@@ -41,7 +29,6 @@ export const HOST_CHANGE_SCHEMA_VERSION = 1
 export const HOST_CHANGE_PLAN_DIGEST_PATTERN = /^sha256:[a-f0-9]{64}$/
 
 const HOST_CHANGE_PLAN_DIGEST_DOMAIN = "guildcontrol-host-change-plan-v1\0"
-const PRIVATE_FILE_MODE = 0o600
 const SHARED_ADAPTER_IDS = new Set<HostAdapterId>([
   "claude-code",
   "cursor",
@@ -175,12 +162,6 @@ function deepFreeze<Value>(value: Value): Value {
   if (!value || typeof value !== "object" || Object.isFrozen(value)) return value
   for (const child of Object.values(value)) deepFreeze(child)
   return Object.freeze(value)
-}
-
-function isNodeError(error: unknown, code: string): boolean {
-  return error instanceof Error
-    && "code" in error
-    && (error as NodeJS.ErrnoException).code === code
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -471,202 +452,6 @@ export function planHostAdapterFile(
   }
 }
 
-function syncDirectory(directory: string): void {
-  if (process.platform === "win32") return
-  let fileDescriptor: number | undefined
-  try {
-    fileDescriptor = openSync(directory, fsConstants.O_RDONLY)
-    fsyncSync(fileDescriptor)
-  } catch (error) {
-    throw new ConfigurationError("Unable to sync host configuration directory", { cause: error })
-  } finally {
-    if (fileDescriptor !== undefined) closeSync(fileDescriptor)
-  }
-}
-
-function writeExclusivePrivateFile(file: string, bytes: Buffer, mode = PRIVATE_FILE_MODE): void {
-  let created = false
-  let fileDescriptor: number | undefined
-  const errors: unknown[] = []
-  try {
-    const noFollow = typeof fsConstants.O_NOFOLLOW === "number" ? fsConstants.O_NOFOLLOW : 0
-    fileDescriptor = openSync(
-      file,
-      fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL | noFollow,
-      PRIVATE_FILE_MODE,
-    )
-    created = true
-    writeFileSync(fileDescriptor, bytes)
-    if (process.platform !== "win32") fchmodSync(fileDescriptor, mode)
-    fsyncSync(fileDescriptor)
-  } catch (error) {
-    errors.push(error)
-  }
-  if (fileDescriptor !== undefined) {
-    try {
-      closeSync(fileDescriptor)
-    } catch (error) {
-      errors.push(error)
-    }
-  }
-  if (errors.length > 0) {
-    if (created) {
-      try {
-        unlinkSync(file)
-      } catch {
-        // Cleanup is best effort because the primary error remains authoritative
-      }
-    }
-    throw new ConfigurationError("Unable to write private host configuration artifact", {
-      cause: errors.length === 1
-        ? errors[0]
-        : new AggregateError(errors, "Multiple host configuration writes failed"),
-    })
-  }
-}
-
-function withHostChangeLock<Value>(
-  directory: string,
-  targetName: string,
-  operation: () => Value,
-): Value {
-  const lock = resolve(directory, `.${targetName}.guildcontrol.lock`)
-  let fileDescriptor: number | undefined
-  try {
-    const noFollow = typeof fsConstants.O_NOFOLLOW === "number" ? fsConstants.O_NOFOLLOW : 0
-    fileDescriptor = openSync(
-      lock,
-      fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL | noFollow,
-      PRIVATE_FILE_MODE,
-    )
-    fsyncSync(fileDescriptor)
-    syncDirectory(directory)
-  } catch (error) {
-    if (fileDescriptor !== undefined) {
-      try {
-        closeSync(fileDescriptor)
-      } catch {
-        // The fixed lock error below avoids exposing filesystem details
-      }
-      try {
-        unlinkSync(lock)
-      } catch {
-        // The fixed lock error below avoids exposing filesystem details
-      }
-    }
-    if (isNodeError(error, "EEXIST")) {
-      throw new ConfigurationError(
-        "Host configuration is locked by another installation operation; after an interrupted apply, verify that no apply is running before removing its sibling lock and replanning",
-      )
-    }
-    throw new ConfigurationError("Unable to lock host configuration", { cause: error })
-  }
-
-  let result: Value | undefined
-  let operationError: unknown
-  try {
-    result = operation()
-  } catch (error) {
-    operationError = error
-  }
-  const cleanupErrors: unknown[] = []
-  try {
-    closeSync(fileDescriptor)
-  } catch (error) {
-    cleanupErrors.push(error)
-  }
-  try {
-    unlinkSync(lock)
-  } catch (error) {
-    cleanupErrors.push(error)
-  }
-  try {
-    syncDirectory(directory)
-  } catch (error) {
-    cleanupErrors.push(error)
-  }
-  if (operationError !== undefined || cleanupErrors.length > 0) {
-    if (operationError !== undefined && cleanupErrors.length === 0) throw operationError
-    throw new ConfigurationError("Host configuration operation or lock cleanup failed", {
-      cause: new AggregateError(
-        [operationError, ...cleanupErrors].filter((error) => error !== undefined),
-        "Host configuration operation or cleanup failed",
-      ),
-    })
-  }
-  return result as Value
-}
-
-function snapshotsMatch(left: HostJsonSnapshot, right: HostJsonSnapshot): boolean {
-  if (left.state !== right.state) return false
-  if (stableString(left.binding) !== stableString(right.binding)) return false
-  return left.state === "absent"
-    || (right.state === "present" && left.bytes.equals(right.bytes))
-}
-
-function assertTargetUnchanged(snapshot: HostJsonSnapshot): void {
-  const current = readHostJsonSnapshot(snapshot.target, { allowAbsent: true })
-  try {
-    if (!snapshotsMatch(snapshot, current)) {
-      throw new ConfigurationError("Host configuration changed after the reviewed plan")
-    }
-  } finally {
-    if (current.state === "present") current.bytes.fill(0)
-  }
-}
-
-function originalMode(snapshot: HostJsonPresentSnapshot): number {
-  return Number(BigInt(snapshot.binding.file.mode) & 0o777n)
-}
-
-function createBackup(
-  directory: string,
-  targetName: string,
-  snapshot: HostJsonPresentSnapshot,
-): string {
-  const backup = resolve(
-    directory,
-    `.${targetName}.guildcontrol.backup.${Date.now()}-${randomUUID()}`,
-  )
-  writeExclusivePrivateFile(backup, snapshot.bytes, originalMode(snapshot))
-  syncDirectory(directory)
-  return backup
-}
-
-function readExactHostFileBinding(
-  file: string,
-  desiredBytes: Buffer,
-): HostFileBinding {
-  const snapshot = readHostJsonSnapshot(file)
-  try {
-    if (snapshot.state !== "present" || !snapshot.bytes.equals(desiredBytes)) {
-      throw new ConfigurationError("Host configuration bytes did not verify exactly")
-    }
-    return snapshot.binding.file
-  } finally {
-    if (snapshot.state === "present") snapshot.bytes.fill(0)
-  }
-}
-
-function assertExactHostFileBinding(
-  file: string,
-  desiredBytes: Buffer,
-  expectedBinding: HostFileBinding,
-): void {
-  const snapshot = readHostJsonSnapshot(file)
-  try {
-    if (
-      snapshot.state !== "present"
-      || stableString(snapshot.binding.file) !== stableString(expectedBinding)
-      || !snapshot.bytes.equals(desiredBytes)
-    ) {
-      throw new ConfigurationError("Host configuration changed during exact verification")
-    }
-  } finally {
-    if (snapshot.state === "present") snapshot.bytes.fill(0)
-  }
-}
-
 function verifyExactHostProjection(
   activation: HostActivationPlan,
   adapterId: HostAdapterId,
@@ -678,25 +463,6 @@ function verifyExactHostProjection(
     throw new ConfigurationError("Host adapter projection did not verify exactly")
   }
   return inspection
-}
-
-function verifyRestoredFile(file: string, expectedBytes: Buffer): void {
-  const restored = readHostJsonSnapshot(file)
-  try {
-    if (restored.state !== "present" || !restored.bytes.equals(expectedBytes)) {
-      throw new ConfigurationError("Restored host configuration did not verify exactly")
-    }
-  } finally {
-    if (restored.state === "present") restored.bytes.fill(0)
-  }
-}
-
-function verifyRemovedFile(file: string): void {
-  const restored = readHostJsonSnapshot(file, { allowAbsent: true })
-  if (restored.state === "present") {
-    restored.bytes.fill(0)
-    throw new ConfigurationError("New host configuration could not be removed after failure")
-  }
 }
 
 function applyReport(
@@ -759,139 +525,25 @@ export function applyHostAdapterFile(
   const targetName = basename(context.target)
   return withHostChangeLock(context.directory, targetName, () => {
     const prepared = prepareHostChange(activation, adapterId, context.target)
-    let backupFile: string | undefined
-    let publishedBinding: HostFileBinding | undefined
-    let temporaryFile: string | undefined
-    let published = false
     try {
       if (prepared.report.planDigest !== options.planDigest) {
         throw new ConfigurationError(
           "Host configuration changed after review; rerun host plan",
         )
       }
-      if (prepared.report.change.operation === "unchanged") {
-        const exactBinding = readExactHostFileBinding(
-          context.target,
-          prepared.desiredBytes,
-        )
-        const inspection = verifyExactHostProjection(
+      return publishHostFileBytes({
+        snapshot: prepared.snapshot,
+        desiredBytes: prepared.desiredBytes,
+        readSnapshot: readHostJsonSnapshot,
+        verify: (target) => verifyExactHostProjection(
           activation,
           adapterId,
-          context.target,
+          target,
           options.inspect ?? inspectHostAdapterFile,
-        )
-        assertExactHostFileBinding(context.target, prepared.desiredBytes, exactBinding)
-        return applyReport(prepared, inspection)
-      }
-
-      temporaryFile = resolve(
-        context.directory,
-        `.${targetName}.guildcontrol.${randomUUID()}.tmp`,
-      )
-      writeExclusivePrivateFile(temporaryFile, prepared.desiredBytes)
-      assertTargetUnchanged(prepared.snapshot)
-      if (prepared.snapshot.state === "present") {
-        backupFile = createBackup(context.directory, targetName, prepared.snapshot)
-        assertTargetUnchanged(prepared.snapshot)
-        renameSync(temporaryFile, context.target)
-        temporaryFile = undefined
-        published = true
-      } else {
-        try {
-          const source = temporaryFile
-          linkSync(source, context.target)
-          published = true
-          unlinkSync(source)
-          temporaryFile = undefined
-        } catch (error) {
-          if (isNodeError(error, "EEXIST")) {
-            throw new ConfigurationError("Host configuration was created after the reviewed plan")
-          }
-          throw error
-        }
-      }
-      syncDirectory(context.directory)
-      publishedBinding = readExactHostFileBinding(
-        context.target,
-        prepared.desiredBytes,
-      )
-      const inspection = verifyExactHostProjection(
-        activation,
-        adapterId,
-        context.target,
-        options.inspect ?? inspectHostAdapterFile,
-      )
-      assertExactHostFileBinding(
-        context.target,
-        prepared.desiredBytes,
-        publishedBinding,
-      )
-      return applyReport(prepared, inspection, backupFile)
-    } catch (error) {
-      if (published) {
-        try {
-          publishedBinding ??= readExactHostFileBinding(
-            context.target,
-            prepared.desiredBytes,
-          )
-          assertExactHostFileBinding(
-            context.target,
-            prepared.desiredBytes,
-            publishedBinding,
-          )
-          if (prepared.snapshot.state === "present") {
-            if (backupFile === undefined) {
-              throw new ConfigurationError("Host configuration backup is unavailable")
-            }
-            readExactHostFileBinding(backupFile, prepared.snapshot.bytes)
-            renameSync(backupFile, context.target)
-            backupFile = undefined
-            syncDirectory(context.directory)
-            verifyRestoredFile(context.target, prepared.snapshot.bytes)
-          } else {
-            unlinkSync(context.target)
-            syncDirectory(context.directory)
-            verifyRemovedFile(context.target)
-          }
-        } catch (rollbackError) {
-          throw new ConfigurationError(
-            "Host configuration publication could not be verified or rolled back",
-            {
-              cause: new AggregateError(
-                [error, rollbackError],
-                "Host configuration verification and rollback failed",
-              ),
-            },
-          )
-        }
-        throw new ConfigurationError(
-          "Published host configuration failed exact verification and was rolled back",
-          { cause: error },
-        )
-      }
-      if (backupFile !== undefined) {
-        try {
-          unlinkSync(backupFile)
-          backupFile = undefined
-          syncDirectory(context.directory)
-        } catch (cleanupError) {
-          throw new ConfigurationError("Host configuration failed before publication and backup cleanup is uncertain", {
-            cause: new AggregateError(
-              [error, cleanupError],
-              "Host configuration operation and backup cleanup failed",
-            ),
-          })
-        }
-      }
-      throw error
+        ),
+        mapReport: (inspection, backupFile) => applyReport(prepared, inspection, backupFile),
+      })
     } finally {
-      if (temporaryFile !== undefined) {
-        try {
-          unlinkSync(temporaryFile)
-        } catch {
-          // The primary operation report remains authoritative
-        }
-      }
       clearPrepared(prepared)
     }
   })

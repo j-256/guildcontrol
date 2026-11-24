@@ -75,7 +75,6 @@ const LIMITATIONS_REQUIRED_HEADINGS = Object.freeze([
   "## Choose the next path",
 ])
 const NARROW_COMPETITOR_LEAD_OUTCOMES = Object.freeze([
-  "Update an existing generated default-path Codex launcher with one explicit apply command",
   "Inventory recognized tool-name references in a caller-selected source checkout",
   "Execute a complete multi-operation convergence from one apply call",
   "Repeat catch-up without caller-held cursor state",
@@ -95,9 +94,11 @@ const EXPECTED_DEPENDENCIES = {
   "@opentelemetry/resources": "3.1.1",
   "@opentelemetry/sdk-metrics": "3.1.1",
   "@opentelemetry/sdk-trace": "3.1.1",
+  "toml-eslint-parser": "0.12.0",
   zod: "4.6.7",
 }
 const EXPECTED_DEV_DEPENDENCIES = {
+  "@types/eslint": "9.6.1",
   "@types/node": "26.6.6",
   ajv: "8.20.0",
   "ajv-formats": "3.0.1",
@@ -167,22 +168,29 @@ function referencesExactOrigin(source, expectedOrigin) {
 
 async function checkNeutrality() {
   const clientCompatibilityPaths = new Set([
+    "PRIVACY.md",
+    "SECURITY.md",
     "README.md",
     "SUPPORT.md",
     "docs/comparison.md",
     "docs/getting-started.md",
     "docs/limitations.md",
+    "docs/migration.md",
     "docs/reference.md",
     "scripts/check-release-metadata.mjs",
     "scripts/pack-and-verify.mjs",
+    "site/scripts/generate.mjs",
     "site/src/content/docs/index.mdx",
     "site/src/content/docs/operate/index.mdx",
     "site/src/content/docs/start/choose.mdx",
     "site/test/neutrality.test.mjs",
+    "src/cli.ts",
     "src/host-adapters.ts",
     "src/host-detection.ts",
     "src/host-inspection.ts",
     "src/host-installation.ts",
+    "src/host-launcher-update.ts",
+    "src/host-toml-launcher.ts",
     "src/onboard-html.ts",
     "src/onboard.ts",
     "test/cli.test.ts",
@@ -191,6 +199,9 @@ async function checkNeutrality() {
     "test/host-detection.test.ts",
     "test/host-inspection.test.ts",
     "test/host-installation.test.ts",
+    "test/host-launcher-update.test.ts",
+    "test/host-launcher-update-cli.test.ts",
+    "test/host-toml-launcher.test.ts",
     "test/onboard-html.test.ts",
     "test/onboard.test.ts",
   ])
@@ -896,6 +907,8 @@ async function checkDocumentation(packageJson) {
     missingNarrowCompetitorLeadOutcomes.size === 0,
     `field comparison lacks declared competitor leads: ${[...missingNarrowCompetitorLeadOutcomes].join(", ")}`,
   )
+  invariant(comparison.includes("| Update an existing compatible default-path Codex launcher through explicit review and apply | Covered with qualifications:"), "field comparison must qualify reviewed Codex launcher maintenance")
+  invariant(reference.includes("### Reviewed Codex launcher updates") && reference.includes("--release-source registry-latest") && reference.includes("--timeout insert-if-missing"), "complete reference lacks separately scoped launcher update subcases")
   invariant(migration.startsWith("# Migrate from another Discord MCP\n"), "migration guide heading is invalid")
   for (const required of [
     "## Supported source releases",
