@@ -222,3 +222,27 @@ test("review R5 unresolved references count actual evidence independently of amb
   const mapped = channel(); mapped.permission_overwrites = [{ id: 0, type: 0, allow: "0", deny: "0" }]
   assert.equal(comparison(snapshot([role(0, "one")], [mapped]), snapshot([role(0, "two")], [mapped])).coverage.unresolvedReferences, 2)
 })
+
+test("retained template admission exports the same strict source-coverage and topology contract",async()=>{
+  const api=await import("../src/public-template-analysis.js")
+  assert.equal(typeof api.captureRetainedPublicTemplateAnalysis,"function")
+  const original=snapshot()
+  assert.deepEqual(api.captureRetainedPublicTemplateAnalysis(original),original)
+  const forged=structuredClone(original);forged.coverage.roleCount=99
+  assert.throws(()=>api.captureRetainedPublicTemplateAnalysis(forged),/invalid or unavailable/u)
+  assert.throws(()=>api.captureRetainedPublicTemplateAnalysis({...original,provenance:{kind:"caller-retained-blueprint-capture",liveAuthority:false}}),/invalid or unavailable/u)
+})
+
+test("retained template admission withholds known text without mutating the caller snapshot",async()=>{
+  const api=await import("../src/public-template-analysis.js")
+  assert.equal(typeof api.captureRetainedPublicTemplateAnalysis,"function")
+  const privateText="synthetic-retained-admission-token",original=snapshot([role(0,privateText)])
+  const result=api.captureRetainedPublicTemplateAnalysis(original,{forbiddenTexts:[privateText]})
+  assert.equal(data(result.graph.roles)[0]!.name.state,"withheld")
+  assert.equal(data(data(original.graph.roles)[0]!.name),privateText)
+  assert.doesNotMatch(JSON.stringify(result),new RegExp(privateText))
+  let callbacks=0
+  const options=Object.defineProperty({},"forbiddenTexts",{enumerable:true,get(){callbacks++;throw Error(privateText)}})
+  assert.throws(()=>api.captureRetainedPublicTemplateAnalysis(original,options))
+  assert.equal(callbacks,0)
+})

@@ -38,6 +38,8 @@ const SILENT_EMBED_MIGRATION_INSTRUCTION = " For the supported static-embed publ
 
 const PUBLIC_TEMPLATE_MIGRATION_INSTRUCTION = "Inspect the supported public-template subset with capabilities.publicTemplateAudit and exact private storage.publicTemplateCodeFiles, then list_public_template_sources and inspect_public_guild_template. Never paste codes, use URLs or file paths into MCP. Compare retained analyses or an independently obtained supported guild capture with compare_guild_template_structures; evidence is caller-retained, not fresh live state. Known resolved codes, configured secrets and URL forms are withheld; unknown bare codes cannot be identified in arbitrary labels. Reported integer placeholders are not live IDs and do not establish cross-snapshot matches. Missing, unsupported or ambiguous data remains explicit. Template import into a planner, visual sidebar/access-grid preview, live diff freshness, applying changes and recovery are not supplied by this read-only route."
 
+const TEMPLATE_PROJECTION_MIGRATION_INSTRUCTION = "Inspect a privately registered source with capabilities.publicTemplateAudit and exact storage.publicTemplateCodeFiles through list_public_template_sources and inspect_public_guild_template. Keep codes, use URLs and paths out of MCP. Use compare_guild_template_structures for retained structural review. Pass the caller-retained sanitized analysis to compile_guild_template_projection with exact ordered resource selections and deliberate name overrides where needed. Ready output requires acknowledgeNewAccessModel:true and acknowledgeTargetDefaults:true when actual target defaults are introduced. A supported structure produces a strict scaffold request for plan_guild_scaffold; a genuine selected settings or ordering phase produces a strict blueprint request for local preview and plan_guild_blueprint. Selection order is not provider display order or guaranteed creation order; the existing planner owns canonical dependencies. Readiness grants no policy or approval: satisfy the chosen planner's exact scope and fresh signed review before execution. Full private permission recreation, unsupported channel types, single-resource scaffolds, source saving, complete field fidelity, visual rendering and recovery are not imported by this projection. The compiler cannot identify unknown bare codes in arbitrary caller labels."
+
 const CAPPYEO_GROUPS = Object.freeze([
   {
     disposition: "review-required",
@@ -384,11 +386,21 @@ const CAPPYEO_GROUPS = Object.freeze([
 const ORYGN_GROUPS = Object.freeze([
   {
     disposition: "review-required",
+    id: "retained-template-projection",
+    instruction: TEMPLATE_PROJECTION_MIGRATION_INSTRUCTION,
+    outcome: "Selected retained template conversion to strict scaffold or blueprint planner requests",
+    recipes: [],
+    sourceNames: ["import_server_template"],
+    targetTools: ["compare_guild_template_structures", "compile_guild_template_projection", "execute_guild_blueprint", "execute_guild_scaffold", "inspect_public_guild_template", "list_public_template_sources", "plan_guild_blueprint", "plan_guild_scaffold", "preview_guild_blueprint", "verify_guild_blueprint"],
+    trustChange: "Source import becomes explicit selected new-target intent with default and field-loss accounting; private access and source identity are not recreated, and existing fresh planning and execution gates remain mandatory",
+  },
+  {
+    disposition: "review-required",
     id: "public-template-analysis",
     instruction: PUBLIC_TEMPLATE_MIGRATION_INSTRUCTION,
     outcome: "Public-template inspection and retained structural comparison with qualified coverage",
     recipes: [],
-    sourceNames: ["diff_blueprint", "import_server_template"],
+    sourceNames: ["diff_blueprint"],
     targetTools: ["compare_guild_template_structures", "inspect_public_guild_template", "list_public_template_sources"],
     trustChange: "Reusable source codes stay in private local files; opaque process references grant only bounded read access, while caller-retained comparison grants no write or live-state authority",
   },
@@ -956,13 +968,13 @@ const PASYMPA_270_GROUPS = Object.freeze(PASYMPA_262_GROUPS.map((group) => {
 const PR5IAS_GROUPS = Object.freeze([
   {
     disposition: "review-required",
-    id: "public-template-analysis",
-    instruction: PUBLIC_TEMPLATE_MIGRATION_INSTRUCTION,
-    outcome: "Public-template inspection and retained structural comparison with qualified coverage",
+    id: "retained-template-projection",
+    instruction: TEMPLATE_PROJECTION_MIGRATION_INSTRUCTION,
+    outcome: "Selected retained template conversion to strict scaffold or blueprint planner requests",
     recipes: [],
     sourceNames: ["import_discord_template"],
-    targetTools: ["compare_guild_template_structures", "inspect_public_guild_template", "list_public_template_sources"],
-    trustChange: "Reusable source codes stay in private local files; opaque process references grant only bounded read access, while caller-retained comparison grants no write or live-state authority",
+    targetTools: ["compare_guild_template_structures", "compile_guild_template_projection", "execute_guild_blueprint", "execute_guild_scaffold", "inspect_public_guild_template", "list_public_template_sources", "plan_guild_blueprint", "plan_guild_scaffold", "preview_guild_blueprint", "verify_guild_blueprint"],
+    trustChange: "Source import becomes explicit selected new-target intent with default and field-loss accounting; private access and source identity are not recreated, and existing fresh planning and execution gates remain mandatory",
   },
   {
     disposition: "intentionally-excluded",

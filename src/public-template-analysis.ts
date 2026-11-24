@@ -296,6 +296,13 @@ function unmappedReferences(analysis: InternalAnalysis, roleRefs: Map<string, st
   return count
 }
 interface PathInterner { ids: Map<string, number>; bytes: number }
+export function captureRetainedPublicTemplateAnalysis(input: unknown, options?: { forbiddenTexts?: readonly string[] }): PublicGuildTemplateAnalysis {
+  try {
+    const captured = publicGuildTemplateAnalysisSchema.parse(capturePublicTemplateValue(input))
+    return validateSnapshot(captured, forbidden(options))
+  } catch { return invalid() }
+}
+
 function paths(channels: Channel[], interner: PathInterner): Map<string, string> {
   const byRef = new Map(channels.map(row => [row.ref, row])), result = new Map<string, string>(), done = new Set<string>()
   function path(row: Channel, active: Set<string>): string | undefined {

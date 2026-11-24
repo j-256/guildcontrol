@@ -817,6 +817,7 @@ const MCP_TOOLSET_REQUIREMENTS = Object.freeze({
 } satisfies Record<McpToolsetName, RequirementSource>)
 
 const LOCAL_TOOL_NAMES: ReadonlySet<McpToolName> = new Set([
+  "compile_guild_template_projection",
   "list_public_template_sources",
   "compare_guild_template_structures",
   ...MCP_ALWAYS_AVAILABLE_TOOL_NAMES,
@@ -1197,6 +1198,7 @@ function nameApplicationTagRecipe(toolName: McpToolName): readonly ["application
 }
 
 function curatedSetup(toolset: McpToolsetName, toolName: McpToolName) {
+  if (toolName === "compile_guild_template_projection") return { presetNames: [], recipeNames: [] }
   const serverObserverToolsets: readonly McpToolsetName[] = [
     "activity",
     "connector",

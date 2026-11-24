@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { compileGuildTemplateProjection, guildTemplateProjectionInputSchema, guildTemplateProjectionResultSchema, captureGuildTemplateProjectionValue } from "./guild-template-projection.js"
 import { PublicTemplateError, sanitizePublicTemplateError } from "./public-template-client.js"
 import { publicGuildTemplateAnalysisSchema, publicTemplateComparisonInputSchema, publicTemplateComparisonResultSchema, capturePublicTemplateValue } from "./public-template-analysis.js"
 import { publicTemplateSourceInventorySchema, publicTemplateSourceRefSchema } from "./public-template-service.js"
@@ -35252,6 +35253,33 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
       })
     }, secrets, observability),
   ))
+
+  trackCanonicalTool("compile_guild_template_projection", () => server.registerTool("compile_guild_template_projection", {
+    annotations: READ_ONLY_LOCAL_ANNOTATIONS,
+    description: "Compile explicitly selected retained template resources into a supported scaffold or genuine-phase blueprint request. Requires explicit new access intent and admission of real target defaults before ready output. Preserves exact selected parent topology, reports omissions and blockers, and discloses planner-owned execution order. This local compiler performs no source lookup, identity check, file access, write, persistence, scope grant or approval. Unsupported private permissions and channel kinds remain gaps; every emitted request needs fresh downstream planning and review.",
+    inputSchema: {
+      "~standard": {
+        version: 1 as const,
+        vendor: "guildcontrol",
+        jsonSchema: guildTemplateProjectionInputSchema["~standard"].jsonSchema,
+        validate(input: unknown) {
+          try {
+            const parsed = guildTemplateProjectionInputSchema.safeParse(captureGuildTemplateProjectionValue(input))
+            if (parsed.success) return { value: parsed.data }
+          } catch {}
+          return { issues: [{ message: "Guild template projection input is invalid or unavailable" }] }
+        },
+      },
+    },
+    outputSchema: guildTemplateProjectionResultSchema,
+    title: "Compile a selected template layout",
+  }, safeToolHandler("compile_guild_template_projection", async (input: unknown) => {
+    try {
+      const compiled = compileGuildTemplateProjection(guildTemplateProjectionInputSchema.parse(input), { forbiddenTexts: secrets.filter((value): value is string => typeof value === "string" && value.length > 0) })
+      const result = guildTemplateProjectionResultSchema.parse(captureGuildTemplateProjectionValue(compiled))
+      return toolResult(result, `Template projection is ${result.status}; this local request preparation grants no write authority and requires fresh reviewed planning`)
+    } catch { throw new RangeError("Guild template projection input or result is invalid or unavailable") }
+  }, secrets, observability)))
 
   trackCanonicalTool("compile_guild_blueprint_starter", () => server.registerTool(
     "compile_guild_blueprint_starter",

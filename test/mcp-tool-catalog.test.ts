@@ -1197,3 +1197,13 @@ test("public template readiness separates anonymous public reads from local cust
   assert.equal(comparison.requirements.authentication, "none")
   assert.deepEqual(comparison.requirements.configuration.policyPaths, [])
 })
+
+
+test("template projection readiness grants no source, write, credential or setup-recipe authority",()=>{
+  const entry=createMcpToolAccessManifest().entries.find(row=>row.name==="compile_guild_template_projection")!
+  assert.equal(entry.stage,"local");assert.equal(entry.requirements.authentication,"none");assert.equal(entry.requirements.targetScope,"local")
+  assert.deepEqual(entry.requirements.discord.permissions,[])
+  assert.deepEqual(entry.requirements.configuration.policyPaths,[])
+  assert.deepEqual(entry.requirements.configuration.recipeNames,[])
+  assert.deepEqual(entry.requirements.configuration.presetNames,[])
+})
