@@ -9715,6 +9715,8 @@ function guildBlueprintPublicationToolInput(planDigest?: string) {
 
 function fixturePolicy(): PolicyDescription {
   return {
+    applicationTagAuditEnabled: false,
+    applicationTagChangesEnabled: false,
     administrationEnabled: false,
     administrationGuildIds: [],
     applicationCommandChangesEnabled: false,
@@ -11077,6 +11079,9 @@ function serviceFixture(overrides: {
     }
   }
   const service: DiscordToolService = {
+    getCurrentApplicationTags: async () => { throw new Error("Unexpected application tag audit") },
+    planApplicationTagChange: async () => { throw new Error("Unexpected application tag plan") },
+    executeApplicationTagChange: async () => { throw new Error("Unexpected application tag execution") },
     messageNotificationAuthorization(userIds) {
       const reviewRequired = overrides.interactionNotificationReviewRequired ?? true
       return {
@@ -16670,6 +16675,9 @@ test("MCP server advertises bounded tools with accurate write annotations", asyn
       "execute_application_test_entitlement_change",
       "plan_application_entitlement_consumption",
       "execute_application_entitlement_consumption",
+      "get_current_application_tags",
+      "plan_application_tag_change",
+      "execute_application_tag_change",
       "plan_application_intent_enablement",
       "execute_application_intent_enablement",
       "plan_guild_media_change",

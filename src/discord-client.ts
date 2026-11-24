@@ -1,3 +1,5 @@
+import { APPLICATION_TAG_LIMITS, normalizeApplicationTags, projectApplicationTagEvidence, type ApplicationTagEvidence } from "./application-tags.js"
+import { parseStrictConfigJson } from "./config-document.js"
 import {
   captureEventInviteValue,
   captureEventInviteRequestOptions,
@@ -1936,7 +1938,7 @@ function errorBody(value: unknown): DiscordErrorBody | undefined {
   return value as DiscordErrorBody
 }
 
-function directRichEmbedErrorBody(value: unknown): DiscordErrorBody | undefined {
+function privateOwnDataErrorBody(value: unknown): DiscordErrorBody | undefined {
   if (!value || typeof value !== "object" || Array.isArray(value)) return undefined
   const result = Object.create(null) as DiscordErrorBody
   const code = Object.getOwnPropertyDescriptor(value, "code")
@@ -2039,13 +2041,17 @@ const DIRECT_STATIC_EMBED_SNAPSHOT_LIMITS = Object.freeze({
   objectKeys: 32,
 })
 
-const PRIVATE_DIRECT_EMBED_OPERATIONS: ReadonlySet<DiscordRestOperation> = new Set([
+const PRIVATE_OWN_DATA_RESPONSE_OPERATIONS: ReadonlySet<DiscordRestOperation> = new Set([
+  "get_current_application_tag_evidence",
+  "modify_current_application_tags",
   "create_direct_rich_embed_message",
   "edit_direct_rich_embed_message",
   "edit_direct_embed_caption_message",
 ])
 
 const NUMERIC_PROVIDER_CODE_OPERATIONS: ReadonlySet<DiscordRestOperation> = new Set([
+  "get_current_application_tag_evidence",
+  "modify_current_application_tags",
   "create_direct_rich_embed_message",
   "edit_direct_rich_embed_message",
   "edit_direct_embed_caption_message",
@@ -2110,6 +2116,8 @@ const NUMERIC_PROVIDER_CODE_OPERATIONS: ReadonlySet<DiscordRestOperation> = new 
 ])
 
 const CONTENT_SENSITIVE_REST_OPERATIONS: ReadonlySet<DiscordRestOperation> = new Set([
+  "get_current_application_tag_evidence",
+  "modify_current_application_tags",
   "create_direct_rich_embed_message",
   "edit_direct_rich_embed_message",
   "edit_direct_embed_caption_message",
@@ -7644,6 +7652,36 @@ function directStaticEmbedBody(
   }
 }
 
+function applicationTagOptions(value: RequestOptions): Readonly<RequestOptions> {
+  try {
+    if (!value || typeof value !== "object" || utilTypes.isProxy(value)) throw new RangeError()
+    const prototype = Object.getPrototypeOf(value)
+    if (prototype !== Object.prototype && prototype !== null || Object.getPrototypeOf(Object.prototype) !== null
+      || !Object.hasOwn(value, "signal") && "signal" in value) throw new RangeError()
+    return captureNativeRequestOptions(value)
+  } catch { throw new RangeError("Application tag options are invalid or unavailable") }
+}
+function applicationTagBody(value: { tags: readonly string[] }): Readonly<{ tags: readonly string[] }> {
+  try {
+    if (!value || typeof value !== "object" || utilTypes.isProxy(value) || Array.isArray(value)) throw new RangeError()
+    const prototype = Object.getPrototypeOf(value)
+    if (prototype !== Object.prototype && prototype !== null || Reflect.ownKeys(value).length !== 1) throw new RangeError()
+    const descriptor = Object.getOwnPropertyDescriptor(value, "tags")
+    if (!descriptor || !Object.hasOwn(descriptor, "value") || !descriptor.enumerable) throw new RangeError()
+    return Object.freeze(Object.assign(Object.create(null) as { tags: readonly string[] }, { tags: normalizeApplicationTags(descriptor.value) }))
+  } catch { throw new RangeError("Application tag input is invalid or unavailable") }
+}
+function assertApplicationTagsNotAborted(options: Readonly<RequestOptions>): void {
+  const signal = Object.getOwnPropertyDescriptor(options, "signal")?.value as AbortSignal | undefined
+  if (signal && NATIVE_CREATION_SIGNAL_ABORTED.call(signal)) throw new DiscordTransportError("Application tag request was cancelled", "cancelled")
+}
+function applicationTagResponse(value: unknown): ApplicationTagEvidence {
+  try {
+    if (typeof value !== "string") throw new RangeError()
+    return projectApplicationTagEvidence(parseStrictConfigJson(value.endsWith("\n") ? value : `${value}\n`))
+  } catch { throw new DiscordTransportError("Application tag response is invalid or unavailable", "discord-client-error") }
+}
+
 function directRichEmbedBody(
   value: CreateDirectRichEmbedMessageInput | EditDirectRichEmbedMessageInput,
   create: boolean,
@@ -10899,7 +10937,7 @@ export class DiscordClient {
           }
           if (operation === "get_message_for_attachment_edit" || operation === "edit_message_attachments"
             || operation === "get_guild_security_evidence" || operation === "list_guild_security_invites"
-            || PRIVATE_DIRECT_EMBED_OPERATIONS.has(operation)) Object.setPrototypeOf(requestInit, null)
+            || PRIVATE_OWN_DATA_RESPONSE_OPERATIONS.has(operation)) Object.setPrototypeOf(requestInit, null)
           if (body !== undefined) requestInit.body = body
           response = await this.#fetch(url, requestInit)
         } catch (error) {
@@ -10957,8 +10995,8 @@ export class DiscordClient {
           )
         }
         const parsedBody = parseJson(responseText)
-        const discordError = PRIVATE_DIRECT_EMBED_OPERATIONS.has(operation)
-          ? directRichEmbedErrorBody(parsedBody)
+        const discordError = PRIVATE_OWN_DATA_RESPONSE_OPERATIONS.has(operation)
+          ? privateOwnDataErrorBody(parsedBody)
           : errorBody(parsedBody)
         const retryAfterMs = response.status === 429
           ? retryAfterMilliseconds(discordError, response.headers)
@@ -11010,7 +11048,7 @@ export class DiscordClient {
             route: diagnosticRoute,
             status: response.status,
           }
-          if (PRIVATE_DIRECT_EMBED_OPERATIONS.has(operation)) Object.setPrototypeOf(errorOptions, null)
+          if (PRIVATE_OWN_DATA_RESPONSE_OPERATIONS.has(operation)) Object.setPrototypeOf(errorOptions, null)
           throw new DiscordApiError(errorOptions)
         }
 
@@ -11058,6 +11096,43 @@ export class DiscordClient {
 
   getCurrentApplication(options: RequestOptions = {}): Promise<DiscordApplication> {
     return this.#request("get_current_application", "/applications/@me", options)
+  }
+
+  async getCurrentApplicationTagEvidence(options: RequestOptions = {}): Promise<ApplicationTagEvidence> {
+    const capturedOptions = applicationTagOptions(options)
+    assertApplicationTagsNotAborted(capturedOptions)
+    const response = await this.#request<unknown>("get_current_application_tag_evidence", "/applications/@me", {
+      ...capturedOptions,
+      automaticRateLimitRetry: false,
+      expectedSuccessStatus: 200,
+      diagnosticRoute: "/applications/@me",
+      maxResponseBytes: APPLICATION_TAG_LIMITS.responseBytes,
+      responseFormat: "text",
+      suppressFailureCause: true,
+    })
+    assertApplicationTagsNotAborted(capturedOptions)
+    const result = applicationTagResponse(response)
+    assertApplicationTagsNotAborted(capturedOptions)
+    return result
+  }
+
+  async modifyCurrentApplicationTags(input: { tags: readonly string[] }, options: RequestOptions = {}): Promise<ApplicationTagEvidence> {
+    const body = applicationTagBody(input), capturedOptions = applicationTagOptions(options)
+    assertApplicationTagsNotAborted(capturedOptions)
+    const response = await this.#request<unknown>("modify_current_application_tags", "/applications/@me", {
+      ...capturedOptions,
+      body,
+      automaticRateLimitRetry: false,
+      expectedSuccessStatus: 200,
+      diagnosticRoute: "/applications/@me",
+      maxResponseBytes: APPLICATION_TAG_LIMITS.responseBytes,
+      responseFormat: "text",
+      suppressFailureCause: true,
+    })
+    assertApplicationTagsNotAborted(capturedOptions)
+    const result = applicationTagResponse(response)
+    assertApplicationTagsNotAborted(capturedOptions)
+    return result
   }
 
   async getApplicationActivityInstance(

@@ -10,6 +10,7 @@ import {
   rm,
 } from "node:fs/promises"
 import { dirname, join } from "node:path"
+import { types as utilTypes } from "node:util"
 
 import {
   CONNECTOR_LIMITS,
@@ -35,6 +36,7 @@ export const OPERATION_KINDS = [
   "application-entitlement-change",
   "application-intent-enablement",
   "application-role-connection-metadata-change",
+  "application-tag-change",
   "attachment-message",
   "message-attachment-edit",
   "automod-change",
@@ -114,6 +116,7 @@ export type ApplicationOperationKind =
   | "application-entitlement-change"
   | "application-intent-enablement"
   | "application-role-connection-metadata-change"
+  | "application-tag-change"
   | "bot-profile-change"
   | "global-application-command-change"
 export type DirectMessageOperationKind = "direct-message-change"
@@ -359,6 +362,7 @@ const APPLICATION_OPERATION_KINDS: readonly ApplicationOperationKind[] = [
   "application-entitlement-change",
   "application-intent-enablement",
   "application-role-connection-metadata-change",
+  "application-tag-change",
   "bot-profile-change",
   "global-application-command-change",
 ]
@@ -742,10 +746,27 @@ function parseApplicationEntitlementReceipt(
 }
 
 function parseApplicationReceipt(value: unknown): ApplicationOperationReceipt {
-  if (!value || typeof value !== "object" || Array.isArray(value)) {
+  if (!value || typeof value !== "object" || utilTypes.isProxy(value) || Array.isArray(value)) {
     throw new OperationStoreError("Discord application operation receipt is not an object")
   }
-  const record = value as Record<string, unknown>
+  const kind = Object.getOwnPropertyDescriptor(value, "kind")
+  if (!kind || !Object.hasOwn(kind, "value") || !kind.enumerable) throw new OperationStoreError("Discord application operation receipt requires an own kind")
+  const tagReceipt = kind.value === "application-tag-change"
+  let record = value as Record<string, unknown>
+  if (tagReceipt) {
+    const prototype = Object.getPrototypeOf(value)
+    const keys = Reflect.ownKeys(value)
+    if (prototype !== Object.prototype && prototype !== null
+      || keys.length !== APPLICATION_RECEIPT_KEYS.length
+      || keys.some(key => typeof key !== "string" || !(APPLICATION_RECEIPT_KEYS as readonly string[]).includes(key))) throw new OperationStoreError("Discord application tag receipt requires exact owned data")
+    record = Object.create(null) as Record<string, unknown>
+    for (const key of APPLICATION_RECEIPT_KEYS) {
+      const field = Object.getOwnPropertyDescriptor(value, key)
+      if (!field || !Object.hasOwn(field, "value") || !field.enumerable
+        || !(field.value === null || typeof field.value === "string" || typeof field.value === "number")) throw new OperationStoreError("Discord application tag receipt requires scalar owned data")
+      record[key] = field.value
+    }
+  }
   if (record.kind === "application-entitlement-change") {
     return parseApplicationEntitlementReceipt(record)
   }
@@ -814,7 +835,7 @@ function parseApplicationReceipt(value: unknown): ApplicationOperationReceipt {
     )
   }
   if (
-    record.kind === "application-intent-enablement"
+    (record.kind === "application-intent-enablement" || tagReceipt)
     && (
       record.verification === "drift"
       || (
@@ -824,15 +845,16 @@ function parseApplicationReceipt(value: unknown): ApplicationOperationReceipt {
     )
   ) {
     throw new OperationStoreError(
-      "Discord application intent receipt has invalid application-wide outcome evidence",
+      tagReceipt ? "Discord application tag receipt has invalid application-wide outcome evidence" : "Discord application intent receipt has invalid application-wide outcome evidence",
     )
   }
+  if (tagReceipt && (!validSnowflake(record.applicationId) || BigInt(record.applicationId).toString() !== record.applicationId)) throw new OperationStoreError("Discord application tag receipt requires an exact application identity")
   if (record.kind === "bot-profile-change" && record.verification === "drift") {
     throw new OperationStoreError(
       "Discord bot-profile receipt cannot contain drift verification",
     )
   }
-  return {
+  const normalized: StandardApplicationOperationReceipt = {
     activityId: record.activityId,
     applicationId: record.applicationId,
     error: record.error,
@@ -845,6 +867,7 @@ function parseApplicationReceipt(value: unknown): ApplicationOperationReceipt {
     timestamp: record.timestamp,
     verification: record.verification as OperationVerification,
   }
+  return tagReceipt ? Object.freeze(Object.assign(Object.create(null) as StandardApplicationOperationReceipt, normalized)) : normalized
 }
 
 function validSnowflake(value: unknown): value is string {

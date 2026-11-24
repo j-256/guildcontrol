@@ -3416,8 +3416,8 @@ function renderRecipe(recipe: ConfigRecipeDescriptor): string {
   return [
     recipe.name,
     `  ${recipe.description}`,
-    `  Scope input: ${recipe.requirements.scope.option} (${recipe.requirements.scope.minimum}-${recipe.requirements.scope.maximum})`,
-    `  Outer boundary: ${recipe.requirements.scope.outerBoundary ?? "independent exact-user scope"}`,
+    `  Scope input: ${recipe.requirements.scope.kind === "application" ? "pinned current application; no guild/channel/user IDs" : `${recipe.requirements.scope.option} (${recipe.requirements.scope.minimum}-${recipe.requirements.scope.maximum})`}`,
+    `  Outer boundary: ${recipe.requirements.scope.kind === "application" ? "configured application and bot identity pins" : recipe.requirements.scope.outerBoundary ?? "independent exact-user scope"}`,
     `  Added scopes: ${recipe.requirements.scope.targets.join(", ")}`,
     `  Thread scope: ${recipe.requirements.threads
       ? `reads ${recipe.requirements.threads.reads}; message writes ${recipe.requirements.threads.messageWrites}`
@@ -3475,7 +3475,7 @@ function renderRecipePlan(
     `GuildControl MCP configuration recipe ${report.action}: ${report.recipe.name} (${report.status})`,
     `File: ${report.file}`,
     `Resolved target: ${report.targetFile}`,
-    `Exact ${scope.kind} scope: ${scope.ids.join(", ")}`,
+    scope.kind === "application" ? "Application scope: configured current application and bot identity pins" : `Exact ${scope.kind} scope: ${scope.ids.join(", ")}`,
     `Current document digest: ${report.currentDocumentDigest}`,
     `Proposed document digest: ${report.proposedDocumentDigest}`,
     `Recipe contract digest: ${report.recipeContractDigest}`,

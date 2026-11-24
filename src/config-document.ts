@@ -180,6 +180,8 @@ export const CONFIG_CAPABILITY_NAMES = Object.freeze([
   "administration",
   "applicationCommandChanges",
   "globalApplicationCommandChanges",
+  "applicationTagAudit",
+  "applicationTagChanges",
   "applicationEmojiAudit",
   "applicationEmojiChanges",
   "applicationEntitlementConsumption",
@@ -813,6 +815,8 @@ const SOUNDBOARD_PLAYBACK_CHANNEL_SCOPE_DESCRIPTION = "Exact ordinary voice-chan
 const SOUNDBOARD_PLAYBACK_SOURCE_GUILD_SCOPE_DESCRIPTION = "Exact custom-sound source guild ID allowlist for guarded soundboard playback"
 
 function capabilityDescription(documentKey: string): string {
+  if (documentKey === "applicationTagAudit") return "Enable transient tag-set reads for the pinned current application and verified bot"
+  if (documentKey === "applicationTagChanges") return "Enable separately reviewed global tag-set replacement or clearance for the pinned current application"
   if (documentKey === "guildSecurityAudit") return "Read one separately scoped combined guild security report, including structural permissions, connector membership, role counts, onboarding, invite metadata, webhook summaries and AutoMod; grants no content or mutation authority"
   if (documentKey === "messageAttachmentEditing") return "Enable reviewed complete attachment-set edits of exact bot-owned guild messages"
   if (documentKey === "guildCommunityAudit") {

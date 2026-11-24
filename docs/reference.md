@@ -2700,6 +2700,31 @@ An already-current rename or already-absent delete is an operation-record-free n
 
 Application-emoji activity and operation records contain only application and emoji IDs, action, plan digest, operation-key hash, timestamps, fixed verification and outcome values, activity ID, and sanitized error category. Names, local paths, file metadata, image bytes, content digests, uploader data, raw operation keys, raw responses, and private evidence remain absent.
 
+## Reviewed current-application tags
+
+Use the `application-tags` toolset with `capabilities.applicationTagAudit: true` to read the pinned application's descriptive tags through `get_current_application_tags`. Changes additionally require `capabilities.applicationTagChanges: true`, exact configured application and bot identity pins, and global replacement acknowledgement. The `application-tag-auditor` and `application-tag-manager` recipes configure these policies without accepting guild, channel, user, or caller-selected application IDs. Inspect a recipe with `guildctl recipe show application-tag-manager`. Tag write authority remains outside portable profiles.
+
+Audit returns the exact reported tag membership as transient untrusted text. A reported empty array is a known empty set; an omitted tags field returns `coverage: "omitted"`, `tags: null`, and an unknown count. Planning refuses unavailable current membership. A malformed or null provider tags field is invalid. These rules follow [Discord's current-application contract](https://docs.discord.com/developers/resources/application#edit-current-application) without adopting an SDK's omitted-to-empty default.
+
+Requests contain exactly the following fields:
+
+```json title="Reviewed descriptive application tags"
+{
+  "acknowledgeGlobalApplicationChange": true,
+  "tags": ["mcp", "server-management"],
+  "operationKey": "one-unique-application-tag-operation",
+  "reviewReason": "Describe the application with the reviewed labels"
+}
+```
+
+The complete desired set accepts up to five unique, nonblank, well-formed tag strings within the source-compatible twenty UTF-16-unit bound. Case, Unicode forms, and whitespace are preserved; controls are refused. An empty `tags` array explicitly clears all tags. Membership is normalized into deterministic codepoint order for review and comparison, so provider reordering alone is accepted. Display order, public placement, discovery ranking, eligibility, and live provider acceptance are unverified.
+
+Call `plan_application_tag_change`, review every current and desired value, exact application and bot, added and removed counts, global impact, reason, one-shot key hash, and keyed digest, then call `execute_application_tag_change` with identical intent and that digest. The MCP host must grant write approval and return signed interactive confirmation. Signed state contains keyed request and plan digests rather than tag text. The backend freshly verifies both identities, current membership, policy, owned pending receipt, and cancellation before one tags-only `PATCH /applications/@me`. Strict HTTP 200 and an independent GET must each report the exact desired membership and identities. Missing or contradictory response evidence cannot be rescued by a later matching GET.
+
+A genuine no-op reserves no key, records no activity, and makes no mutation. Real changes coordinate the exact application's tag collection, reserve a one-shot standard application receipt, and record pending activity before dispatch. Every reserved key stays spent. Indeterminate transport, 408/429/server errors, response disagreement, and readback failure remain uncertain and retain quarantine; no retry or rollback follows. Inspect the current tags and content-free coordination evidence to review an outcome. Standard receipts do not provide automatic restart request authentication or replay. The existing receipt-before-terminal-activity completion boundary applies.
+
+Durable records contain only application and bot identifiers where applicable, numeric tag counts and diffs, operation and plan hashes, activity IDs, timestamps, fixed statuses and verification, and sanitized error categories. Tag values, application or profile names, descriptions, review reasons, raw operation keys, payloads, and error causes are absent. This workflow selects descriptive tags only; other application settings retain separate support requirements.
+
 ## Reviewed application privileged-intent enablement
 
 This workflow replaces a narrow manual Developer Portal step without creating a generic application editor. Enable it with `capabilities.applicationIntentChanges: true` and include `application-security` in `tools.toolsets`. The gate grants no action by itself: `plan_application_intent_enablement` and `execute_application_intent_enablement` accept only the pinned current application and only an intent already justified by the rest of the strict schema-v2 policy.

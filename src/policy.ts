@@ -17,6 +17,15 @@ import type { DiscordChannel, DiscordGuild } from "./types.js"
 const INVITE_TARGET_CHANGE_POLICY_ID_PATTERN = /^[1-9][0-9]{0,19}$/u
 function validInviteTargetChangePolicyId(value: unknown): value is string { return typeof value === "string" && INVITE_TARGET_CHANGE_POLICY_ID_PATTERN.test(value) && BigInt(value) <= DISCORD_SNOWFLAKE_MAX }
 
+function applicationTagConfigValue(config: object, key: string): unknown {
+  const descriptor = Object.getOwnPropertyDescriptor(config, key)
+  return descriptor && Object.hasOwn(descriptor, "value") ? descriptor.value : undefined
+}
+
+function validApplicationTagPinId(value: unknown): value is string {
+  return typeof value === "string" && /^[1-9][0-9]{0,19}$/u.test(value) && BigInt(value) <= DISCORD_SNOWFLAKE_MAX
+}
+
 export interface PolicyDescription {
   roleNotificationsEnabled: boolean
   broadcastNotificationsEnabled: boolean
@@ -30,6 +39,8 @@ export interface PolicyDescription {
   applicationCommandChangesEnabled: boolean
   applicationCommandGuildIds: string[]
   globalApplicationCommandChangesEnabled: boolean
+  applicationTagAuditEnabled: boolean
+  applicationTagChangesEnabled: boolean
   applicationEmojiAuditEnabled: boolean
   applicationEmojiChangesEnabled: boolean
   applicationEmojiCreationEnabled: boolean
@@ -360,6 +371,9 @@ export class ScopePolicy {
   readonly #allowAdministration: boolean
   readonly #allowApplicationCommandChanges: boolean
   readonly #allowGlobalApplicationCommandChanges: boolean
+  readonly #allowApplicationTagAudit: boolean
+  readonly #allowApplicationTagChanges: boolean
+  readonly #applicationTagIdentity: Readonly<{ applicationId: string; botId: string }> | null
   readonly #allowApplicationEmojiAudit: boolean
   readonly #allowApplicationEmojiChanges: boolean
   readonly #allowApplicationEntitlementConsumption: boolean
@@ -667,6 +681,10 @@ export class ScopePolicy {
     | "allowDirectMessageDelivery"
     | "allowDirectMessageEditing"
     | "allowEmbedMessages"
+    | "allowApplicationTagAudit"
+    | "allowApplicationTagChanges"
+    | "expectedApplicationId"
+    | "expectedBotId"
     | "allowApplicationEmojiAudit"
     | "allowApplicationEmojiChanges"
     | "allowApplicationEntitlementConsumption"
@@ -948,6 +966,12 @@ export class ScopePolicy {
     this.#allowApplicationCommandChanges = config.allowApplicationCommandChanges ?? false
     this.#allowGlobalApplicationCommandChanges =
       config.allowGlobalApplicationCommandChanges ?? false
+    this.#allowApplicationTagAudit = applicationTagConfigValue(config, "allowApplicationTagAudit") === true
+    this.#allowApplicationTagChanges = applicationTagConfigValue(config, "allowApplicationTagChanges") === true
+    const tagApplicationId: unknown = applicationTagConfigValue(config, "expectedApplicationId")
+    const tagBotId: unknown = applicationTagConfigValue(config, "expectedBotId")
+    this.#applicationTagIdentity = validApplicationTagPinId(tagApplicationId) && validApplicationTagPinId(tagBotId)
+      ? Object.freeze({ applicationId: tagApplicationId, botId: tagBotId }) : null
     this.#allowApplicationEmojiAudit = config.allowApplicationEmojiAudit ?? false
     this.#allowApplicationEmojiChanges = config.allowApplicationEmojiChanges ?? false
     this.#allowApplicationEntitlementConsumption =
@@ -1271,6 +1295,8 @@ export class ScopePolicy {
         && this.#applicationCommandGuildIds.size > 0,
       applicationCommandGuildIds: [...this.#applicationCommandGuildIds].sort(),
       globalApplicationCommandChangesEnabled: this.#allowGlobalApplicationCommandChanges,
+      applicationTagAuditEnabled: this.#allowApplicationTagAudit && this.#applicationTagIdentity !== null,
+      applicationTagChangesEnabled: this.#allowApplicationTagAudit && this.#allowApplicationTagChanges && this.#applicationTagIdentity !== null,
       applicationEmojiAuditEnabled: this.#allowApplicationEmojiAudit,
       applicationEmojiChangesEnabled: this.#allowApplicationEmojiAudit
         && this.#allowApplicationEmojiChanges,
@@ -2737,6 +2763,19 @@ export class ScopePolicy {
     if (!this.#allowGuildExpressionChanges) {
       throw new PolicyError("Discord guild expression changes are disabled by connector configuration")
     }
+  }
+
+  assertApplicationTagAuditAllowed(applicationId?: string, botId?: string): void {
+    if (!this.#allowApplicationTagAudit) throw new PolicyError("Discord application tag audit is disabled by connector configuration")
+    if (this.#applicationTagIdentity === null) throw new PolicyError("Discord application tags require canonical pinned application and bot identities")
+    if ((applicationId !== undefined || botId !== undefined) && (applicationId !== this.#applicationTagIdentity.applicationId || botId !== this.#applicationTagIdentity.botId)) {
+      throw new PolicyError("Discord application tag identity does not match the pinned application and bot")
+    }
+  }
+
+  assertApplicationTagChangeAllowed(applicationId?: string, botId?: string): void {
+    this.assertApplicationTagAuditAllowed(applicationId, botId)
+    if (!this.#allowApplicationTagChanges) throw new PolicyError("Discord application tag changes are disabled by connector configuration")
   }
 
   assertApplicationEmojiAuditable(): void {

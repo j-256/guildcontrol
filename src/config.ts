@@ -66,6 +66,8 @@ export interface ConnectorConfig {
   allowAdministration: boolean
   allowApplicationCommandChanges: boolean
   allowGlobalApplicationCommandChanges: boolean
+  allowApplicationTagAudit: boolean
+  allowApplicationTagChanges: boolean
   allowApplicationEmojiAudit: boolean
   allowApplicationEmojiChanges: boolean
   allowApplicationEntitlementConsumption: boolean
@@ -1361,6 +1363,9 @@ export function loadConnectorConfigDocument(
       `${configPolicyPath("allowGuildExpressionChanges")} requires ${configPolicyPath("allowGuildExpressionAudit")}`,
     )
   }
+  const allowApplicationTagAudit = configCapability(document, "applicationTagAudit")
+  const allowApplicationTagChanges = configCapability(document, "applicationTagChanges")
+  if (allowApplicationTagChanges && !allowApplicationTagAudit) throw new ConfigurationError("$.capabilities.applicationTagChanges requires $.capabilities.applicationTagAudit")
   const allowApplicationEmojiAudit = configCapability(document, "applicationEmojiAudit")
   const allowApplicationEmojiChanges = configCapability(document, "applicationEmojiChanges")
   const allowApplicationEntitlementConsumption = configCapability(
@@ -1640,6 +1645,8 @@ export function loadConnectorConfigDocument(
     adminGuildIds,
     allowApplicationCommandChanges,
     allowGlobalApplicationCommandChanges,
+    allowApplicationTagAudit,
+    allowApplicationTagChanges,
     allowApplicationEmojiAudit,
     allowApplicationEmojiChanges,
     allowApplicationEntitlementConsumption,

@@ -63,10 +63,12 @@ export const CONFIG_RECIPE_NAMES = Object.freeze([
   "scheduled-event-manager",
   "webhook-administrator",
   "guild-command-manager",
+  "application-tag-auditor",
+  "application-tag-manager",
 ] as const)
 
 export type ConfigRecipeName = typeof CONFIG_RECIPE_NAMES[number]
-export type ConfigRecipeScopeKind = "channel" | "guild" | "user"
+export type ConfigRecipeScopeKind = "application" | "channel" | "guild" | "user"
 
 export interface ConfigRecipePrivilegedIntent {
   readonly name: "GUILD_MEMBERS" | "MESSAGE_CONTENT"
@@ -96,8 +98,8 @@ export interface ConfigRecipeDescriptor {
     readonly scope: {
       readonly kind: ConfigRecipeScopeKind
       readonly maximum: number
-      readonly minimum: 1
-      readonly option: "--channel-id" | "--guild-id" | "--user-id"
+      readonly minimum: 0 | 1
+      readonly option: "--channel-id" | "--guild-id" | "--user-id" | null
       readonly outerBoundary: "$.readScope.channelIds" | "$.readScope.guildIds" | null
       readonly targets: readonly `$.scopes.${ConnectorConfigScopeName}`[]
     }
@@ -659,6 +661,30 @@ const CONFIG_RECIPE_SOURCES = Object.freeze([
       "Global application-command changes remain disabled and retain their separate application-wide exposure and cross-guild permission-reset acknowledgements",
     ],
   },
+  {
+    botPermissions: [],
+    capabilities: ["applicationTagAudit"],
+    description: "Add transient tag-set inspection for the pinned current application without enabling tag replacement or other application changes.",
+    gateway: { evidenceConnection: "none", eventFeedPolicy: "unchanged", intents: [] },
+    name: "application-tag-auditor",
+    privilegedIntents: [],
+    risks: ["Application tag values are transient untrusted metadata; tag display and discovery effects are unverified"],
+    scope: { kind: "application", names: [] },
+    toolsets: ["application-tags", "connector"],
+    warnings: ["Only the explicit pinned application and bot identities are eligible; no guild scope or privileged intent is selected", "The toolset advertises reviewed planning and execution companions, but applicationTagChanges remains disabled"],
+  },
+  {
+    botPermissions: [],
+    capabilities: ["applicationTagAudit", "applicationTagChanges"],
+    description: "Add separately reviewed global tag-set replacement or clearance for the pinned current application without changing sibling application settings.",
+    gateway: { evidenceConnection: "none", eventFeedPolicy: "unchanged", intents: [] },
+    name: "application-tag-manager",
+    privilegedIntents: [],
+    risks: ["Each replacement changes the complete application-wide tag membership; an explicit empty set clears reported tags", "Tag display order, directory ranking and provider eligibility effects are unverified"],
+    scope: { kind: "application", names: [] },
+    toolsets: ["application-tags", "connector"],
+    warnings: ["Keep write authority in a private local configuration, outside portable profiles", "Every mutation requires explicit complete current tags, signed fresh review, one-shot content-free coordination and exact response plus independent readback; uncertainty cannot replay", "No description, installation, URL, flag, bot-profile or other application-setting authority is granted"],
+  },
 ] as const satisfies readonly ConfigRecipeSource[])
 
 function canonicalPermissions(
@@ -696,6 +722,10 @@ function recipeScope(source: ConfigRecipeSource): ConfigRecipeDescriptor["requir
   const names = CONFIG_SCOPE_NAMES.filter((name) => source.scope.names.includes(name))
   if (names.length !== source.scope.names.length) {
     throw new Error(`Configuration recipe ${source.name} includes duplicate or unknown scopes`)
+  }
+  if (source.scope.kind === "application") {
+    if (names.length !== 0) throw new Error(`Configuration recipe ${source.name} must use only pinned application context`)
+    return Object.freeze({ kind: "application" as const, maximum: 0, minimum: 0 as const, option: null, outerBoundary: null, targets: Object.freeze([]) })
   }
   const expectedSuffix = source.scope.kind === "guild"
     ? "GuildIds"
@@ -835,6 +865,13 @@ export function normalizeConfigRecipeRequest(
   selection: ConfigRecipeSelection,
 ): NormalizedConfigRecipeRequest {
   const recipe = getConfigRecipe(selection.name)
+  if (recipe.requirements.scope.kind === "application") {
+    const allowed = new Set(["name", "file", "confirmation", "planDigest", "guildIds", "channelIds", "userIds"])
+    if (Object.keys(selection).some(key => !allowed.has(key)) || [selection.guildIds, selection.channelIds, selection.userIds].some(ids => ids !== undefined && (!Array.isArray(ids) || ids.length !== 0))) {
+      throw new ConfigurationError(`Configuration recipe ${recipe.name} accepts only pinned application context, without guild, channel, user or application selectors`)
+    }
+    return Object.freeze({ name: recipe.name, scope: Object.freeze({ ids: Object.freeze([]), kind: "application" as const }) })
+  }
   if (recipe.requirements.scope.kind === "guild") {
     if (
       (selection.channelIds?.length ?? 0) > 0
@@ -1047,7 +1084,9 @@ function recipeApplyCommand(
   request: NormalizedConfigRecipeRequest,
   planDigest: string,
 ): ConfigRecipeCommand {
-  const scopeOption = request.scope.kind === "guild"
+  const scopeOption = request.scope.kind === "application"
+    ? null
+    : request.scope.kind === "guild"
     ? "--guild-id"
     : request.scope.kind === "channel"
       ? "--channel-id"
@@ -1058,7 +1097,7 @@ function recipeApplyCommand(
       "apply",
       request.name,
       file,
-      ...request.scope.ids.flatMap((id) => [scopeOption, id]),
+      ...(scopeOption === null ? [] : request.scope.ids.flatMap((id) => [scopeOption, id])),
       "--plan-digest",
       planDigest,
       "--confirm",

@@ -363,6 +363,9 @@ function guidanceService(options: {
     throw new Error("Unexpected service call")
   }
   const service: DiscordToolService = {
+    getCurrentApplicationTags: unexpected,
+    planApplicationTagChange: unexpected,
+    executeApplicationTagChange: unexpected,
     planInviteTargetChange: unexpected,
     executeInviteTargetChange: unexpected,
     listInviteTargetUsers: unexpected,
@@ -2294,6 +2297,8 @@ function guidanceService(options: {
     deleteMessages: unexpected,
     describePolicy() {
       return {
+        applicationTagAuditEnabled: false,
+        applicationTagChangesEnabled: false,
         administrationEnabled: false,
         administrationGuildIds: [],
         applicationCommandChangesEnabled: false,

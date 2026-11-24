@@ -118,6 +118,7 @@ const REFERENCE_GROUPS = Object.freeze([
       "Reviewed exact server media changes",
       "Authenticated widget settings and reviewed changes",
       "Privacy-safe application-owned emojis and reviewed changes",
+      "Reviewed current-application tags",
       "Reviewed application privileged-intent enablement",
       "Reviewed authenticated bot-profile lifecycle",
       "Guild-specific bot presentation",

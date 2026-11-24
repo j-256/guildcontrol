@@ -84,6 +84,8 @@ test("configuration recipes expose frozen catalog-derived requirements", () => {
     "scheduled-event-manager",
     "webhook-administrator",
     "guild-command-manager",
+    "application-tag-auditor",
+    "application-tag-manager",
   ])
   assert.equal(Object.isFrozen(CONFIG_RECIPES), true)
 

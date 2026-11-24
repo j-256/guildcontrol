@@ -1,4 +1,7 @@
 export const MCP_TOOL_RISK_CLASSES = Object.freeze({
+  get_current_application_tags: "discord-read",
+  plan_application_tag_change: "discord-read",
+  execute_application_tag_change: "administrative-write",
   list_threads: "discord-read",
   search_threads: "discord-read",
   plan_channel_type_conversion: "discord-read",
@@ -444,6 +447,7 @@ export const DISCORD_REST_OPERATIONS = Object.freeze({
   get_forum_tags: "GET",
   get_channel_metadata: "GET",
   get_current_application: "GET",
+  get_current_application_tag_evidence: "GET",
   get_current_user_voice_state: "GET",
   get_current_user: "GET",
   get_gateway_bot: "GET",
@@ -536,6 +540,7 @@ export const DISCORD_REST_OPERATIONS = Object.freeze({
   modify_guild_member_timeout: "PATCH",
   modify_application_emoji: "PATCH",
   modify_current_application_flags: "PATCH",
+  modify_current_application_tags: "PATCH",
   modify_current_bot_profile: "PATCH",
   modify_guild_profile: "PATCH",
   modify_guild_incident_actions: "PUT",

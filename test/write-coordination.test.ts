@@ -40,6 +40,7 @@ import {
   type OperationStore,
   type StandardGuildOperationKind,
   type StandardOperationReceipt,
+  type StandardApplicationOperationReceipt,
 } from "../src/operation-store.js"
 import {
   FileWriteCoordinator,
@@ -2394,6 +2395,51 @@ test("direct-message coordination cannot independently compare an otherwise vali
   const store: OperationStore = Object.assign(target.operationStore, { async getDirectMessage() { return receipt } })
   assert.equal(await new FileWriteCoordinator(target.directory, store).run(intent(directClaimTargets("send"), { kind: "direct-message-change" }), async () => "service must verify request witness"), "service must verify request witness")
   assert.deepEqual(await claimFiles(target.directory), [])
+})
+
+function applicationTagReceipt(): StandardApplicationOperationReceipt {
+  return { kind: "application-tag-change", schemaVersion: 1, activityId: "application-tag-coordination", applicationId: APPLICATION_ID, operationKeyHash: operationKeyHash(OPERATION_KEY), planDigest: PLAN_DIGEST, resourceId: APPLICATION_ID, status: "completed", timestamp: "2026-11-24T00:00:00.000Z", error: null, verification: "match" }
+}
+
+test("application tag coordination settles exact completed or definite failed application records", async context => {
+  for (const status of ["completed", "failed"] as const) {
+    const target = await fixture(context)
+    const row = { ...applicationTagReceipt(), status, resourceId: status === "failed" ? null : APPLICATION_ID, error: status === "failed" ? "Error" : null, verification: status === "failed" ? null : "match" } as StandardApplicationOperationReceipt
+    const store = Object.assign(target.operationStore, { async getApplication() { return row } })
+    const coordinator = new FileWriteCoordinator(target.directory, store)
+    assert.equal(await coordinator.run(intent([writeApplicationCollectionTarget("application-tags", APPLICATION_ID)], { kind: "application-tag-change" }), async () => "settled"), "settled")
+    assert.deepEqual(await claimFiles(target.directory), [])
+  }
+})
+
+test("application tag coordination refuses foreign, malformed and unreadable terminal records", async context => {
+  for (const change of [
+    { applicationId: GUILD_ID }, { resourceId: GUILD_ID }, { kind: "application-intent-enablement" },
+    { schemaVersion: 2 }, { verification: "drift" }, { tags: ["Private tag"] },
+    { operationKeyHash: operationKeyHash(OTHER_OPERATION_KEY) }, { error: "Error" },
+  ]) {
+    const target = await fixture(context)
+    const row = { ...applicationTagReceipt(), ...change } as StandardApplicationOperationReceipt
+    const store = Object.assign(target.operationStore, { async getApplication() { return row } })
+    const coordinator = new FileWriteCoordinator(target.directory, store, { ownerPid: DEAD_PID, processAlive: () => false })
+    await assert.rejects(coordinator.run(intent([writeApplicationCollectionTarget("application-tags", APPLICATION_ID)], { kind: "application-tag-change" }), async () => "must remain quarantined"), WriteCoordinationQuarantinedError)
+    assert.equal((await claimFiles(target.directory)).length, 1)
+    assert.equal((await new FileWriteCoordinator(target.directory, store, { processAlive: () => false }).list()).claims[0]?.receiptState, "unreadable")
+  }
+})
+
+test("application tag coordination keeps pending and uncertain application outcomes quarantined", async context => {
+  for (const status of ["pending", "uncertain"] as const) {
+    const target = await fixture(context)
+    const row = { ...applicationTagReceipt(), status, resourceId: status === "pending" ? null : APPLICATION_ID, error: status === "pending" ? null : "Error", verification: null } as StandardApplicationOperationReceipt
+    const store = Object.assign(target.operationStore, { async getApplication() { return row } })
+    const coordinator = new FileWriteCoordinator(target.directory, store, { ownerPid: DEAD_PID, processAlive: () => false })
+    await assert.rejects(coordinator.run(intent([writeApplicationCollectionTarget("application-tags", APPLICATION_ID)], { kind: "application-tag-change" }), async () => "must remain quarantined"), WriteCoordinationQuarantinedError)
+    assert.equal((await claimFiles(target.directory)).length, 1)
+    assert.equal((await new FileWriteCoordinator(target.directory, store, { processAlive: () => false }).list()).claims[0]?.receiptState, status)
+  }
+  const target = await fixture(context)
+  await assert.rejects(target.coordinator.run(intent([writeApplicationCollectionTarget("bot-profile", APPLICATION_ID)], { kind: "application-tag-change" }), async () => "wrong scope"), WriteCoordinationStateError)
 })
 
 
