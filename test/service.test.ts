@@ -5288,7 +5288,7 @@ test("service reviews preferred guild locale under the existing exact settings a
   const operationStore = new MemoryOperationStore()
   const current = {
     afk_channel_id: null, afk_timeout: 300, default_message_notifications: 1,
-    explicit_content_filter: 2, features: ["COMMUNITY"], id: GUILD_ID,
+    explicit_content_filter: 2, features: [], id: GUILD_ID,
     name: "Private Guild", owner_id: "700000000000000001", preferred_locale: "en-US",
     premium_progress_bar_enabled: false, system_channel_flags: 0,
     system_channel_id: CHANNEL_ID, verification_level: 3,
@@ -5300,7 +5300,7 @@ test("service reviews preferred guild locale under the existing exact settings a
       async getGuildMember() { return { roles: [], user: bot() } },
       async getGuildChannels() { return [channel({ parent_id: null })] },
       async getGuildRoles() { return [role(GUILD_ID, DISCORD_PERMISSIONS.MANAGE_GUILD, "@everyone")] },
-      async modifyGuildSettings(guildId, input) {
+      async modifyGuildSettingsForLocaleReview(guildId, input) {
         assert.equal(guildId, GUILD_ID)
         writes.push(structuredClone(input))
         if (input.preferredLocale !== undefined) current.preferred_locale = input.preferredLocale

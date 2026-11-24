@@ -415,8 +415,9 @@ test("migration scopes preferred guild locale to the documented reviewed subset"
     assert.ok(mapping.targetTools.includes("plan_guild_settings_change"))
     assert.ok(mapping.targetTools.includes("execute_guild_settings_change"))
     assert.match(mapping.instruction, /documented.*locale strings/u)
-    assert.match(mapping.instruction, /Community guilds under local policy/u)
-    assert.match(mapping.instruction, /null\/reset, non-Community variants, preview-only ar\/he, and blueprint locale.*unclaimed/u)
+    assert.match(mapping.instruction, /with or without Community, preserving exact features/u)
+    assert.match(mapping.instruction, /HTTP 200 plus independent full modeled readback/u)
+    assert.match(mapping.instruction, /provider eligibility, null\/reset, preview-only ar\/he, and blueprint locale.*unclaimed/u)
   }
 })
 

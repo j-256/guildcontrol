@@ -3673,7 +3673,7 @@ const guildSettingsFields = {
     .describe("Premium progress-bar state, or omit to preserve it"),
   preferredLocale: z.enum(DISCORD_LOCALES)
     .optional()
-    .describe("Exact documented preferred locale on an observed Community guild under local policy; omit to preserve, no null reset"),
+    .describe("Exact documented preferred locale preserving guild features; provider eligibility is unverified; omit to preserve, no null reset"),
   suppressedSystemNotifications: z.array(z.enum(GUILD_SYSTEM_NOTIFICATION_SUPPRESSIONS))
     .max(GUILD_SYSTEM_NOTIFICATION_SUPPRESSIONS.length)
     .refine((values) => new Set(values).size === values.length, {
@@ -16707,7 +16707,7 @@ function guildSettingsConfirmationMessage(
     `Current complete named settings: ${reviewLiteral(plan.current)}`,
     `Desired complete named settings: ${reviewLiteral(plan.desired)}`,
     ...(plan.requestedFields.includes("preferredLocale") ? [
-      "Preferred locale follows the local Community-only policy; no Community enablement, null reset, user language, or delivery guarantee is included.",
+      "Preferred locale preserves the exact reviewed guild features; provider eligibility and user-visible effects are unverified. No Community enablement, null reset, user language, or delivery guarantee is included.",
     ] : []),
     `Effects: ${reviewLiteral(plan.effects)}`,
     `Channel inventory evidence: ${reviewLiteral(plan.inventory)}`,
@@ -29852,7 +29852,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "plan_guild_settings_change",
     {
       annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
-      description: "Prepare a process-bound keyed plan for one sparse Discord guild-settings change. Verifies pinned identity, exact guild and bot membership, complete bounded roles, a continuity-safe channel inventory, MANAGE_GUILD authority, requested AFK and system-channel eligibility, and unknown system-bit safety. Preferred locale accepts exact documented values on an observed Community guild under conservative local policy, without null reset or implicit Community enablement. Returns named current and desired settings, exact field effects, risks, warnings, and a unique one-shot operation key hash without writing or persisting Discord content.",
+      description: "Prepare a process-bound keyed plan for one sparse Discord guild-settings change. Verifies pinned identity, exact guild and bot membership, complete bounded roles, a continuity-safe channel inventory, MANAGE_GUILD authority, requested AFK and system-channel eligibility, and unknown system-bit safety. Preferred locale accepts exact documented values with a supported current observation, preserves guild features, and requires HTTP 200 plus independent readback when executed; provider eligibility is unverified, with no null reset or implicit Community enablement. Returns named current and desired settings, exact field effects, risks, warnings, and a unique one-shot operation key hash without writing or persisting Discord content.",
       inputSchema: guildSettingsPlanInputSchema,
       outputSchema: toolOutputSchema,
       title: "Plan reviewed Discord guild-settings change",

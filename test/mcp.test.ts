@@ -3121,7 +3121,7 @@ function guildSettingsLocalConstraints(): GuildSettingsAuditResult["localConstra
       "all-members",
     ],
     guildAllowlist: 100,
-    preferredLocaleCommunityPolicy: "local-community-only-provider-prerequisite-unverified",
+    preferredLocaleCommunityPolicy: "community-feature-unchanged-provider-eligibility-unverified",
     preferredLocaleSupportedValues: [...DISCORD_LOCALES],
     supportedFields: [...GUILD_SETTINGS_FIELDS],
     systemChannelTypes: [
@@ -29805,6 +29805,8 @@ test("MCP guild-settings locale is exact named intent and appears in approval", 
   assert.match(confirmation, /preferredLocale/u)
   assert.match(confirmation, /en-US/u)
   assert.match(confirmation, /es-419/u)
+  assert.match(confirmation, /provider eligibility.*unverified/u)
+  assert.doesNotMatch(confirmation, /Community-only/u)
   for (const preferredLocale of [null, "", "EN-us", "en_US", "ar", "he", "future-locale"]) {
     const invalid = await client.callTool({
       name: "plan_guild_settings_change", arguments: { ...request, preferredLocale },

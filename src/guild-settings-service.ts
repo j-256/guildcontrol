@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto"
+import { types as utilTypes } from "node:util"
 
 import type {
   ActivityStore,
@@ -115,7 +116,7 @@ const LOCAL_CONSTRAINTS = Object.freeze({
   guildAllowlist: CONNECTOR_LIMITS.guildSettingsGuildAllowlist,
   supportedFields: [...GUILD_SETTINGS_FIELDS],
   preferredLocaleSupportedValues: [...DISCORD_LOCALES],
-  preferredLocaleCommunityPolicy: "local-community-only-provider-prerequisite-unverified",
+  preferredLocaleCommunityPolicy: "community-feature-unchanged-provider-eligibility-unverified",
   systemChannelTypes: [...SYSTEM_CHANNEL_TYPES].sort((left, right) => left - right),
   systemNotificationSuppressions: [...GUILD_SYSTEM_NOTIFICATION_SUPPRESSIONS],
   verificationLevels: [...GUILD_VERIFICATION_LEVELS],
@@ -292,7 +293,9 @@ export interface GuildSettingsServiceClient extends Pick<
   | "getGuildMember"
   | "getGuildRoles"
   | "modifyGuildSettings"
-> {}
+> {
+  modifyGuildSettingsForLocaleReview?: DiscordClient["modifyGuildSettingsForLocaleReview"]
+}
 
 export interface GuildSettingsServiceOptions {
   activityStore: ActivityStore
@@ -392,9 +395,25 @@ function localeObservation(value: DiscordGuild): Pick<GuildSettingsSnapshot, "pr
   return { preferredLocale: value.preferred_locale as DiscordLocale, preferredLocaleAvailability: "available" }
 }
 
+type LocaleWritePort = NonNullable<GuildSettingsServiceClient["modifyGuildSettingsForLocaleReview"]>
+const LOCALE_TRANSPORT_PROTOTYPE_LIMIT = 16
+function captureLocaleWritePort(client: GuildSettingsServiceClient): LocaleWritePort | undefined {
+  let current: object | null = client
+  for (let depth = 0; current && current !== Object.prototype && depth < LOCALE_TRANSPORT_PROTOTYPE_LIMIT; depth++) {
+    if (utilTypes.isProxy(current)) throw evidenceError("Discord guild-settings locale transport is invalid")
+    const descriptor = Object.getOwnPropertyDescriptor(current, "modifyGuildSettingsForLocaleReview")
+    if (descriptor) {
+      if (!Object.hasOwn(descriptor, "value") || typeof descriptor.value !== "function" || utilTypes.isProxy(descriptor.value)) throw evidenceError("Discord guild-settings locale transport is invalid")
+      const operation = descriptor.value as LocaleWritePort
+      return (...args) => Reflect.apply(operation, client, args) as ReturnType<LocaleWritePort>
+    }
+    current = Object.getPrototypeOf(current) as object | null
+  }
+  return undefined
+}
+
 function exactLocaleState(guild: ValidatedGuildSettings): void {
   if (guild.settings.preferredLocaleAvailability !== "available") throw evidenceError("Discord guild-settings selected locale lacks supported observed evidence")
-  if (!guild.features.includes("COMMUNITY")) throw evidenceError("Local Community-only locale policy requires observed Community; the provider prerequisite is unverified")
 }
 
 function assertSameLocaleResult(observed: ValidatedGuildSettings, expected: BuiltGuildSettingsPlan): void {
@@ -1431,8 +1450,8 @@ export class GuildSettingsService {
         ]
       : planWarnings(desiredView, changed)
     if (localeSelected(desiredRequest)) {
-      warnings.push("Community-only locale eligibility is a conservative local policy; a universal provider prerequisite is unverified")
-      warnings.push("Locale null reset, non-Community writes and preview-only ar/he values are not supported; omitted fields are preserved")
+      warnings.push("Provider locale eligibility is unverified; this intent preserves the reviewed guild features")
+      warnings.push("Locale null reset and preview-only ar/he values are not supported; omitted fields are preserved")
     }
     const evidence = {
       access: state.access,
@@ -1542,6 +1561,7 @@ export class GuildSettingsService {
     if (!REVIEWED_PLAN_DIGEST_PATTERN.test(expectedDigest)) {
       throw new RangeError("Discord guild-settings plan digest is invalid")
     }
+    const localeWrite = localeSelected(desired) ? captureLocaleWritePort(this.#client) : undefined
     return withGuildLock(
       desired.guildId,
       () => this.#executeNormalized(
@@ -1550,6 +1570,7 @@ export class GuildSettingsService {
         desired,
         expectedDigest,
         options,
+        localeWrite,
       ),
       () => new GuildSettingsExecutionError(
         "Discord guild-settings change was blocked because a prior same-guild operation ended without a durable outcome",
@@ -1571,6 +1592,7 @@ export class GuildSettingsService {
     desired: NormalizedGuildSettingsChangeRequest,
     expectedDigest: string,
     options: RequestOptions,
+    localeWrite: LocaleWritePort | undefined,
   ): Promise<GuildSettingsChangeResult> {
     let built: BuiltGuildSettingsPlan
     try {
@@ -1605,6 +1627,7 @@ export class GuildSettingsService {
         warnings: plan.warnings,
       }
     }
+    if (localeSelected(desired) && !localeWrite) throw evidenceError("Discord guild-settings selected locale transport is unavailable")
     const activityId = this.#randomId()
     const pendingTimestamp = this.#clock().toISOString()
     const pendingReceipt = operationReceipt({ activityId, plan, request: desired, status: "pending", timestamp: pendingTimestamp })
@@ -1669,9 +1692,10 @@ export class GuildSettingsService {
         assertOwnedLocaleReceipt(await this.#operationStore.get("guild-settings-change", desired.operationKeyHash) ?? null, localeProof)
         options.signal?.throwIfAborted()
       }
+      const write: LocaleWritePort = localeProof ? localeWrite! : (...args) => this.#client.modifyGuildSettings(...args)
       mutationStarted = true
       const response = exactGuildSettings(
-        await this.#client.modifyGuildSettings(
+        await write(
           desired.guildId,
           transportInput(built.desiredSnapshot, built.plan.changedFields),
           desired.auditReason,

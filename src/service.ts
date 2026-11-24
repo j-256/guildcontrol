@@ -1292,6 +1292,7 @@ export interface DiscordServiceClient {
   modifyGuildWidgetSettings: DiscordClient["modifyGuildWidgetSettings"]
   modifyGuildCommunity: DiscordClient["modifyGuildCommunity"]
   modifyGuildSettings: DiscordClient["modifyGuildSettings"]
+  modifyGuildSettingsForLocaleReview?: DiscordClient["modifyGuildSettingsForLocaleReview"]
   modifyGuildIncidentActions: DiscordClient["modifyGuildIncidentActions"]
   modifyGuildProfile: DiscordClient["modifyGuildProfile"]
   modifyGuildAutoModerationRule: DiscordClient["modifyGuildAutoModerationRule"]
