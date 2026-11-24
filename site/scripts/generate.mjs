@@ -139,6 +139,7 @@ const REFERENCE_GROUPS = Object.freeze([
       "Reviewed text and announcement conversion",
       "Reviewed channel move and destination permission sync",
       "Permission explanations",
+      "Combined guild security audit",
       "Privacy-safe guild audit logs",
       "Reviewed exact-channel metadata changes",
       "Reviewed exact voice-channel status changes",

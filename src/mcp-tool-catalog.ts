@@ -400,6 +400,10 @@ export const MCP_TOOL_CATALOG = Object.freeze({
     keywords: ["access", "application", "beneficiary", "entitlement", "exact", "monetization", "sku"],
     toolset: "application-monetization",
   },
+  audit_guild_security: {
+    keywords: ["administrator", "audit", "automod", "combined", "everyone", "grant", "guild", "invite", "mfa", "onboarding", "permission", "privilege", "role", "safety", "security", "verification", "webhook"],
+    toolset: "permissions",
+  },
   audit_guild_webhooks: {
     keywords: ["application", "audit", "bearer", "credential", "exposure", "guild", "security", "webhook"],
     toolset: "webhooks",

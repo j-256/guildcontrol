@@ -327,6 +327,8 @@ import {
   GuildPruneService,
   normalizeGuildPruneRequest,
 } from "./guild-prune-service.js"
+import { readGuildSecurityAuditIdentity } from "./guild-security-audit-identity.js"
+import { captureGuildSecurityAuditRequest, captureGuildSecurityAuditRequestOptions, GuildSecurityAuditService, type GuildSecurityAuditResult } from "./guild-security-audit-service.js"
 import {
   GuildWebhookAuditService,
   type GuildWebhookAuditResult,
@@ -1176,6 +1178,8 @@ export interface DiscordServiceClient {
   getGuildWidgetSettings: DiscordClient["getGuildWidgetSettings"]
   getInvite: DiscordClient["getInvite"]
   listGuildInvitesForTargetChange?: DiscordClient["listGuildInvitesForTargetChange"]
+  getGuildSecurityEvidence?: DiscordClient["getGuildSecurityEvidence"]
+  listGuildSecurityInvites?: DiscordClient["listGuildSecurityInvites"]
   changeInviteTargetUsersForManagement?: DiscordClient["changeInviteTargetUsersForManagement"]
   replaceInviteTargetUsersForManagement?: DiscordClient["replaceInviteTargetUsersForManagement"]
   getInviteTargetUsersForAudit?: DiscordClient["getInviteTargetUsersForAudit"]
@@ -1952,6 +1956,7 @@ export class ConnectorService {
   readonly #guildSettingsService: GuildSettingsService
   readonly #guildTemplateService: GuildTemplateService
   readonly #guildWebhookAuditService: GuildWebhookAuditService
+  readonly #guildSecurityAuditService: GuildSecurityAuditService
   readonly #integrationService: IntegrationService
   readonly #permissionService: PermissionService
   readonly #policy: ScopePolicy
@@ -2431,6 +2436,7 @@ export class ConnectorService {
       limiter: interactionLimiter,
     })
     const invitePlanKey = new Uint8Array(options.inviteOptions?.planKey ?? createReviewedPlanKey())
+    this.#guildSecurityAuditService = new GuildSecurityAuditService({ client: this.#client, policy: this.#policy, layoutSource: gateway, inviteReferenceKey: invitePlanKey })
     this.#inviteService = new InviteService({
       activityStore: this.#activityStore,
       capabilityRoots: options.config.inviteCapabilityRoots,
@@ -4434,6 +4440,18 @@ export class ConnectorService {
     this.#policy.assertChannelWebhookIdAuditable(channelId)
     const identity = await this.#verifyIdentity(options)
     return this.#webhookService.list(identity.bot.id, channelId, options)
+  }
+
+  async auditGuildSecurity(
+    request: { guildId: string },
+    options: RequestOptions = {},
+  ): Promise<GuildSecurityAuditResult> {
+    const { guildId } = captureGuildSecurityAuditRequest(request)
+    this.#policy.assertGuildSecurityAuditable(guildId)
+    const capturedOptions = captureGuildSecurityAuditRequestOptions(options)
+    const expected = { applicationId: this.#config.expectedApplicationId ?? "", botId: this.#config.expectedBotId ?? "" }
+    const identity = await readGuildSecurityAuditIdentity(this.#client, expected, capturedOptions)
+    return this.#guildSecurityAuditService.audit(identity.applicationId, identity.botId, { guildId }, capturedOptions)
   }
 
   async auditGuildWebhooks(

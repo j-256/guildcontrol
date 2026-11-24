@@ -921,6 +921,7 @@ function exactRequirement(
     }
     return local()
   }
+  if (name === "audit_guild_security") return guild(["$.capabilities.guildSecurityAudit", "$.scopes.guildSecurityGuildIds"], [], { conditions: [condition("onboarding-invite-metadata-and-AutoMod-sections-otherwise-unavailable", ["MANAGE_GUILD"]), condition("webhook-section-otherwise-unavailable", ["MANAGE_WEBHOOKS"])], intents: [intent("GUILDS", "recommended")], permissionMode: "conditional" })
   if (name === "get_guild_preview") return guild(["$.capabilities.guildProfileAudit", "$.scopes.guildProfileGuildIds"])
   if (STORED_WEBHOOK_TOOL_NAMES.has(name)) {
     const policyPaths = [
