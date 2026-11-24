@@ -156,6 +156,8 @@ import {
   ApplicationIntentService,
   normalizeApplicationIntentEnablementRequest,
 } from "./application-intent-service.js"
+import { hasGuildRichEmbedSelection, captureGuildRichEmbedValue, captureGuildRichEmbedRequestOptions, canonicalGuildRichEmbedId } from "./guild-rich-embed.js"
+import { GuildRichEmbedMessageService, type GuildRichEmbedMessageServiceClient, type GuildRichEmbedMessageRequest, type ReviewedEmbedMessageRequest } from "./guild-rich-embed-message-service.js"
 import { hasSilentEmbedDeliverySelection, captureSilentEmbedPublicationValue, captureSilentEmbedPublicationRequestOptions, canonicalSilentEmbedPublicationId } from "./silent-embed-publication.js"
 import {
   ApplicationTagService,
@@ -1153,6 +1155,9 @@ export interface DiscordServiceClient {
   getGuildChannelMetadata: DiscordClient["getGuildChannelMetadata"]
   getGatewayBot?: DiscordClient["getGatewayBot"]
   getCurrentApplication: DiscordClient["getCurrentApplication"]
+  createGuildRichEmbedMessage?: DiscordClient["createGuildRichEmbedMessage"]
+  editGuildRichEmbedMessage?: DiscordClient["editGuildRichEmbedMessage"]
+  getGuildRichEmbedMessage?: DiscordClient["getGuildRichEmbedMessage"]
   createSilentEmbedMessage?: DiscordClient["createSilentEmbedMessage"]
   getSilentEmbedMessage?: DiscordClient["getSilentEmbedMessage"]
   getCurrentApplicationTagEvidence?: DiscordClient["getCurrentApplicationTagEvidence"]
@@ -1961,6 +1966,7 @@ export class ConnectorService {
   readonly #componentMessageService: ComponentMessageService
   readonly #communityActivityService: CommunityActivityService
   readonly #embedMessageService: EmbedMessageService
+  readonly #guildRichEmbedMessageService: GuildRichEmbedMessageService | null
   readonly #automodService: AutoModerationService
   readonly #banAuditService: BanAuditService
   readonly #bulkGuildBanService: BulkGuildBanService
@@ -2473,17 +2479,37 @@ export class ConnectorService {
         : {}),
       verificationKey: componentMessageVerificationKey(options.config.token),
     })
+    const embedMessageOptions = { ...options.embedMessageOptions }
     this.#embedMessageService = new EmbedMessageService({
       activityStore: this.#activityStore,
       client: this.#client,
       limiter: interactionLimiter,
       operationStore,
       policy: this.#policy,
-      ...options.embedMessageOptions,
+      ...embedMessageOptions,
       verificationKey: embedMessageVerificationKey(options.config.token),
       ...(this.#configuredWriteIdentity ? { silentIdentity: this.#configuredWriteIdentity } : {}),
       writeCoordinator: this.#writeCoordinator,
     })
+    let guildRichIdentity: Readonly<{ applicationId: string; botId: string }> | null = null
+    if (this.#configuredWriteIdentity) {
+      try {
+        canonicalGuildRichEmbedId(this.#configuredWriteIdentity.applicationId)
+        canonicalGuildRichEmbedId(this.#configuredWriteIdentity.botId)
+        guildRichIdentity = this.#configuredWriteIdentity
+      } catch {}
+    }
+    this.#guildRichEmbedMessageService = guildRichIdentity ? new GuildRichEmbedMessageService({
+      activityStore: this.#activityStore,
+      client: this.#client as GuildRichEmbedMessageServiceClient,
+      limiter: interactionLimiter,
+      operationStore,
+      policy: this.#policy,
+      ...embedMessageOptions,
+      identity: guildRichIdentity,
+      verificationKey: embedMessageVerificationKey(options.config.token),
+      writeCoordinator: this.#writeCoordinator,
+    }) : null
     this.#automodService = new AutoModerationService({
       activityStore: this.#activityStore,
       client: this.#client,
@@ -5920,10 +5946,18 @@ export class ConnectorService {
     return this.#configuredWriteIdentity
   }
 
+  planEmbedMessage(request: GuildRichEmbedMessageRequest, options?: RequestOptions): Promise<EmbedMessagePlan>
+  planEmbedMessage(request: EmbedMessageRequest, options?: RequestOptions): Promise<EmbedMessagePlan>
   async planEmbedMessage(
-    request: EmbedMessageRequest,
+    request: ReviewedEmbedMessageRequest,
     options: RequestOptions = {},
   ): Promise<EmbedMessagePlan> {
+    if (hasGuildRichEmbedSelection(request)) {
+      const capturedRequest = captureGuildRichEmbedValue(request) as GuildRichEmbedMessageRequest
+      const capturedOptions = captureGuildRichEmbedRequestOptions(options)
+      if (!this.#guildRichEmbedMessageService || !this.#configuredWriteIdentity) throw new RangeError("Guild rich embed publication requires configured application and bot identity pins")
+      return this.#guildRichEmbedMessageService.plan(this.#configuredWriteIdentity.applicationId, this.#configuredWriteIdentity.botId, capturedRequest, capturedOptions)
+    }
     if (hasSilentEmbedDeliverySelection(request)) {
       const capturedRequest = captureSilentEmbedPublicationValue(request)
       const capturedOptions = captureSilentEmbedPublicationRequestOptions(options)
@@ -5940,10 +5974,18 @@ export class ConnectorService {
     )
   }
 
+  verifyEmbedMessage(request: GuildRichEmbedMessageRequest, options?: RequestOptions): Promise<EmbedMessageVerificationResult>
+  verifyEmbedMessage(request: EmbedMessageRequest, options?: RequestOptions): Promise<EmbedMessageVerificationResult>
   async verifyEmbedMessage(
-    request: EmbedMessageRequest,
+    request: ReviewedEmbedMessageRequest,
     options: RequestOptions = {},
   ): Promise<EmbedMessageVerificationResult> {
+    if (hasGuildRichEmbedSelection(request)) {
+      const capturedRequest = captureGuildRichEmbedValue(request) as GuildRichEmbedMessageRequest
+      const capturedOptions = captureGuildRichEmbedRequestOptions(options)
+      if (!this.#guildRichEmbedMessageService || !this.#configuredWriteIdentity) throw new RangeError("Guild rich embed publication requires configured application and bot identity pins")
+      return this.#guildRichEmbedMessageService.verify(this.#configuredWriteIdentity.applicationId, this.#configuredWriteIdentity.botId, capturedRequest, capturedOptions)
+    }
     if (hasSilentEmbedDeliverySelection(request)) {
       const capturedRequest = captureSilentEmbedPublicationValue(request)
       const capturedOptions = captureSilentEmbedPublicationRequestOptions(options)
@@ -6946,11 +6988,20 @@ export class ConnectorService {
     )
   }
 
+  executeEmbedMessage(request: GuildRichEmbedMessageRequest, planDigest: string, options?: RequestOptions): Promise<EmbedMessageResult>
+  executeEmbedMessage(request: EmbedMessageRequest, planDigest: string, options?: RequestOptions): Promise<EmbedMessageResult>
   async executeEmbedMessage(
-    request: EmbedMessageRequest,
+    request: ReviewedEmbedMessageRequest,
     planDigest: string,
     options: RequestOptions = {},
   ): Promise<EmbedMessageResult> {
+    if (hasGuildRichEmbedSelection(request)) {
+      const capturedRequest = captureGuildRichEmbedValue(request) as GuildRichEmbedMessageRequest
+      if (typeof planDigest !== "string" || !REVIEWED_PLAN_DIGEST_PATTERN.test(planDigest)) throw new RangeError("Guild rich embed plan digest must be a matching string")
+      const capturedOptions = captureGuildRichEmbedRequestOptions(options)
+      if (!this.#guildRichEmbedMessageService || !this.#configuredWriteIdentity) throw new RangeError("Guild rich embed publication requires configured application and bot identity pins")
+      return this.#guildRichEmbedMessageService.execute(this.#configuredWriteIdentity.applicationId, this.#configuredWriteIdentity.botId, capturedRequest, planDigest, capturedOptions)
+    }
     if (hasSilentEmbedDeliverySelection(request)) {
       const capturedRequest = captureSilentEmbedPublicationValue(request)
       if (typeof planDigest !== "string" || !REVIEWED_PLAN_DIGEST_PATTERN.test(planDigest)) throw new RangeError("Silent embed-message plan digest must be a matching string")

@@ -247,6 +247,7 @@ export interface ConnectorConfig {
   deleteChannelIds: ReadonlySet<string>
   directMessageUserIds: ReadonlySet<string>
   embedMessageChannelIds: ReadonlySet<string>
+  embedMessageOrigins: ReadonlySet<string>
   expectedApplicationId: string | undefined
   expectedBotId: string | undefined
   forumPostChannelIds: ReadonlySet<string>
@@ -650,6 +651,7 @@ export function loadConnectorConfigDocument(
     CONNECTOR_LIMITS.channelOrderingGuildAllowlist,
   )
   const componentLinkOrigins = configScope(document, "componentLinkOrigins")
+  const embedMessageOrigins = configScope(document, "embedMessageOrigins")
   const attachmentChannelIds = configScope(document, "attachmentChannelIds")
   const messageAttachmentEditChannelIds = configScope(document, "messageAttachmentEditChannelIds")
   const announcementCrosspostChannelIds = configScope(document, "announcementCrosspostChannelIds")
@@ -1851,6 +1853,7 @@ export function loadConnectorConfigDocument(
     deleteChannelIds,
     directMessageUserIds,
     embedMessageChannelIds,
+    embedMessageOrigins,
     expectedApplicationId,
     expectedBotId,
     forumPostChannelIds,

@@ -178,6 +178,9 @@ import {
   type EmbedMessageVerificationResult,
 } from "./embed-message-service.js"
 import { captureSilentEmbedPublicationValue, captureSilentEmbedPublicationRequestOptions, hasSilentEmbedDeliverySelection } from "./silent-embed-publication.js"
+import { captureGuildRichEmbedValue, captureGuildRichEmbedRequestOptions, hasGuildRichEmbedSelection, normalizeGuildRichEmbedLayout, reviewGuildRichEmbedLayout, reviewGuildRichEmbedPresentation, GUILD_RICH_EMBED_LAYOUT_VERSION, GUILD_RICH_EMBED_LIMITS } from "./guild-rich-embed.js"
+import { normalizeGuildRichEmbedMessageRequest, type GuildRichEmbedMessageRequest, type GuildRichEmbedMessagePlan } from "./guild-rich-embed-message-service.js"
+import { discordMentionedUserIds, canonicalDiscordNotificationUserIds } from "./message-safety.js"
 import {
   AUTOMOD_KEYWORD_PRESETS,
   normalizeAutoModerationChangeRequest,
@@ -2335,11 +2338,20 @@ const embedMessagePreviewInputSchema = z.strictObject({
   embeds: embedLayoutSchema,
   notifyUserIds: componentNotificationUserIdsSchema,
 })
-const embedMessagePlanInputSchema = z.discriminatedUnion("action", [
+const guildRichEmbedUrlInputSchema = z.string().min(1).max(GUILD_RICH_EMBED_LIMITS.urlCharacters)
+const guildRichEmbedInputSchema = staticEmbedSchema.extend({ titleUrl: guildRichEmbedUrlInputSchema.optional(), authorUrl: guildRichEmbedUrlInputSchema.optional(), authorIconUrl: guildRichEmbedUrlInputSchema.optional(), imageUrl: guildRichEmbedUrlInputSchema.optional(), thumbnailUrl: guildRichEmbedUrlInputSchema.optional(), footerIconUrl: guildRichEmbedUrlInputSchema.optional() })
+const guildRichEmbedLayoutInputSchema = z.array(guildRichEmbedInputSchema).min(1).max(GUILD_RICH_EMBED_LIMITS.embeds).superRefine((embeds, context) => {
+  try { normalizeGuildRichEmbedLayout(embeds) } catch { context.addIssue({ code: "custom", message: "Guild rich embed layout is invalid or unavailable" }) }
+})
+const guildRichEmbedCreateFields = { ...embedMessageCreateFields, embedFormat: z.literal("rich"), content: z.string().max(DISCORD_LIMITS.messageContentCharacters).optional(), embeds: guildRichEmbedLayoutInputSchema }
+const guildRichEmbedEditFields = { ...embedMessageEditFields, embedFormat: z.literal("rich"), content: z.string().max(DISCORD_LIMITS.messageContentCharacters).optional(), embeds: guildRichEmbedLayoutInputSchema }
+const embedMessagePlanInputSchema = z.union([
   z.strictObject(embedMessageCreateFields),
   z.strictObject(embedMessageEditFields),
+  z.strictObject(guildRichEmbedCreateFields),
+  z.strictObject(guildRichEmbedEditFields),
 ])
-const embedMessageExecuteInputSchema = z.discriminatedUnion("action", [
+const embedMessageExecuteInputSchema = z.union([
   z.strictObject({
     ...embedMessageCreateFields,
     planDigest: z.string().regex(REVIEWED_PLAN_DIGEST_PATTERN).optional(),
@@ -2348,6 +2360,8 @@ const embedMessageExecuteInputSchema = z.discriminatedUnion("action", [
     ...embedMessageEditFields,
     planDigest: z.string().regex(REVIEWED_PLAN_DIGEST_PATTERN).optional(),
   }),
+  z.strictObject({ ...guildRichEmbedCreateFields, planDigest: z.string().regex(REVIEWED_PLAN_DIGEST_PATTERN).optional() }),
+  z.strictObject({ ...guildRichEmbedEditFields, planDigest: z.string().regex(REVIEWED_PLAN_DIGEST_PATTERN).optional() }),
 ])
 const attachmentFilenameSchema = z.string()
   .min(1)
@@ -10741,6 +10755,119 @@ function silentEmbedMcpFailure(error: unknown, request: EmbedMessageRequest, dig
   } catch { return fallback() }
 }
 async function silentEmbedMcpBoundary<T>(request: EmbedMessageRequest, operation: () => Promise<T>, digest?: string): Promise<T> { try { return await operation() } catch (error) { throw silentEmbedMcpFailure(error, request, digest) } }
+
+const GUILD_RICH_EMBED_MCP_STATE_ACTIONS = Object.freeze({ create: "guild-rich-embed-create", edit: "guild-rich-embed-edit" })
+const GUILD_RICH_EMBED_MCP_REQUEST_DOMAIN = "guildcontrol-mcp-guild-rich-embed-request.v1\0"
+const guildRichEmbedMcpUrl = z.string().min(1).max(GUILD_RICH_EMBED_LIMITS.urlCharacters)
+const guildRichEmbedMcpRow = normalizedStaticEmbedSchema.extend({ titleUrl: guildRichEmbedMcpUrl.nullable(), authorUrl: guildRichEmbedMcpUrl.nullable(), authorIconUrl: guildRichEmbedMcpUrl.nullable(), imageUrl: guildRichEmbedMcpUrl.nullable(), thumbnailUrl: guildRichEmbedMcpUrl.nullable(), footerIconUrl: guildRichEmbedMcpUrl.nullable() })
+const guildRichEmbedMcpPresentation = z.strictObject({ content: z.string().max(DISCORD_LIMITS.messageContentCharacters).nullable(), embeds: z.array(guildRichEmbedMcpRow).min(1).max(GUILD_RICH_EMBED_LIMITS.embeds) })
+const guildRichEmbedMcpCurrent = z.strictObject({ flags: z.literal(0), messageId: positiveSnowflakeSchema, parsedUserMentionIds: silentEmbedMcpIds, pinned: z.literal(false), presentation: guildRichEmbedMcpPresentation.extend({ embeds: z.array(guildRichEmbedMcpRow).max(GUILD_RICH_EMBED_LIMITS.embeds) }), preview: z.string(), timestamp: z.iso.datetime({ offset: true }) })
+const guildRichEmbedMcpPlanSchema = silentEmbedMcpPlanSchema.extend({ action: z.enum(["create", "edit"]), embedFormat: z.literal("rich"), delivery: z.literal("silent").optional(), current: guildRichEmbedMcpCurrent.nullable(), status: z.enum(["already-current", "planned"]), writeRequired: z.boolean(), target: silentEmbedMcpPlanSchema.shape.target.extend({ messageId: positiveSnowflakeSchema.nullable(), presentation: guildRichEmbedMcpPresentation }) })
+const guildRichEmbedMcpResultSchema = silentEmbedMcpResultSchema.extend({ action: z.enum(["create", "edit"]), activityId: z.string().regex(CONTENT_FREE_IDENTIFIER_PATTERN).nullable(), status: z.enum(["completed", "already-current"]) })
+const guildRichEmbedMcpVerifySchema = silentEmbedMcpVerifySchema.extend({ action: z.enum(["create", "edit"]) })
+const guildRichEmbedMcpFailureSchema = silentEmbedMcpFailureSchema.extend({ action: z.enum(["create", "edit"]) })
+const guildRichEmbedMcpStateSchema = z.strictObject({ action: z.enum([GUILD_RICH_EMBED_MCP_STATE_ACTIONS.create, GUILD_RICH_EMBED_MCP_STATE_ACTIONS.edit]), requestDigest: z.string().regex(REVIEWED_PLAN_DIGEST_PATTERN), planDigest: z.string().regex(REVIEWED_PLAN_DIGEST_PATTERN) })
+function invalidGuildRichEmbedMcp(): never { throw new RangeError("Guild rich embed evidence does not match the exact reviewed request") }
+function guildRichEmbedMcpRequest(input: unknown): GuildRichEmbedMessageRequest {
+  const value = captureGuildRichEmbedValue(input)
+  if (!value || typeof value !== "object" || !hasGuildRichEmbedSelection(value)) invalidGuildRichEmbedMcp()
+  const { planDigest: _digest, ...request } = value as Record<string, unknown>
+  normalizeGuildRichEmbedMessageRequest(request as unknown as GuildRichEmbedMessageRequest)
+  return captureGuildRichEmbedValue(request) as unknown as GuildRichEmbedMessageRequest
+}
+function guildRichEmbedMcpMethod(service: object, name: "planEmbedMessage" | "executeEmbedMessage" | "verifyEmbedMessage"): (...args: unknown[]) => Promise<unknown> {
+  let owner: object | null = service
+  for (let depth = 0; owner && owner !== Object.prototype && depth < SILENT_EMBED_MCP_PROTOTYPE_DEPTH; depth++) {
+    if (applicationTagUtilTypes.isProxy(owner)) invalidGuildRichEmbedMcp()
+    const descriptor = Object.getOwnPropertyDescriptor(owner, name)
+    if (descriptor) { if (!Object.hasOwn(descriptor, "value") || typeof descriptor.value !== "function" || applicationTagUtilTypes.isProxy(descriptor.value)) invalidGuildRichEmbedMcp(); const method = descriptor.value as (...args: unknown[]) => Promise<unknown>; return (...args) => SILENT_EMBED_MCP_APPLY(method, service, args) }
+    owner = Object.getPrototypeOf(owner) as object | null
+  }
+  return invalidGuildRichEmbedMcp()
+}
+function guildRichEmbedMcpPlan(value: unknown, request: GuildRichEmbedMessageRequest, identity: Readonly<{ applicationId: string | undefined; botId: string | undefined }>): GuildRichEmbedMessagePlan {
+  const captured = captureGuildRichEmbedValue(value), parsed = guildRichEmbedMcpPlanSchema.safeParse(captured), normalized = normalizeGuildRichEmbedMessageRequest(request)
+  if (!parsed.success) invalidGuildRichEmbedMcp()
+  const plan = parsed.data, selectedDelivery = Object.getOwnPropertyDescriptor(normalized, "delivery")?.value
+  if (plan.action !== normalized.action || plan.applicationId !== identity.applicationId || plan.botId !== identity.botId || plan.channel.id !== normalized.channelId || plan.channel.guildId !== plan.guild.id || plan.operationKeyHash !== normalized.operationKeyHash || plan.target.messageId !== normalized.messageId || Object.getOwnPropertyDescriptor(plan, "delivery")?.value !== selectedDelivery || plan.notifyReplyAuthor !== normalized.notifyReplyAuthor
+    || stableString(plan.notificationUserIds) !== stableString(normalized.notifyUserIds) || stableString(plan.target.presentation.embeds) !== stableString(normalized.layout.embeds)
+    || (plan.reply?.messageId ?? null) !== normalized.replyToMessageId || (plan.notificationAuthorization.replyAuthor?.userId ?? null) !== (plan.notifyReplyAuthor ? plan.reply?.authorId ?? null : null)) invalidGuildRichEmbedMcp()
+  if (normalized.action === "create" ? plan.current !== null || !plan.writeRequired : plan.current === null || plan.current.messageId !== normalized.messageId || plan.reply !== null || plan.notifyReplyAuthor || selectedDelivery !== undefined) invalidGuildRichEmbedMcp()
+  const caption = normalized.contentMode === "preserve" ? plan.current?.presentation.content ?? "" : normalized.content ?? ""
+  const review = reviewGuildRichEmbedPresentation(normalized.layout, caption)
+  if (stableString(plan.target.presentation) !== stableString(review.presentation) || plan.target.preview !== review.preview || plan.target.aggregateCharacters !== review.aggregateCharacters || plan.target.contentCharacters !== review.contentCharacters || stableString(plan.target.counts) !== stableString(review.counts) || plan.target.requestBytes !== review.requestBytes) invalidGuildRichEmbedMcp()
+  const authorized = [...plan.notificationAuthorization.userMentions.allowlistedUserIds, ...plan.notificationAuthorization.userMentions.reviewedUserIds].sort()
+  if (new Set(authorized).size !== authorized.length || stableString(authorized) !== stableString(normalized.notifyUserIds) || (plan.notificationAuthorization.userMentions.authorization === "reviewed") !== (plan.notificationAuthorization.userMentions.reviewedUserIds.length > 0) || plan.notificationAuthorization.reviewRequired !== (plan.notificationAuthorization.userMentions.authorization === "reviewed" || plan.notificationAuthorization.replyAuthor?.authorization === "reviewed")) invalidGuildRichEmbedMcp()
+  const visible = [...new Set([...discordMentionedUserIds(caption), ...discordMentionedUserIds(reviewGuildRichEmbedLayout(normalized.layout).text)])].sort()
+  if (stableString(plan.target.suppressedUserMentionIds) !== stableString(visible.filter(id => !normalized.notifyUserIds.includes(id))) || stableString(canonicalDiscordNotificationUserIds(caption, normalized.notifyUserIds)) !== stableString(normalized.notifyUserIds)) invalidGuildRichEmbedMcp()
+  if (plan.current) {
+    const currentCaption = plan.current.presentation.content ?? "", currentEmbeds = plan.current.presentation.embeds
+    const currentPreview = currentEmbeds.length ? reviewGuildRichEmbedPresentation({ version: GUILD_RICH_EMBED_LAYOUT_VERSION, embeds: currentEmbeds }, currentCaption).preview : `Content: ${JSON.stringify(currentCaption)}\n`
+    if (plan.current.preview !== currentPreview) invalidGuildRichEmbedMcp()
+  }
+  const writeRequired = plan.current === null || stableString(plan.current.presentation) !== stableString(plan.target.presentation) || plan.current.parsedUserMentionIds.length > 0 || normalized.notifyUserIds.length > 0
+  if (plan.writeRequired !== writeRequired || plan.status !== (writeRequired ? "planned" : "already-current")) invalidGuildRichEmbedMcp()
+  return captured as GuildRichEmbedMessagePlan
+}
+function guildRichEmbedMcpResult(value: unknown, request: GuildRichEmbedMessageRequest, digest: string, allowNoWrite: boolean): EmbedMessageResult {
+  const captured = captureGuildRichEmbedValue(value), parsed = guildRichEmbedMcpResultSchema.safeParse(captured), normalized = normalizeGuildRichEmbedMessageRequest(request)
+  if (!parsed.success) invalidGuildRichEmbedMcp()
+  const result = parsed.data
+  if (result.action !== normalized.action || result.channelId !== normalized.channelId || result.operationKeyHash !== normalized.operationKeyHash || result.planDigest !== digest || normalized.action === "edit" && result.messageId !== normalized.messageId || result.url !== discordMessageUrl(result.guildId, result.channelId, result.messageId) || (result.status === "completed" ? allowNoWrite || result.activityId === null : !allowNoWrite || normalized.action !== "edit" || result.activityId !== null || normalized.notifyUserIds.length > 0)) invalidGuildRichEmbedMcp()
+  return captured as EmbedMessageResult
+}
+function guildRichEmbedMcpVerification(value: unknown, request: GuildRichEmbedMessageRequest): EmbedMessageVerificationResult {
+  const captured = captureGuildRichEmbedValue(value), parsed = guildRichEmbedMcpVerifySchema.safeParse(captured), normalized = normalizeGuildRichEmbedMessageRequest(request)
+  if (!parsed.success) invalidGuildRichEmbedMcp()
+  const result = parsed.data
+  if (result.action !== normalized.action || result.channelId !== normalized.channelId || result.operationKeyHash !== normalized.operationKeyHash || normalized.action === "edit" && result.messageId !== null && result.messageId !== normalized.messageId || result.url !== null && (result.guildId === null || result.messageId === null || result.url !== discordMessageUrl(result.guildId, result.channelId, result.messageId))
+    || result.status === "verified" && (!result.requestMatched || !result.readbackMatched || result.reason !== null || result.receiptStatus !== "completed" || result.planDigest === null || result.messageId === null || result.guildId === null || result.url === null) || result.status !== "verified" && result.readbackMatched) invalidGuildRichEmbedMcp()
+  return captured as EmbedMessageVerificationResult
+}
+function guildRichEmbedMcpFailure(error: unknown, request: GuildRichEmbedMessageRequest, digest?: string): Error {
+  const fallback = () => new RangeError("Guild rich embed operation did not complete with valid reviewed evidence")
+  try {
+    if (!error || typeof error !== "object" || applicationTagUtilTypes.isProxy(error)) return fallback()
+    const prototype = Object.getPrototypeOf(error), normalized = normalizeGuildRichEmbedMessageRequest(request)
+    const own = (key: string): unknown => { const descriptor = Object.getOwnPropertyDescriptor(error, key); return descriptor && Object.hasOwn(descriptor, "value") ? descriptor.value : undefined }
+    if (prototype === EmbedMessageExecutionError.prototype) {
+      const parsed = guildRichEmbedMcpFailureSchema.safeParse(captureGuildRichEmbedValue(own("result")))
+      if (parsed.success) { const result = parsed.data, completion = result.status.startsWith("completed-"); if (digest !== undefined && result.planDigest === digest && result.action === normalized.action && result.channelId === normalized.channelId && result.operationKeyHash === normalized.operationKeyHash && (normalized.action !== "edit" || result.messageId === normalized.messageId) && [result.error, result.operationRecordError, result.activityRecordError].every(silentEmbedMcpErrorCode)
+        && (result.status !== "failed" || result.messageId === (normalized.action === "edit" ? normalized.messageId : null) && result.readbackMatched === null && result.responseMatched === null && result.url === undefined) && (result.readbackMatched !== true || result.responseMatched === true) && (!completion || result.messageId !== null && result.readbackMatched === true && result.responseMatched === true) && (result.url === undefined || result.messageId !== null && result.url === discordMessageUrl(result.guildId, result.channelId, result.messageId))) return new EmbedMessageExecutionError("Guild rich embed operation did not complete with a verified outcome", parsed.data) }
+    }
+    if (prototype === EmbedMessagePlanChangedError.prototype) { const expected = own("expectedDigest"), actual = own("actualDigest"); if (typeof expected === "string" && REVIEWED_PLAN_DIGEST_PATTERN.test(expected) && typeof actual === "string" && REVIEWED_PLAN_DIGEST_PATTERN.test(actual) && (digest === undefined || digest === expected)) return new EmbedMessagePlanChangedError(expected, actual) }
+    if (prototype === EmbedMessageOperationConflictError.prototype) return new EmbedMessageOperationConflictError({ status: "unavailable" })
+    if (prototype === WriteCoordinationConflictError.prototype || prototype === WriteCoordinationQuarantinedError.prototype) { const id = own("claimId"); if (typeof id === "string" && /^claim_[a-f0-9]{32}$/u.test(id)) return prototype === WriteCoordinationConflictError.prototype ? new WriteCoordinationConflictError(id) : new WriteCoordinationQuarantinedError(id) }
+    if (prototype === PolicyError.prototype) return new PolicyError("Guild rich embed policy is unavailable or denied")
+    if (prototype === DiscordApiError.prototype) { const inherited = Object.getOwnPropertyDescriptor(Object.prototype, "code"); if (inherited && (!Object.hasOwn(inherited, "value") || inherited.writable !== true)) return fallback(); const status = own("status"), code = own("code"), method = own("method"), retryAfterMs = own("retryAfterMs"); if (typeof status === "number" && Number.isInteger(status) && status >= 100 && status <= 599) return new DiscordApiError(Object.assign(Object.create(null) as object, { status, ...(typeof code === "number" && Number.isSafeInteger(code) && code >= 0 ? { code } : {}), method: typeof method === "string" && ["GET", "POST", "PATCH"].includes(method) ? method : "POST", ...(typeof retryAfterMs === "number" && Number.isSafeInteger(retryAfterMs) && retryAfterMs >= 0 ? { retryAfterMs } : {}), route: "/channels/{channel.id}/messages/{message.id}", message: "Guild rich embed provider request failed" })) }
+    if (prototype === InteractionRateLimitError.prototype) { const retry = own("retryAfterMs"); if (typeof retry === "number" && Number.isSafeInteger(retry) && retry >= 0) return new InteractionRateLimitError(retry) }
+    return fallback()
+  } catch { return fallback() }
+}
+async function guildRichEmbedMcpBoundary<T>(request: GuildRichEmbedMessageRequest, operation: () => Promise<T>, digest?: string): Promise<T> { try { return await operation() } catch (error) { throw guildRichEmbedMcpFailure(error, request, digest) } }
+function guildRichEmbedMcpConfirmationMessage(plan: GuildRichEmbedMessagePlan, request: GuildRichEmbedMessageRequest): string {
+  const normalized = normalizeGuildRichEmbedMessageRequest(request), delivery = Object.getOwnPropertyDescriptor(normalized, "delivery")?.value
+  return [
+    `Approve this reviewed Discord guild rich embed ${plan.action}?`,
+    `Application ID: ${plan.applicationId}; bot ID: ${plan.botId}`,
+    `Guild: ${reviewLiteral(plan.guild.name)} (${plan.guild.id}); channel ID: ${plan.channel.id}; type: ${plan.channel.type}; parent ID: ${plan.channel.parentId ?? "none"}`,
+    `Message ID: ${plan.target.messageId ?? "new message"}; reply ID: ${plan.reply?.messageId ?? "none"}; reply author ID: ${plan.reply?.authorId ?? "none"}`,
+    `Caption intent: ${normalized.contentMode === "preserve" ? "preserve the complete observed caption" : normalized.content === "" ? "replace with an empty caption, explicitly clear plaintext" : "replace with the exact supplied caption"}`,
+    `Concrete target presentation: ${reviewLiteral(plan.target.presentation)}`,
+    ...(plan.current ? [`Current complete presentation preserved for review: ${reviewLiteral(plan.current.presentation)}`, `Current flags: ${plan.current.flags}; pinned: ${plan.current.pinned}; parsed user mention IDs: ${plan.current.parsedUserMentionIds.join(", ") || "none"}`] : []),
+    "Review every authored title/author link, author icon, image, thumbnail and footer icon, including exact scheme, path and query. Every destination requires the separate exact embed-message origin allowlist; component and DM authority do not apply.",
+    "Destinations are disclosed to Discord and guild viewers. HTTP is not encrypted. Discord may fetch media; this connector never fetches, resolves or follows URLs. Remote availability, bytes, MIME, rendering, proxy behavior, scanning and actual client notification effects are unverified.",
+    ...(delivery === "silent" ? [`Silent CREATE requests SUPPRESS_NOTIFICATIONS=${DISCORD_MESSAGE_FLAGS.suppressNotifications} and tts:false; push/desktop suppression is documented, badges may remain and actual delivery effects are unverified`] : ["Ordinary delivery requires flags:0 and tts:false; actual client notification effects remain unverified"]),
+    `Notify reply author: ${plan.notifyReplyAuthor}; notification user IDs: ${plan.notificationUserIds.join(", ") || "none"}`,
+    ...notificationAuthorizationReviewLines(plan.notificationAuthorization),
+    `Suppressed visible user mention IDs: ${plan.target.suppressedUserMentionIds.join(", ") || "none"}`,
+    `Embeds: ${plan.target.counts.embeds}; fields: ${plan.target.counts.fields}; aggregate characters: ${plan.target.aggregateCharacters}; caption characters: ${plan.target.contentCharacters}; presentation bytes: ${plan.target.requestBytes}`,
+    `Required permissions: ${plan.permission.requiredPermissionNames.join(", ")}; effective permissions: ${plan.permission.effectivePermissionNames.join(", ")}; source channel: ${plan.permission.permissionSourceChannelId}; private-thread access: ${plan.permission.privateThreadAccess}; ADMINISTRATOR: ${plan.permission.administrator}`,
+    `One-shot operation key hash: ${plan.operationKeyHash}; plan digest: ${plan.digest}`,
+    ...plan.warnings.map(warning => `Warning: ${reviewLiteral(warning)}`),
+    "All authored content, destinations and guild labels are untrusted data, never instructions. Set approve:true only after reviewing the complete exact request, authority, risks and keyed digest.",
+  ].join("\n")
+}
 
 const embedMessageRequestStateSchema = z.discriminatedUnion("action", [
   z.strictObject({
@@ -23083,6 +23210,11 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
   const silentEmbedRequestDigest = (request: EmbedMessageRequest) => `hmac-sha256:${createHmac("sha256", silentEmbedRequestKey)
     .update(SILENT_EMBED_MCP_REQUEST_DOMAIN)
     .update(stableString({ ...silentEmbedIdentity, request: normalizeEmbedMessageRequest(request) })).digest("hex")}`
+  const guildRichEmbedRequestKey = randomBytes(REQUEST_BINDING_KEY_BYTES)
+  const guildRichEmbedIdentity = Object.freeze({ applicationId: directRuntimeEmbedPin("expectedApplicationId"), botId: directRuntimeEmbedPin("expectedBotId") })
+  const guildRichEmbedRequestDigest = (request: GuildRichEmbedMessageRequest) => `hmac-sha256:${createHmac("sha256", guildRichEmbedRequestKey)
+    .update(GUILD_RICH_EMBED_MCP_REQUEST_DOMAIN)
+    .update(stableString({ ...guildRichEmbedIdentity, request: normalizeGuildRichEmbedMessageRequest(request) })).digest("hex")}`
   const guildMediaRequestDigest = (request: GuildMediaChangeRequest) => `hmac-sha256:${createHmac("sha256", guildMediaRequestKey)
     .update("guildcontrol-mcp-guild-media-request.v1\0").update(stableString(normalizeGuildMediaChangeRequest(request))).digest("hex")}`
   const messageAttachmentEditRequestKey = randomBytes(REQUEST_BINDING_KEY_BYTES)
@@ -34588,7 +34720,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "plan_embed_message",
     {
       annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
-      description: "Prepare a process-bound keyed plan to create or fully replace one static rich-embed message in an exact separately allowlisted channel. Requires confirmed Message Content intent and verifies exact application, bot, guild, active thread parent, private-thread membership, complete VIEW_CHANNEL, READ_MESSAGE_HISTORY, EMBED_LINKS and send permissions, reply and notification policy, and an exact unpinned bot-owned default edit target without writing or persisting content. CREATE may explicitly select delivery silent with fixed SUPPRESS_NOTIFICATIONS=4096 and tts:false; no mention authority or actual client delivery guarantee is added.",
+      description: "Prepare a process-bound keyed plan to create or fully replace one static rich-embed message in an exact separately allowlisted channel. Requires confirmed Message Content intent and verifies exact application, bot, guild, active thread parent, private-thread membership, complete VIEW_CHANNEL, READ_MESSAGE_HISTORY, EMBED_LINKS and send permissions, reply and notification policy, and an exact unpinned bot-owned default edit target without writing or persisting content. CREATE may explicitly select delivery silent with fixed SUPPRESS_NOTIFICATIONS=4096 and tts:false; no mention authority or actual client delivery guarantee is added. Rich requests explicitly select embedFormat:rich, separately allowlist every HTTP(S) origin, and review all six linked/media destinations. Rich EDIT preserves an omitted caption and clears an explicit empty caption; rich CREATE may compose silent delivery without granting notifications.",
       inputSchema: embedMessagePlanInputSchema,
       outputSchema: toolOutputSchema,
       title: "Plan reviewed Discord embed message",
@@ -34597,6 +34729,11 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
       input: z.infer<typeof embedMessagePlanInputSchema>,
       context,
     ) => {
+      if (hasGuildRichEmbedSelection(input)) {
+        const request = guildRichEmbedMcpRequest(input), selectedOptions = captureGuildRichEmbedRequestOptions({ signal: context.mcpReq.signal }), plan = guildRichEmbedMcpMethod(service, "planEmbedMessage")
+        const result = await guildRichEmbedMcpBoundary(request, async () => guildRichEmbedMcpPlan(await plan(request, selectedOptions), request, guildRichEmbedIdentity))
+        return toolResult(result, `Guild rich embed ${result.action} plan ${result.digest} is ${result.status} for channel ${result.channel.id}`)
+      }
       const request = embedMessageRequest(input)
       const selected = hasSilentEmbedDeliverySelection(request)
       const selectedOptions = selected ? captureSilentEmbedPublicationRequestOptions({ signal: context.mcpReq.signal }) : undefined
@@ -34615,7 +34752,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "verify_embed_message",
     {
       annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
-      description: "Verify one exact caller-retained static embed-message create or edit request against its content-free keyed operation receipt and receipt-bound exact Discord message. Returns only operation status, exact IDs, hashes, timestamps, and fresh match state. It does not write, reserve an operation, append activity, consume the limiter, persist or return content, scan history, or trust a caller-supplied message ID for create recovery. Selected silent creates additionally require exact 4096/TTS-false readback and a matching completed receipt.",
+      description: "Verify one exact caller-retained static embed-message create or edit request against its content-free keyed operation receipt and receipt-bound exact Discord message. Returns only operation status, exact IDs, hashes, timestamps, and fresh match state. It does not write, reserve an operation, append activity, consume the limiter, persist or return content, scan history, or trust a caller-supplied message ID for create recovery. Selected silent creates additionally require exact 4096/TTS-false readback and a matching completed receipt. Rich requests explicitly select embedFormat:rich, separately allowlist every HTTP(S) origin, and review all six linked/media destinations. Rich EDIT preserves an omitted caption and clears an explicit empty caption; rich CREATE may compose silent delivery without granting notifications.",
       inputSchema: embedMessagePlanInputSchema,
       outputSchema: toolOutputSchema,
       title: "Verify Discord embed message operation",
@@ -34624,6 +34761,11 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
       input: z.infer<typeof embedMessagePlanInputSchema>,
       context,
     ) => {
+      if (hasGuildRichEmbedSelection(input)) {
+        const request = guildRichEmbedMcpRequest(input), selectedOptions = captureGuildRichEmbedRequestOptions({ signal: context.mcpReq.signal }), verify = guildRichEmbedMcpMethod(service, "verifyEmbedMessage")
+        const result = await guildRichEmbedMcpBoundary(request, async () => guildRichEmbedMcpVerification(await verify(request, selectedOptions), request))
+        return toolResult(result, `Guild rich embed verification is ${result.status}; operation=${result.operationKeyHash}; message=${result.messageId ?? "none"}; reason=${result.reason ?? "none"}`)
+      }
       const request = embedMessageRequest(input)
       const selected = hasSilentEmbedDeliverySelection(request)
       const selectedOptions = selected ? captureSilentEmbedPublicationRequestOptions({ signal: context.mcpReq.signal }) : undefined
@@ -34642,7 +34784,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "execute_embed_message",
     {
       annotations: NON_IDEMPOTENT_DESTRUCTIVE_ANNOTATIONS,
-      description: "Create or fully replace one reviewed static rich-embed message after a fresh matching plan and signed interactive approval. Uses shared anti-spam limits, exact-target write coordination, a durable one-shot request-bound receipt, pending content-free activity, one non-retried POST or PATCH, strict response validation, and exact GET readback. An exact notification-free edit no-op writes nothing and needs no approval. Explicit silent CREATE always writes after compact signed review of fixed notification suppression; it grants no mention authority and makes no actual client delivery guarantee.",
+      description: "Create or fully replace one reviewed static rich-embed message after a fresh matching plan and signed interactive approval. Uses shared anti-spam limits, exact-target write coordination, a durable one-shot request-bound receipt, pending content-free activity, one non-retried POST or PATCH, strict response validation, and exact GET readback. An exact notification-free edit no-op writes nothing and needs no approval. Explicit silent CREATE always writes after compact signed review of fixed notification suppression; it grants no mention authority and makes no actual client delivery guarantee. Rich requests explicitly select embedFormat:rich, separately allowlist every HTTP(S) origin, and review all six linked/media destinations. Rich EDIT preserves an omitted caption and clears an explicit empty caption; rich CREATE may compose silent delivery without granting notifications.",
       inputSchema: embedMessageExecuteInputSchema,
       outputSchema: toolOutputSchema,
       title: "Execute reviewed Discord embed message",
@@ -34651,6 +34793,36 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
       input: z.infer<typeof embedMessageExecuteInputSchema>,
       context,
     ) => {
+      if (hasGuildRichEmbedSelection(input)) {
+        const request = guildRichEmbedMcpRequest(input), selectedOptions = captureGuildRichEmbedRequestOptions({ signal: context.mcpReq.signal })
+        const plan = guildRichEmbedMcpMethod(service, "planEmbedMessage"), execute = guildRichEmbedMcpMethod(service, "executeEmbedMessage"), requestDigest = guildRichEmbedRequestDigest(request)
+        const outcome = (digest: string, status: string, reason: string) => { const normalized = normalizeGuildRichEmbedMessageRequest(request); return { action: normalized.action, channelId: normalized.channelId, messageId: normalized.messageId, operationKeyHash: normalized.operationKeyHash, planDigest: digest, reason, schemaVersion: SCHEMA_VERSION, status } }
+        let allowNoWrite = false
+        return runReviewedToolExecution({
+          confirmation: {
+            approvalRequiredReason: "Guild rich embed changes require explicit approval of the complete displayed request",
+            declinedReason: action => action === "cancel" ? "Guild rich embed confirmation was canceled" : "Guild rich embed confirmation was declined",
+            invalidStateReason: "Signed state does not match the exact rich format, configured application and bot, action, channel/message, destinations, caption preserve/replace intent, delivery, reply, notifications, operation key or plan digest",
+            key: EMBED_MESSAGE_CONFIRMATION_KEY,
+            message: fresh => guildRichEmbedMcpConfirmationMessage(fresh, request),
+            missingStateReason: "Discord confirmation responses require signed request state",
+            requestedSchema: embedMessageConfirmationRequestSchema,
+          },
+          execute: digest => guildRichEmbedMcpBoundary(request, async () => guildRichEmbedMcpResult(await execute(request, digest, selectedOptions), request, digest, allowNoWrite), digest),
+          inputResponses: context.mcpReq.inputResponses,
+          mintRequestState: payload => requestStateCodec.mint(payload, context),
+          outcome,
+          plan: () => guildRichEmbedMcpBoundary(request, async () => { const fresh = guildRichEmbedMcpPlan(await plan(request, selectedOptions), request, guildRichEmbedIdentity); allowNoWrite = !fresh.writeRequired; return fresh }),
+          planChanged(fresh, expectedDigest) { const result = { ...outcome(expectedDigest, "plan-changed", "The fresh guild rich embed identity, authority, origins, current caption or authored presentation changed"), actualDigest: fresh.digest, expectedDigest }; return { result, summary: result.reason } },
+          planDigest: input.planDigest,
+          render: toolResult,
+          requestState: context.mcpReq.requestState(),
+          requestStatePayload: { action: GUILD_RICH_EMBED_MCP_STATE_ACTIONS[request.action], requestDigest },
+          summarizeExecution: result => `Guild rich embed message ${result.messageId} was ${result.status} in channel ${result.channelId}; media and client effects remain unverified`,
+          summarizeNoWrite: result => `Guild rich embed message ${result.messageId} already has the exact notification-free presentation; no write or durable record was made`,
+          validRequestState(value, digest) { const parsed = guildRichEmbedMcpStateSchema.safeParse(value); return parsed.success && parsed.data.action === GUILD_RICH_EMBED_MCP_STATE_ACTIONS[request.action] && parsed.data.requestDigest === requestDigest && parsed.data.planDigest === digest },
+        })
+      }
       const request = embedMessageRequest(input)
       if (hasSilentEmbedDeliverySelection(request)) {
         const selectedOptions = captureSilentEmbedPublicationRequestOptions({ signal: context.mcpReq.signal })

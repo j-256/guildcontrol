@@ -366,7 +366,7 @@ const MCP_TOOLSET_REQUIREMENTS = Object.freeze({
   "embed-messages": channel([
     "$.capabilities.embedMessages",
     "$.scopes.embedMessageChannelIds",
-    "$.scopes.componentLinkOrigins",
+    "$.scopes.embedMessageOrigins",
     "$.scopes.mentionUserIds",
   ], ["VIEW_CHANNEL", "READ_MESSAGE_HISTORY", "EMBED_LINKS"], {
     conditions: [
@@ -993,6 +993,7 @@ function exactRequirement(
     return channel([
       "$.capabilities.embedMessages",
       "$.scopes.embedMessageChannelIds",
+      "$.scopes.embedMessageOrigins",
       "$.scopes.mentionUserIds",
     ], ["VIEW_CHANNEL", "READ_MESSAGE_HISTORY"], {
       intents: [intent("MESSAGE_CONTENT", "required")],

@@ -15,6 +15,7 @@ import {
 import { TextDecoder } from "node:util"
 
 import { z } from "zod"
+import { GUILD_RICH_EMBED_LIMITS, normalizeGuildRichEmbedOrigin } from "./guild-rich-embed.js"
 
 import {
   COMPONENT_LINK_LIMITS,
@@ -367,6 +368,7 @@ export const CONFIG_SCOPE_NAMES = Object.freeze([
   "deleteChannelIds",
   "directMessageUserIds",
   "embedMessageChannelIds",
+  "embedMessageOrigins",
   "forumPostChannelIds",
   "forumTagChannelIds",
   "guildScaffoldGuildIds",
@@ -942,6 +944,7 @@ function capabilityDescription(documentKey: string): string {
 }
 
 function scopeDescription(documentKey: string): string {
+  if (documentKey === "embedMessageOrigins") return "Exact canonical HTTP(S) origin allowlist for reviewed guild rich embed links and media; independent of component links and DM authority"
   if (documentKey === "guildSecurityGuildIds") return "Exact guild allowlist for combined read-only security audits inside the outer guild read boundary; channel analysis retains channel read scope"
   if (documentKey === "messageAttachmentEditChannelIds") return "Exact channel or thread ID allowlist for reviewed bot-owned message attachment edits"
   if (documentKey === "threadDiscoveryGuildIds") return "Exact canonical positive guild IDs for separately enabled metadata thread discovery and indexed search, within ordinary read scope"
@@ -1095,7 +1098,15 @@ const componentLinkOriginSchema = z.string()
     }
   }, "must be an exact canonical HTTPS origin without a path, query, fragment, credentials, or trailing slash")
 
+const guildRichEmbedOriginSchema = z.string()
+  .max(GUILD_RICH_EMBED_LIMITS.urlCharacters)
+  .regex(/^https?:\/\/[^/?#@\s]+$/u)
+  .refine((value) => {
+    try { return normalizeGuildRichEmbedOrigin(value) === value } catch { return false }
+  }, "must be an exact canonical HTTP(S) origin without a path, query, fragment, credentials, wildcard, or trailing slash")
+
 function scopeEntryMaximum(name: ConnectorConfigScopeName): number {
+  if (name === "embedMessageOrigins") return GUILD_RICH_EMBED_LIMITS.origins
   if (name === "guildSecurityGuildIds") return CONNECTOR_LIMITS.guildSecurityGuildAllowlist
   if (name === "messageAttachmentEditChannelIds") return CONNECTOR_LIMITS.messageAttachmentEditChannelAllowlist
   if (name === "inviteTargetChangeGuildIds") return CONNECTOR_LIMITS.inviteTargetChangeGuildAllowlist
@@ -1134,7 +1145,11 @@ function scopeEntryMaximum(name: ConnectorConfigScopeName): number {
 const scopeShape = Object.fromEntries(
   CONFIG_SCOPE_NAMES.map((name) => [
     name,
-    (name === "componentLinkOrigins"
+    (name === "embedMessageOrigins"
+      ? z.array(guildRichEmbedOriginSchema)
+        .max(GUILD_RICH_EMBED_LIMITS.origins)
+        .refine((values) => canonicalArray(values), "must contain unique origins in canonical order")
+      : name === "componentLinkOrigins"
       ? z.array(componentLinkOriginSchema)
         .max(COMPONENT_LINK_LIMITS.origins)
         .refine(
@@ -2240,7 +2255,7 @@ export function connectorConfigFields(): readonly ConfigDocumentField[] {
     ...CONFIG_SCOPE_NAMES.map((name) => ({
       defaultValue: [],
       description: authoredScopeDescription(name),
-      kind: name === "componentLinkOrigins"
+      kind: name === "componentLinkOrigins" || name === "embedMessageOrigins"
         ? "strings" as const
         : CONFIG_SCOPE_RESOURCE_TYPES[name] === undefined
           ? "snowflakes" as const

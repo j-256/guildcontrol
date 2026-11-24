@@ -37,6 +37,7 @@ import {
 } from "./invite-target-change.js"
 import { encodeInviteTargetReplacementCsv } from "./invite-target-replacement.js"
 import { captureNativeRequestOptions } from "./native-request-options.js"
+import { assertCompiledGuildRichEmbedLayout, captureGuildRichEmbedValue, captureGuildRichEmbedRequestOptions, canonicalGuildRichEmbedId, GUILD_RICH_EMBED_LIMITS, type DiscordGuildRichEmbed } from "./guild-rich-embed.js"
 import { assertCompiledDirectRichEmbedLayout, captureDirectRichEmbedValue, DIRECT_RICH_EMBED_LIMITS, type DiscordDirectRichEmbed } from "./direct-rich-embed.js"
 import { canonicalGuildSecurityAuditId, captureGuildSecurityAuditRequestOptions, assertGuildSecurityAuditNotAborted, parseGuildSecurityAuditNativeJson, projectGuildSecurityEvidence, projectGuildSecurityInvites, GUILD_SECURITY_AUDIT_NATIVE_LIMITS, type GuildSecurityEvidence, type GuildSecurityInviteEvidence } from "./guild-security-audit-native.js"
 import { encodeDiscordAuditReason } from "./write-input.js"
@@ -1515,6 +1516,20 @@ export interface CreateComponentMessageInput {
   }
 }
 
+export interface CreateGuildRichEmbedMessageInput {
+  allowedMentions: DiscordAllowedMentions
+  content?: string
+  embeds: readonly DiscordGuildRichEmbed[]
+  nonce: string
+  delivery: "ordinary" | "silent"
+  reply?: { guildId: string; messageId: string }
+}
+export interface EditGuildRichEmbedMessageInput {
+  allowedMentions: DiscordAllowedMentions
+  content: string
+  embeds: readonly DiscordGuildRichEmbed[]
+}
+
 export interface CreateEmbedMessageInput {
   allowedMentions: DiscordAllowedMentions
   content?: string
@@ -2044,6 +2059,9 @@ const DIRECT_STATIC_EMBED_SNAPSHOT_LIMITS = Object.freeze({
 })
 
 const PRIVATE_OWN_DATA_RESPONSE_OPERATIONS: ReadonlySet<DiscordRestOperation> = new Set([
+  "create_guild_rich_embed_message",
+  "edit_guild_rich_embed_message",
+  "get_guild_rich_embed_message",
   "create_silent_embed_message",
   "get_silent_embed_message",
   "get_current_application_tag_evidence",
@@ -2054,6 +2072,9 @@ const PRIVATE_OWN_DATA_RESPONSE_OPERATIONS: ReadonlySet<DiscordRestOperation> = 
 ])
 
 const NUMERIC_PROVIDER_CODE_OPERATIONS: ReadonlySet<DiscordRestOperation> = new Set([
+  "create_guild_rich_embed_message",
+  "edit_guild_rich_embed_message",
+  "get_guild_rich_embed_message",
   "create_silent_embed_message",
   "get_silent_embed_message",
   "get_current_application_tag_evidence",
@@ -2122,6 +2143,9 @@ const NUMERIC_PROVIDER_CODE_OPERATIONS: ReadonlySet<DiscordRestOperation> = new 
 ])
 
 const CONTENT_SENSITIVE_REST_OPERATIONS: ReadonlySet<DiscordRestOperation> = new Set([
+  "create_guild_rich_embed_message",
+  "edit_guild_rich_embed_message",
+  "get_guild_rich_embed_message",
   "create_silent_embed_message",
   "get_silent_embed_message",
   "get_current_application_tag_evidence",
@@ -7658,6 +7682,56 @@ function directStaticEmbedBody(
   } catch {
     throw new RangeError("Discord direct static embed input is invalid")
   }
+}
+
+const GUILD_RICH_EMBED_ORDINARY_FLAGS = 0
+function guildRichEmbedBody(value: CreateGuildRichEmbedMessageInput | EditGuildRichEmbedMessageInput, channelId: string, create: boolean): Readonly<Record<string, unknown>> {
+  try {
+    const input = captureGuildRichEmbedValue(value)
+    const allowed = create ? ["allowedMentions", "content", "embeds", "nonce", "reply", "delivery"] : ["allowedMentions", "content", "embeds"]
+    const required = create ? ["allowedMentions", "embeds", "nonce", "delivery"] : ["allowedMentions", "content", "embeds"]
+    if (!input || typeof input !== "object" || Array.isArray(input)
+      || Object.keys(input).some(key => !allowed.includes(key)) || required.some(key => !Object.hasOwn(input, key))) throw new RangeError()
+    assertCompiledGuildRichEmbedLayout(input.embeds)
+    if (Object.hasOwn(input, "content") && (typeof input.content !== "string" || input.content.length > DISCORD_LIMITS.messageContentCharacters
+      || DIRECT_STATIC_EMBED_CONTENT_CONTROL_PATTERN.test(input.content) || /https?:\/\//iu.test(input.content))) throw new RangeError()
+    assertAllowedMentions(input.allowedMentions)
+    if ("users" in input.allowedMentions) for (const id of input.allowedMentions.users) canonicalGuildRichEmbedId(id)
+    const body = Object.assign(Object.create(null) as Record<string, unknown>, {
+      allowed_mentions: input.allowedMentions,
+      ...(Object.hasOwn(input, "content") ? { content: input.content } : {}),
+      embeds: input.embeds,
+      flags: GUILD_RICH_EMBED_ORDINARY_FLAGS,
+    })
+    if (create) {
+      const selected = input as CreateGuildRichEmbedMessageInput
+      if (selected.delivery !== "ordinary" && selected.delivery !== "silent" || typeof selected.nonce !== "string"
+        || !/^[A-Za-z0-9_-]+$/u.test(selected.nonce) || selected.nonce.length > DISCORD_LIMITS.messageNonceCharacters) throw new RangeError()
+      body.flags = selected.delivery === "silent" ? DISCORD_MESSAGE_FLAGS.suppressNotifications : GUILD_RICH_EMBED_ORDINARY_FLAGS
+      body.enforce_nonce = true
+      body.nonce = selected.nonce
+      body.tts = false
+      if (Object.hasOwn(selected, "reply")) {
+        const reply = selected.reply
+        if (!reply || typeof reply !== "object" || Array.isArray(reply) || Object.keys(reply).sort().join("\0") !== "guildId\0messageId") throw new RangeError()
+        body.message_reference = { channel_id: channelId, fail_if_not_exists: true, guild_id: canonicalGuildRichEmbedId(reply.guildId), message_id: canonicalGuildRichEmbedId(reply.messageId), type: DISCORD_MESSAGE_REFERENCE_TYPES.default }
+      }
+    }
+    if (Buffer.byteLength(JSON.stringify(body)) > GUILD_RICH_EMBED_LIMITS.requestBytes) throw new RangeError()
+    return Object.freeze(body)
+  } catch { throw new RangeError("Guild rich embed input is invalid or unavailable") }
+}
+function assertGuildRichEmbedNotAborted(options: Readonly<RequestOptions>): void {
+  const signal = Object.getOwnPropertyDescriptor(options, "signal")?.value as AbortSignal | undefined
+  if (signal && NATIVE_CREATION_SIGNAL_ABORTED.call(signal)) throw new DiscordTransportError("Guild rich embed request was cancelled", "cancelled")
+}
+function guildRichEmbedResponse(value: unknown): DiscordMessage {
+  try {
+    if (typeof value !== "string") throw new RangeError()
+    const captured: unknown = captureGuildRichEmbedValue(parseStrictConfigJson(value.endsWith("\n") ? value : `${value}\n`))
+    if (!captured || typeof captured !== "object" || Array.isArray(captured)) throw new RangeError()
+    return captured as DiscordMessage
+  } catch { throw new DiscordTransportError("Guild rich embed response is invalid or unavailable", "discord-client-error") }
 }
 
 function silentEmbedBody(value: CreateEmbedMessageInput, channelId: string): Readonly<Record<string, unknown>> {
@@ -17525,6 +17599,65 @@ export class DiscordClient {
         },
       },
     )
+  }
+
+  async createGuildRichEmbedMessage(channelId: string, input: CreateGuildRichEmbedMessageInput, options: RequestOptions = {}): Promise<DiscordMessage> {
+    const channel = canonicalGuildRichEmbedId(channelId), body = guildRichEmbedBody(input, channel, true)
+    const capturedOptions = captureGuildRichEmbedRequestOptions(options)
+    assertGuildRichEmbedNotAborted(capturedOptions)
+    const response = await this.#request<unknown>("create_guild_rich_embed_message", `/channels/${channel}/messages`, Object.assign(Object.create(null) as RequestParameters, {
+      ...capturedOptions,
+      automaticRateLimitRetry: false,
+      body,
+      diagnosticRoute: "/channels/{channel.id}/messages",
+      expectedSuccessStatus: 200,
+      maxResponseBytes: GUILD_RICH_EMBED_LIMITS.responseBytes,
+      responseFormat: "text" as const,
+      suppressFailureCause: true,
+    }))
+    assertGuildRichEmbedNotAborted(capturedOptions)
+    const result = guildRichEmbedResponse(response)
+    assertGuildRichEmbedNotAborted(capturedOptions)
+    return result
+  }
+
+  async editGuildRichEmbedMessage(channelId: string, messageId: string, input: EditGuildRichEmbedMessageInput, options: RequestOptions = {}): Promise<DiscordMessage> {
+    const channel = canonicalGuildRichEmbedId(channelId), message = canonicalGuildRichEmbedId(messageId), body = guildRichEmbedBody(input, channel, false)
+    const capturedOptions = captureGuildRichEmbedRequestOptions(options)
+    assertGuildRichEmbedNotAborted(capturedOptions)
+    const response = await this.#request<unknown>("edit_guild_rich_embed_message", `/channels/${channel}/messages/${message}`, Object.assign(Object.create(null) as RequestParameters, {
+      ...capturedOptions,
+      automaticRateLimitRetry: false,
+      body,
+      diagnosticRoute: "/channels/{channel.id}/messages/{message.id}",
+      expectedSuccessStatus: 200,
+      maxResponseBytes: GUILD_RICH_EMBED_LIMITS.responseBytes,
+      responseFormat: "text" as const,
+      suppressFailureCause: true,
+    }))
+    assertGuildRichEmbedNotAborted(capturedOptions)
+    const result = guildRichEmbedResponse(response)
+    assertGuildRichEmbedNotAborted(capturedOptions)
+    return result
+  }
+
+  async getGuildRichEmbedMessage(channelId: string, messageId: string, options: RequestOptions = {}): Promise<DiscordMessage> {
+    const channel = canonicalGuildRichEmbedId(channelId), message = canonicalGuildRichEmbedId(messageId)
+    const capturedOptions = captureGuildRichEmbedRequestOptions(options)
+    assertGuildRichEmbedNotAborted(capturedOptions)
+    const response = await this.#request<unknown>("get_guild_rich_embed_message", `/channels/${channel}/messages/${message}`, Object.assign(Object.create(null) as RequestParameters, {
+      ...capturedOptions,
+      automaticRateLimitRetry: false,
+      diagnosticRoute: "/channels/{channel.id}/messages/{message.id}",
+      expectedSuccessStatus: 200,
+      maxResponseBytes: GUILD_RICH_EMBED_LIMITS.responseBytes,
+      responseFormat: "text" as const,
+      suppressFailureCause: true,
+    }))
+    assertGuildRichEmbedNotAborted(capturedOptions)
+    const result = guildRichEmbedResponse(response)
+    assertGuildRichEmbedNotAborted(capturedOptions)
+    return result
   }
 
   async createSilentEmbedMessage(channelId: string, input: CreateEmbedMessageInput, options: RequestOptions = {}): Promise<DiscordMessage> {

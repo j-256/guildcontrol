@@ -2391,6 +2391,8 @@ function guidanceService(options: {
         directMessageDeliveryEnabled: false,
         directMessageEditingEnabled: false,
         directMessageUserIds: [],
+        embedMessageOrigins: [],
+        richEmbedMessagesReady: false,
         embedMessageChannelIds: [],
         embedMessagesEnabled: false,
         forumPostChannelIds: [],
