@@ -117,10 +117,11 @@ export function contentFreeToolReceipt(
       typeof structuredError.category === "string"
       && CONTENT_FREE_RECEIPT_TOKEN_PATTERN.test(structuredError.category)
     ) error.category = structuredError.category
-    if (
-      typeof structuredError.code === "string"
-      && CONTENT_FREE_RECEIPT_CODE_PATTERN.test(structuredError.code)
-    ) error.code = structuredError.code
+    const codeDescriptor = Object.getOwnPropertyDescriptor(structuredError, "code")
+    const code = codeDescriptor && Object.hasOwn(codeDescriptor, "value") ? codeDescriptor.value as unknown : undefined
+    if (typeof code === "string" && CONTENT_FREE_RECEIPT_CODE_PATTERN.test(code)) {
+      Object.defineProperty(error, "code", { value: code, enumerable: true, configurable: true, writable: true })
+    }
     if (typeof structuredError.retriable === "boolean") {
       error.retriable = structuredError.retriable
     }

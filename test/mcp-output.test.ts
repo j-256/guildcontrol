@@ -144,6 +144,30 @@ test("content-free receipts reject malformed evidence and omit arbitrary error f
   }), undefined)
 })
 
+test("content-free receipts select only own error codes without invoking inherited or accessor callbacks", () => {
+  const inherited = Object.getOwnPropertyDescriptor(Object.prototype, "code")
+  let callbacks = 0
+  const observations: { receipt?: Record<string, unknown> | undefined; threw: boolean }[] = []
+  try {
+    Object.defineProperty(Object.prototype, "code", { configurable: true, get() { callbacks++; return "PRIVATE_INHERITED_CODE" } })
+    for (const selection of ["missing", "accessor", "value"] as const) {
+      const error: Record<string, unknown> = { category: "server", retriable: false }
+      if (selection === "accessor") Object.defineProperty(error, "code", { enumerable: true, get() { callbacks++; return "PRIVATE_ACCESSOR_CODE" } })
+      if (selection === "value") Object.defineProperty(error, "code", { enumerable: true, value: "PLAN_STALE" })
+      try { observations.push({ receipt: contentFreeToolReceipt({ digest: `sha256:${"a".repeat(64)}`, error }), threw: false }) }
+      catch { observations.push({ threw: true }) }
+    }
+  } finally {
+    if (inherited) Object.defineProperty(Object.prototype, "code", inherited)
+    else Reflect.deleteProperty(Object.prototype, "code")
+  }
+  assert.equal(callbacks, 0)
+  assert.deepEqual(observations.map(row => row.threw), [false, false, false])
+  assert.equal(Object.hasOwn(observations[0]!.receipt!, "error"), false)
+  assert.equal(Object.hasOwn(observations[1]!.receipt!, "error"), false)
+  assert.deepEqual(observations[2]!.receipt!.error, { category: "server", code: "PLAN_STALE", retriable: false })
+})
+
 test("tool results without continuation evidence remain unchanged", () => {
   const result = {
     content: [{ text: "Unstructured result", type: "text" as const }],

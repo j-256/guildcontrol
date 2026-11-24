@@ -255,6 +255,7 @@ export const DIRECT_MESSAGE_FORMATS = [
   "embeds",
   "rich-embeds",
   "embed-caption",
+  "timed-embed",
   "components-v2",
   "text",
 ] as const

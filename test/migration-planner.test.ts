@@ -481,6 +481,8 @@ test("PaSympa embed DM tools map to reviewed static and linked media fields with
     assert.match(mapping.instruction, /omitted or empty.*preserves.*plaintext/u)
     for (const field of ["titleUrl", "authorUrl", "authorIconUrl", "imageUrl", "thumbnailUrl"]) assert.ok(mapping.instruction.includes(field))
     assert.match(mapping.instruction, /For caption-only replacement or an explicit empty string, choose edit-only message.kind embed-caption/u)
+    assert.match(mapping.instruction, /timestamp:true, choose message.kind timed-embed with timestampMode execution-now/u)
+    assert.match(mapping.instruction, /not exact network dispatch or provider time/u)
     assert.match(mapping.instruction, /New embed replies, full embed removal and file composition remain unsupported/u)
   }
 })
