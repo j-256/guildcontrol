@@ -34,7 +34,12 @@ const document = createConnectorConfigDocument({
 })
 const config = loadConnectorConfigDocument(document, process.env)
 if (config.token === "spawned-stdio-private-token") {
-  process.stderr.write("x".repeat(20_000) + config.token)
+  await new Promise<void>((resolve, reject) => {
+    process.stderr.write("x".repeat(20_000) + config.token, error => {
+      if (error) reject(error)
+      else resolve()
+    })
+  })
   throw new Error("Synthetic spawned smoke startup failure")
 }
 const service = new ConnectorService({ config })
