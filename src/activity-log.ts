@@ -68,6 +68,7 @@ import {
   APPLICATION_ENTITLEMENT_OPERATION_ACTIONS,
   DIRECT_MESSAGE_ACTIONS,
   DIRECT_MESSAGE_FORMATS,
+  DIRECT_MESSAGE_REPLY_FORMATS,
   ENTITLEMENT_FULFILLMENT_REFERENCE_HASH_PATTERN,
   OPERATION_KEY_HASH_PATTERN,
   type DirectMessageAction,
@@ -6994,7 +6995,7 @@ function parseDirectMessageActivity(
       && CONTENT_FREE_ERROR_PATTERN.test(record.error)
     ))
     || ![null, "match"].includes(record.verification as string | null)
-    || (action === "reply" && (record.replyToMessageId === null || record.messageFormat === "embeds"))
+    || (action === "reply" && (record.replyToMessageId === null || !(DIRECT_MESSAGE_REPLY_FORMATS as readonly unknown[]).includes(record.messageFormat)))
     || (["delete", "send"].includes(action) && record.replyToMessageId !== null)
     || (action !== "send" && record.channelId === null)
     || (["delete", "edit"].includes(action) && record.messageId === null)

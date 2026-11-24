@@ -3,6 +3,7 @@ import starlight from "@astrojs/starlight"
 import { defineConfig } from "astro/config"
 
 import accessibleTables from "./plugins/accessible-tables.mjs"
+import accessibleCodeBlocks from "./plugins/accessible-code-blocks.mjs"
 
 const SITE_ORIGIN = "https://docs.guildcontrol.lasers.app"
 const REPOSITORY_URL = "https://github.com/j-256/guildcontrol"
@@ -26,6 +27,7 @@ export default defineConfig({
   trailingSlash: "always",
   integrations: [
     starlight({
+      expressiveCode: { plugins: [accessibleCodeBlocks()] },
       components: {
         Footer: "./src/components/ReleaseFooter.astro",
       },

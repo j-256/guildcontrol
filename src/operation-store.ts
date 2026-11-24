@@ -250,9 +250,11 @@ export type DirectMessageAction = typeof DIRECT_MESSAGE_ACTIONS[number]
 export const DIRECT_MESSAGE_FORMATS = [
   "attachment",
   "embeds",
+  "rich-embeds",
   "components-v2",
   "text",
 ] as const
+export const DIRECT_MESSAGE_REPLY_FORMATS = Object.freeze(["attachment", "components-v2", "text"] as const)
 export type DirectMessageFormat = typeof DIRECT_MESSAGE_FORMATS[number]
 export type DirectMessageReceiptStage =
   | "channel-ready"
@@ -932,7 +934,7 @@ function parseDirectMessageReceipt(value: unknown): DirectMessageOperationReceip
   }
   if (
     (action === "delete" && messageFormat !== null)
-    || (action === "reply" && messageFormat === "embeds")
+    || (action === "reply" && !(DIRECT_MESSAGE_REPLY_FORMATS as readonly unknown[]).includes(messageFormat))
     || (action !== "delete" && messageFormat === null)
     || (messageFormat === "attachment") !== (attachmentSizeBytes !== null)
   ) {

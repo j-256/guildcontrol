@@ -1,5 +1,8 @@
 import { MessageAttachmentEditService, captureMessageAttachmentEditRequest, type MessageAttachmentEditRequest, type MessageAttachmentEditPlan, type MessageAttachmentEditResult, type MessageAttachmentEditServiceOptions } from "./message-attachment-edit-service.js"
 import { captureMessageAttachmentEditRequestOptions } from "./message-attachment-edit-evidence.js"
+import { types as nodeUtilTypes } from "node:util"
+import { captureDirectRichEmbedValue } from "./direct-rich-embed.js"
+import { captureNativeRequestOptions } from "./native-request-options.js"
 import { MessageAttachmentEditPlanChangedError } from "./errors.js"
 import { ThreadDiscoveryService, type ListThreadDiscoveryRequest, type SearchThreadDiscoveryRequest, type ThreadDiscoveryListResult, type ThreadDiscoverySearchResult } from "./thread-discovery-service.js"
 import { captureThreadDiscoveryValue, captureThreadDiscoveryRequestOptions, normalizeListThreadsRequest, normalizeSearchThreadsRequest } from "./thread-discovery.js"
@@ -1090,6 +1093,7 @@ export interface DiscordServiceClient {
   createDirectComponentMessage?: DiscordClient["createDirectComponentMessage"]
   createDirectMessage?: DiscordClient["createDirectMessage"]
   createDirectEmbedMessage?: DiscordClient["createDirectEmbedMessage"]
+  createDirectRichEmbedMessage?: DiscordClient["createDirectRichEmbedMessage"]
   createDirectMessageChannel?: DiscordClient["createDirectMessageChannel"]
   createPoll: DiscordClient["createPoll"]
   createThreadFromMessage: DiscordClient["createThreadFromMessage"]
@@ -1126,6 +1130,7 @@ export interface DiscordServiceClient {
   editDirectComponentMessage?: DiscordClient["editDirectComponentMessage"]
   editDirectMessage?: DiscordClient["editDirectMessage"]
   editDirectEmbedMessage?: DiscordClient["editDirectEmbedMessage"]
+  editDirectRichEmbedMessage?: DiscordClient["editDirectRichEmbedMessage"]
   executeWebhookMessage: DiscordClient["executeWebhookMessage"]
   getChannel: DiscordClient["getChannel"]
   getApplicationEmoji: DiscordClient["getApplicationEmoji"]
@@ -1762,6 +1767,18 @@ function channelCreationRequestOptions(request: ChannelCreationRequest, options:
 }
 
 function snapshotDirectMessageChangeRequest(request: DirectMessageChangeRequest): DirectMessageChangeRequest {
+  const ownValue = (value: unknown, key: string): unknown => {
+    if (!value || typeof value !== "object" || nodeUtilTypes.isProxy(value)) throw new RangeError("Discord direct-message request requires owned data")
+    const descriptor = Object.getOwnPropertyDescriptor(value, key)
+    if (!descriptor || !Object.hasOwn(descriptor, "value")) throw new RangeError("Discord direct-message request requires owned data")
+    return descriptor.value
+  }
+  const action = ownValue(request, "action")
+  if (action === "delete" || ownValue(ownValue(request, "message"), "kind") === "rich-embeds") {
+    const captured = captureDirectRichEmbedValue(request)
+    normalizeDirectMessageChangeRequest(captured)
+    return captured
+  }
   let captured: DirectMessageChangeRequest
   try {
     captured = structuredClone(request)
@@ -1772,6 +1789,16 @@ function snapshotDirectMessageChangeRequest(request: DirectMessageChangeRequest)
   return captured
 }
 
+function directMessageChangeRequestOptions(request: DirectMessageChangeRequest, options: RequestOptions): RequestOptions {
+  if (request.action === "delete" || request.message.kind === "rich-embeds") {
+    if (!options || typeof options !== "object" || nodeUtilTypes.isProxy(options)) throw new RangeError("Discord direct-message options require owned data")
+    const prototype = Object.getPrototypeOf(options) as object | null
+    if (prototype !== Object.prototype && prototype !== null) throw new RangeError("Discord direct-message options require a plain owned record")
+    if (prototype && Object.getOwnPropertyDescriptor(prototype, "signal")) throw new RangeError("Discord direct-message options require an own signal")
+    return captureNativeRequestOptions(options)
+  }
+  return { ...options }
+}
 const DIRECT_MESSAGE_CLIENT_METHODS = [
   "createDirectComponentMessage",
   "createDirectMessage",
@@ -4561,7 +4588,7 @@ export class ConnectorService {
     options: RequestOptions = {},
   ): Promise<DirectMessageVerificationResult> {
     const capturedRequest = snapshotDirectMessageChangeRequest(request)
-    const capturedOptions = { ...options }
+    const capturedOptions = directMessageChangeRequestOptions(capturedRequest, options)
     const identity = await this.#verifyIdentity(capturedOptions)
     return this.#directMessages().verify(
       identity.application.id,
@@ -5247,7 +5274,7 @@ export class ConnectorService {
     options: RequestOptions = {},
   ): Promise<DirectMessagePlan> {
     const capturedRequest = snapshotDirectMessageChangeRequest(request)
-    const capturedOptions = { ...options }
+    const capturedOptions = directMessageChangeRequestOptions(capturedRequest, options)
     const identity = await this.#verifyIdentity(capturedOptions)
     return this.#directMessages().plan(
       identity.application.id,
@@ -8234,7 +8261,8 @@ export class ConnectorService {
     options: RequestOptions = {},
   ): Promise<DirectMessageChangeResult> {
     const capturedRequest = snapshotDirectMessageChangeRequest(request)
-    const capturedOptions = { ...options }
+    if ((capturedRequest.action === "delete" || capturedRequest.message.kind === "rich-embeds") && typeof planDigest !== "string") throw new RangeError("Discord direct-message plan digest must be a string")
+    const capturedOptions = directMessageChangeRequestOptions(capturedRequest, options)
     const identity = await this.#verifyIdentity(capturedOptions)
     return this.#directMessages().execute(
       identity.application.id,
