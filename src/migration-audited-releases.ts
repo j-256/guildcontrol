@@ -1,3 +1,4 @@
+import { CONNECTOR_LIMITS } from "./constants.js"
 import type { MigrationGroupDefinition, MigrationSourceDefinition } from "./migration-manifests.js"
 
 export const FORUM_MEDIA_STARTER_MIGRATION_INSTRUCTION = " For starter creation, use plan_forum_post and execute_forum_post for one exact independently allowlisted observed forum or media parent. Review pinned application and bot, complete permissions, tags, settings, notifications, and final freshness after pending audit. Completion requires matching response and independent thread and starter reads. Owned local-file starters require the same exact parent in independent attachment scope, configured owned roots and byte limits, and ATTACH_FILES. Review ordered paths, upload names, descriptions, bytes and disclosure before one atomic multipart POST. Readback verifies attachment IDs and metadata, not remote byte hashes. Authored embeds, components, stickers, remote media, transported file data, and compound tag replacement remain unfinished variants; media entitlement and live server acceptance remain qualified."
@@ -1040,7 +1041,7 @@ const PR5IAS_GROUPS = Object.freeze([
   {
     disposition: "intentionally-excluded",
     id: "filtered-bulk-roles",
-    instruction: "Do not port a dynamic all-members/filter background job. If a finite reviewed change is wanted, independently enumerate exact members and author a target 2-25-member batch; one member uses the single-member workflow. Not migrated: No background filter evaluation, all-member targeting, generic job status/cancel/resume, or source continuation state; The named target tools are an explicitly smaller manual alternative, not a replacement for the source operation.",
+    instruction: `Do not port a dynamic all-members/filter background job. If a finite reviewed change is wanted, independently enumerate exact members and author a target 2-${CONNECTOR_LIMITS.bulkMemberRoleTargets}-member batch; one member uses the single-member workflow. Not migrated: No background filter evaluation, all-member targeting, generic job status/cancel/resume, or source continuation state; The named target tools are an explicitly smaller manual alternative, not a replacement for the source operation.`,
     outcome: "Filtered background role assignment",
     recipes: [],
     sourceNames: ["bulk_role_update"],

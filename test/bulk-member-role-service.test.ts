@@ -702,3 +702,76 @@ test("bulk member-role final checkpoint drift becomes terminal uncertainty", asy
     BulkMemberRoleOperationConflictError,
   )
 })
+
+
+const LARGE_EXACT_ROLE_BATCH = 100
+const LARGE_BATCH_RESUME_REMAINING = 4
+function largeExactRoleTargets(): string[] {
+  return Array.from({ length: LARGE_EXACT_ROLE_BATCH }, (_, index) => (BigInt(USER_ONE) + BigInt(index)).toString())
+}
+
+test("bulk member-role supports one complete hundred-member reviewed sequential change", async () => {
+  const users = largeExactRoleTargets()
+  const target = fixture()
+  const value = request({ userIds: [...users].reverse() })
+  const normalized = normalizeBulkMemberRoleRequest(value)
+  assert.deepEqual(normalized.userIds, users)
+  const plan = await target.service.plan(APPLICATION_ID, BOT_ID, value)
+  assert.equal(plan.counts.total, LARGE_EXACT_ROLE_BATCH)
+  assert.deepEqual(plan.targets.map(member => member.userId), users)
+  assert.deepEqual(plan.executionFrontier.userIds, users)
+  assert.equal(plan.verificationBoundary.maximumWrites, LARGE_EXACT_ROLE_BATCH)
+  const reordered = await target.service.plan(APPLICATION_ID, BOT_ID, { ...value, userIds: users })
+  assert.equal(reordered.digest, plan.digest)
+  const result = await target.service.execute(APPLICATION_ID, BOT_ID, value, plan.digest)
+  assert.equal(result.status, "completed")
+  assert.deepEqual(target.executionOrder, users)
+  assert.deepEqual(result.executedTargets.map(member => member.userId), users)
+  assert.equal(users.every(user => target.roleState.get(user) === true), true)
+  const children = [...target.operationStore.receipts.values()].filter(receipt => receipt.kind === "member-role-change")
+  assert.equal(children.length, LARGE_EXACT_ROLE_BATCH)
+  assert.equal(children.every(receipt => receipt.status === "completed" && receipt.verification === "match"), true)
+  assert.doesNotMatch(JSON.stringify([...target.operationStore.receipts.values()]), /Private guild|Private role|untrusted-|Reviewed support cohort assignment/)
+  assert.throws(() => normalizeBulkMemberRoleRequest(request({ userIds: [...users, (BigInt(users.at(-1)!) + 1n).toString()] })), /unique canonical positive user/)
+})
+
+test("bulk member-role hundred-member review refuses a protected or drifting final target before writes", async () => {
+  const users = largeExactRoleTargets(), last = users.at(-1)!
+  const protectedTarget = fixture({ policy: policy({ protectedUserIds: [last] }) })
+  await assert.rejects(protectedTarget.service.plan(APPLICATION_ID, BOT_ID, request({ userIds: users })), /protected/)
+  assert.deepEqual(protectedTarget.planningBatches, [])
+  assert.deepEqual(protectedTarget.executionOrder, [])
+  assert.equal(protectedTarget.operationStore.receipts.size, 0)
+  const drifted = fixture({ commonEvidenceByUser: { [last]: digest("last-target-drift") } })
+  await assert.rejects(drifted.service.plan(APPLICATION_ID, BOT_ID, request({ userIds: users })), BulkMemberRoleEvidenceError)
+  assert.deepEqual(drifted.executionOrder, [])
+  assert.equal(drifted.operationStore.receipts.size, 0)
+})
+
+test("bulk member-role hundred-member late pause requires fresh review and skips completed checkpoints", async () => {
+  const users = largeExactRoleTargets()
+  const stoppedIndex = LARGE_EXACT_ROLE_BATCH - LARGE_BATCH_RESUME_REMAINING
+  const pausedUser = users[stoppedIndex]!
+  const failures: Record<string, FailureMode> = { [pausedUser]: "prewrite" }
+  const target = fixture({ failureByUser: failures })
+  const value = request({ userIds: users })
+  const plan = await target.service.plan(APPLICATION_ID, BOT_ID, value)
+  const paused = await target.service.execute(APPLICATION_ID, BOT_ID, value, plan.digest)
+  assert.equal(paused.status, "paused")
+  assert.deepEqual(target.executionOrder, users.slice(0, stoppedIndex + 1))
+  assert.equal(users.slice(0, stoppedIndex).every(user => target.roleState.get(user) === true), true)
+  assert.equal(users.slice(stoppedIndex).every(user => target.roleState.get(user) !== true), true)
+  delete failures[pausedUser]
+  const restarted = target.restart()
+  const fresh = await restarted.plan(APPLICATION_ID, BOT_ID, value)
+  assert.equal(fresh.status, "resume-ready")
+  assert.notEqual(fresh.digest, plan.digest)
+  assert.equal(fresh.operation.requestDigest, plan.operation.requestDigest)
+  assert.deepEqual(fresh.executionFrontier.userIds, users.slice(stoppedIndex))
+  await assert.rejects(restarted.execute(APPLICATION_ID, BOT_ID, value, plan.digest), BulkMemberRolePlanChangedError)
+  const result = await restarted.execute(APPLICATION_ID, BOT_ID, value, fresh.digest)
+  assert.equal(result.status, "completed")
+  assert.equal(users.every(user => target.roleState.get(user) === true), true)
+  for (const user of users.slice(0, stoppedIndex)) assert.equal(target.executionOrder.filter(value => value === user).length, 1)
+  assert.equal([...target.operationStore.receipts.values()].filter(receipt => receipt.kind === "member-role-change" && receipt.status === "completed").length, LARGE_EXACT_ROLE_BATCH)
+})

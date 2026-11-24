@@ -536,6 +536,14 @@ test("member-role batch planning brackets target reads with coherent common snap
     ))
   }
   assert.deepEqual(plans, individualPlans)
+  const beforeExcessive = [...target.events]
+  await assert.rejects(target.service.planBatchForBulk(
+    BULK_MEMBER_ROLE_AUTHORITY,
+    APPLICATION_ID,
+    BOT_ID,
+    [...requests, request({ userId: (BigInt(userIds.at(-1)!) + 1n).toString(), operationKey: "member-role-over-bound-operation" })],
+  ), RangeError)
+  assert.deepEqual(target.events, beforeExcessive)
 })
 
 test("member-role batch planning surfaces common role drift across target reads", async () => {

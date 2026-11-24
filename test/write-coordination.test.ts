@@ -20,6 +20,8 @@ import { pathToFileURL } from "node:url"
 import { spawn } from "node:child_process"
 import test from "node:test"
 
+import { CONNECTOR_LIMITS } from "../src/constants.js"
+
 import {
   WriteCoordinationConflictError,
   WriteCoordinationQuarantinedError,
@@ -896,7 +898,7 @@ test("coordination bounds bulk member-role changes to one role and exact members
       planDigest: PLAN_DIGEST,
       targets: [memberCollection, roleTarget, memberTargets[0]!],
     }, async () => "unsafe"),
-    /requires 4-27 targets for bulk-member-role-change/,
+    new RegExp(`requires 4-${CONNECTOR_LIMITS.bulkMemberRoleTargets + 2} targets for bulk-member-role-change`),
   )
   await assert.rejects(
     () => coordinator.run({
@@ -2979,4 +2981,21 @@ test("pending invite recipient changes quarantine intersecting role and invite w
   const restarted = new FileWriteCoordinator(f.directory, disk, { processAlive: () => false })
   for (const intentValue of [intent([writeResourceTarget("role", MESSAGE_ID)], { kind: "role-configuration", operationKey: OTHER_OPERATION_KEY }), intent(targets.slice(0, 2), { kind: "invite-creation", operationKey: OTHER_OPERATION_KEY })]) await assert.rejects(restarted.run(intentValue, async () => assert.fail("Pending invite change must quarantine intersections")), WriteCoordinationQuarantinedError)
   assert.equal((await claimFiles(f.directory)).length, targets.length)
+})
+
+
+const LARGE_COORDINATED_MEMBER_BATCH = 100
+
+test("coordination holds a hundred exact member claims and rejects an oversized role batch", async context => {
+  const { coordinator, directory } = await fixture(context)
+  const memberCollection = writeGuildCollectionTarget("members", GUILD_ID)
+  const roleTarget = writeResourceTarget("role", MESSAGE_ID)
+  const memberTargets = Array.from({ length: LARGE_COORDINATED_MEMBER_BATCH }, (_, index) => writeResourceTarget("member", (500_000_000_000_000_001n + BigInt(index)).toString()))
+  const published = await coordinator.run({ kind: "bulk-member-role-change", operationKeyHash: operationKeyHash(OPERATION_KEY), planDigest: PLAN_DIGEST, targets: [memberCollection, roleTarget, ...memberTargets] }, async () => (await claimFiles(directory)).length)
+  assert.equal(published, memberTargets.length + 2)
+  assert.deepEqual(await claimFiles(directory), [])
+  let reached = false
+  await assert.rejects(coordinator.run({ kind: "bulk-member-role-change", operationKeyHash: operationKeyHash(OTHER_OPERATION_KEY), planDigest: PLAN_DIGEST, targets: [memberCollection, roleTarget, ...memberTargets, writeResourceTarget("member", "500000000000000999")] }, async () => { reached = true }), /requires/)
+  assert.equal(reached, false)
+  assert.deepEqual(await claimFiles(directory), [])
 })
