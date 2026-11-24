@@ -97,7 +97,7 @@ export function normalizeDirectRichEmbedUrl(value: unknown): string {
 }
 function emptyBase(): NormalizedEmbed { return { authorName: null, color: null, description: null, fields: [], footerText: null, timestamp: null, title: null } }
 function checkFields(value: unknown): void { for (const field of array(value, DIRECT_RICH_EMBED_LIMITS.fields)) record(field, ["name", "value", "inline"], ["name", "value"]) }
-function normalized(input: unknown): NormalizedDirectRichEmbedLayout {
+function normalized(input: unknown, allowEmptyContent = false): NormalizedDirectRichEmbedLayout {
   const values = array(input, DIRECT_RICH_EMBED_LIMITS.embeds)
   if (!values.length) invalid()
   const rows = values.map(value => record(value, INPUT_FIELDS)), bases: Data[] = [], indexes: number[] = []
@@ -113,7 +113,7 @@ function normalized(input: unknown): NormalizedDirectRichEmbedLayout {
   if (/<@&|@everyone|@here/iu.test(embedLayoutText(staticRows))) invalid()
   const embeds = rows.map((row, index): NormalizedDirectRichEmbed => {
     const base = staticRows[index]!, urls = Object.fromEntries(URL_FIELDS.map(key => [key, own(row, key) ? normalizeDirectRichEmbedUrl(row[key]) : null])) as Record<DirectRichEmbedUrlField, string | null>
-    if ((urls.authorUrl !== null || urls.authorIconUrl !== null) && base.authorName === null || !Object.keys(row).length || !Object.keys(row).some(key => key !== "fields" || (row.fields as unknown[]).length > 0)) invalid()
+    if ((urls.authorUrl !== null || urls.authorIconUrl !== null) && base.authorName === null || !allowEmptyContent && (!Object.keys(row).length || !Object.keys(row).some(key => key !== "fields" || (row.fields as unknown[]).length > 0))) invalid()
     return { ...base, ...urls }
   })
   const layout: NormalizedDirectRichEmbedLayout = { version: DIRECT_RICH_EMBED_LAYOUT_VERSION, embeds }
@@ -182,11 +182,20 @@ export function assertCompiledDirectRichEmbedLayout(input: unknown): asserts inp
   try { const captured = captureDirectRichEmbedValue(input), parsed = parseWire(captured, false); if (stableString(captured) !== stableString(compileUnchecked(parsed.layout))) invalid() } catch { invalid() }
 }
 export function directRichEmbedLayoutsEqual(left: NormalizedDirectRichEmbedLayout, right: NormalizedDirectRichEmbedLayout): boolean { try { return stableString(canonical(left)) === stableString(canonical(right)) } catch { return invalid() } }
+function reviewNormalized(layout: NormalizedDirectRichEmbedLayout): DirectRichEmbedReview {
+  const bases = layout.embeds.map(embed => ({ ...embed })), destinations: { embedIndex: number; field: DirectRichEmbedUrlField; url: string }[] = []
+  layout.embeds.forEach((embed, embedIndex) => { for (const field of URL_FIELDS) if (embed[field] !== null) destinations.push({ embedIndex, field, url: embed[field] }) })
+  return freeze({ aggregateCharacters: embedLayoutAggregateCharacters(bases), counts: embedLayoutCounts(bases), layoutBytes: Buffer.byteLength(JSON.stringify(compileUnchecked(layout))), text: embedLayoutText(bases), destinations, warnings: DIRECT_RICH_EMBED_WARNINGS })
+}
 export function reviewDirectRichEmbedLayout(layout: NormalizedDirectRichEmbedLayout): DirectRichEmbedReview {
+  try { return reviewNormalized(canonical(layout)) } catch { return invalid() }
+}
+export function normalizeDirectRichEmbedAuthoredContent(input: unknown): Readonly<{ embed: Readonly<NormalizedDirectRichEmbed>; review: DirectRichEmbedReview }> {
   try {
-    const parsed = canonical(layout), bases = parsed.embeds.map(embed => ({ ...embed })), destinations: { embedIndex: number; field: DirectRichEmbedUrlField; url: string }[] = []
-    parsed.embeds.forEach((embed, embedIndex) => { for (const field of URL_FIELDS) if (embed[field] !== null) destinations.push({ embedIndex, field, url: embed[field] }) })
-    return freeze({ aggregateCharacters: embedLayoutAggregateCharacters(bases), counts: embedLayoutCounts(bases), layoutBytes: Buffer.byteLength(JSON.stringify(compileUnchecked(parsed))), text: embedLayoutText(bases), destinations, warnings: DIRECT_RICH_EMBED_WARNINGS })
+    const row = record(captureDirectRichEmbedValue(input), INPUT_FIELDS.filter(key => key !== "timestamp"))
+    if (Object.hasOwn(row, "timestamp") || Object.getOwnPropertyDescriptor(Object.prototype, "timestamp")) invalid()
+    const layout = normalized([row], true)
+    return freeze({ embed: layout.embeds[0]!, review: reviewNormalized(layout) })
   } catch { return invalid() }
 }
 export function snapshotDirectRichEmbedResponse(embeds: unknown): DirectRichEmbedResponseSnapshot {

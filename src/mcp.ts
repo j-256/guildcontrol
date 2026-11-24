@@ -165,8 +165,11 @@ import {
 } from "./embed-layout.js"
 import {
   DIRECT_RICH_EMBED_LIMITS,
+  DIRECT_RICH_EMBED_LAYOUT_VERSION,
+  captureDirectRichEmbedValue,
   normalizeDirectRichEmbedLayout,
 } from "./direct-rich-embed.js"
+import { normalizeDirectRuntimeEmbedLayout, reviewDirectRuntimeEmbedLayout, DIRECT_RUNTIME_EMBED_LAYOUT_VERSION } from "./direct-runtime-embed.js"
 import {
   normalizeEmbedMessageRequest,
   type EmbedMessageRequest,
@@ -352,6 +355,9 @@ import {
 import {
   normalizeDirectMessageChangeRequest,
   type DirectMessageChangeRequest,
+  type DirectMessagePlan,
+  type DirectMessageChangeResult,
+  type DirectMessageVerificationResult,
 } from "./direct-message-service.js"
 import {
   DiscordClient,
@@ -453,6 +459,7 @@ import {
   DirectMessageOperationConflictError,
   DirectMessagePlanChangedError,
   DiscordApiError,
+  PolicyError,
   ForumPostExecutionError,
   ForumPostOperationConflictError,
   ForumPostPlanChangedError,
@@ -892,6 +899,8 @@ const DELETION_CONFIRMATION_KEY = "confirm_deletion"
 const DIRECT_MESSAGE_CONFIRMATION_KEY = "confirm_direct_message_change"
 const DIRECT_EMBED_CAPTION_STATE_ACTION = "direct-message-embed-caption"
 const DIRECT_EMBED_CAPTION_REQUEST_DOMAIN = "guildcontrol-mcp-direct-embed-caption-request.v1\0"
+const DIRECT_RUNTIME_EMBED_STATE_ACTION = "direct-message-runtime-embed"
+const DIRECT_RUNTIME_EMBED_REQUEST_DOMAIN = "guildcontrol-mcp-direct-runtime-embed-request.v1\0"
 const FORUM_POST_CONFIRMATION_KEY = "confirm_forum_post"
 const FORUM_TAG_CONFIRMATION_KEY = "confirm_forum_tag_change"
 const GUILD_BLUEPRINT_CONFIRMATION_KEY = "confirm_guild_blueprint"
@@ -4872,10 +4881,20 @@ const directMessageRichEmbedBodySchema = z.strictObject({
     }),
   kind: z.literal("rich-embeds"),
 })
+const directMessageRuntimeEmbedBodySchema = z.strictObject({
+  kind: z.literal("timed-embed"),
+  timestampMode: z.literal("execution-now"),
+  content: directMessageEmbedContentSchema.optional(),
+  embed: directMessageRichEmbedSchema.omit({ timestamp: true }).superRefine((embed, context) => {
+    try { normalizeDirectRuntimeEmbedLayout(embed) }
+    catch (error) { context.addIssue({ code: "custom", message: errorMessage(error) }) }
+  }),
+})
 const directMessagePresentationBodySchema = z.discriminatedUnion("kind", [
   ...directMessageLegacyEditableBodySchema.options,
   directMessageEmbedBodySchema,
   directMessageRichEmbedBodySchema,
+  directMessageRuntimeEmbedBodySchema,
 ])
 const directMessageEmbedCaptionBodySchema = z.strictObject({
   kind: z.literal("embed-caption"),
@@ -18081,7 +18100,10 @@ function directMessageRequest(
 ): DirectMessageChangeRequest {
   const request = { ...input } as Record<string, unknown>
   delete request.planDigest
-  return request as unknown as DirectMessageChangeRequest
+  const message = request.message as { kind?: unknown } | undefined
+  const captured = (request.action === "send" || request.action === "edit") && message?.kind === "timed-embed"
+    ? captureDirectRichEmbedValue(request) : request
+  return captured as unknown as DirectMessageChangeRequest
 }
 
 function directMessageConfirmationMessage(
@@ -18107,6 +18129,14 @@ function directMessageConfirmationMessage(
       "Every exact linked or media destination in desired state is disclosed to Discord and this recipient. Discord may fetch media; GuildControl never fetches these URLs.",
       "Remote availability, media bytes, rendering and scan-free status are unverified.",
       `Plaintext intent: ${plan.desired.message.contentMode}; omitted or empty edit content preserves the reviewed plaintext byte-for-byte`,
+    ] : []),
+    ...(plan.desired.message?.kind === "timed-embed" ? [
+      "Runtime timestamp choice: execution-now. Capture one local clock instant during coordinated execution preparation immediately before the pending reservation.",
+      "This is not network dispatch, provider, delivery or rendering time. Pending records, fresh checks and DM channel opening can delay the network request; no clock accuracy or maximum delay is promised.",
+      "The symbolic timestamp is not resolved during planning or read-only verification and is never regenerated for a reserved operation or restart.",
+      "Every exact linked or media destination is disclosed to Discord and this recipient; Discord may fetch media while GuildControl never fetches these URLs. Remote availability, bytes and scan-free status remain unverified.",
+      `Plaintext intent: ${plan.desired.message.contentMode}; omitted or empty edit content preserves the reviewed plaintext byte-for-byte`,
+      `Preserved reply target: ${plan.current?.replyToMessageId ?? "none"}`,
     ] : []),
     ...(plan.desired.message?.kind === "embed-caption" ? [
       "Caption-only edit: exact replacement; an empty string explicitly clears only the caption and whitespace is preserved byte-for-byte.",
@@ -18135,11 +18165,152 @@ function directMessageConfirmationMessage(
   ].join("\n")
 }
 
+const DIRECT_RUNTIME_MCP_REVIEW_LIMITS = Object.freeze({ items: 100, textCharacters: 4096 })
+const directRuntimeReportedNumberSchema = z.discriminatedUnion("present", [z.strictObject({ present: z.literal(false) }), z.strictObject({ present: z.literal(true), value: z.number().int().min(0).max(DIRECT_RICH_EMBED_LIMITS.uint32Maximum) })])
+const directRuntimeReportedFlagsSchema = z.discriminatedUnion("present", [z.strictObject({ present: z.literal(false) }), z.strictObject({ present: z.literal(true), value: z.number().int().min(0).max(DIRECT_RICH_EMBED_LIMITS.uint32Maximum).nullable() })])
+const directRuntimeMediaViewSchema = z.strictObject({ proxyUrlPresent: z.boolean(), width: directRuntimeReportedNumberSchema, height: directRuntimeReportedNumberSchema, contentTypePresent: z.boolean(), placeholderPresent: z.boolean(), placeholderVersion: directRuntimeReportedNumberSchema, descriptionPresent: z.boolean(), flags: directRuntimeReportedNumberSchema })
+const directRuntimeNormalizedRichEmbedSchema = normalizedStaticEmbedSchema.extend({ titleUrl: directMessageRichEmbedUrlSchema.nullable(), authorUrl: directMessageRichEmbedUrlSchema.nullable(), authorIconUrl: directMessageRichEmbedUrlSchema.nullable(), imageUrl: directMessageRichEmbedUrlSchema.nullable(), thumbnailUrl: directMessageRichEmbedUrlSchema.nullable() })
+const directRuntimeCurrentSchema = z.strictObject({
+  attachment: z.null(), attachmentCount: z.literal(0), author: z.literal("connector"), authorId: positiveSnowflakeSchema,
+  channelId: positiveSnowflakeSchema, componentCount: z.literal(0), componentLayout: z.null(), componentPreview: z.null(),
+  content: directMessageEmbedContentSchema, editedTimestamp: z.iso.datetime({ offset: true }).nullable(), embedCount: z.number().int().min(0).max(DIRECT_RICH_EMBED_LIMITS.embeds),
+  richEmbed: z.strictObject({ layout: z.strictObject({ version: z.literal(DIRECT_RICH_EMBED_LAYOUT_VERSION), embeds: z.array(directRuntimeNormalizedRichEmbedSchema).min(1).max(DIRECT_RICH_EMBED_LIMITS.embeds) }), observations: z.array(z.strictObject({ typePresent: z.boolean(), flags: directRuntimeReportedFlagsSchema, authorIconProxyPresent: z.boolean(), image: directRuntimeMediaViewSchema.nullable(), thumbnail: directRuntimeMediaViewSchema.nullable() })).max(DIRECT_RICH_EMBED_LIMITS.embeds) }).optional(),
+  embedLayout: z.array(normalizedStaticEmbedSchema).min(1).max(EMBED_LAYOUT_LIMITS.embeds).nullable().optional(),
+  flags: z.literal(0), id: positiveSnowflakeSchema, mentionEveryone: z.literal(false), mentionedRoleCount: z.literal(0), mentionedUserCount: z.literal(0), pinned: z.literal(false),
+  presentation: z.enum(["text", "static-embeds", "rich-embeds"]), reactionCount: z.literal(0), replyToMessageId: positiveSnowflakeSchema.nullable(), stickerCount: z.literal(0), timestamp: z.iso.datetime({ offset: true }), type: z.enum(["default", "reply"]),
+})
+const directRuntimePlanSchema = z.strictObject({
+  action: z.enum(["send", "edit"]), applicationId: positiveSnowflakeSchema, botId: positiveSnowflakeSchema,
+  channel: z.strictObject({ id: positiveSnowflakeSchema, exactOneToOne: z.literal(true), unknownFieldCount: z.number().int().nonnegative() }).nullable(), createdAt: z.iso.datetime({ offset: true }), current: directRuntimeCurrentSchema.nullable(),
+  desired: z.strictObject({ linkOrigins: z.tuple([]), linkUrls: z.array(directMessageRichEmbedUrlSchema).max(5), message: z.strictObject({ kind: z.literal("timed-embed"), timestampMode: z.literal("execution-now"), embed: directRuntimeNormalizedRichEmbedSchema.omit({ timestamp: true }), content: directMessageEmbedContentSchema.nullable(), contentMode: z.enum(["preserve", "replace"]) }), preview: z.string().nullable(), replyToMessageId: positiveSnowflakeSchema.nullable() }),
+  digest: z.string().regex(REVIEWED_PLAN_DIGEST_PATTERN), effect: z.literal("change"), file: z.null(),
+  mentionPolicy: z.strictObject({ parse: z.tuple([]), repliedUser: z.literal(false), roles: z.tuple([]), users: z.tuple([]) }), operationKeyHash: z.string().regex(OPERATION_KEY_HASH_PATTERN),
+  privacy: z.strictObject({ omittedFields: z.tuple([z.literal("attachment-bytes"), z.literal("attachment-urls"), z.literal("avatars"), z.literal("generated-component-ids"), z.literal("local-file-paths"), z.literal("profile-names"), z.literal("raw-discord-objects"), z.literal("raw-operation-key")]), persistence: z.literal("content-free-records-only") }),
+  rateLimit: z.strictObject({ globalWritesPerMinute: z.literal(CONNECTOR_LIMITS.directMessageMaxWritesPerMinute), minimumRecipientIntervalMs: z.literal(CONNECTOR_LIMITS.directMessageMinWriteIntervalMs) }),
+  recipient: z.strictObject({ bot: z.literal(false), eligible: z.literal(true), id: positiveSnowflakeSchema, system: z.literal(false), unknownFieldCount: z.number().int().nonnegative() }),
+  reviewReason: directMessageReviewReasonSchema, risks: z.array(z.string().max(DIRECT_RUNTIME_MCP_REVIEW_LIMITS.textCharacters)).max(DIRECT_RUNTIME_MCP_REVIEW_LIMITS.items), schemaVersion: z.literal(SCHEMA_VERSION), status: z.literal("planned"), warnings: z.array(z.string().max(DIRECT_RUNTIME_MCP_REVIEW_LIMITS.textCharacters)).max(DIRECT_RUNTIME_MCP_REVIEW_LIMITS.items), writeRequired: z.literal(true),
+})
+const directRuntimeVerificationSchema = z.strictObject({
+  action: z.enum(["send", "edit"]), activityId: z.string().regex(CONTENT_FREE_IDENTIFIER_PATTERN).nullable(), channelId: positiveSnowflakeSchema.nullable(), messageId: positiveSnowflakeSchema.nullable(),
+  operationKeyHash: z.string().regex(OPERATION_KEY_HASH_PATTERN), planDigest: z.string().regex(REVIEWED_PLAN_DIGEST_PATTERN).nullable(), readbackMatched: z.boolean(),
+  reason: z.enum(["message-drifted", "operation-failed", "operation-not-found", "operation-pending", "operation-uncertain", "receipt-target-mismatch", "request-mismatch", "verified"]),
+  receiptStage: z.enum(["reserved", "channel-ready", "message-dispatched", "terminal"]).nullable(), receiptStatus: z.enum(["pending", "completed", "failed", "uncertain"]).nullable(),
+  recipientId: positiveSnowflakeSchema, requestMatched: z.boolean(), schemaVersion: z.literal(SCHEMA_VERSION), status: z.enum(["blocked", "drifted", "not-found", "verified"]), timestamp: z.iso.datetime({ offset: true }).nullable(),
+})
+const directRuntimeEmbedResultSchema = z.strictObject({
+  action: z.enum(["send", "edit"]),
+  activityId: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/u),
+  channelId: positiveSnowflakeSchema,
+  messageId: positiveSnowflakeSchema,
+  operationKeyHash: z.string().regex(OPERATION_KEY_HASH_PATTERN),
+  planDigest: z.string().regex(REVIEWED_PLAN_DIGEST_PATTERN),
+  recipientId: positiveSnowflakeSchema,
+  recovered: z.boolean(),
+  schemaVersion: z.literal(SCHEMA_VERSION),
+  status: z.literal("completed"),
+})
+function isDirectRuntimeEmbedRequest(request: DirectMessageChangeRequest): boolean {
+  return (request.action === "send" || request.action === "edit") && request.message.kind === "timed-embed"
+}
+function invalidDirectRuntimeEmbedReview(): never {
+  throw new RangeError("Execution-time embed evidence does not match the exact reviewed symbolic intent")
+}
+function directRuntimeEmbedPlan(
+  value: DirectMessagePlan,
+  request: DirectMessageChangeRequest,
+  identity: Readonly<{ applicationId: string | undefined; botId: string | undefined }>,
+): DirectMessagePlan {
+  const plan = captureDirectRichEmbedValue(value), parsed = directRuntimePlanSchema.safeParse(plan), normalized = normalizeDirectMessageChangeRequest(request)
+  if (!parsed.success) invalidDirectRuntimeEmbedReview()
+  if ((normalized.action !== "send" && normalized.action !== "edit") || normalized.message.kind !== "timed-embed") invalidDirectRuntimeEmbedReview()
+  if (plan.schemaVersion !== SCHEMA_VERSION || plan.action !== normalized.action || plan.applicationId !== identity.applicationId || plan.botId !== identity.botId
+    || !positiveSnowflakeSchema.safeParse(plan.applicationId).success || !positiveSnowflakeSchema.safeParse(plan.botId).success
+    || plan.operationKeyHash !== normalized.operationKeyHash || plan.reviewReason !== normalized.reviewReason
+    || !REVIEWED_PLAN_DIGEST_PATTERN.test(plan.digest) || plan.writeRequired !== true || plan.effect !== "change" || plan.status !== "planned"
+    || plan.file !== null || plan.recipient.id !== normalized.recipientId || plan.recipient.bot !== false || plan.recipient.system !== false || plan.recipient.eligible !== true
+    || stableString(plan.mentionPolicy) !== stableString({ parse: [], repliedUser: false, roles: [], users: [] })) invalidDirectRuntimeEmbedReview()
+  if (normalized.action === "send") {
+    if (plan.current !== null || plan.channel !== null || plan.desired.replyToMessageId !== null) invalidDirectRuntimeEmbedReview()
+  } else if (plan.channel?.id !== normalized.channelId || plan.current?.id !== normalized.messageId || plan.current.channelId !== normalized.channelId
+    || plan.current.author !== "connector" || plan.current.authorId !== identity.botId || plan.desired.replyToMessageId !== plan.current.replyToMessageId) invalidDirectRuntimeEmbedReview()
+  const content = normalized.message.contentMode === "preserve" ? plan.current?.content || null : normalized.message.content
+  if (stableString(plan.desired.message) !== stableString({ ...normalized.message, content })) invalidDirectRuntimeEmbedReview()
+  const review = reviewDirectRuntimeEmbedLayout({ version: DIRECT_RUNTIME_EMBED_LAYOUT_VERSION, timestampMode: "execution-now", embed: normalized.message.embed })
+  if (plan.desired.preview !== review.text || stableString(plan.desired.linkUrls) !== stableString(review.destinations.map(row => row.url))) invalidDirectRuntimeEmbedReview()
+  return plan
+}
+function directRuntimeEmbedResult(value: DirectMessageChangeResult, request: DirectMessageChangeRequest, digest: string): DirectMessageChangeResult {
+  const captured = captureDirectRichEmbedValue(value), parsed = directRuntimeEmbedResultSchema.safeParse(captured)
+  if (!parsed.success) invalidDirectRuntimeEmbedReview()
+  const normalized = normalizeDirectMessageChangeRequest(request), result = parsed.data
+  if (!isDirectRuntimeEmbedRequest(request) || result.action !== normalized.action || result.recipientId !== normalized.recipientId
+    || result.operationKeyHash !== normalized.operationKeyHash || result.planDigest !== digest
+    || normalized.action === "edit" && (result.channelId !== normalized.channelId || result.messageId !== normalized.messageId)) invalidDirectRuntimeEmbedReview()
+  return captured
+}
+
+function directRuntimeEmbedVerification(value: DirectMessageVerificationResult, request: DirectMessageChangeRequest): DirectMessageVerificationResult {
+  const captured = captureDirectRichEmbedValue(value), parsed = directRuntimeVerificationSchema.safeParse(captured), normalized = normalizeDirectMessageChangeRequest(request)
+  if (!parsed.success) invalidDirectRuntimeEmbedReview()
+  const result = parsed.data
+  if (!isDirectRuntimeEmbedRequest(request) || result.action !== normalized.action || result.recipientId !== normalized.recipientId || result.operationKeyHash !== normalized.operationKeyHash
+    || normalized.action === "edit" && (result.channelId !== null && result.channelId !== normalized.channelId || result.messageId !== null && result.messageId !== normalized.messageId)
+    || result.status === "verified" && (!result.requestMatched || !result.readbackMatched || result.reason !== "verified" || !["completed", "uncertain"].includes(result.receiptStatus ?? "") || result.receiptStage !== "terminal" || result.planDigest === null || result.channelId === null || result.messageId === null)) invalidDirectRuntimeEmbedReview()
+  return captured
+}
+const DIRECT_RUNTIME_EMBED_ERROR_CATEGORIES: readonly string[] = Object.freeze(["Error", "WriteCoordinationConflictError", "WriteCoordinationQuarantinedError", "WriteCoordinationStateError", "InteractionRateLimitError", "PolicyError", "DirectMessageEvidenceError", "DirectMessagePlanChangedError", "DirectMessageOperationConflictError"])
+function directRuntimeEmbedErrorCategory(value: string | null | undefined): boolean {
+  if (value === null || value === undefined || DIRECT_RUNTIME_EMBED_ERROR_CATEGORIES.includes(value)) return true
+  const match = /^DiscordApiError\.(unknown|[1-5][0-9]{2})\.(unknown|0|[1-9][0-9]{0,15})$/u.exec(value)
+  return match !== null && (match[2] === "unknown" || Number.isSafeInteger(Number(match[2])))
+}
+function directRuntimeEmbedFailure(error: unknown, request: DirectMessageChangeRequest, expectedDigest?: string): Error {
+  const fallback = () => new RangeError("Execution-time embed operation did not complete with valid reviewed evidence")
+  try {
+    if (!error || typeof error !== "object" || applicationTagUtilTypes.isProxy(error)) return fallback()
+    const prototype = Object.getPrototypeOf(error), own = (key: string): unknown => { const d = Object.getOwnPropertyDescriptor(error, key); return d && Object.hasOwn(d, "value") ? d.value : undefined }
+    const normalized = normalizeDirectMessageChangeRequest(request)
+    if (prototype === DirectMessageExecutionError.prototype) {
+      const parsed = directMessageExecutionResultSchema.safeParse(captureDirectRichEmbedValue(own("result")))
+      if (parsed.success) {
+        const result = parsed.data
+        if (Object.keys(result).length === 1 && ["blocked-audit-failed", "blocked-operation-store-incompatible"].includes(result.status)) return new DirectMessageExecutionError("Execution-time embed operation was blocked", result)
+        const targetMatches = normalized.action !== "edit" || result.channelId === normalized.channelId && result.messageId === normalized.messageId
+        const completionMatches = !result.status.startsWith("completed-") || result.channelId !== null && result.channelId !== undefined && result.messageId !== null && result.messageId !== undefined && result.dispatchStarted !== false
+        if (expectedDigest !== undefined && result.planDigest === expectedDigest && result.action === normalized.action && result.recipientId === normalized.recipientId && result.operationKeyHash === normalized.operationKeyHash
+          && targetMatches && completionMatches && [result.error, result.operationRecordError, result.activityRecordError].every(directRuntimeEmbedErrorCategory)) return new DirectMessageExecutionError("Execution-time embed operation did not complete with a verified outcome", result)
+      }
+    }
+    if (prototype === DirectMessagePlanChangedError.prototype) {
+      const expected = own("expectedDigest"), actual = own("actualDigest")
+      if (typeof expected === "string" && REVIEWED_PLAN_DIGEST_PATTERN.test(expected) && typeof actual === "string" && REVIEWED_PLAN_DIGEST_PATTERN.test(actual)) return new DirectMessagePlanChangedError(expected, actual)
+    }
+    if (prototype === DirectMessageOperationConflictError.prototype) return new DirectMessageOperationConflictError({ status: "unavailable" })
+    if (prototype === WriteCoordinationConflictError.prototype || prototype === WriteCoordinationQuarantinedError.prototype) {
+      const id = own("claimId")
+      if (typeof id === "string" && /^claim_[a-f0-9]{32}$/u.test(id)) return prototype === WriteCoordinationConflictError.prototype ? new WriteCoordinationConflictError(id) : new WriteCoordinationQuarantinedError(id)
+    }
+    if (prototype === DiscordApiError.prototype) {
+      const inheritedCode = Object.getOwnPropertyDescriptor(Object.prototype, "code")
+      if (inheritedCode && (!Object.hasOwn(inheritedCode, "value") || inheritedCode.writable !== true)) return fallback()
+      const status = own("status"), code = own("code"), method = own("method")
+      if (typeof status === "number" && Number.isInteger(status) && status >= 100 && status <= 599) return new DiscordApiError(Object.assign(Object.create(null) as object, { status, ...(typeof code === "number" && Number.isSafeInteger(code) && code >= 0 ? { code } : {}), method: typeof method === "string" && ["GET", "POST", "PATCH", "DELETE"].includes(method) ? method : "GET", route: "/direct-messages/{resource.id}", message: "Execution-time embed provider request failed" }))
+    }
+    if (prototype === PolicyError.prototype) return new PolicyError("Execution-time embed policy is unavailable or denied")
+    return fallback()
+  } catch { return fallback() }
+}
+async function directRuntimeEmbedBoundary<T>(request: DirectMessageChangeRequest, operation: () => Promise<T>, expectedDigest?: string): Promise<T> {
+  try { return await operation() } catch (error) { throw directRuntimeEmbedFailure(error, request, expectedDigest) }
+}
+
 function directMessageRequestStatePayload(
   request: DirectMessageChangeRequest,
   richRequestDigest?: string,
   captionRequestDigest?: string,
+  runtimeRequestDigest?: string,
 ): Readonly<Record<string, unknown>> {
+  if (runtimeRequestDigest !== undefined) return { action: DIRECT_RUNTIME_EMBED_STATE_ACTION, requestDigest: runtimeRequestDigest }
   if (captionRequestDigest !== undefined) return { action: DIRECT_EMBED_CAPTION_STATE_ACTION, requestDigest: captionRequestDigest }
   if (richRequestDigest !== undefined) return { action: "direct-message-rich-embed", requestDigest: richRequestDigest }
   return { ...normalizeDirectMessageChangeRequest(request) }
@@ -18155,13 +18326,23 @@ const directEmbedCaptionRequestStateSchema = z.strictObject({
   requestDigest: z.string().regex(REVIEWED_PLAN_DIGEST_PATTERN),
   planDigest: z.string().regex(REVIEWED_PLAN_DIGEST_PATTERN),
 })
+const directRuntimeEmbedRequestStateSchema = z.strictObject({
+  action: z.literal(DIRECT_RUNTIME_EMBED_STATE_ACTION),
+  requestDigest: z.string().regex(REVIEWED_PLAN_DIGEST_PATTERN),
+  planDigest: z.string().regex(REVIEWED_PLAN_DIGEST_PATTERN),
+})
 function validDirectMessageRequestState(
   value: unknown,
   request: DirectMessageChangeRequest,
   planDigest: string,
   richRequestDigest?: string,
   captionRequestDigest?: string,
+  runtimeRequestDigest?: string,
 ): boolean {
+  if (runtimeRequestDigest !== undefined) {
+    const parsed = directRuntimeEmbedRequestStateSchema.safeParse(value)
+    return parsed.success && parsed.data.planDigest === planDigest && parsed.data.requestDigest === runtimeRequestDigest
+  }
   if (captionRequestDigest !== undefined) {
     const parsed = directEmbedCaptionRequestStateSchema.safeParse(value)
     return parsed.success && parsed.data.planDigest === planDigest && parsed.data.requestDigest === captionRequestDigest
@@ -22784,6 +22965,15 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
   const directEmbedCaptionRequestDigest = (request: DirectMessageChangeRequest) => `hmac-sha256:${createHmac("sha256", directEmbedCaptionRequestKey)
     .update(DIRECT_EMBED_CAPTION_REQUEST_DOMAIN)
     .update(stableString({ ...directEmbedCaptionIdentity, request: normalizeDirectMessageChangeRequest(request) })).digest("hex")}`
+  const directRuntimeEmbedRequestKey = randomBytes(REQUEST_BINDING_KEY_BYTES)
+  const directRuntimeEmbedPin = (key: "expectedApplicationId" | "expectedBotId") => {
+    const descriptor = Object.getOwnPropertyDescriptor(config, key)
+    return descriptor && Object.hasOwn(descriptor, "value") && typeof descriptor.value === "string" ? descriptor.value : undefined
+  }
+  const directRuntimeEmbedIdentity = Object.freeze({ applicationId: directRuntimeEmbedPin("expectedApplicationId"), botId: directRuntimeEmbedPin("expectedBotId") })
+  const directRuntimeEmbedRequestDigest = (request: DirectMessageChangeRequest) => `hmac-sha256:${createHmac("sha256", directRuntimeEmbedRequestKey)
+    .update(DIRECT_RUNTIME_EMBED_REQUEST_DOMAIN)
+    .update(stableString({ ...directRuntimeEmbedIdentity, request: normalizeDirectMessageChangeRequest(request) })).digest("hex")}`
   const guildMediaRequestDigest = (request: GuildMediaChangeRequest) => `hmac-sha256:${createHmac("sha256", guildMediaRequestKey)
     .update("guildcontrol-mcp-guild-media-request.v1\0").update(stableString(normalizeGuildMediaChangeRequest(request))).digest("hex")}`
   const messageAttachmentEditRequestKey = randomBytes(REQUEST_BINDING_KEY_BYTES)
@@ -25037,7 +25227,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "plan_direct_message_change",
     {
       annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
-      description: "Prepare a process-bound keyed plan for one exact private-message send, reply, same-format edit, or irreversible deletion involving one separately configured ordinary Discord user. Send and reply accept plain text, bounded static Components V2, or one independently gated owned local file with optional text. Send additionally accepts bounded classic static embeds; edits can replace known classic text or static embeds with static embeds while preserving omitted/empty plaintext byte-for-byte. The separate rich-embeds send/edit mode also supports exact HTTP(S) title and author links, author icons, thumbnails and images, including media-only rows and full removal of prior destinations. Every canonical destination is reviewed and disclosed to Discord and the exact recipient; Discord may fetch media, while the connector never fetches URLs or establishes remote availability, bytes, rendering or scan-free status. Rich edits preserve omitted/empty plaintext. Edit-only embed-caption replaces just the caption on a known owned static or modeled rich embed, including an explicit empty clear or exact whitespace, while preserving authored embeds and the current reply. New embed reply creation and file composition are unavailable. Callback-free link rows require every exact canonical HTTPS origin in scopes.componentLinkOrigins before recipient or Discord access, expose every normalized destination in the plan, and are never fetched by the connector. Re-verifies pinned identity, exact participants and message ownership when applicable, complete desired body, fresh file bytes and provenance when present, forced empty mentions, fixed anti-spam limits, privacy omissions, transient review reason, and a unique one-shot operation key without writing or persisting private content. Send planning never opens a DM channel.",
+      description: "Prepare a process-bound keyed plan for one exact private-message send, reply, same-format edit, or irreversible deletion involving one separately configured ordinary Discord user. Send and reply accept plain text, bounded static Components V2, or one independently gated owned local file with optional text. Send additionally accepts bounded classic static embeds; edits can replace known classic text or static embeds with static embeds while preserving omitted/empty plaintext byte-for-byte. The separate rich-embeds send/edit mode also supports exact HTTP(S) title and author links, author icons, thumbnails and images, including media-only rows and full removal of prior destinations. Every canonical destination is reviewed and disclosed to Discord and the exact recipient; Discord may fetch media, while the connector never fetches URLs or establishes remote availability, bytes, rendering or scan-free status. Rich edits preserve omitted/empty plaintext. The distinct timed-embed send/edit mode reviews one symbolic execution-now timestamp, captured once during coordinated execution preparation before the pending reservation, not network dispatch or provider time; planning and verification never select a concrete time. Edit-only embed-caption replaces just the caption on a known owned static or modeled rich embed, including an explicit empty clear or exact whitespace, while preserving authored embeds and the current reply. New embed reply creation and file composition are unavailable. Callback-free link rows require every exact canonical HTTPS origin in scopes.componentLinkOrigins before recipient or Discord access, expose every normalized destination in the plan, and are never fetched by the connector. Re-verifies pinned identity, exact participants and message ownership when applicable, complete desired body, fresh file bytes and provenance when present, forced empty mentions, fixed anti-spam limits, privacy omissions, transient review reason, and a unique one-shot operation key without writing or persisting private content. Send planning never opens a DM channel.",
       inputSchema: directMessagePlanInputSchema,
       outputSchema: toolOutputSchema,
       title: "Plan exact Discord private-message change",
@@ -25046,10 +25236,10 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
       input: z.infer<typeof directMessagePlanInputSchema>,
       context,
     ) => {
-      const result = await service.planDirectMessageChange(
-        directMessageRequest(input),
-        { signal: context.mcpReq.signal },
-      )
+      const request = directMessageRequest(input)
+      const result = isDirectRuntimeEmbedRequest(request)
+        ? await directRuntimeEmbedBoundary(request, async () => directRuntimeEmbedPlan(await service.planDirectMessageChange(request, { signal: context.mcpReq.signal }), request, directRuntimeEmbedIdentity))
+        : await service.planDirectMessageChange(request, { signal: context.mcpReq.signal })
       const summary = result.writeRequired
         ? `Discord private-message ${result.action} plan ${result.digest} is ready for recipient ${result.recipient.id}`
         : `Discord private message for recipient ${result.recipient.id} already has the requested body`
@@ -25061,7 +25251,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "verify_direct_message_change",
     {
       annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
-      description: "Verify one exact caller-retained private-message change request against its token-keyed schema-v2 content-free operation receipt and receipt-bound exact Discord message or absence. Receipt target identity and current policy are checked before any receipt-bound Discord read. Static and rich embed verification compares a token-keyed witness of the effective desired content, layout and preserved reply; unresolved pending embed work does not establish request matching. Returns only lifecycle status, exact IDs, hashes, timestamps, and fresh match state; attachment recovery compares receipt-bound size and caller-retained metadata without reopening the local file or downloading Discord content. It never fetches links, writes, reserves, scans private channels, persists or returns message content, or trusts caller-supplied recovery identities.",
+      description: "Verify one exact caller-retained private-message change request against its token-keyed schema-v2 content-free operation receipt and receipt-bound exact Discord message or absence. Receipt target identity and current policy are checked before any receipt-bound Discord read. Static and rich embed verification compares a token-keyed witness of the effective desired content, layout and preserved reply. Timed-embed verification authenticates the observed concrete timestamp against the reserved effective witness and never samples a new clock instant; unresolved pending embed work does not establish request matching. Returns only lifecycle status, exact IDs, hashes, timestamps, and fresh match state; attachment recovery compares receipt-bound size and caller-retained metadata without reopening the local file or downloading Discord content. It never fetches links, writes, reserves, scans private channels, persists or returns message content, or trusts caller-supplied recovery identities.",
       inputSchema: directMessageVerifyInputSchema,
       outputSchema: toolOutputSchema,
       title: "Verify exact Discord private-message operation",
@@ -25070,10 +25260,10 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
       input: z.infer<typeof directMessageVerifyInputSchema>,
       context,
     ) => {
-      const result = await service.verifyDirectMessageChange(
-        directMessageRequest(input),
-        { signal: context.mcpReq.signal },
-      )
+      const request = directMessageRequest(input)
+      const result = isDirectRuntimeEmbedRequest(request)
+        ? await directRuntimeEmbedBoundary(request, async () => directRuntimeEmbedVerification(await service.verifyDirectMessageChange(request, { signal: context.mcpReq.signal }), request))
+        : await service.verifyDirectMessageChange(request, { signal: context.mcpReq.signal })
       return toolResult(
         result,
         `Discord private-message verification is ${result.status} for operation ${result.operationKeyHash}; message=${result.messageId ?? "none"}; reason=${result.reason}`,
@@ -25085,7 +25275,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "execute_direct_message_change",
     {
       annotations: NON_IDEMPOTENT_DESTRUCTIVE_ANNOTATIONS,
-      description: "Execute one exact reviewed private-message text, static Components V2, or single owned-file send or reply, classic static or linked/media rich embed send/edit, exact embed-caption editing with retained authored embeds and reply, same-format text or Components V2 edit, or irreversible supported-message deletion only after a fresh matching plan, current exact link-origin enforcement for Components V2, every reviewed rich embed destination, and signed interactive approval. Durably coordinates exact user, channel, and message resources; reserves a schema-v2 one-shot request-bound receipt; records content-free pending evidence before contact; applies fixed anti-spam limits and empty mentions; checkpoints newly opened channels and dispatched message IDs; performs no automatic mutation retry; and requires exact presentation, body, receipt-bound attachment metadata, or absence readback. Indeterminate mutation outcomes require verify_direct_message_change. A matching completed receipt can support read-only recovery despite terminal activity failure; target coordination does not independently compare the stable effective request witness.",
+      description: "Execute one exact reviewed private-message text, static Components V2, or single owned-file send or reply, classic static or linked/media rich embed send/edit, symbolic execution-now single timed-embed send/edit, exact embed-caption editing with retained authored embeds and reply, same-format text or Components V2 edit, or irreversible supported-message deletion only after a fresh matching plan, current exact link-origin enforcement for Components V2, every reviewed rich embed destination, and signed interactive approval. Durably coordinates exact user, channel, and message resources; reserves a schema-v2 one-shot request-bound receipt; records content-free pending evidence before contact; applies fixed anti-spam limits and empty mentions; checkpoints newly opened channels and dispatched message IDs; performs no automatic mutation retry; and requires exact presentation, body, receipt-bound attachment metadata, or absence readback. Indeterminate mutation outcomes require verify_direct_message_change. A matching completed receipt can support read-only recovery despite terminal activity failure; target coordination does not independently compare the stable effective request witness.",
       inputSchema: directMessageExecuteInputSchema,
       outputSchema: toolOutputSchema,
       title: "Execute reviewed Discord private-message change",
@@ -25099,6 +25289,8 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
         ? directRichMessageRequestDigest(request) : undefined
       const captionRequestDigest = request.action === "edit" && request.message.kind === "embed-caption"
         ? directEmbedCaptionRequestDigest(request) : undefined
+      const runtimeRequestDigest = (request.action === "send" || request.action === "edit") && request.message.kind === "timed-embed"
+        ? directRuntimeEmbedRequestDigest(request) : undefined
       return runReviewedToolExecution({
         confirmation: {
           approvalRequiredReason: "Discord private-message change requires explicit approval of the displayed exact plan",
@@ -25107,17 +25299,16 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
               ? "Discord private-message confirmation was canceled"
               : "Discord private-message confirmation was declined"
           },
-          invalidStateReason: "Signed confirmation state does not match the exact private-message action, recipient, channel and target when present, text, static or rich embeds with every exact linked/media destination and preserve-or-replace content intent, caption-only exact replacement and preservation review, static Components V2, or owned-file body, transient review reason, acknowledgement, one-shot operation key, or plan digest",
+          invalidStateReason: "Signed confirmation state does not match the exact private-message action, recipient, channel and target when present, text, static or rich embeds with every exact linked/media destination and preserve-or-replace content intent, caption-only exact replacement and preservation review, symbolic execution-now timestamp and authored timed embed, static Components V2, or owned-file body, transient review reason, acknowledgement, one-shot operation key, or plan digest",
           key: DIRECT_MESSAGE_CONFIRMATION_KEY,
           message: directMessageConfirmationMessage,
           missingStateReason: "Discord confirmation responses require signed request state",
           requestedSchema: directMessageConfirmationRequestSchema,
         },
-        execute: (planDigest) => service.executeDirectMessageChange(
-          request,
-          planDigest,
-          { signal: context.mcpReq.signal },
-        ),
+        execute: (planDigest) => {
+          return runtimeRequestDigest === undefined ? service.executeDirectMessageChange(request, planDigest, { signal: context.mcpReq.signal })
+            : directRuntimeEmbedBoundary(request, async () => directRuntimeEmbedResult(await service.executeDirectMessageChange(request, planDigest, { signal: context.mcpReq.signal }), request, planDigest), planDigest)
+        },
         inputResponses: context.mcpReq.inputResponses,
         mintRequestState: (payload) => requestStateCodec.mint(payload, context),
         outcome: (planDigest, status, reason) => directMessageConfirmationOutcome(
@@ -25126,9 +25317,10 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
           status,
           reason,
         ),
-        plan: () => service.planDirectMessageChange(request, {
-          signal: context.mcpReq.signal,
-        }),
+        plan: () => {
+          return runtimeRequestDigest === undefined ? service.planDirectMessageChange(request, { signal: context.mcpReq.signal })
+            : directRuntimeEmbedBoundary(request, async () => directRuntimeEmbedPlan(await service.planDirectMessageChange(request, { signal: context.mcpReq.signal }), request, directRuntimeEmbedIdentity))
+        },
         planChanged(plan, expectedPlanDigest) {
           const normalized = normalizeDirectMessageChangeRequest(request)
           const result = {
@@ -25150,7 +25342,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
         planDigest: input.planDigest,
         render: toolResult,
         requestState: context.mcpReq.requestState(),
-        requestStatePayload: directMessageRequestStatePayload(request, richRequestDigest, captionRequestDigest),
+        requestStatePayload: directMessageRequestStatePayload(request, richRequestDigest, captionRequestDigest, runtimeRequestDigest),
         summarizeExecution(result) {
           const recovery = result.recovered ? " from its verified receipt" : ""
           return `Discord private-message ${result.action} completed${recovery}; recipient=${result.recipientId}; channel=${result.channelId ?? "none"}; message=${result.messageId ?? "none"}`
@@ -25164,6 +25356,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
           planDigest,
           richRequestDigest,
           captionRequestDigest,
+          runtimeRequestDigest,
         ),
       })
     }, secrets, observability),
