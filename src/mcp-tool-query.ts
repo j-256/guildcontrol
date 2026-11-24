@@ -4,6 +4,7 @@ import {
   MCP_DISCOVERY_QUERY_CONCEPTS,
   MCP_DISCOVERY_QUERY_AUDIT_LOG_FORMS,
   MCP_DISCOVERY_QUERY_COURTESY,
+  MCP_DISCOVERY_QUERY_LITERAL_GLOSSES,
   MCP_DISCOVERY_QUERY_NEGATIVES,
   MCP_DISCOVERY_QUERY_VOCABULARY,
   type McpDiscoveryLexiconLanguage,
@@ -30,7 +31,7 @@ export type PreparedMcpDiscoveryQuery = Readonly<{ mode: 'legacy'; evidence: nul
   readOnlyIntent: boolean;
 }>;
 
-type Entry = Readonly<{ text: string; kind: 'alias' | 'courtesy' | 'negative'; concept: McpDiscoveryQueryConcept | null; extraTerms?: readonly string[]; languages: readonly McpDiscoveryLexiconLanguage[] }>;
+type Entry = Readonly<{ text: string; kind: 'alias' | 'literal' | 'courtesy' | 'negative'; concept: McpDiscoveryQueryConcept | null; literalTerm?: string; extraTerms?: readonly string[]; languages: readonly McpDiscoveryLexiconLanguage[] }>;
 const LEGACY = Object.freeze({ mode: 'legacy', evidence: null } as const);
 const UNKNOWN_SCORING_UNIT = '\ufffd';
 const ENGLISH_IDENTITIES = new Set(['read', 'list', 'recent', 'search', 'create', 'build', 'delete', 'assign', 'send', 'edit', 'message', 'messages', 'channel', 'channels', 'role', 'roles', 'member', 'members', 'guild', 'guilds', 'event', 'events', 'audit', 'permission', 'permissions', 'pin', 'pins', 'invite', 'invites', 'invitation', 'invitations', 'automod', 'server', 'servers']);
@@ -54,8 +55,8 @@ function boundedMatch(text: string, offset: number, entry: Entry): boolean {
 function compileEntries(): readonly Entry[] {
   const auditLogForms = new Set(MCP_DISCOVERY_QUERY_AUDIT_LOG_FORMS.map(normalize));
   const surfaceKinds = new Map<string, Entry['kind']>();
-  const entries = new Map<string, { text: string; kind: Entry['kind']; concept: McpDiscoveryQueryConcept | null; extraTerms?: readonly string[]; languages: Set<McpDiscoveryLexiconLanguage> }>();
-  function add(surface: string, kind: Entry['kind'], concept: McpDiscoveryQueryConcept | null, language: McpDiscoveryLexiconLanguage): void {
+  const entries = new Map<string, { text: string; kind: Entry['kind']; concept: McpDiscoveryQueryConcept | null; literalTerm?: string; extraTerms?: readonly string[]; languages: Set<McpDiscoveryLexiconLanguage> }>();
+  function add(surface: string, kind: Entry['kind'], concept: McpDiscoveryQueryConcept | null, language: McpDiscoveryLexiconLanguage, literalTerm?: string): void {
     const text = normalize(surface);
     if (!text) return;
     if ([...text].length > MCP_DISCOVERY_QUERY_LIMITS.aliasCodePoints) invalidQuery();
@@ -66,10 +67,11 @@ function compileEntries(): readonly Entry[] {
     const key = `${kind}:${text}`;
     const existing = entries.get(key);
     if (existing) {
-      if (existing.concept !== concept) invalidQuery();
+      if (existing.concept !== concept || existing.literalTerm !== literalTerm) invalidQuery();
       existing.languages.add(language);
-    } else entries.set(key, { text, kind, concept, languages: new Set([language]) });
+    } else entries.set(key, { text, kind, concept, ...(literalTerm === undefined ? {} : { literalTerm }), languages: new Set([language]) });
   }
+  for (const gloss of MCP_DISCOVERY_QUERY_LITERAL_GLOSSES) add(gloss.surface, 'literal', null, gloss.language, gloss.value);
   for (const language of MCP_DISCOVERY_LEXICON_LANGUAGES) {
     const vocabulary = MCP_DISCOVERY_QUERY_VOCABULARY[language];
     if (vocabulary.length !== MCP_DISCOVERY_QUERY_CONCEPTS.length) invalidQuery();
@@ -81,7 +83,7 @@ function compileEntries(): readonly Entry[] {
   return Object.freeze([...entries.values()].map((entry) => Object.freeze({ ...entry, ...(entry.kind === 'alias' && entry.concept === 'audit' && auditLogForms.has(entry.text) ? { extraTerms: Object.freeze(['log']) } : {}), languages: Object.freeze(MCP_DISCOVERY_LEXICON_LANGUAGES.filter((language) => entry.languages.has(language))) })).sort((a, b) => b.text.length - a.text.length || (a.text < b.text ? -1 : a.text > b.text ? 1 : 0)));
 }
 const ENTRIES = compileEntries();
-const ALIASES = ENTRIES.filter((entry) => entry.kind === 'alias');
+const LEXICAL_ENTRIES = ENTRIES.filter((entry) => entry.kind === 'alias' || entry.kind === 'literal');
 const NEGATIVES: readonly Entry[] = Object.freeze([
   ...ENTRIES.filter((entry) => entry.kind === 'negative'),
   ...['do not', "don't", 'not', 'never', 'without'].map((text): Entry => Object.freeze({ text: normalize(text), kind: 'negative', concept: null, languages: Object.freeze([]) })),
@@ -129,6 +131,9 @@ export function prepareMcpDiscoveryQuery(query: string | undefined): PreparedMcp
   let negative = false;
   const emittedTerms = new Set<string>();
   const emittedAliasConcepts = new Set<string>();
+  const emittedLiteralWords = new Set<string>();
+  let segmentForeignBuild = false;
+  let segmentNarrowResource = false;
   function emit(kind: 'literal' | 'alias', value: string): void {
     if (emittedTerms.has(value)) return;
     if (emittedTerms.size >= MCP_DISCOVERY_QUERY_LIMITS.canonicalTerms) termOverflow = true;
@@ -136,18 +141,26 @@ export function prepareMcpDiscoveryQuery(query: string | undefined): PreparedMcp
     units.push(Object.freeze({ kind, value }));
     if (kind === 'literal') literalTermCount++;
   }
+  function emitConcept(concept: McpDiscoveryQueryConcept, extraTerms: readonly string[] = []): void {
+    const before = emittedTerms.size;
+    emit('alias', concept);
+    for (const term of extraTerms) emit('alias', term);
+    if (emittedTerms.size > before && !emittedAliasConcepts.has(concept)) {
+      emittedAliasConcepts.add(concept);
+      matchedAliasCount++;
+    }
+  }
   for (let offset = 0; offset < text.length;) {
     if (text[offset] === ' ') { offset++; continue; }
-    const alias = ALIASES.find((entry) => boundedMatch(text, offset, entry));
+    const alias = LEXICAL_ENTRIES.find((entry) => boundedMatch(text, offset, entry));
     if (alias) {
       recognized = true;
       for (const language of alias.languages) languages.add(language);
-      const before = emittedTerms.size;
-      emit('alias', alias.concept!);
-      for (const term of alias.extraTerms || []) emit('alias', term);
-      if (emittedTerms.size > before && !emittedAliasConcepts.has(alias.concept!)) {
-        emittedAliasConcepts.add(alias.concept!);
-        matchedAliasCount++;
+      if (alias.kind === 'literal') emit('literal', alias.literalTerm!);
+      else {
+        emitConcept(alias.concept!, alias.extraTerms);
+        if (alias.concept === 'build') segmentForeignBuild = true;
+        if (PRIMARY_ENTITIES.has(alias.concept!)) segmentNarrowResource = true;
       }
       offset += alias.text.length;
       continue;
@@ -165,9 +178,16 @@ export function prepareMcpDiscoveryQuery(query: string | undefined): PreparedMcp
       let end = offset + 1;
       while (end < text.length && ASCII_WORD.test(text[end]!)) end++;
       const word = text.slice(offset, end);
-      if (/[a-z0-9]/u.test(word)) emit('literal', word);
+      if (/[a-z0-9]/u.test(word) && !emittedLiteralWords.has(word)) {
+        emittedLiteralWords.add(word);
+        if (segmentForeignBuild && !segmentNarrowResource && (word === 'server' || word === 'servers')) emitConcept('guild');
+        else emit('literal', word);
+      }
+      if (PRIMARY_ENTITIES.has(word)) segmentNarrowResource = true;
       offset = end;
     } else {
+      segmentForeignBuild = false;
+      segmentNarrowResource = false;
       if (unknownScriptUnits >= MCP_DISCOVERY_QUERY_LIMITS.unknownUnits) invalidQuery();
       units.push(Object.freeze({ kind: 'unknown', ordinal: unknownScriptUnits++ }));
       do {

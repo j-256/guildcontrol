@@ -234,3 +234,40 @@ test('query compiler applies Latin whole-word boundaries to astral code points',
   assert.deepEqual(values(`eliminar ${latin} mensajes`).filter((value) => value !== latin), ['delete', 'message']);
   assert.deepEqual(values('删除eliminar'), ['delete']);
 });
+
+test('query compiler retains a complete Vietnamese topic as one unmatched literal', () => {
+  const result = prepare('tìm kiếm tin nhắn giải đấu');
+  assert.deepEqual(result.units, [{ kind: 'alias', value: 'search' }, { kind: 'alias', value: 'message' }, { kind: 'literal', value: 'tournament' }]);
+  assert.equal(result.readOnlyIntent, true);
+  assert.deepEqual(result.evidence, { version: 'guildcontrol-mcp-discovery-query.v1', mode: 'curated-aliases', lexicons: ['vi'], matchedAliasCount: 2, literalTermCount: 1, unknownScriptUnits: 0 });
+  assert.deepEqual(values('tìm tournament giải đấu tournament'), ['search', 'tournament']);
+  assert.equal(prepare('không tìm giải đấu').mode, 'unrecognized');
+});
+
+test('query compiler recognizes complete Vietnamese voice channel phrases without dropping a bare connector', () => {
+  assert.deepEqual(values('dựng máy chủ có kênh thoại'), ['build', 'guild', 'channel']);
+  assert.deepEqual(values('kênh thoại'), ['channel']);
+  assert.deepEqual(values('lire co messagerie'), ['read', 'co', 'message']);
+  assert.deepEqual(values('dựng co máy chủ'), ['build', 'co', 'guild']);
+  assert.deepEqual(values('dựng gaming có kênh thoại kiểm duyệt'), ['build', 'gaming', 'channel', 'kiem', 'duyet']);
+});
+
+test('query compiler canonicalizes Server only in a foreign guild construction segment', () => {
+  assert.deepEqual(values('baue einen Server'), ['build', 'guild']);
+  assert.deepEqual(values('baue Server zum Spielen'), ['build', 'guild', 'spielen']);
+  for (const query of ['build a server', 'Server', 'build servers']) assert.deepEqual(prepare(query), { mode: 'legacy', evidence: null });
+  assert.deepEqual(values('lire Server'), ['read', 'server']);
+  assert.deepEqual(values('liste Server'), ['list', 'server']);
+  assert.deepEqual(values('Server baue'), ['server', 'build']);
+  assert.deepEqual(values('baue role Server'), ['build', 'role', 'server']);
+  assert.deepEqual(values('kanal baue Server'), ['channel', 'build', 'server']);
+  assert.deepEqual(prepare('baue 未 Server').units, [{ kind: 'alias', value: 'build' }, { kind: 'unknown', ordinal: 0 }, { kind: 'literal', value: 'server' }]);
+  assert.equal(prepare('nicht baue Server').mode, 'unrecognized');
+});
+
+test('query compiler preserves global literal and canonical dedup around construction contexts', () => {
+  assert.deepEqual(values('baue Server server guild'), ['build', 'guild']);
+  assert.deepEqual(values('guild baue Server servers'), ['guild', 'build']);
+  assert.deepEqual(values('server baue server'), ['server', 'build']);
+  assert.deepEqual(prepare('baue Server 未 Server').units, [{ kind: 'alias', value: 'build' }, { kind: 'alias', value: 'guild' }, { kind: 'unknown', ordinal: 0 }]);
+});
