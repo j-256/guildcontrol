@@ -34,6 +34,7 @@ import {
 } from "./invite-target-change.js"
 import { encodeInviteTargetReplacementCsv } from "./invite-target-replacement.js"
 import { captureNativeRequestOptions } from "./native-request-options.js"
+import { assertCompiledDirectRichEmbedLayout, captureDirectRichEmbedValue, DIRECT_RICH_EMBED_LIMITS, type DiscordDirectRichEmbed } from "./direct-rich-embed.js"
 import { canonicalGuildSecurityAuditId, captureGuildSecurityAuditRequestOptions, assertGuildSecurityAuditNotAborted, parseGuildSecurityAuditNativeJson, projectGuildSecurityEvidence, projectGuildSecurityInvites, GUILD_SECURITY_AUDIT_NATIVE_LIMITS, type GuildSecurityEvidence, type GuildSecurityInviteEvidence } from "./guild-security-audit-native.js"
 import { encodeDiscordAuditReason } from "./write-input.js"
 export { encodeDiscordAuditReason } from "./write-input.js"
@@ -1449,6 +1450,17 @@ export interface EditDirectEmbedMessageInput {
   embeds: readonly DiscordStaticEmbed[]
 }
 
+export interface CreateDirectRichEmbedMessageInput {
+  content?: string
+  embeds: readonly DiscordDirectRichEmbed[]
+  nonce: string
+}
+
+export interface EditDirectRichEmbedMessageInput {
+  content: string
+  embeds: readonly DiscordDirectRichEmbed[]
+}
+
 export interface CreateDirectComponentMessageInput {
   components: readonly DiscordStaticComponent[]
   nonce: string
@@ -1920,6 +1932,18 @@ function errorBody(value: unknown): DiscordErrorBody | undefined {
   return value as DiscordErrorBody
 }
 
+function directRichEmbedErrorBody(value: unknown): DiscordErrorBody | undefined {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return undefined
+  const result = Object.create(null) as DiscordErrorBody
+  const code = Object.getOwnPropertyDescriptor(value, "code")
+  if (code && Object.hasOwn(code, "value") && code.enumerable
+    && typeof code.value === "number" && Number.isSafeInteger(code.value) && code.value >= 0) result.code = code.value as number
+  const retry = Object.getOwnPropertyDescriptor(value, "retry_after")
+  if (retry && Object.hasOwn(retry, "value") && retry.enumerable
+    && typeof retry.value === "number" && Number.isFinite(retry.value) && retry.value >= 0) result.retry_after = retry.value as number
+  return result
+}
+
 function parseJson(text: string): unknown {
   if (!text) return undefined
   try {
@@ -2012,6 +2036,8 @@ const DIRECT_STATIC_EMBED_SNAPSHOT_LIMITS = Object.freeze({
 })
 
 const NUMERIC_PROVIDER_CODE_OPERATIONS: ReadonlySet<DiscordRestOperation> = new Set([
+  "create_direct_rich_embed_message",
+  "edit_direct_rich_embed_message",
   "get_guild_security_evidence",
   "list_guild_security_invites",
   "get_message_for_attachment_edit",
@@ -2073,6 +2099,8 @@ const NUMERIC_PROVIDER_CODE_OPERATIONS: ReadonlySet<DiscordRestOperation> = new 
 ])
 
 const CONTENT_SENSITIVE_REST_OPERATIONS: ReadonlySet<DiscordRestOperation> = new Set([
+  "create_direct_rich_embed_message",
+  "edit_direct_rich_embed_message",
   "get_guild_security_evidence",
   "list_guild_security_invites",
   "get_message_for_attachment_edit",
@@ -7604,6 +7632,75 @@ function directStaticEmbedBody(
   }
 }
 
+function directRichEmbedBody(
+  value: CreateDirectRichEmbedMessageInput | EditDirectRichEmbedMessageInput,
+  create: boolean,
+): Readonly<Record<string, unknown>> {
+  try {
+    const input = captureDirectRichEmbedValue(value)
+    if (!input || typeof input !== "object" || Array.isArray(input)) throw new RangeError()
+    const allowed = create ? ["content", "embeds", "nonce"] : ["content", "embeds"]
+    if (Object.keys(input).some(key => !allowed.includes(key))
+      || !Object.hasOwn(input, "embeds")
+      || !create && !Object.hasOwn(input, "content")) throw new RangeError()
+    assertCompiledDirectRichEmbedLayout(input.embeds)
+    const hasContent = Object.hasOwn(input, "content")
+    const content = hasContent ? input.content : undefined
+    if (hasContent && (typeof content !== "string"
+      || create && content.length === 0
+      || content.length > DISCORD_LIMITS.messageContentCharacters
+      || DIRECT_STATIC_EMBED_CONTENT_CONTROL_PATTERN.test(content)
+      || /https?:\/\//iu.test(content))) throw new RangeError()
+    const body = Object.assign(Object.create(null) as Record<string, unknown>, {
+      allowed_mentions: { parse: [], roles: [], users: [], replied_user: false },
+      ...(hasContent ? { content } : {}),
+      embeds: input.embeds,
+    })
+    if (create) {
+      const nonce = (input as CreateDirectRichEmbedMessageInput).nonce
+      if (!Object.hasOwn(input, "nonce") || typeof nonce !== "string"
+        || !/^[A-Za-z0-9_-]+$/u.test(nonce)
+        || nonce.length > DISCORD_LIMITS.messageNonceCharacters) throw new RangeError()
+      body.enforce_nonce = true
+      body.nonce = nonce
+    }
+    if (new TextEncoder().encode(JSON.stringify(body)).byteLength > DIRECT_RICH_EMBED_LIMITS.requestBytes) throw new RangeError()
+    return Object.freeze(body)
+  } catch { throw new RangeError("Discord direct rich embed input is invalid or unavailable") }
+}
+
+function directRichEmbedOptions(value: RequestOptions): Readonly<RequestOptions> {
+  try {
+    if (!value || typeof value !== "object" || utilTypes.isProxy(value)) throw new RangeError()
+    const prototype = Object.getPrototypeOf(value)
+    if (prototype !== Object.prototype && prototype !== null
+      || Object.getPrototypeOf(Object.prototype) !== null
+      || prototype === Object.prototype && !Object.hasOwn(value, "signal") && Object.hasOwn(Object.prototype, "signal")) throw new RangeError()
+    return captureNativeRequestOptions(value)
+  } catch { throw new RangeError("Discord direct rich embed options are invalid or unavailable") }
+}
+
+function directRichEmbedIdentity(value: unknown): string {
+  try {
+    if (typeof value !== "string") throw new RangeError()
+    assertCanonicalPositiveSnowflake(value, "Discord direct rich embed identity")
+    return value
+  } catch { throw new RangeError("Discord direct rich embed identity is invalid or unavailable") }
+}
+
+function assertDirectRichEmbedNotAborted(options: Readonly<RequestOptions>): void {
+  const signal = Object.getOwnPropertyDescriptor(options, "signal")?.value as AbortSignal | undefined
+  if (signal && NATIVE_CREATION_SIGNAL_ABORTED.call(signal)) throw new DiscordTransportError("Discord direct rich embed request was cancelled", "cancelled")
+}
+
+function capturedDirectRichEmbedMessage(value: unknown): DiscordMessage {
+  try {
+    const captured = captureDirectRichEmbedValue(value)
+    if (!captured || typeof captured !== "object" || Array.isArray(captured)) throw new RangeError()
+    return captured as DiscordMessage
+  } catch { throw new DiscordTransportError("Discord direct rich embed response is invalid or unavailable", "discord-client-error") }
+}
+
 function assertInteractionToken(value: string): void {
   if (!/^[A-Za-z0-9._~-]{1,512}$/.test(value)) {
     throw new RangeError("Discord Interaction token is invalid")
@@ -10772,7 +10869,8 @@ export class DiscordClient {
             signal,
           }
           if (operation === "get_message_for_attachment_edit" || operation === "edit_message_attachments"
-            || operation === "get_guild_security_evidence" || operation === "list_guild_security_invites") Object.setPrototypeOf(requestInit, null)
+            || operation === "get_guild_security_evidence" || operation === "list_guild_security_invites"
+            || operation === "create_direct_rich_embed_message" || operation === "edit_direct_rich_embed_message") Object.setPrototypeOf(requestInit, null)
           if (body !== undefined) requestInit.body = body
           response = await this.#fetch(url, requestInit)
         } catch (error) {
@@ -10830,7 +10928,9 @@ export class DiscordClient {
           )
         }
         const parsedBody = parseJson(responseText)
-        const discordError = errorBody(parsedBody)
+        const discordError = operation === "create_direct_rich_embed_message" || operation === "edit_direct_rich_embed_message"
+          ? directRichEmbedErrorBody(parsedBody)
+          : errorBody(parsedBody)
         const retryAfterMs = response.status === 429
           ? retryAfterMilliseconds(discordError, response.headers)
           : undefined
@@ -10870,7 +10970,7 @@ export class DiscordClient {
           const code = NUMERIC_PROVIDER_CODE_OPERATIONS.has(operation) || guildLocalePrivateDiagnostics
             ? typeof rawCode === "number" && Number.isSafeInteger(rawCode) && rawCode >= 0 ? rawCode : undefined
             : discordError?.code
-          throw new DiscordApiError({
+          const errorOptions = {
             ...(code !== undefined ? { code } : {}),
             message: redactText(
               `Discord API ${method} ${diagnosticRoute} returned ${response.status}${attempt > 0 ? ` after ${attempt + 1} attempts` : ""}: ${detail}`,
@@ -10880,7 +10980,9 @@ export class DiscordClient {
             ...(retryAfterMs !== undefined ? { retryAfterMs } : {}),
             route: diagnosticRoute,
             status: response.status,
-          })
+          }
+          if (operation === "create_direct_rich_embed_message" || operation === "edit_direct_rich_embed_message") Object.setPrototypeOf(errorOptions, null)
+          throw new DiscordApiError(errorOptions)
         }
 
         if (
@@ -17010,6 +17112,30 @@ export class DiscordClient {
     })
   }
 
+  async createDirectRichEmbedMessage(
+    channelId: string,
+    input: CreateDirectRichEmbedMessageInput,
+    options: RequestOptions = {},
+  ): Promise<DiscordMessage> {
+    const channel = directRichEmbedIdentity(channelId)
+    const body = directRichEmbedBody(input, true)
+    const capturedOptions = directRichEmbedOptions(options)
+    assertDirectRichEmbedNotAborted(capturedOptions)
+    const raw: unknown = await this.#request("create_direct_rich_embed_message", `/channels/${channel}/messages`, Object.assign(Object.create(null) as RequestParameters, {
+      ...capturedOptions,
+      automaticRateLimitRetry: false,
+      body,
+      diagnosticRoute: "/channels/{channel.id}/messages",
+      expectedSuccessStatus: 200,
+      maxResponseBytes: DIRECT_RICH_EMBED_LIMITS.responseBytes,
+      suppressFailureCause: true,
+    }))
+    assertDirectRichEmbedNotAborted(capturedOptions)
+    const captured = capturedDirectRichEmbedMessage(raw)
+    assertDirectRichEmbedNotAborted(capturedOptions)
+    return captured
+  }
+
   createDirectComponentMessage(
     channelId: string,
     input: CreateDirectComponentMessageInput,
@@ -17576,6 +17702,32 @@ export class DiscordClient {
       maxResponseBytes: DIRECT_MESSAGE_RESPONSE_LIMITS.messageBytes,
       suppressFailureCause: true,
     })
+  }
+
+  async editDirectRichEmbedMessage(
+    channelId: string,
+    messageId: string,
+    input: EditDirectRichEmbedMessageInput,
+    options: RequestOptions = {},
+  ): Promise<DiscordMessage> {
+    const channel = directRichEmbedIdentity(channelId)
+    const message = directRichEmbedIdentity(messageId)
+    const body = directRichEmbedBody(input, false)
+    const capturedOptions = directRichEmbedOptions(options)
+    assertDirectRichEmbedNotAborted(capturedOptions)
+    const raw: unknown = await this.#request("edit_direct_rich_embed_message", `/channels/${channel}/messages/${message}`, Object.assign(Object.create(null) as RequestParameters, {
+      ...capturedOptions,
+      automaticRateLimitRetry: false,
+      body,
+      diagnosticRoute: "/channels/{channel.id}/messages/{message.id}",
+      expectedSuccessStatus: 200,
+      maxResponseBytes: DIRECT_RICH_EMBED_LIMITS.responseBytes,
+      suppressFailureCause: true,
+    }))
+    assertDirectRichEmbedNotAborted(capturedOptions)
+    const captured = capturedDirectRichEmbedMessage(raw)
+    assertDirectRichEmbedNotAborted(capturedOptions)
+    return captured
   }
 
   editDirectComponentMessage(

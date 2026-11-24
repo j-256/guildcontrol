@@ -471,7 +471,7 @@ test("authored command inspection maps to exact transient definitions without wr
   }
 })
 
-test("PaSympa embed DM tools map to reviewed static fields with preserved edit text", async () => {
+test("PaSympa embed DM tools map to reviewed static and linked media fields with preserved edit text", async () => {
   const plan = await createMigrationPlan("pasympa@2.4.0", { checkCatalog: checkDiscordCatalog })
   for (const name of ["discord_send_dm_embed", "discord_edit_dm_embed"]) {
     const mapping = plan.mappings.find(({ sourceTools }) => sourceTools.includes(name))
@@ -479,8 +479,8 @@ test("PaSympa embed DM tools map to reviewed static fields with preserved edit t
     assert.equal(mapping.disposition, "review-required")
     for (const tool of ["plan_direct_message_change", "execute_direct_message_change", "verify_direct_message_change", "get_direct_message"] as const) assert.ok(mapping.targetTools.includes(tool))
     assert.match(mapping.instruction, /omitted or empty.*preserves.*plaintext/u)
-    assert.match(mapping.instruction, /media.*remain unsupported/u)
-    assert.match(mapping.instruction, /new embed replies/u)
+    for (const field of ["titleUrl", "authorUrl", "authorIconUrl", "imageUrl", "thumbnailUrl"]) assert.ok(mapping.instruction.includes(field))
+    assert.match(mapping.instruction, /New embed replies, full embed removal, explicit plaintext clearing and file composition remain unsupported/u)
   }
 })
 
