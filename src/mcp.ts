@@ -35471,7 +35471,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "plan_bulk_member_role_change",
     {
       annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
-      description: "Prepare a process-bound keyed plan to add or remove one exact role across 2-25 exact Discord members. Requires independent exact batch guild and role scope, reuses the complete single-member hierarchy and direct-channel permission analysis for every target, rejects mixed common evidence, validates durable child checkpoints, and returns a canonical execution frontier without writing or persisting Discord names or reasons.",
+      description: `Prepare a process-bound keyed plan to add or remove one exact role across 2-${CONNECTOR_LIMITS.bulkMemberRoleTargets} exact Discord members. Requires independent exact batch guild and role scope, reuses the complete single-member hierarchy and direct-channel permission analysis for every target, rejects mixed common evidence, validates durable child checkpoints, and returns a canonical execution frontier without writing or persisting Discord names or reasons.`,
       inputSchema: bulkMemberRolePlanInputSchema,
       outputSchema: toolOutputSchema,
       title: "Plan reviewed Discord bulk member role change",

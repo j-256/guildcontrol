@@ -46125,3 +46125,62 @@ test("MCP reusable invite signed consent binds policy acknowledgement without gr
   const accepted = await fixture.client.request({ method: "tools/call", params: { name: "execute_invite_target_change", arguments: request, requestState: initial.requestState, inputResponses } }, specTypeSchemas.CallToolResult)
   assert.equal(structuredContent(accepted).status, "completed")
 })
+
+
+const LARGE_PROTOCOL_ROLE_BATCH = 100
+function largeProtocolRoleTargets(): string[] {
+  return Array.from({ length: LARGE_PROTOCOL_ROLE_BATCH }, (_, index) => (700_000_000_000_001_000n + BigInt(index)).toString())
+}
+
+test("MCP hundred-member role schema and plan preserve every exact target and reject expansion", async context => {
+  const { client, calls } = await connectedFixture(context)
+  const users = largeProtocolRoleTargets()
+  const listed = await client.listTools()
+  for (const name of ["plan_bulk_member_role_change", "execute_bulk_member_role_change"]) {
+    const schema = listedTool(listed.tools, name).inputSchema
+    assert.equal((schema.properties?.userIds as { maxItems?: number })?.maxItems, LARGE_PROTOCOL_ROLE_BATCH)
+  }
+  const input = { action: "add", auditReason: AUDIT_REASON, guildId: GUILD_ID, operationKey: BULK_MEMBER_ROLE_OPERATION_KEY, roleId: ROLE_ID, userIds: [...users].reverse() }
+  const planned = await client.callTool({ name: "plan_bulk_member_role_change", arguments: input })
+  assert.notEqual(planned.isError, true)
+  const plan = structuredContent(planned)
+  assert.equal(plan.targetCount, LARGE_PROTOCOL_ROLE_BATCH)
+  assert.deepEqual((plan.targets as Array<{ userId: string }>).map(value => value.userId), users)
+  assert.deepEqual((plan.executionFrontier as { userIds: string[] }).userIds, users)
+  const excessive = await client.callTool({ name: "plan_bulk_member_role_change", arguments: { ...input, userIds: [...users, "700000000000001999"] } })
+  assert.equal(excessive.isError, true)
+  assert.equal(calls.bulkMemberRolePlan, 1)
+  assert.equal(calls.bulkMemberRoleExecute, 0)
+})
+
+test("MCP hundred-member role prompt remains complete and plan-only", async context => {
+  const { client, calls } = await connectedFixture(context)
+  const users = largeProtocolRoleTargets()
+  const input = { action: "add", auditReason: AUDIT_REASON, guildId: GUILD_ID, operationKey: BULK_MEMBER_ROLE_OPERATION_KEY, roleId: ROLE_ID, userIds: users.join(",") }
+  const prompt = await client.getPrompt({ name: "review_bulk_member_role_change", arguments: input })
+  const text = JSON.stringify(prompt)
+  for (const user of users) assert.ok(text.includes(user))
+  assert.match(text, /Stop after reviewing the frontier/)
+  await assert.rejects(() => client.getPrompt({ name: "review_bulk_member_role_change", arguments: { ...input, userIds: [...users, "700000000000001999"].join(",") } }))
+  assert.equal(calls.bulkMemberRolePlan, 0)
+  assert.equal(calls.bulkMemberRoleExecute, 0)
+})
+
+test("MCP hundred-member signed approval binds the final target and permits canonical reordering", async context => {
+  const target = await connectedModernStdioFixture(context)
+  const users = largeProtocolRoleTargets()
+  const input = { action: "add" as const, auditReason: AUDIT_REASON, guildId: GUILD_ID, operationKey: BULK_MEMBER_ROLE_OPERATION_KEY, planDigest: DIGEST, roleId: ROLE_ID, userIds: users }
+  const initial = await target.client.request({ method: "tools/call", params: { name: "execute_bulk_member_role_change", arguments: input } }, withInputRequired(specTypeSchemas.CallToolResult), { allowInputRequired: true })
+  assert.equal(initial.resultType, "input_required")
+  assert.equal(typeof initial.requestState, "string")
+  const review = JSON.stringify(initial)
+  for (const user of users) assert.ok(review.includes(user))
+  assert.match(review, new RegExp(`${LARGE_PROTOCOL_ROLE_BATCH} of ${LARGE_PROTOCOL_ROLE_BATCH} reviewed members`))
+  const responses = { confirm_bulk_member_role_change: { action: "accept" as const, content: { approve: true } } }
+  const changed = await target.client.request({ method: "tools/call", params: { name: "execute_bulk_member_role_change", arguments: { ...input, userIds: [...users.slice(0, -1), "700000000000001999"] }, inputResponses: responses, requestState: initial.requestState } }, specTypeSchemas.CallToolResult)
+  assert.equal(structuredContent(changed).status, "confirmation-invalid")
+  assert.equal(target.calls.bulkMemberRoleExecute, 0)
+  const accepted = await target.client.request({ method: "tools/call", params: { name: "execute_bulk_member_role_change", arguments: { ...input, userIds: [...users].reverse() }, inputResponses: responses, requestState: initial.requestState } }, specTypeSchemas.CallToolResult)
+  assert.equal(structuredContent(accepted).status, "completed")
+  assert.equal(target.calls.bulkMemberRoleExecute, 1)
+})

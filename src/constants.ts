@@ -585,7 +585,7 @@ export const CONNECTOR_LIMITS = Object.freeze({
   attachmentPathCharacters: 4_096,
   bulkGuildBanReadConcurrency: 4,
   bulkMemberRoleReadConcurrency: 4,
-  bulkMemberRoleTargets: 25,
+  bulkMemberRoleTargets: 100,
   communityActivityChannels: 10,
   communityActivityMessagesDefault: 100,
   communityActivityMessagesPerChannel: 500,
