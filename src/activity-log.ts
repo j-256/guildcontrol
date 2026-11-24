@@ -6996,6 +6996,7 @@ function parseDirectMessageActivity(
     ))
     || ![null, "match"].includes(record.verification as string | null)
     || (action === "reply" && (record.replyToMessageId === null || !(DIRECT_MESSAGE_REPLY_FORMATS as readonly unknown[]).includes(record.messageFormat)))
+    || (record.messageFormat === "embed-caption" && action !== "edit")
     || (["delete", "send"].includes(action) && record.replyToMessageId !== null)
     || (action !== "send" && record.channelId === null)
     || (["delete", "edit"].includes(action) && record.messageId === null)

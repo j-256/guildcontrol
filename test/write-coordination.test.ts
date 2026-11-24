@@ -2365,6 +2365,29 @@ test("direct-message reply coordination binds the source reference rather than t
   assert.deepEqual(await claimFiles(target.directory), [])
 })
 
+test("direct-message coordination keeps caption edits and rejects invalid caption or embed reply receipt formats", async context => {
+  for (const [action, format, allowed] of [
+    ["edit", "embed-caption", true],
+    ["send", "embed-caption", false],
+    ["reply", "embed-caption", false],
+    ["reply", "rich-embeds", false],
+  ] as const) {
+    const target = await fixture(context)
+    const receipt = { ...coordinatedDirectReceipt(action), messageFormat: format } as DirectMessageOperationReceipt
+    const store: OperationStore = Object.assign(target.operationStore, { async getDirectMessage() { return receipt } })
+    const coordinator = new FileWriteCoordinator(target.directory, store, { ownerPid: DEAD_PID, processAlive: () => false })
+    const run = () => coordinator.run(intent(directClaimTargets(action), { kind: "direct-message-change" }), async () => "settled")
+    if (allowed) {
+      assert.equal(await run(), "settled")
+      assert.deepEqual(await claimFiles(target.directory), [])
+    } else {
+      await assert.rejects(run(), WriteCoordinationQuarantinedError)
+      assert.equal((await claimFiles(target.directory)).length, directClaimTargets(action).length)
+      assert.equal((await new FileWriteCoordinator(target.directory, store, { processAlive: () => false }).list()).claims[0]?.receiptState, "unreadable")
+    }
+  }
+})
+
 test("direct-message coordination cannot independently compare an otherwise valid request witness", async (context) => {
   const target = await fixture(context)
   const receipt = { ...coordinatedDirectReceipt(), requestDigest: `hmac-sha256:${"f".repeat(64)}` }

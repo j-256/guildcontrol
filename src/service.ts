@@ -1131,6 +1131,7 @@ export interface DiscordServiceClient {
   editDirectMessage?: DiscordClient["editDirectMessage"]
   editDirectEmbedMessage?: DiscordClient["editDirectEmbedMessage"]
   editDirectRichEmbedMessage?: DiscordClient["editDirectRichEmbedMessage"]
+  editDirectEmbedCaptionMessage?: DiscordClient["editDirectEmbedCaptionMessage"]
   executeWebhookMessage: DiscordClient["executeWebhookMessage"]
   getChannel: DiscordClient["getChannel"]
   getApplicationEmoji: DiscordClient["getApplicationEmoji"]
@@ -1774,7 +1775,7 @@ function snapshotDirectMessageChangeRequest(request: DirectMessageChangeRequest)
     return descriptor.value
   }
   const action = ownValue(request, "action")
-  if (action === "delete" || ownValue(ownValue(request, "message"), "kind") === "rich-embeds") {
+  if (action === "delete" || ["rich-embeds", "embed-caption"].includes(ownValue(ownValue(request, "message"), "kind") as string)) {
     const captured = captureDirectRichEmbedValue(request)
     normalizeDirectMessageChangeRequest(captured)
     return captured
@@ -1790,7 +1791,7 @@ function snapshotDirectMessageChangeRequest(request: DirectMessageChangeRequest)
 }
 
 function directMessageChangeRequestOptions(request: DirectMessageChangeRequest, options: RequestOptions): RequestOptions {
-  if (request.action === "delete" || request.message.kind === "rich-embeds") {
+  if (request.action === "delete" || ["rich-embeds", "embed-caption"].includes(request.message.kind)) {
     if (!options || typeof options !== "object" || nodeUtilTypes.isProxy(options)) throw new RangeError("Discord direct-message options require owned data")
     const prototype = Object.getPrototypeOf(options) as object | null
     if (prototype !== Object.prototype && prototype !== null) throw new RangeError("Discord direct-message options require a plain owned record")
@@ -8261,7 +8262,7 @@ export class ConnectorService {
     options: RequestOptions = {},
   ): Promise<DirectMessageChangeResult> {
     const capturedRequest = snapshotDirectMessageChangeRequest(request)
-    if ((capturedRequest.action === "delete" || capturedRequest.message.kind === "rich-embeds") && typeof planDigest !== "string") throw new RangeError("Discord direct-message plan digest must be a string")
+    if ((capturedRequest.action === "delete" || ["rich-embeds", "embed-caption"].includes(capturedRequest.message.kind)) && typeof planDigest !== "string") throw new RangeError("Discord direct-message plan digest must be a string")
     const capturedOptions = directMessageChangeRequestOptions(capturedRequest, options)
     const identity = await this.#verifyIdentity(capturedOptions)
     return this.#directMessages().execute(

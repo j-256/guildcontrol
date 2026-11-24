@@ -251,6 +251,7 @@ export const DIRECT_MESSAGE_FORMATS = [
   "attachment",
   "embeds",
   "rich-embeds",
+  "embed-caption",
   "components-v2",
   "text",
 ] as const
@@ -934,6 +935,7 @@ function parseDirectMessageReceipt(value: unknown): DirectMessageOperationReceip
   }
   if (
     (action === "delete" && messageFormat !== null)
+    || (messageFormat === "embed-caption" && action !== "edit")
     || (action === "reply" && !(DIRECT_MESSAGE_REPLY_FORMATS as readonly unknown[]).includes(messageFormat))
     || (action !== "delete" && messageFormat === null)
     || (messageFormat === "attachment") !== (attachmentSizeBytes !== null)

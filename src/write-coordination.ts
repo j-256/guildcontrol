@@ -35,6 +35,7 @@ import {
   OPERATION_KINDS,
   DIRECT_MESSAGE_ACTIONS,
   DIRECT_MESSAGE_FORMATS,
+  DIRECT_MESSAGE_REPLY_FORMATS,
   isApplicationOperationKind,
   isDirectMessageOperationKind,
   type OperationKind,
@@ -418,9 +419,10 @@ function directMessageReceiptMatchesClaim(value: unknown, claim: WriteClaimRecor
     || receipt.status === "completed" && (receipt.error !== null || receipt.verification !== "match" || receipt.channelId === null || receipt.messageId === null)
     || (receipt.status === "failed" || receipt.status === "uncertain") && (receipt.error === null || receipt.verification !== null)) return false
   if (receipt.action === "delete" ? receipt.messageFormat !== null : !(DIRECT_MESSAGE_FORMATS as readonly unknown[]).includes(receipt.messageFormat)) return false
-  if ((receipt.messageFormat === "attachment") !== (receipt.attachmentSizeBytes !== null)
+  if (receipt.messageFormat === "embed-caption" && receipt.action !== "edit"
+    || (receipt.messageFormat === "attachment") !== (receipt.attachmentSizeBytes !== null)
     || receipt.attachmentSizeBytes !== null && (!Number.isSafeInteger(receipt.attachmentSizeBytes) || (receipt.attachmentSizeBytes as number) < 1 || (receipt.attachmentSizeBytes as number) > DISCORD_LIMITS.attachmentBytes)
-    || receipt.action === "reply" && (receipt.replyToMessageId === null || receipt.messageFormat === "embeds")
+    || receipt.action === "reply" && (receipt.replyToMessageId === null || !(DIRECT_MESSAGE_REPLY_FORMATS as readonly unknown[]).includes(receipt.messageFormat))
     || (receipt.action === "send" || receipt.action === "delete") && receipt.replyToMessageId !== null
     || receipt.action !== "send" && receipt.channelId === null
     || (receipt.action === "edit" || receipt.action === "delete") && receipt.messageId === null
