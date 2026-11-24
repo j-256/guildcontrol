@@ -156,6 +156,17 @@ import {
   ApplicationIntentService,
   normalizeApplicationIntentEnablementRequest,
 } from "./application-intent-service.js"
+import {
+  ApplicationTagService,
+  captureApplicationTagChangeRequest,
+  captureApplicationTagRequestOptions,
+  type ApplicationTagAudit,
+  type ApplicationTagChangeRequest,
+  type ApplicationTagPlan,
+  type ApplicationTagResult,
+  type ApplicationTagServiceClient,
+  type ApplicationTagServiceOptions,
+} from "./application-tag-service.js"
 import type {
   BotProfileAuditResult,
   BotProfileChangePlan,
@@ -1141,6 +1152,8 @@ export interface DiscordServiceClient {
   getGuildChannelMetadata: DiscordClient["getGuildChannelMetadata"]
   getGatewayBot?: DiscordClient["getGatewayBot"]
   getCurrentApplication: DiscordClient["getCurrentApplication"]
+  getCurrentApplicationTagEvidence?: DiscordClient["getCurrentApplicationTagEvidence"]
+  modifyCurrentApplicationTags?: DiscordClient["modifyCurrentApplicationTags"]
   getGuildBotProfile?: DiscordClient["getGuildBotProfile"]
   getGuildMedia?: DiscordClient["getGuildMedia"]
   modifyGuildMedia?: DiscordClient["modifyGuildMedia"]
@@ -1361,6 +1374,7 @@ export interface ConnectorServiceOptions {
     ApplicationIntentServiceOptions,
     "clock" | "planKey" | "randomId"
   >
+  applicationTagOptions?: Pick<ApplicationTagServiceOptions, "clock" | "planKey" | "randomId">
   guildBotProfileOptions?: Pick<GuildBotProfileServiceOptions, "clock" | "planKey" | "randomId">
   guildMediaOptions?: Pick<GuildMediaServiceOptions, "clock" | "planKey" | "randomId">
   botProfileOptions?: Pick<
@@ -1790,6 +1804,15 @@ function snapshotDirectMessageChangeRequest(request: DirectMessageChangeRequest)
   return captured
 }
 
+function snapshotApplicationTagIdentity(config: ConnectorConfig): Readonly<{ applicationId: string; botId: string }> | null {
+  if (!config || typeof config !== "object" || nodeUtilTypes.isProxy(config)) return null
+  const application = Object.getOwnPropertyDescriptor(config, "expectedApplicationId")
+  const bot = Object.getOwnPropertyDescriptor(config, "expectedBotId")
+  if (!application || !Object.hasOwn(application, "value") || typeof application.value !== "string"
+    || !bot || !Object.hasOwn(bot, "value") || typeof bot.value !== "string") return null
+  return Object.freeze({ applicationId: application.value, botId: bot.value })
+}
+
 function directMessageChangeRequestOptions(request: DirectMessageChangeRequest, options: RequestOptions): RequestOptions {
   if (request.action === "delete" || ["rich-embeds", "embed-caption"].includes(request.message.kind)) {
     if (!options || typeof options !== "object" || nodeUtilTypes.isProxy(options)) throw new RangeError("Discord direct-message options require owned data")
@@ -1924,6 +1947,8 @@ export class ConnectorService {
   readonly #applicationSkuAuditService: ApplicationSkuAuditService
   readonly #applicationMonetizationAuditService: ApplicationMonetizationAuditService
   readonly #applicationIntentService: ApplicationIntentService
+  readonly #applicationTagService: ApplicationTagService
+  readonly #applicationTagIdentity: Readonly<{ applicationId: string; botId: string }> | null
   readonly #guildBotProfileService: GuildBotProfileService
   readonly #guildMediaService: GuildMediaService
   readonly #botProfileService: BotProfileService
@@ -2221,6 +2246,15 @@ export class ConnectorService {
       operationStore,
       policy: this.#policy,
       ...options.applicationIntentOptions,
+    })
+    this.#applicationTagIdentity = snapshotApplicationTagIdentity(options.config)
+    this.#applicationTagService = new ApplicationTagService({
+      activityStore: this.#activityStore,
+      client: this.#client as ApplicationTagServiceClient,
+      operationStore,
+      policy: this.#policy,
+      writeCoordinator: this.#writeCoordinator,
+      ...options.applicationTagOptions,
     })
     this.#guildMediaService = new GuildMediaService({
       activityStore: this.#activityStore,
@@ -5176,6 +5210,32 @@ export class ConnectorService {
       request,
       options,
     )
+  }
+
+  #applicationTagPins(): Readonly<{ applicationId: string; botId: string }> {
+    if (!this.#applicationTagIdentity) throw new RangeError("Application tags require configured application and bot identity pins")
+    return this.#applicationTagIdentity
+  }
+
+  async getCurrentApplicationTags(options: RequestOptions = {}): Promise<ApplicationTagAudit> {
+    const capturedOptions = captureApplicationTagRequestOptions(options)
+    const identity = this.#applicationTagPins()
+    return this.#applicationTagService.audit(identity.applicationId, identity.botId, capturedOptions)
+  }
+
+  async planApplicationTagChange(request: ApplicationTagChangeRequest, options: RequestOptions = {}): Promise<ApplicationTagPlan> {
+    const capturedRequest = captureApplicationTagChangeRequest(request)
+    const capturedOptions = captureApplicationTagRequestOptions(options)
+    const identity = this.#applicationTagPins()
+    return this.#applicationTagService.plan(identity.applicationId, identity.botId, capturedRequest, capturedOptions)
+  }
+
+  async executeApplicationTagChange(request: ApplicationTagChangeRequest, planDigest: string, options: RequestOptions = {}): Promise<ApplicationTagResult> {
+    const capturedRequest = captureApplicationTagChangeRequest(request)
+    if (typeof planDigest !== "string") throw new RangeError("Application tag plan digest must be a string")
+    const capturedOptions = captureApplicationTagRequestOptions(options)
+    const identity = this.#applicationTagPins()
+    return this.#applicationTagService.execute(identity.applicationId, identity.botId, capturedRequest, planDigest, capturedOptions)
   }
 
   async planApplicationIntentEnablement(

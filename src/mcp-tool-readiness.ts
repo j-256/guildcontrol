@@ -74,6 +74,8 @@ export interface McpToolStaticRequirements {
     evaluation: "operation-runtime"
     policyPaths: readonly string[]
     recipeNames: readonly (
+      | "application-tag-auditor"
+      | "application-tag-manager"
       | "coordination-channel"
       | "message-channel"
       | "channel-publisher"
@@ -225,6 +227,7 @@ const MCP_TOOLSET_REQUIREMENTS = Object.freeze({
     "$.scopes.applicationMonetizationSkuIds",
     "$.scopes.applicationSubscriptionUserIds",
   ]),
+  "application-tags": application(["$.capabilities.applicationTagAudit", "$.capabilities.applicationTagChanges", "$.identity.applicationId", "$.identity.botId"]),
   "application-security": application([
     "$.capabilities.applicationIntentChanges",
   ]),
@@ -1011,6 +1014,9 @@ function exactRequirement(
   if (name === "get_guild_bot_profile") return guild([
     "$.capabilities.guildBotProfileAudit", "$.scopes.guildBotProfileGuildIds",
   ])
+  if (name === "get_current_application_tags" || name === "plan_application_tag_change" || name === "execute_application_tag_change") {
+    return application(["$.capabilities.applicationTagAudit", ...(name === "get_current_application_tags" ? [] : ["$.capabilities.applicationTagChanges"]), "$.identity.applicationId", "$.identity.botId"])
+  }
   if (name === "get_current_bot_profile") {
     return application(["$.capabilities.botProfileAudit"])
   }
@@ -1180,6 +1186,10 @@ function canonicalIntents(
   ))
 }
 
+function nameApplicationTagRecipe(toolName: McpToolName): readonly ["application-tag-auditor"] | readonly ["application-tag-manager"] {
+  return toolName === "get_current_application_tags" ? ["application-tag-auditor"] : ["application-tag-manager"]
+}
+
 function curatedSetup(toolset: McpToolsetName, toolName: McpToolName) {
   const serverObserverToolsets: readonly McpToolsetName[] = [
     "activity",
@@ -1210,7 +1220,9 @@ function curatedSetup(toolset: McpToolsetName, toolName: McpToolName) {
   if (serverObserverToolsets.includes(toolset)) presetNames.push("server-observer")
   if (channelReaderToolsets.includes(toolset)) presetNames.push("channel-reader")
   const recipe = recipeByToolset[toolset as keyof typeof recipeByToolset]
-  const recipeNames = toolset === "guild-blueprints"
+  const recipeNames = toolset === "application-tags"
+    ? nameApplicationTagRecipe(toolName)
+    : toolset === "guild-blueprints"
     && toolName !== "capture_guild_blueprint"
     ? ["guild-starter", "guild-builder"] as const
     : recipe

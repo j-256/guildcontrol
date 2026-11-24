@@ -231,6 +231,8 @@ function status(
       status: "complete",
     },
     policy: {
+      applicationTagAuditEnabled: false,
+      applicationTagChangesEnabled: false,
       administrationEnabled: false,
       administrationGuildIds: [],
       applicationCommandChangesEnabled: false,
@@ -559,6 +561,9 @@ function toolService(
     throw new Error("Unexpected smoke service call")
   }
   return {
+    getCurrentApplicationTags: unexpected,
+    planApplicationTagChange: unexpected,
+    executeApplicationTagChange: unexpected,
     planInviteTargetChange: unexpected,
     executeInviteTargetChange: unexpected,
     listInviteTargetUsers: unexpected,
@@ -6557,6 +6562,7 @@ test("MCP smoke negotiates the adapter, validates risk annotations, and calls st
     "execute_application_entitlement_consumption",
     "execute_application_intent_enablement",
     "execute_application_role_connection_metadata_change",
+    "execute_application_tag_change",
     "execute_application_test_entitlement_change",
     "execute_automod_change",
     "execute_bot_profile_change",
@@ -6600,6 +6606,7 @@ test("MCP smoke negotiates the adapter, validates risk annotations, and calls st
     "execute_member_role_change",
     "execute_member_verification_change",
     "execute_member_voice_change",
+    "execute_message_attachment_edit",
     "execute_message_forward",
     "execute_message_pin",
     "execute_native_interaction_command",

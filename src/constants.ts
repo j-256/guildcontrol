@@ -84,6 +84,7 @@ export const MCP_TOOLSET_NAMES = [
   "application-entitlement-changes",
   "application-monetization",
   "application-security",
+  "application-tags",
   "announcement-crossposts",
   "announcement-subscriptions",
   "attachments",

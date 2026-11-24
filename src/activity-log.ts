@@ -12,6 +12,7 @@ import { dirname } from "node:path"
 import { types as utilTypes } from "node:util"
 import { captureAbsoluteTimeoutValue, normalizeAbsoluteTimeoutTimestamp } from "./absolute-timeout.js"
 import { isExplicitOffsetIso8601Timestamp } from "./iso-timestamp.js"
+import { APPLICATION_TAG_LIMITS } from "./application-tags.js"
 
 import {
   ADMINISTRATION_LIMITS,
@@ -1475,6 +1476,25 @@ export interface ApplicationIntentActivity {
   verification: "match" | null
 }
 
+export type ApplicationTagActivityStatus = ApplicationIntentActivityStatus
+export interface ApplicationTagActivity {
+  applicationId: string
+  botId: string
+  error: string | null
+  id: string
+  kind: "application-tag-change"
+  operationKeyHash: string
+  planDigest: string
+  currentTagCount: number
+  desiredTagCount: number
+  addedTagCount: number
+  removedTagCount: number
+  schemaVersion: number
+  status: ApplicationTagActivityStatus
+  timestamp: string
+  verification: "match" | null
+}
+
 export type BotProfileActivityStatus =
   | "completed"
   | "failed"
@@ -1980,6 +2000,7 @@ export type ActivityEntry =
   | AnnouncementSubscriptionActivity
   | ApplicationEmojiActivity
   | ApplicationIntentActivity
+  | ApplicationTagActivity
   | ApplicationRoleConnectionMetadataActivity
   | AttachmentMessageActivity
   | MessageAttachmentEditActivity
@@ -6085,6 +6106,46 @@ function parseApplicationIntentActivity(
   }
 }
 
+const APPLICATION_TAG_ACTIVITY_COUNTS = Object.freeze(["currentTagCount", "desiredTagCount", "addedTagCount", "removedTagCount"] as const)
+const APPLICATION_TAG_ACTIVITY_FIELDS = Object.freeze([
+  "applicationId", "botId", "error", "id", "kind", "operationKeyHash", "planDigest",
+  ...APPLICATION_TAG_ACTIVITY_COUNTS, "schemaVersion", "status", "timestamp", "verification",
+])
+
+function parseApplicationTagActivity(value: unknown): ApplicationTagActivity | undefined {
+  if (!value || typeof value !== "object" || utilTypes.isProxy(value) || Array.isArray(value)) return undefined
+  const prototype = Object.getPrototypeOf(value)
+  const keys = Reflect.ownKeys(value)
+  if (prototype !== Object.prototype && prototype !== null
+    || keys.length !== APPLICATION_TAG_ACTIVITY_FIELDS.length
+    || keys.some(key => typeof key !== "string" || !APPLICATION_TAG_ACTIVITY_FIELDS.includes(key))) return undefined
+  const record: Record<string, unknown> = Object.create(null) as Record<string, unknown>
+  for (const key of APPLICATION_TAG_ACTIVITY_FIELDS) {
+    const field = Object.getOwnPropertyDescriptor(value, key)
+    if (!field || !Object.hasOwn(field, "value") || !field.enumerable
+      || !(field.value === null || typeof field.value === "string" || typeof field.value === "number")) return undefined
+    record[key] = field.value
+  }
+  if (record.schemaVersion !== SCHEMA_VERSION || record.kind !== "application-tag-change"
+    || typeof record.id !== "string" || !CONTENT_FREE_IDENTIFIER_PATTERN.test(record.id)
+    || typeof record.timestamp !== "string" || !isExplicitOffsetIso8601Timestamp(record.timestamp)
+    || [record.applicationId, record.botId].some(id => typeof id !== "string" || !positiveActivitySnowflake(id) || BigInt(id).toString() !== id)
+    || typeof record.operationKeyHash !== "string" || !OPERATION_KEY_HASH_PATTERN.test(record.operationKeyHash)
+    || typeof record.planDigest !== "string" || !REVIEWED_PLAN_DIGEST_PATTERN.test(record.planDigest)
+    || APPLICATION_TAG_ACTIVITY_COUNTS.some(key => !Number.isSafeInteger(record[key]) || (record[key] as number) < 0 || (record[key] as number) > APPLICATION_TAG_LIMITS.tagCount)
+    || (record.desiredTagCount as number) !== (record.currentTagCount as number) + (record.addedTagCount as number) - (record.removedTagCount as number)
+    || (record.removedTagCount as number) > (record.currentTagCount as number)
+    || (record.addedTagCount as number) > (record.desiredTagCount as number)
+    || (record.addedTagCount as number) + (record.removedTagCount as number) === 0
+    || !["pending", "completed", "failed", "uncertain"].includes(record.status as string)
+    || !(record.error === null || typeof record.error === "string" && CONTENT_FREE_ERROR_PATTERN.test(record.error))
+    || ![null, "match"].includes(record.verification as string | null)
+    || ["pending", "completed"].includes(record.status as string) && record.error !== null
+    || ["failed", "uncertain"].includes(record.status as string) && record.error === null
+    || (record.status === "completed") !== (record.verification === "match")) return undefined
+  return Object.freeze(record) as unknown as ApplicationTagActivity
+}
+
 function parseBotProfileActivity(
   value: unknown,
 ): BotProfileActivity | undefined {
@@ -7714,7 +7775,7 @@ function parseWebhookAvatarActivity(value: object): WebhookCreationActivity | We
   return parsed ? { ...parsed, avatarAction: record.avatarAction as "set" | "clear" } : undefined
 }
 
-function activityOwnFieldSelection(value: unknown, selector: "kind" | typeof INVITE_TARGET_ACTIVITY_SELECTORS[number] | "embeddedTargetApplicationId" | "streamTargetUserId" | "scheduledEventId" | "requestedSuppressed" | typeof STAGE_SELF_ACTIVITY_SELECTORS[number] | typeof CHANNEL_MOVE_SYNC_ACTIVITY_SELECTORS[number] | typeof CHANNEL_TYPE_CONVERSION_ACTIVITY_SELECTORS[number]): "selected" | "none" | "invalid" {
+function activityOwnFieldSelection(value: unknown, selector: "kind" | typeof APPLICATION_TAG_ACTIVITY_COUNTS[number] | typeof INVITE_TARGET_ACTIVITY_SELECTORS[number] | "embeddedTargetApplicationId" | "streamTargetUserId" | "scheduledEventId" | "requestedSuppressed" | typeof STAGE_SELF_ACTIVITY_SELECTORS[number] | typeof CHANNEL_MOVE_SYNC_ACTIVITY_SELECTORS[number] | typeof CHANNEL_TYPE_CONVERSION_ACTIVITY_SELECTORS[number]): "selected" | "none" | "invalid" {
   if (!value || typeof value !== "object") return "none"
   if (utilTypes.isProxy(value)) return "invalid"
   const own = Object.getOwnPropertyDescriptor(value, selector)
@@ -7761,6 +7822,9 @@ function parseActivityEntry(value: unknown): ActivityEntry | undefined {
   if (value && typeof value === "object") {
     if (utilTypes.isProxy(value)) return undefined
     const editKind = Object.getOwnPropertyDescriptor(value, "kind")
+    const tagSelection = APPLICATION_TAG_ACTIVITY_COUNTS.map(key => activityOwnFieldSelection(value, key))
+    if (tagSelection.includes("invalid")) return undefined
+    if (tagSelection.includes("selected") || editKind && Object.hasOwn(editKind, "value") && editKind.value === "application-tag-change") return parseApplicationTagActivity(value)
     if (editKind && Object.hasOwn(editKind, "value") && editKind.value === "message-attachment-edit") return parseMessageAttachmentEditActivity(value)
     const embeddedSelection = activityOwnFieldSelection(value, "embeddedTargetApplicationId")
     if (embeddedSelection === "invalid") return undefined
@@ -7875,7 +7939,7 @@ export class JsonlActivityLog implements ActivityStore {
   async append(entry: ActivityEntry): Promise<void> {
     if (!validActivityKind(entry)) throw new AuditLogError("Discord activity has an invalid content-free shape")
     const normalized = parseActivityEntry(entry) || (
-      !utilTypes.isProxy(entry) && inviteTargetActivitySelection(entry) === "none" && !Object.hasOwn(entry, "avatarAction") && !Object.hasOwn(entry, "initialOverwriteMode") && activityOwnFieldSelection(entry, "embeddedTargetApplicationId") === "none" && activityOwnFieldSelection(entry, "streamTargetUserId") === "none" && activityOwnFieldSelection(entry, "scheduledEventId") === "none" && !Object.hasOwn(entry, "requestedTimeoutUntil") && activityOwnFieldSelection(entry, "requestedSuppressed") === "none" && stageSelfActivitySelection(entry) === "none" && channelMoveSyncActivitySelection(entry) === "none" && channelTypeConversionActivitySelection(entry) === "none" && entry.kind === "member-verification-change"
+      !utilTypes.isProxy(entry) && APPLICATION_TAG_ACTIVITY_COUNTS.every(key => activityOwnFieldSelection(entry, key) === "none") && inviteTargetActivitySelection(entry) === "none" && !Object.hasOwn(entry, "avatarAction") && !Object.hasOwn(entry, "initialOverwriteMode") && activityOwnFieldSelection(entry, "embeddedTargetApplicationId") === "none" && activityOwnFieldSelection(entry, "streamTargetUserId") === "none" && activityOwnFieldSelection(entry, "scheduledEventId") === "none" && !Object.hasOwn(entry, "requestedTimeoutUntil") && activityOwnFieldSelection(entry, "requestedSuppressed") === "none" && stageSelfActivitySelection(entry) === "none" && channelMoveSyncActivitySelection(entry) === "none" && channelTypeConversionActivitySelection(entry) === "none" && entry.kind === "member-verification-change"
         ? parseMemberVerificationActivity({
             desiredBypassesVerification: entry.desiredBypassesVerification,
             error: entry.error,

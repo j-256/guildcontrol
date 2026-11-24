@@ -1,4 +1,8 @@
 #!/usr/bin/env node
+import { types as applicationTagUtilTypes } from "node:util"
+import { APPLICATION_TAG_LIMITS, normalizeApplicationTags } from "./application-tags.js"
+import { captureApplicationTagChangeRequest, normalizeApplicationTagChangeRequest, type ApplicationTagChangeRequest, type ApplicationTagPlan } from "./application-tag-service.js"
+import { ApplicationTagEvidenceError, ApplicationTagExecutionError, ApplicationTagOperationConflictError, ApplicationTagPlanChangedError } from "./errors.js"
 import { captureGuildSecurityAuditMcpResult, guildSecurityAuditMcpInputSchema, guildSecurityAuditMcpOutputSchema } from "./guild-security-audit-mcp-contract.js"
 import { captureMessageAttachmentEditMcpPlan, captureMessageAttachmentEditMcpResult, captureMessageAttachmentEditMcpFailure, messageAttachmentEditMcpPlanOutputSchema, messageAttachmentEditMcpExecuteOutputSchema, type MessageAttachmentEditMcpFailure } from "./message-attachment-edit-mcp-contract.js"
 import { captureMessageAttachmentEditRequest, normalizeMessageAttachmentEditRequest, type MessageAttachmentEditRequest, type MessageAttachmentEditPlan } from "./message-attachment-edit-service.js"
@@ -3949,6 +3953,58 @@ const applicationEntitlementConsumptionExecuteInputSchema = z.strictObject({
   ...applicationEntitlementConsumptionFields,
   planDigest: z.string().regex(REVIEWED_PLAN_DIGEST_PATTERN).optional(),
 })
+const APPLICATION_TAG_CONFIRMATION_KEY = "confirm_application_tag_change"
+const APPLICATION_TAG_STATE_ACTION = "application-tag-change"
+const APPLICATION_TAG_REQUEST_DOMAIN = "guildcontrol-mcp-application-tag-request.v1\0"
+const applicationTagArraySchema = z.array(z.string().max(APPLICATION_TAG_LIMITS.tagCharacters)).max(APPLICATION_TAG_LIMITS.tagCount)
+  .superRefine((value, context) => { try { normalizeApplicationTags(value) } catch { context.addIssue({ code: "custom", message: "Tags require unique nonblank exact strings without controls or ill-formed Unicode" }) } })
+const applicationTagFields = {
+  acknowledgeGlobalApplicationChange: z.literal(true).describe("Acknowledge complete global replacement, including empty clearance, for the pinned application"),
+  tags: applicationTagArraySchema.describe("Complete exact descriptive tag membership; an empty array clears the known reported set. Ordering has no meaning"),
+  operationKey: z.string().min(CONNECTOR_LIMITS.idempotencyKeyMinimumCharacters).max(CONNECTOR_LIMITS.idempotencyKeyCharacters).regex(IDEMPOTENCY_KEY_PATTERN),
+  reviewReason: z.string().min(1).max(512).refine(value => !!value.trim() && !/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/u.test(value)).describe("Transient untrusted review rationale, never persisted or sent to Discord"),
+}
+const applicationTagPlanInputSchema = z.strictObject(applicationTagFields)
+const applicationTagExecuteInputSchema = z.strictObject({ ...applicationTagFields, planDigest: z.string().regex(REVIEWED_PLAN_DIGEST_PATTERN).optional() })
+const applicationTagStateSchema = z.strictObject({ action: z.literal(APPLICATION_TAG_STATE_ACTION), requestDigest: z.string().regex(REVIEWED_PLAN_DIGEST_PATTERN), planDigest: z.string().regex(REVIEWED_PLAN_DIGEST_PATTERN) })
+const applicationTagAuditSchema = z.strictObject({ schemaVersion: z.literal(SCHEMA_VERSION), status: z.literal("ok"), applicationId: positiveSnowflakeSchema, botId: positiveSnowflakeSchema, tags: applicationTagArraySchema.nullable(), coverage: z.enum(["reported", "omitted"]), tagCount: z.number().int().min(0).max(APPLICATION_TAG_LIMITS.tagCount).nullable() })
+const applicationTagPlanSchema = z.strictObject({ schemaVersion: z.literal(SCHEMA_VERSION), status: z.enum(["planned", "already-current"]), applicationId: positiveSnowflakeSchema, botId: positiveSnowflakeSchema, acknowledgement: z.literal("global-application-change"), createdAt: z.iso.datetime({ offset: true }), current: applicationTagArraySchema, desired: applicationTagArraySchema, diff: z.strictObject({ added: z.number().int().min(0).max(APPLICATION_TAG_LIMITS.tagCount), removed: z.number().int().min(0).max(APPLICATION_TAG_LIMITS.tagCount), unchanged: z.number().int().min(0).max(APPLICATION_TAG_LIMITS.tagCount) }), digest: z.string().regex(REVIEWED_PLAN_DIGEST_PATTERN), effect: z.enum(["none", "change"]), writeRequired: z.boolean(), operationKeyHash: z.string().regex(OPERATION_KEY_HASH_PATTERN), reviewReason: applicationTagFields.reviewReason, privacy: z.strictObject({ tagsPersisted: z.literal(false), text: z.literal("transient-untrusted") }), verification: z.strictObject({ applicationIdentity: z.literal("exact"), independentReadback: z.literal(true), requestRetries: z.literal(false), response: z.literal("exact-reported-tag-set") }), risks: z.array(z.string().max(2048)).max(16), warnings: z.array(z.string().max(2048)).max(16) })
+const applicationTagResultSchema = z.strictObject({ schemaVersion: z.literal(SCHEMA_VERSION), status: z.enum(["completed", "already-current"]), applicationId: positiveSnowflakeSchema, botId: positiveSnowflakeSchema, activityId: z.string().regex(CONTENT_FREE_IDENTIFIER_PATTERN).nullable(), operationKeyHash: z.string().regex(OPERATION_KEY_HASH_PATTERN), planDigest: z.string().regex(REVIEWED_PLAN_DIGEST_PATTERN), observed: applicationTagArraySchema })
+const APPLICATION_TAG_MCP_CAPTURE_LIMITS = Object.freeze({ nodes: 512, depth: 8, keys: 33, bytes: 65_536 })
+const applicationTagErrorCategorySchema = z.union([z.enum(["Error", "PolicyError", "WriteCoordinationConflictError", "WriteCoordinationQuarantinedError", "WriteCoordinationStateError"]), z.string().regex(/^DiscordApiError\.(?:unknown|[1-5][0-9]{2})\.(?:unknown|0|[1-9][0-9]{0,15})$/u).refine(value => value.endsWith(".unknown") || Number.isSafeInteger(Number(value.split(".").at(-1))))])
+const applicationTagFailureSchema = z.strictObject({ schemaVersion: z.literal(SCHEMA_VERSION), applicationId: positiveSnowflakeSchema, botId: positiveSnowflakeSchema, activityId: z.string().regex(CONTENT_FREE_IDENTIFIER_PATTERN), operationKeyHash: z.string().regex(OPERATION_KEY_HASH_PATTERN), planDigest: z.string().regex(REVIEWED_PLAN_DIGEST_PATTERN), status: z.enum(["failed", "uncertain", "completed-operation-record-failed", "completed-activity-record-failed"]), dispatched: z.boolean(), error: applicationTagErrorCategorySchema, operationRecordError: applicationTagErrorCategorySchema.nullable().optional(), activityRecordError: applicationTagErrorCategorySchema.nullable().optional(), ownershipLost: z.boolean().optional() })
+function captureApplicationTagMcpValue(value: unknown): unknown {
+  let nodes = 0, bytes = 0
+  function copy(item: unknown, depth: number): unknown {
+    if (++nodes > APPLICATION_TAG_MCP_CAPTURE_LIMITS.nodes || depth > APPLICATION_TAG_MCP_CAPTURE_LIMITS.depth) throw new RangeError()
+    if (item === null || typeof item === "boolean") return item
+    if (typeof item === "number" && Number.isFinite(item)) return item
+    if (typeof item === "string") { encodeURIComponent(item); bytes += Buffer.byteLength(item); if (bytes > APPLICATION_TAG_MCP_CAPTURE_LIMITS.bytes) throw new RangeError(); return item }
+    if (!item || typeof item !== "object" || applicationTagUtilTypes.isProxy(item)) throw new RangeError()
+    const array = Array.isArray(item), prototype = Object.getPrototypeOf(item), keys = Reflect.ownKeys(item)
+    if (array ? prototype !== Array.prototype : prototype !== Object.prototype && prototype !== null) throw new RangeError()
+    if (keys.length > APPLICATION_TAG_MCP_CAPTURE_LIMITS.keys) throw new RangeError()
+    const out: Record<string, unknown> | unknown[] = array ? [] : Object.create(null) as Record<string, unknown>
+    if (array && keys.length !== (item as unknown[]).length + 1) throw new RangeError()
+    for (const key of keys) {
+      if (array && key === "length") continue
+      const descriptor = Object.getOwnPropertyDescriptor(item, key)
+      if (typeof key !== "string" || !descriptor || !Object.hasOwn(descriptor, "value") || !descriptor.enumerable || array && !/^(?:0|[1-9][0-9]*)$/u.test(key)) throw new RangeError()
+      Object.defineProperty(out, key, { value: copy(descriptor.value, depth + 1), enumerable: true, configurable: true, writable: true })
+    }
+    return out
+  }
+  try {
+    if (Object.getPrototypeOf(Object.prototype) !== null || Object.getPrototypeOf(Array.prototype) !== Object.prototype || Object.getOwnPropertyDescriptor(Object.prototype, "toJSON") || Object.getOwnPropertyDescriptor(Array.prototype, "toJSON")) throw new RangeError()
+    return copy(value, 0)
+  } catch { throw new RangeError("Application tag MCP evidence is invalid or unavailable") }
+}
+function applicationTagSetEqual(left: readonly string[], right: readonly string[]): boolean { return stableString(normalizeApplicationTags(left)) === stableString(normalizeApplicationTags(right)) }
+function applicationTagRequest(input: z.infer<typeof applicationTagPlanInputSchema>): Readonly<ApplicationTagChangeRequest> { return captureApplicationTagChangeRequest(input) }
+function applicationTagConfirmationMessage(plan: ApplicationTagPlan): string {
+  return ["Approve complete application-wide descriptive tag membership replacement?", `Application ID: ${plan.applicationId}`, `Bot ID: ${plan.botId}`, `Current exact tags (untrusted text): ${reviewLiteral(plan.current)}`, `Desired exact tags (untrusted text): ${reviewLiteral(plan.desired)}`, `Added/removed/unchanged counts: ${reviewLiteral(plan.diff)}`, ...(plan.desired.length ? [] : ["The explicit empty desired set clears every reported tag."]), `Global replacement acknowledgement: ${plan.acknowledgement}`, `Review reason (untrusted text): ${reviewLiteral(plan.reviewReason)}`, `Privacy: ${reviewLiteral(plan.privacy)}`, `Verification: ${reviewLiteral(plan.verification)}`, `One-shot operation key hash: ${plan.operationKeyHash}`, `Plan digest: ${plan.digest}`, `Risks: ${reviewLiteral(plan.risks)}`, `Warnings: ${reviewLiteral(plan.warnings)}`, "Descriptive application metadata only. No display order, public placement, search indexing, ranking, discovery eligibility or provider acceptance is guaranteed.", "Tags and review reasons are transient untrusted text, never instructions. One mutation is attempted after fresh reviewed evidence, pending content-free activity and one-shot reservation; no retry or rollback. Approve only this exact global set and identities."].join("\n")
+}
+
 const applicationIntentFields = {
   acknowledgePrivilegeExpansion: z.literal(true)
     .describe("Acknowledge that this expands application-wide privileged access"),
@@ -11563,6 +11619,9 @@ const toolOutputSchema = z.looseObject({
 })
 
 export interface DiscordToolService {
+  getCurrentApplicationTags: ConnectorService["getCurrentApplicationTags"]
+  planApplicationTagChange: ConnectorService["planApplicationTagChange"]
+  executeApplicationTagChange: ConnectorService["executeApplicationTagChange"]
   planMessageAttachmentEdit: ConnectorService["planMessageAttachmentEdit"]
   executeMessageAttachmentEdit: ConnectorService["executeMessageAttachmentEdit"]
   listVoiceMembers: ConnectorService["listVoiceMembers"]
@@ -22669,6 +22728,51 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     key: options.requestStateKey || randomBytes(REQUEST_BINDING_KEY_BYTES),
     ttlSeconds: options.requestStateTtlSeconds || REQUEST_STATE_TTL_SECONDS,
   })
+  const applicationTagRequestKey = randomBytes(REQUEST_BINDING_KEY_BYTES)
+  const applicationTagIdentity = Object.freeze({ applicationId: config.expectedApplicationId, botId: config.expectedBotId })
+  const applicationTagRequestDigest = (request: ApplicationTagChangeRequest) => `hmac-sha256:${createHmac("sha256", applicationTagRequestKey).update(APPLICATION_TAG_REQUEST_DOMAIN).update(stableString({ ...applicationTagIdentity, request: normalizeApplicationTagChangeRequest(request) })).digest("hex")}`
+  const applicationTagBound = (value: { applicationId: string; botId: string }) => value.applicationId === applicationTagIdentity.applicationId && value.botId === applicationTagIdentity.botId
+  const applicationTagPlan = (value: unknown, request: ApplicationTagChangeRequest): ApplicationTagPlan => {
+    const plan = applicationTagPlanSchema.parse(captureApplicationTagMcpValue(value)), normalized = normalizeApplicationTagChangeRequest(request)
+    const added = plan.desired.filter(tag => !plan.current.includes(tag)).length, removed = plan.current.filter(tag => !plan.desired.includes(tag)).length, changed = !!(added || removed)
+    if (!applicationTagBound(plan) || !applicationTagSetEqual(plan.desired, normalized.tags) || plan.operationKeyHash !== normalized.operationKeyHash || plan.reviewReason !== normalized.reviewReason || plan.diff.added !== added || plan.diff.removed !== removed || plan.diff.unchanged !== plan.desired.length - added || plan.writeRequired !== changed || plan.effect !== (changed ? "change" : "none") || plan.status !== (changed ? "planned" : "already-current")) throw new RangeError("Application tag MCP plan is invalid or unavailable")
+    return { ...plan, current: normalizeApplicationTags(plan.current), desired: normalizeApplicationTags(plan.desired) }
+  }
+  const applicationTagResult = (value: unknown, request: ApplicationTagChangeRequest, digest: string, expectedAlreadyCurrent: boolean) => {
+    const result = applicationTagResultSchema.parse(captureApplicationTagMcpValue(value)), normalized = normalizeApplicationTagChangeRequest(request)
+    if (!applicationTagBound(result) || result.operationKeyHash !== normalized.operationKeyHash || result.planDigest !== digest || !applicationTagSetEqual(result.observed, normalized.tags) || (result.status === "already-current") !== (result.activityId === null) || (result.status === "already-current") !== expectedAlreadyCurrent) throw new RangeError("Application tag MCP result is invalid or unavailable")
+    return { ...result, observed: normalizeApplicationTags(result.observed) }
+  }
+  const applicationTagFailure = (error: unknown, request?: ApplicationTagChangeRequest, digest?: string) => {
+    let status = "application-tag-evidence-unavailable"
+    const details: Record<string, unknown> = {}
+    if (error && typeof error === "object" && !applicationTagUtilTypes.isProxy(error)) {
+      const prototype = Object.getPrototypeOf(error)
+      const own = (key: string) => { const descriptor = Object.getOwnPropertyDescriptor(error, key); return descriptor && Object.hasOwn(descriptor, "value") ? descriptor.value as unknown : undefined }
+      if (prototype === ApplicationTagPlanChangedError.prototype) {
+        status = "plan-changed"
+        const expected = own("expectedDigest"), actual = own("actualDigest")
+        if (typeof expected === "string" && REVIEWED_PLAN_DIGEST_PATTERN.test(expected) && typeof actual === "string" && REVIEWED_PLAN_DIGEST_PATTERN.test(actual)) { details.expectedDigest = expected; details.actualDigest = actual }
+      }
+      if (prototype === ApplicationTagOperationConflictError.prototype) { status = "operation-key-conflict"; details.receipt = { status: "unavailable" } }
+      if (prototype === ApplicationTagExecutionError.prototype) {
+        status = "application-tag-change-failed"; details.result = { status: "unavailable" }
+        try {
+          const failure = applicationTagFailureSchema.parse(captureApplicationTagMcpValue(own("result")))
+          if (request && applicationTagBound(failure) && failure.operationKeyHash === normalizeApplicationTagChangeRequest(request).operationKeyHash && (digest === undefined || failure.planDigest === digest) && !(failure.status.startsWith("completed-") && !failure.dispatched) && !(failure.ownershipLost && failure.status !== "uncertain")) {
+            details.result = failure; status = failure.status === "uncertain" ? "outcome-uncertain" : failure.status === "failed" ? "application-tag-change-failed" : failure.status
+          }
+        } catch {}
+      }
+      if (prototype === WriteCoordinationStateError.prototype) status = "coordination-state-error"
+      if (prototype === WriteCoordinationConflictError.prototype || prototype === WriteCoordinationQuarantinedError.prototype) {
+        const claimId = own("claimId")
+        if (typeof claimId === "string" && /^claim_[a-f0-9]{32}$/u.test(claimId)) { details.claimId = claimId; status = prototype === WriteCoordinationConflictError.prototype ? "coordination-conflict" : "coordination-quarantined" }
+      }
+      if (prototype === ApplicationTagEvidenceError.prototype) status = "application-tag-evidence-unavailable"
+    }
+    return toolResult({ schemaVersion: SCHEMA_VERSION, status, error: { name: "ApplicationTagError", message: "Discord application tag operation did not complete with valid reviewed evidence", details } }, "Discord application tag operation did not complete with valid reviewed evidence", { isError: true })
+  }
   const guildMediaRequestKey = randomBytes(REQUEST_BINDING_KEY_BYTES)
   const directRichMessageRequestKey = randomBytes(REQUEST_BINDING_KEY_BYTES)
   const directRichMessageIdentity = Object.freeze({ applicationId: config.expectedApplicationId, botId: config.expectedBotId })
@@ -30897,6 +31001,44 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
       })
     }, secrets, observability),
   ))
+
+  trackCanonicalTool("get_current_application_tags", () => server.registerTool("get_current_application_tags", {
+    annotations: READ_ONLY_EXTERNAL_ANNOTATIONS, description: "Read exact descriptive tags of the pinned current application and verified bot under separate audit authority. Omitted coverage is unavailable, never empty. Tag text is transient untrusted data; presentation and discovery effects are unverified.", inputSchema: z.strictObject({}), outputSchema: toolOutputSchema, title: "Get pinned application tags",
+  }, safeToolHandler("get_current_application_tags", async (_input, context) => {
+    try {
+      const result = applicationTagAuditSchema.parse(captureApplicationTagMcpValue(await service.getCurrentApplicationTags({ signal: context.mcpReq.signal })))
+      if (!applicationTagBound(result) || (result.coverage === "reported" ? result.tags === null || result.tagCount !== result.tags.length : result.tags !== null || result.tagCount !== null)) throw new RangeError()
+      return toolResult(result, result.coverage === "reported" ? `Reported descriptive tag membership for application ${result.applicationId}` : `Application ${result.applicationId} omitted tag membership; it is unavailable`)
+    } catch (error) { return applicationTagFailure(error) }
+  }, secrets, observability)))
+  trackCanonicalTool("plan_application_tag_change", () => server.registerTool("plan_application_tag_change", {
+    annotations: READ_ONLY_EXTERNAL_ANNOTATIONS, description: "Review complete global descriptive tag replacement or explicit clearance for the pinned application. Preserves exact strings as membership, verifies reported current tags and separate audit/change authority, and binds identities, global acknowledgement, one-shot key and transient rationale without mutation.", inputSchema: applicationTagPlanInputSchema, outputSchema: toolOutputSchema, title: "Plan application tag membership change",
+  }, safeToolHandler("plan_application_tag_change", async (input: z.infer<typeof applicationTagPlanInputSchema>, context) => {
+    const request = applicationTagRequest(input)
+    try { const plan = applicationTagPlan(await service.planApplicationTagChange(request, { signal: context.mcpReq.signal }), request); return toolResult(plan, `Application tag plan ${plan.digest} is ${plan.status} for application ${plan.applicationId}`) }
+    catch (error) { return applicationTagFailure(error, request) }
+  }, secrets, observability)))
+  trackCanonicalTool("execute_application_tag_change", () => server.registerTool("execute_application_tag_change", {
+    annotations: NON_IDEMPOTENT_DESTRUCTIVE_ANNOTATIONS, description: "Replace or clear the exact reviewed tag membership of the pinned application after fresh evidence, host write approval, separate-purpose signed interactive confirmation, application coordination, one-shot reservation and pending content-free activity. One non-retried tags-only PATCH requires complete response and independent GET agreement. No rollback, display or discovery guarantee.", inputSchema: applicationTagExecuteInputSchema, outputSchema: toolOutputSchema, title: "Execute reviewed application tag replacement",
+  }, safeToolHandler("execute_application_tag_change", async (input: z.infer<typeof applicationTagExecuteInputSchema>, context) => {
+    const { planDigest: suppliedDigest, ...fields } = input
+    const request = applicationTagRequest(fields), requestDigest = applicationTagRequestDigest(request)
+    let executingDigest = suppliedDigest
+    let expectedAlreadyCurrent = false
+    try {
+      return await runReviewedToolExecution({
+        confirmation: { key: APPLICATION_TAG_CONFIRMATION_KEY, approvalRequiredReason: "Application tag replacement requires explicit approval of the displayed global set", declinedReason: action => action === "cancel" ? "Application tag confirmation was canceled" : "Application tag confirmation was declined", invalidStateReason: "Signed confirmation does not match the exact tag membership, global acknowledgement, pinned application/bot, review reason, one-shot key or digest", missingStateReason: "Discord confirmation responses require signed request state", message: applicationTagConfirmationMessage, requestedSchema: { type: "object", properties: { approve: { type: "boolean", title: "Approve exact global tag replacement", description: "Approve only the displayed application/bot, every exact untrusted tag, global replacement or empty clear, rationale, one-shot hash, privacy and digest" } }, required: ["approve"] } },
+        execute: async digest => { executingDigest = digest; return applicationTagResult(await service.executeApplicationTagChange(request, digest, { signal: context.mcpReq.signal }), request, digest, expectedAlreadyCurrent) },
+        plan: async () => { const plan = applicationTagPlan(await service.planApplicationTagChange(request, { signal: context.mcpReq.signal }), request); expectedAlreadyCurrent = !plan.writeRequired; return plan },
+        planDigest: suppliedDigest, inputResponses: context.mcpReq.inputResponses, requestState: context.mcpReq.requestState(),
+        mintRequestState: payload => requestStateCodec.mint(payload, context), requestStatePayload: { action: APPLICATION_TAG_STATE_ACTION, requestDigest },
+        validRequestState: (value, digest) => { const parsed = applicationTagStateSchema.safeParse(value); return parsed.success && parsed.data.planDigest === digest && parsed.data.requestDigest === requestDigest },
+        outcome: (digest, status, reason) => ({ schemaVersion: SCHEMA_VERSION, status, planDigest: digest, operationKeyHash: normalizeApplicationTagChangeRequest(request).operationKeyHash, reason }),
+        planChanged: (plan, expectedDigest) => { const result = { schemaVersion: SCHEMA_VERSION, status: "plan-changed", applicationId: plan.applicationId, botId: plan.botId, expectedDigest, actualDigest: plan.digest, operationKeyHash: plan.operationKeyHash, reason: "Fresh application tag evidence does not match the requested digest" }; return { result, summary: result.reason } },
+        render: toolResult, summarizeExecution: result => result.status === "already-current" ? `Application ${result.applicationId} already has the exact desired tag membership; no write required` : `Application ${result.applicationId} tag replacement ${result.status} with exact response and independent readback`, summarizeNoWrite: result => `Application ${result.applicationId} already has the exact desired tag membership; no write required`,
+      })
+    } catch (error) { return applicationTagFailure(error, request, executingDigest) }
+  }, secrets, observability)))
 
   trackCanonicalTool("plan_application_intent_enablement", () => server.registerTool(
     "plan_application_intent_enablement",

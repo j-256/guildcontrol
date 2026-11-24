@@ -61,6 +61,7 @@ export type McpToolWorkflow =
   | "broadcast-message"
   | "announcement-crosspost"
   | "announcement-subscription"
+  | "application-tag-change"
   | "application-emoji-change"
   | "application-entitlement-consumption"
   | "application-intent-enablement"
@@ -505,6 +506,11 @@ export const MCP_TOOL_CATALOG = Object.freeze({
     keywords: ["announcement", "execute", "follow", "subscribe", "unsubscribe", "webhook"],
     toolset: "announcement-subscriptions",
     workflow: "announcement-subscription",
+  },
+  execute_application_tag_change: {
+    keywords: ["application", "clear", "execute", "global", "metadata", "replace", "tag", "tags"],
+    toolset: "application-tags",
+    workflow: "application-tag-change",
   },
   execute_application_emoji_change: {
     keywords: ["application", "create", "delete", "emoji", "execute", "rename"],
@@ -981,6 +987,11 @@ export const MCP_TOOL_CATALOG = Object.freeze({
     keywords: ["guild", "avatar", "banner", "bot", "get", "profile", "self"],
     toolset: "guild-bot-profile",
   },
+  get_current_application_tags: {
+    keywords: ["application", "audit", "current", "metadata", "read", "tag", "tags"],
+    toolset: "application-tags",
+    workflow: "application-tag-change",
+  },
   get_current_bot_profile: {
     keywords: ["application", "avatar", "banner", "bot", "current", "profile", "username"],
     toolset: "bot-profile",
@@ -1327,6 +1338,11 @@ export const MCP_TOOL_CATALOG = Object.freeze({
     keywords: ["category", "channel", "inherit", "overwrite", "parent", "permission", "plan", "propagate", "review", "sync"],
     toolset: "permission-sync",
     workflow: "channel-permission-sync",
+  },
+  plan_application_tag_change: {
+    keywords: ["application", "clear", "global", "metadata", "plan", "replace", "review", "tag", "tags"],
+    toolset: "application-tags",
+    workflow: "application-tag-change",
   },
   plan_application_emoji_change: {
     keywords: ["application", "create", "delete", "emoji", "plan", "rename", "review"],

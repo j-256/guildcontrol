@@ -24,6 +24,12 @@ interface ConfigRecipeDependencyRule {
 
 const CONFIG_RECIPE_DEPENDENCY_RULES = Object.freeze([
   {
+    matches: (_document, message) => message.includes("$.capabilities.applicationTagChanges requires $.capabilities.applicationTagAudit"),
+    recipe: "application-tag-manager",
+    scopeKind: "application",
+    scopeNames: [],
+  },
+  {
     matches: (_document, message) => message.includes(
       "$.capabilities.applicationCommandChanges requires $.scopes.applicationCommandGuildIds",
     ),
@@ -85,6 +91,7 @@ function fallbackScopeIds(
   document: ConnectorConfigDocument,
   kind: ConfigRecipeScopeKind,
 ): readonly string[] {
+  if (kind === "application") return []
   if (kind === "user") return ["USER_ID"]
   const readScope = expandedConnectorReadScope(document)
   const ids = kind === "guild" ? readScope.guildIds : readScope.channelIds
@@ -113,7 +120,9 @@ export function configRecipeDependencyGuidance(
     entry.matches(document, message)
   ))
   if (!rule) return undefined
-  const scopeOption = rule.scopeKind === "guild"
+  const scopeOption = rule.scopeKind === "application"
+    ? null
+    : rule.scopeKind === "guild"
     ? "--guild-id"
     : rule.scopeKind === "channel"
       ? "--channel-id"
@@ -124,7 +133,7 @@ export function configRecipeDependencyGuidance(
     "plan",
     rule.recipe,
     file,
-    ...guidanceScopeIds(document, rule).flatMap((id) => [scopeOption, id]),
+    ...(scopeOption === null ? [] : guidanceScopeIds(document, rule).flatMap((id) => [scopeOption, id])),
   ]
   return Object.freeze({
     command: args.map(shellArgument).join(" "),

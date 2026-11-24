@@ -31,6 +31,14 @@
           "type": "boolean",
           "description": "Enable reviewed application-wide global command creation, complete-state update, and exact-ID deletion"
         },
+        "applicationTagAudit": {
+          "type": "boolean",
+          "description": "Enable transient tag-set reads for the pinned current application and verified bot"
+        },
+        "applicationTagChanges": {
+          "type": "boolean",
+          "description": "Enable separately reviewed global tag-set replacement or clearance for the pinned current application"
+        },
         "applicationEmojiAudit": {
           "type": "boolean",
           "description": "Enable application emoji audit policy"
@@ -3285,7 +3293,7 @@
         },
         "toolsets": {
           "minItems": 1,
-          "maxItems": 84,
+          "maxItems": 85,
           "type": "array",
           "items": {
             "type": "string",
@@ -3297,6 +3305,7 @@
               "application-entitlement-changes",
               "application-monetization",
               "application-security",
+              "application-tags",
               "announcement-crossposts",
               "announcement-subscriptions",
               "attachments",

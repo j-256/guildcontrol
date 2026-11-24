@@ -1611,6 +1611,32 @@ export class ApplicationIntentEvidenceError extends Error {
   override name = "ApplicationIntentEvidenceError"
 }
 
+export class ApplicationTagEvidenceError extends Error {
+  override name = "ApplicationTagEvidenceError"
+
+  constructor() { super("Discord application tag evidence is invalid or unavailable") }
+}
+
+export class ApplicationTagPlanChangedError extends Error {
+  override name = "ApplicationTagPlanChangedError"
+
+  constructor(readonly expectedDigest: string, readonly actualDigest: string) {
+    super("The fresh Discord application tag set does not match the reviewed plan")
+  }
+}
+
+export class ApplicationTagOperationConflictError extends Error {
+  override name = "ApplicationTagOperationConflictError"
+
+  constructor(readonly receipt: unknown) { super("Discord application tag operation key has already been reserved") }
+}
+
+export class ApplicationTagExecutionError extends Error {
+  override name = "ApplicationTagExecutionError"
+
+  constructor(readonly result: unknown) { super("Discord application tag change did not complete with a verified outcome") }
+}
+
 export class BotProfilePlanChangedError extends Error {
   readonly actualDigest: string
   readonly expectedDigest: string

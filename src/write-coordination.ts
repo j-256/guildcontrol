@@ -83,6 +83,7 @@ export const WRITE_COORDINATION_APPLICATION_COLLECTIONS = [
   "global-application-commands",
   "privileged-intents",
   "role-connection-metadata",
+  "application-tags",
 ] as const
 
 export type WriteCoordinationResourceKind =
@@ -224,6 +225,10 @@ const STRICT_STANDARD_RECEIPT_FIELDS = [
   "activityId", "error", "guildId", "kind", "operationKeyHash", "planDigest", "resourceId",
   "schemaVersion", "status", "timestamp", "verification",
 ] as const
+const APPLICATION_TAG_RECEIPT_FIELDS = [
+  "activityId", "applicationId", "error", "kind", "operationKeyHash", "planDigest", "resourceId",
+  "schemaVersion", "status", "timestamp", "verification",
+] as const
 const DIRECT_MESSAGE_RECEIPT_SCHEMA_VERSION = 2
 const DIRECT_MESSAGE_RECEIPT_FIELDS = [
   "action", "activityId", "attachmentSizeBytes", "channelId", "error", "kind", "messageFormat", "messageId",
@@ -270,6 +275,38 @@ function attachmentMessageReceiptEvidence(value: unknown, claim: WriteClaimRecor
     || receipt.status === "completed" && (receipt.resourceId === null || receipt.error !== null || receipt.verification !== "match")
     || (receipt.status === "failed" || receipt.status === "uncertain") && (receipt.error === null || receipt.verification !== null)) return "unreadable"
   return receipt.status as OperationReceiptStatus
+}
+
+function applicationTagReceiptEvidence(value: unknown, claim: WriteClaimRecord): ReceiptEvidence {
+  if (!value || typeof value !== "object" || utilTypes.isProxy(value) || Array.isArray(value)) return "unreadable"
+  const prototype = Object.getPrototypeOf(value)
+  const keys = Reflect.ownKeys(value)
+  if (prototype !== Object.prototype && prototype !== null
+    || keys.length !== APPLICATION_TAG_RECEIPT_FIELDS.length
+    || keys.some(key => typeof key !== "string" || !(APPLICATION_TAG_RECEIPT_FIELDS as readonly string[]).includes(key))) return "unreadable"
+  const receipt: Record<string, unknown> = Object.create(null) as Record<string, unknown>
+  for (const key of APPLICATION_TAG_RECEIPT_FIELDS) {
+    const field = Object.getOwnPropertyDescriptor(value, key)
+    if (!field || !Object.hasOwn(field, "value") || !field.enumerable) return "unreadable"
+    receipt[key] = field.value
+  }
+  const target = claim.targets[0]
+  if (receipt.kind !== "application-tag-change" || receipt.schemaVersion !== STRICT_STANDARD_RECEIPT_SCHEMA_VERSION
+    || receipt.operationKeyHash !== claim.operationKeyHash
+    || claim.targets.length !== 1 || target?.kind !== "application-collection" || target.collection !== "application-tags"
+    || !canonicalPositiveId(receipt.applicationId) || receipt.applicationId !== target.applicationId
+    || typeof receipt.activityId !== "string" || !CONTENT_FREE_IDENTIFIER_PATTERN.test(receipt.activityId)
+    || !validTimestamp(receipt.timestamp)
+    || typeof receipt.planDigest !== "string" || !REVIEWED_PLAN_DIGEST_PATTERN.test(receipt.planDigest)
+    || !["pending", "completed", "failed", "uncertain"].includes(receipt.status as string)
+    || !(receipt.error === null || typeof receipt.error === "string" && CONTENT_FREE_ERROR_PATTERN.test(receipt.error))
+    || ![null, "match"].includes(receipt.verification as string | null)
+    || ["pending", "failed"].includes(receipt.status as string) && receipt.resourceId !== null
+    || ["completed", "uncertain"].includes(receipt.status as string) && receipt.resourceId !== receipt.applicationId
+    || ["pending", "completed"].includes(receipt.status as string) && receipt.error !== null
+    || ["failed", "uncertain"].includes(receipt.status as string) && receipt.error === null
+    || (receipt.status === "completed") !== (receipt.verification === "match")) return "unreadable"
+  return receipt.planDigest === claim.planDigest ? receipt.status as OperationReceiptStatus : "different-plan"
 }
 
 function messageAttachmentEditReceiptEvidence(value: unknown, claim: WriteClaimRecord): ReceiptEvidence {
@@ -898,6 +935,9 @@ function normalizeTargets(
     throw new WriteCoordinationStateError(
       "Discord application intent coordination requires the privileged-intents collection target",
     )
+  }
+  if (kind === "application-tag-change" && applicationTarget?.kind === "application-collection" && applicationTarget.collection !== "application-tags") {
+    throw new WriteCoordinationStateError("Discord application tag coordination requires the application-tags collection target")
   }
   if (
     kind === "global-application-command-change"
@@ -1735,6 +1775,7 @@ export class FileWriteCoordinator implements WriteCoordinator {
               record.kind,
               record.operationKeyHash,
             )
+      if (record.kind === "application-tag-change") return receipt === undefined ? "missing" : applicationTagReceiptEvidence(receipt, record)
       if (record.kind === "message-attachment-edit") {
         return receipt === undefined ? "missing" : messageAttachmentEditReceiptEvidence(receipt, record)
       }

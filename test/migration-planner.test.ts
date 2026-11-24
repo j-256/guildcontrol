@@ -102,7 +102,7 @@ test("audited comparable releases are selectable with complete source-bound migr
 test("migration preserves unsupported executor, authority, and Discord resource boundaries", async () => {
   const targetCatalog = await checkDiscordCatalog()
   const unsupported = new Map([
-    ["cappyeo@0.34.1", ["events_dm_reply", "events_message_context", "workflow_start", "mcp_pipeline", "guild_change_restore", "application_modify_current", "commands_bulk_overwrite_global", "commands_bulk_overwrite_guild", "commands_edit_command_permissions"]],
+    ["cappyeo@0.34.1", ["events_dm_reply", "events_message_context", "workflow_start", "mcp_pipeline", "guild_change_restore", "commands_bulk_overwrite_global", "commands_bulk_overwrite_guild", "commands_edit_command_permissions"]],
     ["pasympa@2.4.0", ["discord_get_membership_screening", "discord_update_membership_screening"]],
     ["pasympa@2.6.2", ["discord_get_membership_screening", "discord_update_membership_screening"]],
     ["pasympa@2.2.0", ["discord_get_membership_screening", "discord_update_membership_screening"]],
@@ -480,7 +480,8 @@ test("PaSympa embed DM tools map to reviewed static and linked media fields with
     for (const tool of ["plan_direct_message_change", "execute_direct_message_change", "verify_direct_message_change", "get_direct_message"] as const) assert.ok(mapping.targetTools.includes(tool))
     assert.match(mapping.instruction, /omitted or empty.*preserves.*plaintext/u)
     for (const field of ["titleUrl", "authorUrl", "authorIconUrl", "imageUrl", "thumbnailUrl"]) assert.ok(mapping.instruction.includes(field))
-    assert.match(mapping.instruction, /New embed replies, full embed removal, explicit plaintext clearing and file composition remain unsupported/u)
+    assert.match(mapping.instruction, /For caption-only replacement or an explicit empty string, choose edit-only message.kind embed-caption/u)
+    assert.match(mapping.instruction, /New embed replies, full embed removal and file composition remain unsupported/u)
   }
 })
 
