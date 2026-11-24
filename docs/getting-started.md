@@ -102,7 +102,7 @@ Once setup reports `ready`, continue to the host. If it reports a failure or war
 npx --yes guildctl@2.4.0 host --npx --config ./guildcontrol.json --html ./guildcontrol-host-activation.html
 ```
 
-Use the exact command, arguments, credential reference, and approval settings for your host. Keep the guide private because it contains local paths and Discord IDs. Merge the generated TOML table manually for Codex. For supported static JSON files, the guide can construct `host plan` and `host apply` commands for the exact destination. Review the plan before applying it, then use `--inspect-host-file` to check the installed records. [Reviewed host installation](reference.md#reviewed-host-configuration-installation)
+Use the exact command, arguments, credential reference, and approval settings for your host. Keep the guide private because it contains local paths and Discord IDs. Merge the generated TOML table manually for Codex. An existing compatible pinned Codex launcher has a separate [reviewed update workflow](reference.md#reviewed-codex-launcher-updates). For supported static JSON files, the guide can construct `host plan` and `host apply` commands for the exact destination. Review the plan before applying it, then use `--inspect-host-file` to check the installed records. [Reviewed host installation](reference.md#reviewed-host-configuration-installation)
 
 Reload your host and [complete the first read](#complete-the-first-read). If you entered a temporary terminal credential, clear it once the host has its own protected source. Use `unset DISCORD_BOT_TOKEN` in Bash or `Remove-Item Env:DISCORD_BOT_TOKEN` in PowerShell.
 

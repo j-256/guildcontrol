@@ -980,7 +980,7 @@ For a file-backed credential policy, every projection omits environment forwardi
 
 ### Reviewed host configuration installation
 
-Use `host plan` and `host apply` when the selected host stores one supported static JSON document and the operator wants a reviewed merge instead of manual editing. Codex TOML remains an exact manual projection and is rejected before the JSON installer reads a destination:
+Use `host plan` and `host apply` when the selected host stores one supported static JSON document and the operator wants a reviewed merge instead of manual editing. Initial Codex TOML installation remains a manual projection; the JSON installer rejects TOML before reading a destination. Existing compatible Codex launchers have the separate reviewed update mode below:
 
 ```sh
 guildctl host plan --npx --config ./guildcontrol.json --adapter mcp-json --host-file /absolute/path/to/mcp.json
@@ -998,6 +998,33 @@ Apply first requires the exact generated server-name confirmation and a syntacti
 The `guildcontrol.host-change-apply.v1` report returns the reviewed change, exact adapter identities, plan digest, post-apply inspection, changed-or-unchanged status, and whether a backup was created. A successful replacement returns its backup path because recovery requires locating the retained original; no destination path or file content is returned. That backup contains the complete prior file, including any secret a host had already stored. Parsed JavaScript strings cannot be reliably erased from the runtime heap, although temporary byte buffers are cleared where practical. Remove the backup through the operator's normal recoverable file workflow only after the host reload and read-only checks succeed. A process interruption may retain the target's hidden lock, temporary artifact, or backup. Never treat the lock as stale automatically: first establish that no apply operation is running, retain every backup, move only the exact stale lock or temporary artifact through a recoverable file workflow, and create a new plan rather than reusing the earlier digest.
 
 Successful installation proves only one exact static publication. It does not prove the host uses that path, accepts that schema, retained the file, resolved a secret, honors approval or elicitation, started the server, negotiated MCP, or accessed Discord. Reload the host, run static inspection, run `smoke`, and complete one read-only host request.
+
+### Reviewed Codex launcher updates
+
+Use `--update-launcher` with `host plan` and `host apply`, `--adapter codex`, `--npx`, one exact `--config FILE` or `--profile NAME`, and the existing server name (`--name NAME` when customized). This reviews an existing generated-compatible stdio launcher, preserving unrelated TOML bytes. It does not create a server table or establish historical provenance, and it does not repair environment, approval, required-server, or other host settings.
+
+```sh
+guildctl host plan \
+  --npx --config ./guildcontrol.json \
+  --adapter codex --update-launcher \
+  --host-file \
+    /absolute/path/to/config.toml
+guildctl host apply \
+  --npx --config ./guildcontrol.json \
+  --adapter codex --update-launcher \
+  --host-file \
+    /absolute/path/to/config.toml \
+  --plan-digest PLAN_DIGEST \
+  --confirm HOST_SERVER_NAME
+```
+
+`--host-file` selects only that target. When omitted in update mode, only `CODEX_HOME/config.toml`, or the user-home `.codex/config.toml` when that override is absent, is selected. An invalid explicit override refuses; an unsafe or missing selected file never triggers scanning or fallback. The same canonical, private, stable, regular single-link custody checks apply. Managed hardlinks and unsafe permissions remain refused, and parent directories must already exist.
+
+`--release-source installed` is the offline default and targets the exact running GuildControl release. `--release-source registry-latest` deliberately reads the fixed public npm latest endpoint before locking the file, without installation, credentials, redirects, or retries. Apply resolves the selected source again and refuses a target-version change after review. Lookup timestamps are reported separately and do not invalidate an otherwise identical plan. Accepted registry response bytes and elapsed time are bounded; native response buffering is not a streaming or peak-memory bound. Neither source proves publication availability, future package contents, cache state, installation, or startup.
+
+`--timeout preserve` is the default. It leaves a missing timeout unhandled and preserves every existing value exactly. `--timeout insert-if-missing` separately reviews insertion of `tool_timeout_sec = 180` only when the selected direct key is absent; it never rewrites or interprets an existing value. Repeat the same release and timeout options at apply. Only a resolved standard server table with direct single-line command and argument assignments is supported. The command must be `npx` with the exact ordered GuildControl package, `serve`, and selected config/profile arguments. Custom wrappers, extra arguments, unpinned packages, downgrades, remote transport conflicts, ambiguous selection, and unsupported selected inline/dotted/array-table layouts refuse. The whole bounded TOML document is parsed, including duplicate aliases and unrelated syntax. Fixed synchronous parser interruption is not sandboxing, heap isolation, or secure erasure.
+
+The distinct `guildcontrol.host-launcher-update-plan.v1` report exposes the safe server name, recognized old/target versions, release and target-selection categories, pin and timeout decisions, backup/restart requirements, file-policy evidence, confirmation, and metadata-bound digest. It omits private paths, raw contents, unrelated values, and stable private-content hashes. Apply retains an exact-original private backup for a change, performs an exact byte splice, independently verifies bytes and the selected launcher, and preserves foreign replacements when ownership cannot be proven. A no-op repeats freshness and readback without creating a temporary file or backup. Apply reports its created recovery path explicitly; uncertain failures require inspecting the selected file and retained private sibling artifacts before replanning. A successful update does not prove that the host reloaded, that preserved settings are safe, or that the connector started. Reload or restart the host separately and finish with a read-only host request.
 
 ### Host configuration drift inspection
 

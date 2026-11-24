@@ -97,6 +97,14 @@ import {
   type HostChangePlanReport,
 } from "./host-installation.js"
 import {
+  applyHostLauncherUpdate,
+  planHostLauncherUpdate,
+  resolveHostLauncherTarget,
+  type HostLauncherUpdatePlanReport,
+  type HostLauncherUpdateApplyReport,
+} from "./host-launcher-update.js"
+import type { HostLauncherReleaseSource } from "./host-launcher-release.js"
+import {
   CONNECTOR_CLI_COMMAND,
   CONNECTOR_NPX_ARGUMENTS,
   CONNECTOR_NPX_COMMAND,
@@ -271,6 +279,8 @@ const CLI_OPTION_VALUE_NAMES: ReadonlySet<string> = new Set([
   "--plan-digest",
   "--preset",
   "--profile",
+  "--release-source",
+  "--timeout",
   "--token-env",
   "--token-file",
   "--user-id",
@@ -491,6 +501,7 @@ export type ParsedCliArguments =
   }
   | {
     action: "plan"
+    updateLauncher?: false
     adapterId: HostAdapterId
     command: "host"
     configFile?: string
@@ -503,6 +514,7 @@ export type ParsedCliArguments =
   }
   | {
     action: "apply"
+    updateLauncher?: false
     adapterId: HostAdapterId
     command: "host"
     configFile?: string
@@ -514,6 +526,36 @@ export type ParsedCliArguments =
     planDigest: string
     profileName?: string
     serverName: string | undefined
+  }
+  | {
+    action: "plan"
+    updateLauncher: true
+    adapterId: "codex"
+    command: "host"
+    configFile?: string
+    hostFile?: string
+    json: boolean
+    packageLaunch: true
+    profileName?: string
+    releaseSource: HostLauncherReleaseSource
+    timeoutMode: "preserve" | "insert-if-missing"
+    serverName: string | undefined
+  }
+  | {
+    action: "apply"
+    updateLauncher: true
+    adapterId: "codex"
+    command: "host"
+    configFile?: string
+    hostFile?: string
+    json: boolean
+    packageLaunch: true
+    profileName?: string
+    releaseSource: HostLauncherReleaseSource
+    timeoutMode: "preserve" | "insert-if-missing"
+    serverName: string | undefined
+    confirmation: string
+    planDigest: string
   }
   | {
     action: "usage"
@@ -649,6 +691,8 @@ export type ParsedCliArguments =
   | { command: "version" }
 
 export interface CliDependencies {
+  applyHostLauncherUpdate: typeof applyHostLauncherUpdate
+  planHostLauncherUpdate: typeof planHostLauncherUpdate
   activateProfile(
     name: string,
     options: ProfileLocationOptions,
@@ -765,6 +809,8 @@ export interface CliErrorReport {
 }
 
 const DEFAULT_DEPENDENCIES: CliDependencies = {
+  applyHostLauncherUpdate,
+  planHostLauncherUpdate,
   activateProfile,
   applyConfigChange,
   applyHostFile: applyHostAdapterFile,
@@ -1072,12 +1118,25 @@ function parseOnboardOptions(
   }
 }
 
+function normalizeHostOptions(args: readonly string[]): readonly string[] {
+  const normalized: string[] = []
+  let ended = false
+  for (const argument of args) {
+    if (ended) throw new ConfigurationError("Host commands do not accept positional arguments after --")
+    if (argument === "--") { ended = true; continue }
+    const separator = argument.startsWith("--") ? argument.indexOf("=") : -1
+    if (separator < 0) normalized.push(argument)
+    else normalized.push(argument.slice(0, separator), argument.slice(separator + 1))
+  }
+  return normalized
+}
+
 function parseHostOptions(args: readonly string[]): Extract<ParsedCliArguments, { command: "host" }> {
   const explicitAction = args[0]
   const action = explicitAction && isCliCommandAction("host", explicitAction)
     ? explicitAction
     : "generate"
-  const options = action === explicitAction ? args.slice(1) : args
+  const options = normalizeHostOptions(action === explicitAction ? args.slice(1) : args)
   if (action === "detect") {
     const present = parseBooleanOptions(options, new Set(["--json"]))
     return {
@@ -1098,6 +1157,9 @@ function parseHostOptions(args: readonly string[]): Extract<ParsedCliArguments, 
   let planDigest: string | undefined
   let profileName: string | undefined
   let serverName: string | undefined
+  let updateLauncher = false
+  let releaseSource: HostLauncherReleaseSource = "installed"
+  let timeoutMode: "preserve" | "insert-if-missing" = "preserve"
   const seen = new Set<string>()
   for (let index = 0; index < options.length; index += 1) {
     const argument = options[index]
@@ -1116,7 +1178,10 @@ function parseHostOptions(args: readonly string[]): Extract<ParsedCliArguments, 
       packageLaunch = true
       continue
     }
+    if (argument === "--update-launcher") { updateLauncher = true; continue }
     if (![
+      "--release-source",
+      "--timeout",
       "--adapter",
       "--command",
       "--config",
@@ -1135,6 +1200,14 @@ function parseHostOptions(args: readonly string[]): Extract<ParsedCliArguments, 
       throw new ConfigurationError(`Option ${argument} requires a value`)
     }
     index += 1
+    if (argument === "--release-source") {
+      if (value !== "installed" && value !== "registry-latest") throw new ConfigurationError("Option --release-source must be installed or registry-latest")
+      releaseSource = value
+    }
+    if (argument === "--timeout") {
+      if (value !== "preserve" && value !== "insert-if-missing") throw new ConfigurationError("Option --timeout must be preserve or insert-if-missing")
+      timeoutMode = value
+    }
     if (argument === "--adapter") {
       if (!isHostAdapterId(value)) {
         throw new ConfigurationError(`Option --adapter must be one of ${HOST_ADAPTER_IDS.join(", ")}`)
@@ -1163,6 +1236,8 @@ function parseHostOptions(args: readonly string[]): Extract<ParsedCliArguments, 
   if (inspectHostFile && !adapterId) {
     throw new ConfigurationError("Option --inspect-host-file requires --adapter")
   }
+  if (!updateLauncher && (seen.has("--release-source") || seen.has("--timeout"))) throw new ConfigurationError("Options --release-source and --timeout require --update-launcher")
+  if (updateLauncher && (action === "generate" || adapterId !== "codex" || !packageLaunch || launcherCommand !== undefined)) throw new ConfigurationError("Launcher updates require host plan/apply --adapter codex --npx")
   if (action === "generate") {
     if (hostFile || confirmation || planDigest) {
       throw new ConfigurationError(
@@ -1190,6 +1265,15 @@ function parseHostOptions(args: readonly string[]): Extract<ParsedCliArguments, 
   }
   if (!adapterId) {
     throw new ConfigurationError(`Host ${action} requires --adapter`)
+  }
+  if (updateLauncher) {
+    const base = { updateLauncher: true as const, adapterId: "codex" as const, command: "host" as const, ...(configFile ? { configFile } : {}), ...(hostFile ? { hostFile } : {}), json, packageLaunch: true as const, ...(profileName ? { profileName } : {}), releaseSource, timeoutMode, serverName }
+    if (action === "plan") {
+      if (confirmation || planDigest) throw new ConfigurationError("Host plan does not accept --confirm or --plan-digest")
+      return { ...base, action }
+    }
+    if (!planDigest || !confirmation) throw new ConfigurationError("Host apply requires --plan-digest and --confirm")
+    return { ...base, action, confirmation, planDigest }
   }
   if (!hostFile) {
     throw new ConfigurationError(`Host ${action} requires --host-file`)
@@ -2065,7 +2149,7 @@ export function parseCliArguments(args: readonly string[]): ParsedCliArguments {
       topic: topic as CliCommand | undefined,
     }
   }
-  const optionTerminator = sourceUsage ? rest.indexOf("--") : -1
+  const optionTerminator = sourceUsage || command === "host" ? rest.indexOf("--") : -1
   const helpArguments = optionTerminator < 0 ? rest : rest.slice(0, optionTerminator)
   if (helpArguments.some((argument) => isCliHelpFlag(argument))) {
     if (rest.length === 1 && isCliHelpFlag(rest[0])) {
@@ -2406,13 +2490,18 @@ function helpText(
       `       ${CONNECTOR_CLI_COMMAND} host plan (--config FILE | --profile NAME) --adapter ID --host-file FILE [--name NAME] [--npx | --command COMMAND] [--json]`,
       `       ${CONNECTOR_CLI_COMMAND} host apply (--config FILE | --profile NAME) --adapter ID --host-file FILE [--name NAME] [--npx | --command COMMAND] --plan-digest DIGEST --confirm SERVER_NAME [--json]`,
       "",
+      `       ${CONNECTOR_CLI_COMMAND} host plan (--config FILE | --profile NAME) --adapter codex --npx --update-launcher [--host-file FILE] [--release-source installed|registry-latest] [--timeout preserve|insert-if-missing] [--name NAME] [--json]`,
+      `       ${CONNECTOR_CLI_COMMAND} host apply (--config FILE | --profile NAME) --adapter codex --npx --update-launcher [--host-file FILE] [--release-source installed|registry-latest] [--timeout preserve|insert-if-missing] [--name NAME] --plan-digest DIGEST --confirm SERVER_NAME [--json]`,
+      "",
       "host detect is opt-in and checks only documented path existence and type. It reads no candidate configuration content or credential, initiates no network request, and changes nothing. One candidate can be selected by onboard --detect-host; zero or multiple candidates require an explicit host choice. Marker existence remains only a hint, and JSON contains private local paths.",
       "",
       `Generate creates one exact credential-free local stdio activation plus verified adapters for ${HOST_ADAPTER_IDS.join(", ")}. The default launcher uses this installed entrypoint; --npx selects the exact published package version and --command selects an installed executable. --adapter appends one adapter's exact configuration and guidance to human output; JSON output always includes the complete adapter catalog.`,
       "",
       "--inspect-host-file safely reads one explicitly selected bounded private JSON file for a JSON adapter, compares only that adapter's owned projection, returns fixed path- and value-free drift evidence, and never edits the file. Optional HTML exclusively creates a mode-0600 interactive guide. Generation and inspection contact no network or Discord endpoint, start no process, discover no host, and change no policy or host configuration.",
       "",
-      "host plan reads only the explicit static JSON target for a JSON adapter and returns a metadata-fresh plan without returning its path, values, unrelated state, or a stable hash of private bytes. host apply requires the same activation and adapter, exact plan digest, and exact server-name confirmation. It preserves unrelated shared JSON records, rejects ambiguous structures, keeps an owner-mode recovery backup for replacements, publishes atomically, rereads exactly, and rolls back on failed verification. TOML adapters remain reviewable manual projections. These commands do not discover paths, create directories, resolve credentials, contact Discord or another network endpoint, start a process, or change connector policy. A successful file change still does not prove the host loaded the file or can start the connector.",
+      "host plan reads only the explicit static JSON target for a JSON adapter and returns a metadata-fresh plan without returning its path, values, unrelated state, or a stable hash of private bytes. host apply requires the same activation and adapter, exact plan digest, and exact server-name confirmation. It preserves unrelated shared JSON records, rejects ambiguous structures, keeps an owner-mode recovery backup for replacements, publishes atomically, rereads exactly, and rolls back on failed verification. Without --update-launcher, TOML adapters remain reviewable manual projections. The JSON commands do not discover paths, create directories, resolve credentials, contact Discord or another network endpoint, start a process, or change connector policy. A successful file change still does not prove the host loaded the file or can start the connector.",
+      "",
+      "With --update-launcher, Codex plan/apply reviews only an existing compatible npx launcher with the exact selected config/profile. --host-file selects one target; otherwise only CODEX_HOME/config.toml or the user-home .codex/config.toml is selected, with no scanning or fallback after refusal. Installed is the offline default target version; registry-latest deliberately checks the fixed public npm endpoint without installation. Timeout preservation is the default; insert-if-missing separately reviews insertion of tool_timeout_sec = 180 and never changes an existing value. Exact byte splices preserve unrelated TOML. Managed hardlinks, unsafe files and unsupported selected layouts refuse. Apply retains a private exact-original backup, independently verifies bytes and launcher metadata, and starts no host process or Discord request. Reload/restart remains a separate operator action. Host options accept --key=value or --key value; a trailing -- ends options, and positional arguments are not accepted.",
       "",
       "Exit status is 0 on generation, exact inspection, a ready plan, or successful apply; 1 on inspection drift; and 2 on command failure.",
     ].join("\n")
@@ -3026,6 +3115,22 @@ function renderHostInspection(report: HostInspectionReport): string {
       : ["Next: Restart or reload the host if needed, then run smoke to verify real MCP startup and read-only Discord access."]),
     "Limits:",
     ...report.limitations.map((limitation) => `- ${limitation}`),
+  ].join("\n")
+}
+
+function renderHostLauncherUpdate(report: HostLauncherUpdatePlanReport | HostLauncherUpdateApplyReport): string {
+  return [
+    `GuildControl Codex launcher update: ${report.status}`,
+    `Plan digest: ${report.planDigest}`,
+    `Host server name: ${report.adapter.hostServerName}`,
+    `Target selection: ${report.targetSource}`,
+    `Release source: ${report.release.source}; registry checked: ${report.release.registryChecked ? "yes" : "no"}`,
+    `Package pin: ${report.change.oldVersion} -> ${report.change.targetVersion} (${report.change.pin})`,
+    `Timeout: ${report.change.timeout}`,
+    `File change: ${report.change.writeRequired ? "required" : "not required"}; unrelated bytes preserved`,
+    ...("backup" in report ? [`Backup: ${report.backup.file ?? "not created"}`, `Verification: ${report.verification}`, "Next: restart or reload the host separately, then verify a read-only host request"] : [`Confirmation value: ${report.confirmation.requiredValue}`, "Next: review this summary, then repeat the same selection and options with host apply --plan-digest DIGEST --confirm SERVER_NAME"]),
+    "Limits:",
+    ...report.limitations.map(limitation => `- ${limitation}`),
   ].join("\n")
 }
 
@@ -4802,10 +4907,13 @@ export async function runCli(options: CliOptions = {}): Promise<number> {
           )
           return CLI_EXIT_CODES.success
         }
+        const updateTarget = "updateLauncher" in parsed && parsed.updateLauncher
+          ? resolveHostLauncherTarget({ ...(parsed.hostFile === undefined ? {} : { file: parsed.hostFile }), ...(environment.CODEX_HOME === undefined ? {} : { codexHome: environment.CODEX_HOME }) })
+          : undefined
         const defaultLauncher = currentEntrypointLaunch(options)
         const launcher = parsed.packageLaunch
           ? publishedPackageLaunch()
-          : parsed.launcherCommand
+          : "launcherCommand" in parsed && parsed.launcherCommand
             ? { args: ["serve"], command: parsed.launcherCommand }
             : defaultLauncher
         let plan: HostActivationPlan
@@ -4841,6 +4949,14 @@ export async function runCli(options: CliOptions = {}): Promise<number> {
             launch,
             source: { kind: "profile", name: profile.name },
           })
+        }
+        if ("updateLauncher" in parsed && parsed.updateLauncher) {
+          const updateOptions = { target: updateTarget!, releaseSource: parsed.releaseSource, timeoutMode: parsed.timeoutMode }
+          const report = parsed.action === "plan"
+            ? await dependencies.planHostLauncherUpdate(plan, updateOptions)
+            : await dependencies.applyHostLauncherUpdate(plan, { ...updateOptions, confirmation: parsed.confirmation, planDigest: parsed.planDigest })
+          safeWrite(stdout, parsed.json ? jsonReport(report) : renderHostLauncherUpdate(report), {})
+          return CLI_EXIT_CODES.success
         }
         const adapterCatalog = createHostAdapterCatalog(plan)
         if (parsed.action === "plan") {

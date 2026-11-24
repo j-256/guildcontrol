@@ -324,12 +324,15 @@ async function assertNoSecrets(packageDirectory, files) {
 
 async function assertNeutralPackage(packageDirectory, files) {
   const clientCompatibilityFiles = new Set([
+    "PRIVACY.md",
+    "SECURITY.md",
     "README.md",
     "SUPPORT.md",
     "docs/comparison.md",
     "docs/getting-started.md",
     "docs/host-task-guidance.md",
     "docs/limitations.md",
+    "docs/migration.md",
     "docs/reference.md",
   ])
   for (const relative of files) {
@@ -341,6 +344,9 @@ async function assertNeutralPackage(packageDirectory, files) {
     invariant(
       !containsSpecificReference(contents.toString("latin1"), {
         allowClientCompatibility: clientCompatibilityFiles.has(relative)
+          || relative.startsWith("dist/cli.")
+          || relative.startsWith("dist/host-launcher-update.")
+          || relative.startsWith("dist/host-toml-launcher.")
           || relative.startsWith("dist/host-adapters.")
           || relative.startsWith("dist/host-detection.")
           || relative.startsWith("dist/host-inspection.")
@@ -1621,6 +1627,32 @@ async function verifyInstalledPackage(archive, workDirectory, version) {
   invariant(exactHostApply.status === "unchanged", "installed exact host apply performed a write")
   invariant(exactHostApply.backup?.created === false, "installed exact host apply created a backup")
   invariant((await readFile(hostConfigurationFile)).equals(exactHostBytes), "installed exact host apply changed the destination")
+  const launcherFile = join(consumer, "launcher.toml")
+  const launcherOriginal = `private_note = "artifact-😀"\r\n[mcp_servers.${firstHostActivation.launch.serverName}]\r\ncommand = "npx"\r\nargs = ["--yes", "guildctl@1.0.0", "serve", "--config", ${JSON.stringify(configFile)}]\r\n`
+  await writeFile(launcherFile, launcherOriginal, { flag: "wx", mode: 0o600 })
+  const launcherArgs = ["--npx", "--config", configFile, "--adapter", "codex", "--update-launcher", "--host-file", launcherFile, "--timeout", "insert-if-missing", "--json"]
+  const launcherRun = (action, extra = []) => run(bin, ["host", action, ...launcherArgs, ...extra], { capture: true, cwd: consumer, env: environment })
+  const launcherPlanResult = await launcherRun("plan")
+  const launcherPlan = JSON.parse(launcherPlanResult.stdout)
+  assert.equal(launcherPlan.format, "guildcontrol.host-launcher-update-plan.v1")
+  assert.equal(launcherPlan.change.targetVersion, version)
+  assert.equal(launcherPlan.change.pin, "update")
+  assert.equal(launcherPlan.change.timeout, "insert")
+  assert.equal(launcherPlan.privacy.networkContacted, false)
+  invariant(!launcherPlanResult.stdout.includes(configFile) && !launcherPlanResult.stdout.includes(launcherFile), "installed launcher plan exposed a private path")
+  const launcherApply = JSON.parse((await launcherRun("apply", ["--plan-digest", launcherPlan.planDigest, "--confirm", launcherPlan.confirmation.requiredValue])).stdout)
+  assert.equal(launcherApply.status, "applied")
+  assert.equal(launcherApply.verification, "exact-selected-launcher-and-bytes")
+  assert.equal(await readFile(launcherApply.backup.file, "utf8"), launcherOriginal)
+  const launcherExpected = launcherOriginal.replace("guildctl@1.0.0", `guildctl@${version}`) + "tool_timeout_sec = 180"
+  assert.equal(await readFile(launcherFile, "utf8"), launcherExpected)
+  const launcherNoop = JSON.parse((await launcherRun("plan")).stdout)
+  const launcherFiles = await readdir(consumer)
+  const launcherUnchanged = JSON.parse((await launcherRun("apply", ["--plan-digest", launcherNoop.planDigest, "--confirm", launcherNoop.confirmation.requiredValue])).stdout)
+  assert.equal(launcherUnchanged.status, "unchanged")
+  assert.deepEqual(launcherUnchanged.backup, { created: false })
+  assert.equal(await readFile(launcherFile, "utf8"), launcherExpected)
+  assert.deepEqual(await readdir(consumer), launcherFiles)
   const firstWorkbenchFile = join(consumer, "workbench-first.html")
   const secondWorkbenchFile = join(consumer, "workbench-second.html")
   const firstWorkbenchResult = await run(bin, [

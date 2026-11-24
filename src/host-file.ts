@@ -9,7 +9,7 @@ import {
 } from "node:fs"
 import type { BigIntStats } from "node:fs"
 import { dirname, resolve } from "node:path"
-import { TextDecoder } from "node:util"
+import { TextDecoder, types } from "node:util"
 
 import { parseStrictConfigJson } from "./config-document.js"
 import { ConfigurationError } from "./errors.js"
@@ -52,20 +52,20 @@ export interface HostFileReview {
   readonly stableRead: true
 }
 
-export interface HostJsonPresentSnapshot {
+export interface HostBytePresentSnapshot<Document = unknown> {
   readonly binding: {
     readonly directory: HostDirectoryBinding
     readonly file: HostFileBinding
     readonly state: "present"
   }
   readonly bytes: Buffer
-  readonly document: unknown
+  readonly document: Document
   readonly fileReview: HostFileReview
   readonly state: "present"
   readonly target: string
 }
 
-export interface HostJsonAbsentSnapshot {
+export interface HostByteAbsentSnapshot {
   readonly binding: {
     readonly directory: HostDirectoryBinding
     readonly state: "absent"
@@ -74,6 +74,9 @@ export interface HostJsonAbsentSnapshot {
   readonly target: string
 }
 
+export type HostByteSnapshot<Document = unknown> = HostByteAbsentSnapshot | HostBytePresentSnapshot<Document>
+export interface HostJsonPresentSnapshot extends HostBytePresentSnapshot {}
+export interface HostJsonAbsentSnapshot extends HostByteAbsentSnapshot {}
 export type HostJsonSnapshot = HostJsonAbsentSnapshot | HostJsonPresentSnapshot
 
 export interface HostJsonTargetContext {
@@ -271,10 +274,27 @@ export function inspectHostJsonTarget(file: string): HostJsonTargetContext {
   })
 }
 
-export function readHostJsonSnapshot(
+export function assertHostFileSynchronousCallback(callback: unknown): asserts callback is (...args: never[]) => unknown {
+  if (typeof callback !== "function" || types.isAsyncFunction(callback) || types.isGeneratorFunction(callback)) {
+    throw new ConfigurationError("Host configuration callbacks must be synchronous")
+  }
+}
+
+export function invokeHostFileSynchronous<Value>(operation: () => Value): Value {
+  assertHostFileSynchronousCallback(operation)
+  const value = operation()
+  if (types.isPromise(value)) {
+    throw new ConfigurationError("Host configuration callbacks must be synchronous")
+  }
+  return value
+}
+
+export function readHostByteSnapshot<Document>(
   file: string,
+  validate: (bytes: Buffer) => Document,
   options: { readonly allowAbsent?: boolean } = {},
-): HostJsonSnapshot {
+): HostByteSnapshot<Document> {
+  assertHostFileSynchronousCallback(validate)
   const context = inspectHostJsonTarget(file)
   const target = context.target
   const parentBinding = context.binding
@@ -313,7 +333,7 @@ export function readHostJsonSnapshot(
       throw new ConfigurationError("Host configuration changed while it was opened")
     }
     bytes = readExactBytes(fileDescriptor, Number(beforeRead.size))
-    const document = parseHostConfiguration(bytes)
+    const document = invokeHostFileSynchronous(() => validate(bytes!))
     const afterRead = fstatSync(fileDescriptor, { bigint: true })
     const afterPath = lstatSync(target, { bigint: true })
     if (
@@ -360,4 +380,22 @@ export function readHostJsonSnapshot(
       }
     }
   }
+}
+
+export function readHostBytePresentSnapshot<Document>(
+  file: string,
+  validate: (bytes: Buffer) => Document,
+): HostBytePresentSnapshot<Document> {
+  const snapshot = readHostByteSnapshot(file, validate)
+  if (snapshot.state !== "present") {
+    throw new ConfigurationError("Host configuration file was not found")
+  }
+  return snapshot
+}
+
+export function readHostJsonSnapshot(
+  file: string,
+  options: { readonly allowAbsent?: boolean } = {},
+): HostJsonSnapshot {
+  return readHostByteSnapshot(file, parseHostConfiguration, options)
 }

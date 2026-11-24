@@ -57,7 +57,7 @@ MCPB compatibility is a host capability, not a universal MCP requirement. The pr
 
 `host detect` is an opt-in check of fixed marker path types. It reads no candidate content or credential, contacts no network, and changes nothing. `onboard --detect-host` selects only one unambiguous candidate; otherwise the operator chooses. Markers can be stale or absent and prove neither installation nor compatibility. Reported paths are private.
 
-`--adapter ID` selects one adapter; `--json` emits all. Generation does not edit. For JSON adapters, `host plan --adapter ID --host-file FILE` reviews one static change; `host apply` requires its fresh digest and name confirmation, preserves unrelated entries, backs up, verifies, and reports rollback. Codex TOML remains manual. Detection never supplies a destination to either path, and neither returns existing values or proves host loading.
+JSON `host plan --adapter ID --host-file FILE` / `host apply` preserves unrelated state with review, backup and readback. Initial Codex setup is manual. [Launcher updates](reference.md#reviewed-codex-launcher-updates) preserve unrelated bytes for compatible pins and absent-timeout insertion; registry lookup is opt-in. Unsafe files, managed hardlinks and unsupported layouts refuse. Host loading and preserved settings remain unverified.
 
 `--inspect-host-file FILE` reads only the caller-selected JSON adapter target and returns a fixed value- and path-free comparison without editing. POSIX ownership and mode checks apply where available. A match proves the generated projection, not host loading, secret availability, approval, startup, or Discord access. Use `smoke` and a real host read for executable and end-to-end evidence.
 
