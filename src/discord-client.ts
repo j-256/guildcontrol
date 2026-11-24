@@ -1838,6 +1838,7 @@ export interface SetStageParticipantSuppressedInput {
 
 const THREAD_DISCOVERY_SEARCH_SUCCESS_ENVELOPE = Symbol("thread-discovery-search")
 const THREAD_DISCOVERY_SEARCH_SUCCESS_STATUSES = Object.freeze([200, 202] as const)
+const GUILD_LOCALE_PRIVATE_DIAGNOSTICS = Symbol("guild-locale-private-diagnostics")
 
 export interface ThreadSearchDiscoveryResponse {
   status: 200 | 202
@@ -1851,6 +1852,7 @@ interface RequestParameters extends RequestOptions {
   automaticRateLimitRetry?: false
   body?: unknown
   diagnosticRoute?: string
+  privateDiagnostics?: typeof GUILD_LOCALE_PRIVATE_DIAGNOSTICS
   expectedSuccessStatus?: number
   expectedSuccessStatuses?: readonly number[]
   successEnvelope?: typeof THREAD_DISCOVERY_SEARCH_SUCCESS_ENVELOPE
@@ -10692,7 +10694,10 @@ export class DiscordClient {
     const queryIndex = route.indexOf("?")
     const diagnosticRoute = parameters.diagnosticRoute
       ?? (queryIndex === -1 ? route : route.slice(0, queryIndex))
+    const guildLocalePrivateDiagnostics = operation === "modify_guild_settings"
+      && parameters.privateDiagnostics === GUILD_LOCALE_PRIVATE_DIAGNOSTICS
     const contentSensitive = CONTENT_SENSITIVE_REST_OPERATIONS.has(operation)
+      || guildLocalePrivateDiagnostics
     const headers = new Headers({
       Accept: parameters.accept ?? "application/json",
       "User-Agent": DISCORD_USER_AGENT,
@@ -10862,7 +10867,7 @@ export class DiscordClient {
             ? "request failed"
             : discordError?.message || response.statusText || "request failed"
           const rawCode: unknown = discordError?.code
-          const code = NUMERIC_PROVIDER_CODE_OPERATIONS.has(operation)
+          const code = NUMERIC_PROVIDER_CODE_OPERATIONS.has(operation) || guildLocalePrivateDiagnostics
             ? typeof rawCode === "number" && Number.isSafeInteger(rawCode) && rawCode >= 0 ? rawCode : undefined
             : discordError?.code
           throw new DiscordApiError({
@@ -12857,11 +12862,30 @@ export class DiscordClient {
     return projectGuildProfile(response, guildId)
   }
 
-  async modifyGuildSettings(
+  modifyGuildSettings(
     guildId: string,
     input: ModifyGuildSettingsInput,
     auditReason: string,
     options: RequestOptions = {},
+  ): Promise<DiscordGuild> {
+    return this.#modifyGuildSettings(guildId, input, auditReason, options, false)
+  }
+
+  modifyGuildSettingsForLocaleReview(
+    guildId: string,
+    input: ModifyGuildSettingsInput,
+    auditReason: string,
+    options: RequestOptions = {},
+  ): Promise<DiscordGuild> {
+    return this.#modifyGuildSettings(guildId, input, auditReason, options, true)
+  }
+
+  async #modifyGuildSettings(
+    guildId: string,
+    input: ModifyGuildSettingsInput,
+    auditReason: string,
+    options: RequestOptions,
+    forceLocaleReview: boolean,
   ): Promise<DiscordGuild> {
     assertPositiveSnowflake(guildId, "Discord guild-settings guild ID")
     assertModifyGuildSettingsInput(input)
@@ -12871,6 +12895,11 @@ export class DiscordClient {
     encodeDiscordAuditReason(auditReason)
     return this.#request("modify_guild_settings", `/guilds/${guildId}`, {
       ...options,
+      ...(forceLocaleReview || Object.hasOwn(input, "preferredLocale") ? {
+        diagnosticRoute: "/guilds/{guild.id}",
+        expectedSuccessStatus: 200,
+        privateDiagnostics: GUILD_LOCALE_PRIVATE_DIAGNOSTICS,
+      } : {}),
       auditReason,
       automaticRateLimitRetry: false,
       body: guildSettingsBody(input),

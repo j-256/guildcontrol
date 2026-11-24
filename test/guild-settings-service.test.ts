@@ -372,6 +372,7 @@ function fixture(options: {
       return value
     },
   }
+  client.modifyGuildSettingsForLocaleReview = client.modifyGuildSettings
   const service = new GuildSettingsService({
     activityStore,
     client,
@@ -383,6 +384,7 @@ function fixture(options: {
     randomId: () => "activity-guild-settings-0001",
   })
   return {
+    client,
     guildId,
     activities,
     events,
@@ -1000,7 +1002,7 @@ test("preferred locale audit preserves supported values and explicit unavailable
   assert.equal(Object.hasOwn(absent.configuration, "preferredLocale"), false)
 })
 
-test("preferred locale planning requires observed supported locale and qualified local Community policy", async () => {
+test("preferred locale planning requires observed supported locale without a local Community prerequisite", async () => {
   for (const value of [null, undefined, "ar", "private-unsupported-locale"]) {
     const target = localeFixture()
     target.state.settings.preferredLocale = value
@@ -1012,12 +1014,86 @@ test("preferred locale planning requires observed supported locale and qualified
   await assert.rejects(() => missing.service.plan(APPLICATION_ID, BOT_ID, localeRequest()), GuildSettingsEvidenceError)
   const nonCommunity = localeFixture()
   nonCommunity.state.features = []
-  await assert.rejects(() => nonCommunity.service.plan(APPLICATION_ID, BOT_ID, localeRequest()), /[Ll]ocal.*Community/u)
+  const nonCommunityPlan = await nonCommunity.service.plan(APPLICATION_ID, BOT_ID, localeRequest())
+  assert.equal(nonCommunityPlan.desired.preferredLocale, "de")
+  assert.ok(nonCommunityPlan.warnings.some(value => /provider.*eligibility|eligibility.*provider/iu.test(value)))
   const plan = await localeFixture().service.plan(APPLICATION_ID, BOT_ID, localeRequest())
   assert.equal(plan.current.preferredLocale, "en-US")
   assert.equal(plan.desired.preferredLocale, "de")
   assert.equal(plan.effects[0]?.effect, "locale-change")
-  assert.ok(plan.warnings.some(value => /local.*Community|Community.*local/iu.test(value)))
+  assert.ok(plan.warnings.some(value => /provider.*eligibility|eligibility.*provider/iu.test(value)))
+})
+
+test("preferred locale non-Community set no-op and mixed intent preserve features and sparse writes", async () => {
+  const target = localeFixture()
+  target.state.features = []
+  assert.equal((await executeLocale(target)).status, "completed")
+  assert.deepEqual(target.state.features, [])
+  assert.deepEqual(target.writes, [{ preferredLocale: "de" }])
+  const current = localeFixture()
+  current.state.features = []
+  assert.equal((await executeLocale(current, localeRequest({ preferredLocale: "en-US" }))).status, "already-current")
+  assert.equal(current.writes.length, 0)
+  assert.equal(current.activities.length, 0)
+  assert.equal(current.operationStore.receipts.size, 0)
+  const mixed = localeFixture()
+  mixed.state.features = []
+  assert.equal((await executeLocale(mixed, localeRequest({ preferredLocale: "en-US", premiumProgressBarEnabled: true }))).status, "completed")
+  assert.deepEqual(mixed.writes, [{ premiumProgressBarEnabled: true }])
+  assert.deepEqual(mixed.state.features, [])
+  assert.doesNotMatch(JSON.stringify([target.activities, [...target.operationStore.receipts.values()]]), /en-US|"de"|Private Guild/u)
+})
+
+test("preferred locale captures the strict native port for selected unchanged mixed intent", async () => {
+  const target = localeFixture()
+  target.state.features = []
+  const write = target.client.modifyGuildSettings
+  let strictCalls = 0
+  target.client.modifyGuildSettingsForLocaleReview = async (...args) => {
+    strictCalls++
+    return Reflect.apply(write, target.client, args)
+  }
+  target.state.pendingEffect = () => {
+    target.client.modifyGuildSettingsForLocaleReview = async () => { throw new Error("Unexpected replaced strict port") }
+  }
+  assert.equal((await executeLocale(target, localeRequest({ preferredLocale: "en-US", premiumProgressBarEnabled: true }))).status, "completed")
+  assert.equal(strictCalls, 1)
+  assert.deepEqual(target.writes, [{ premiumProgressBarEnabled: true }])
+})
+
+test("preferred locale missing strict native port blocks a write before reserving or recording", async () => {
+  const target = localeFixture()
+  delete target.client.modifyGuildSettingsForLocaleReview
+  const plan = await target.service.plan(APPLICATION_ID, BOT_ID, localeRequest())
+  await assert.rejects(() => target.service.execute(APPLICATION_ID, BOT_ID, localeRequest(), plan.digest), /locale.*transport|transport.*locale/iu)
+  assert.equal(target.writes.length, 0)
+  assert.equal(target.activities.length, 0)
+  assert.equal(target.operationStore.receipts.size, 0)
+  const current = localeFixture()
+  delete current.client.modifyGuildSettingsForLocaleReview
+  assert.equal((await executeLocale(current, localeRequest({ preferredLocale: "en-US" }))).status, "already-current")
+  assert.equal(current.activities.length, 0)
+})
+
+test("preferred locale strict port capture avoids accessors and callable metadata", async () => {
+  let callbacks = 0
+  const hostile = localeFixture()
+  Object.defineProperty(hostile.client, "modifyGuildSettingsForLocaleReview", { get() { callbacks++; throw new Error("private transport selector") } })
+  await assert.rejects(() => executeLocale(hostile), /locale transport/u)
+  assert.equal(hostile.activities.length, 0)
+  const own = localeFixture()
+  const write = own.client.modifyGuildSettingsForLocaleReview!
+  for (const key of ["bind", "name", "length"]) Object.defineProperty(write, key, { configurable: true, get() { callbacks++; throw new Error("private callable metadata") } })
+  assert.equal((await executeLocale(own)).status, "completed")
+  assert.equal(callbacks, 0)
+})
+
+test("preferred locale non-Community feature drift after pending review still blocks dispatch", async () => {
+  const target = localeFixture()
+  target.state.features = []
+  target.state.pendingEffect = () => { target.state.features.push("NEWS") }
+  await assert.rejects(() => executeLocale(target))
+  assert.equal(target.writes.length, 0)
 })
 
 test("preferred locale uses fresh sparse input and wholly current locale is record free", async () => {

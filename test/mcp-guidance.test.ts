@@ -1554,7 +1554,7 @@ function guidanceService(options: {
           defaultMessageNotifications: ["all-messages", "only-mentions"] as Array<"all-messages" | "only-mentions">,
           explicitContentFilters: ["disabled", "members-without-roles", "all-members"] as Array<"disabled" | "members-without-roles" | "all-members">,
           guildAllowlist: 100,
-          preferredLocaleCommunityPolicy: "local-community-only-provider-prerequisite-unverified" as const,
+          preferredLocaleCommunityPolicy: "community-feature-unchanged-provider-eligibility-unverified" as const,
           preferredLocaleSupportedValues: [...DISCORD_LOCALES],
           supportedFields: [...GUILD_SETTINGS_FIELDS],
           systemChannelTypes: [0, 5],
