@@ -440,6 +440,10 @@ export const MCP_TOOL_CATALOG = Object.freeze({
     toolset: "interactions",
     workflow: "component-message",
   },
+  preview_guild_layout: {
+    keywords: ["access", "blueprint", "colour", "layout", "permissions", "preview", "role", "sidebar", "template"],
+    toolset: "guild-blueprints",
+  },
   compile_guild_template_projection: {
     keywords: ["blueprint", "compile", "convert", "import", "projection", "scaffold", "template"],
     toolset: "guild-blueprints",

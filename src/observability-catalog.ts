@@ -1,4 +1,5 @@
 export const MCP_TOOL_RISK_CLASSES = Object.freeze({
+  preview_guild_layout: "local-read",
   compile_guild_template_projection: "local-read",
   list_public_template_sources: "local-read",
   inspect_public_guild_template: "discord-read",

@@ -1207,3 +1207,13 @@ test("template projection readiness grants no source, write, credential or setup
   assert.deepEqual(entry.requirements.configuration.recipeNames,[])
   assert.deepEqual(entry.requirements.configuration.presetNames,[])
 })
+
+
+test("layout preview readiness requires no source or write authority",()=>{
+  const entry=createMcpToolAccessManifest().entries.find(row=>row.name==="preview_guild_layout")!
+  assert.equal(entry.stage,"local");assert.equal(entry.requirements.authentication,"none");assert.equal(entry.requirements.targetScope,"local")
+  assert.deepEqual(entry.requirements.discord.permissions,[])
+  assert.deepEqual(entry.requirements.configuration.policyPaths,[])
+  assert.deepEqual(entry.requirements.configuration.recipeNames,[])
+  assert.deepEqual(entry.requirements.configuration.presetNames,[])
+})
