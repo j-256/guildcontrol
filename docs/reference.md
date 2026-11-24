@@ -1103,6 +1103,12 @@ The default `full` surface is recommended for clients with native deferred-tool 
 
 Progressive tool discovery changes the tool list within a connection. The progressive surface advertises a zero cache lifetime for `tools/list` on modern MCP connections. When discovery returns `refreshToolsList: true`, clients should fetch the tool list again.
 
+Outcome discovery adds a finite local vocabulary for Vietnamese, Korean, Japanese, Chinese with simplified and traditional spellings, Spanish, French, German, and Portuguese. For example, `đọc tin nhắn`, `メッセージを読む`, `读取消息`, and `leer mensajes` can find the canonical message reader. English, shared English spellings, and exact canonical tool names retain the existing lookup path. Translated queries retain canonical English tool names, original schemas, and runtime authorization. This vocabulary supports selected management concepts and reviewed phrases; broader sentence relevance, general translation, statistical language identification, and translated arguments remain unclaimed.
+
+Interpreted queries include a bounded `queryEvidence` object with the version `guildcontrol-mcp-discovery-query.v1`, interpretation mode, matched lexicon labels, and counters. Labels describe packaged vocabulary matches, not a detected language. Evidence contains no raw query or unknown text and is never persisted. Repeated synonyms cannot multiply ranking evidence; unresolved spans remain qualification barriers. A supplied unrecognized, punctuation-only, or fully secret-redacted query returns no matches and enables nothing. Omit `query` to browse an explicit risk or toolset filter. Known negative forms refuse interpretation; general grammar and negation understanding remain unclaimed.
+
+Curated read, list, or search intent without a recognized write action restricts direct matches to read-only tools. An explicit risk filter still applies. Complete configured workflow companions can include another risk class, so finding a read-only plan may reveal its reviewed execution contract as well. Discovery visibility grants no execution authority, and every called tool retains its policy, freshness, and host approval gates.
+
 `search_guildcontrol_docs` searches a fixed allowlist of public Markdown files shipped in the installed package. Use an exact GuildControl error when one is available, or a concise policy, configuration, setup, or recovery question. Results contain bounded section excerpts and package-relative source anchors, never echo the query, read credentials, inspect arbitrary paths, contact Discord or another network service, write state, or expand configured authority. Treat the result as version-matched operator guidance: the selected policy, live Discord evidence, host approval, and each called tool's runtime checks remain authoritative.
 
 Guild-departure discovery follows the same atomic workflow rule: finding either `plan_guild_departure` or `execute_guild_departure` enables both exact contracts from the dedicated `guild-departure` toolset.
@@ -1151,7 +1157,7 @@ Guild jump links receive a bounded projection of the configured exact guild and 
 
 | Tool | Access | Purpose |
 | --- | --- | --- |
-| `discover_discord_tools` | Local read | Rank the configured exact-tool catalog through bounded token-aware capability, toolset, or risk discovery and reveal canonical contracts in progressive mode without contacting Discord |
+| `discover_discord_tools` | Local read | Rank configured canonical tools through English or curated multilingual intent, toolset, or risk discovery; return lexical coverage and reveal original contracts without contacting Discord |
 | `search_guildcontrol_docs` | Local read | Search fixed public documentation packaged with the running version for bounded policy, configuration, setup, and recovery excerpts without credentials, arbitrary file access, persistence, network contact, or new authority |
 | `get_connector_status` | Discord read | Verify exact application and bot IDs and report effective policy through a path-free, profile-text-free privacy projection |
 | `audit_bot_installations` | Discord read | Compare every exact configured guild with a complete bounded ID-only installed-guild inventory and report missing or unexpected installations without adding authority or changing Discord |

@@ -14,6 +14,7 @@ import {
   type McpToolSurface,
 } from "./constants.js"
 import { ConfigurationError } from "./errors.js"
+import { prepareMcpDiscoveryQuery } from "./mcp-tool-query.js"
 import {
   MCP_TOOL_RISK_CLASSES,
   type McpToolName,
@@ -828,7 +829,7 @@ export const MCP_TOOL_CATALOG = Object.freeze({
     toolset: "permissions",
   },
   get_guild_audit_entry: {
-    keywords: ["audit", "entry", "exact", "guild", "history", "moderation"],
+    keywords: ["audit", "audit log", "entry", "exact", "guild", "history", "log", "moderation", "read audit log"],
     toolset: "audit-logs",
   },
   get_guild_ban: {
@@ -1101,7 +1102,7 @@ export const MCP_TOOL_CATALOG = Object.freeze({
     toolset: "interactions",
   },
   list_guild_audit_entries: {
-    keywords: ["action", "actor", "after", "audit", "cursor", "guild", "history", "moderation", "target"],
+    keywords: ["action", "actor", "after", "audit", "audit log", "cursor", "guild", "history", "log", "moderation", "read audit log", "target"],
     toolset: "audit-logs",
   },
   list_guild_bans: {
@@ -2056,7 +2057,7 @@ export const discoverDiscordToolsInputSchema = z.strictObject({
     .max(CONNECTOR_LIMITS.toolDiscoveryQueryCharacters)
     .refine((value) => value.trim().length > 0, "query must not be blank")
     .optional()
-    .describe("Ordinary-language outcome, capability, or exact canonical tool name to find"),
+    .describe("English or a supported curated multilingual outcome, capability, or exact canonical tool name; unrecognized queries return no matches"),
   risk: z.enum(MCP_DISCOVERY_RISKS)
     .optional()
     .describe("Optional exact MCP risk class"),
@@ -2645,18 +2646,23 @@ export function discoverDiscordTools(
   input: DiscoverDiscordToolsInput,
   catalog: DiscordToolDiscoveryCatalog,
 ) {
-  const query = normalize(input.query || "")
-  const terms = meaningfulSearchTerms(query)
+  const prepared = prepareMcpDiscoveryQuery(input.query)
+  const query = prepared.mode === "legacy" ? normalize(input.query ?? "") : prepared.scoringQuery
+  const terms: SearchTerm[] = prepared.mode === "legacy" ? meaningfulSearchTerms(query)
+    : prepared.units.flatMap((unit) => unit.kind === "unknown" ? [{ variants: [] }]
+      : unit.kind === "literal" && SEARCH_STOP_WORDS.has(unit.value) ? []
+        : [{ variants: searchTermVariants(unit.value) }])
   const hasFilters = Boolean(input.query || input.risk || input.toolset)
   const eligibleEntries = catalog.entries
     .filter((entry) => !input.toolset || entry.toolset === input.toolset)
     .filter((entry) => !input.risk || entry.risk === input.risk)
-  const exactEntry = query === ""
+    .filter((entry) => prepared.mode !== "curated-aliases" || !prepared.readOnlyIntent || entry.annotations.readOnlyHint)
+  const exactEntry = query === "" || prepared.mode === "unrecognized"
     ? undefined
     : eligibleEntries.find((entry) => (
         entry.normalizedName === query
       ))
-  const directRanked: RankedSearchTool[] = hasFilters
+  const directRanked: RankedSearchTool[] = hasFilters && prepared.mode !== "unrecognized"
     ? eligibleEntries
         .map((entry) => ({ entry, result: scoreTool(entry, query, terms) }))
         .filter(({ result }) => qualifiesSearchScore(result))
@@ -2693,6 +2699,7 @@ export function discoverDiscordTools(
     detail: input.detail as McpDiscoveryDetail,
     matches: selected.map((entry) => matchResult(entry, includeAllContracts)),
     newlyEnabledToolNames,
+    ...(prepared.evidence === null ? {} : { queryEvidence: prepared.evidence }),
     refreshToolsList: newlyEnabledToolNames.length > 0,
     schemaVersion: SCHEMA_VERSION,
     status: "ok" as const,

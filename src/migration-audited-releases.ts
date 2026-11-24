@@ -276,7 +276,7 @@ const CAPPYEO_GROUPS = Object.freeze([
   {
     disposition: "review-required",
     id: "progressive-discovery",
-    instruction: "Discover the desired outcome, refresh tools/list, inspect the canonical schema, and call that exact canonical tool. Rebuild its authority and review lifecycle; do not copy the source tool/args dispatcher envelope.",
+    instruction: "Discover the desired outcome, refresh tools/list, inspect the canonical schema, and call that exact canonical tool. Finite local Vietnamese, Korean, Japanese, Chinese, Spanish, French, German and Portuguese management vocabulary returns bounded lexical evidence without query persistence or argument translation. Unrecognized and fully redacted queries enable nothing; curated read-only intent narrows direct matches while complete configured workflow companions retain their original risk classes. Broader sentence relevance and the source statistical language-hint fallback are not equivalent. Rebuild authority and review lifecycle; do not copy the source tool/args dispatcher envelope.",
     outcome: "Progressive search and risk-specific dispatch",
     recipes: [],
     sourceNames: ["mcp_tools_destructive", "mcp_tools_read", "mcp_tools_search", "mcp_tools_write"],
