@@ -34,6 +34,7 @@ import {
 } from "./invite-target-change.js"
 import { encodeInviteTargetReplacementCsv } from "./invite-target-replacement.js"
 import { captureNativeRequestOptions } from "./native-request-options.js"
+import { canonicalGuildSecurityAuditId, captureGuildSecurityAuditRequestOptions, assertGuildSecurityAuditNotAborted, parseGuildSecurityAuditNativeJson, projectGuildSecurityEvidence, projectGuildSecurityInvites, GUILD_SECURITY_AUDIT_NATIVE_LIMITS, type GuildSecurityEvidence, type GuildSecurityInviteEvidence } from "./guild-security-audit-native.js"
 import { encodeDiscordAuditReason } from "./write-input.js"
 export { encodeDiscordAuditReason } from "./write-input.js"
 import { exactIsoTimestampInstant } from "./exact-iso-timestamp.js"
@@ -2009,6 +2010,8 @@ const DIRECT_STATIC_EMBED_SNAPSHOT_LIMITS = Object.freeze({
 })
 
 const NUMERIC_PROVIDER_CODE_OPERATIONS: ReadonlySet<DiscordRestOperation> = new Set([
+  "get_guild_security_evidence",
+  "list_guild_security_invites",
   "get_message_for_attachment_edit",
   "edit_message_attachments",
   "replace_invite_target_users_for_management",
@@ -2068,6 +2071,8 @@ const NUMERIC_PROVIDER_CODE_OPERATIONS: ReadonlySet<DiscordRestOperation> = new 
 ])
 
 const CONTENT_SENSITIVE_REST_OPERATIONS: ReadonlySet<DiscordRestOperation> = new Set([
+  "get_guild_security_evidence",
+  "list_guild_security_invites",
   "get_message_for_attachment_edit",
   "edit_message_attachments",
   "replace_invite_target_users_for_management",
@@ -10761,7 +10766,8 @@ export class DiscordClient {
             redirect: "error",
             signal,
           }
-          if (operation === "get_message_for_attachment_edit" || operation === "edit_message_attachments") Object.setPrototypeOf(requestInit, null)
+          if (operation === "get_message_for_attachment_edit" || operation === "edit_message_attachments"
+            || operation === "get_guild_security_evidence" || operation === "list_guild_security_invites") Object.setPrototypeOf(requestInit, null)
           if (body !== undefined) requestInit.body = body
           response = await this.#fetch(url, requestInit)
         } catch (error) {
@@ -12734,6 +12740,44 @@ export class DiscordClient {
   getGuild(guildId: string, options: RequestOptions = {}): Promise<DiscordGuild> {
     assertPositiveSnowflake(guildId, "Discord guild ID")
     return this.#request("get_guild", `/guilds/${guildId}`, options)
+  }
+
+  async getGuildSecurityEvidence(guildId: string, options: RequestOptions = {}): Promise<Readonly<GuildSecurityEvidence>> {
+    const id = canonicalGuildSecurityAuditId(guildId)
+    const captured = captureGuildSecurityAuditRequestOptions(options)
+    assertGuildSecurityAuditNotAborted(captured)
+    const response: unknown = await this.#request("get_guild_security_evidence", `/guilds/${id}?with_counts=true`, Object.assign(Object.create(null) as RequestParameters, {
+      ...captured,
+      automaticRateLimitRetry: false,
+      diagnosticRoute: "/guilds/{guild.id}",
+      expectedSuccessStatus: 200,
+      maxResponseBytes: GUILD_SECURITY_AUDIT_NATIVE_LIMITS.guildResponseBytes,
+      responseFormat: "text",
+      suppressFailureCause: true,
+    }))
+    assertGuildSecurityAuditNotAborted(captured)
+    const result = projectGuildSecurityEvidence(parseGuildSecurityAuditNativeJson(response), id)
+    assertGuildSecurityAuditNotAborted(captured)
+    return result
+  }
+
+  async listGuildSecurityInvites(guildId: string, options: RequestOptions = {}): Promise<readonly Readonly<GuildSecurityInviteEvidence>[]> {
+    const id = canonicalGuildSecurityAuditId(guildId)
+    const captured = captureGuildSecurityAuditRequestOptions(options)
+    assertGuildSecurityAuditNotAborted(captured)
+    const response: unknown = await this.#request("list_guild_security_invites", `/guilds/${id}/invites`, Object.assign(Object.create(null) as RequestParameters, {
+      ...captured,
+      automaticRateLimitRetry: false,
+      diagnosticRoute: "/guilds/{guild.id}/invites",
+      expectedSuccessStatus: 200,
+      maxResponseBytes: GUILD_SECURITY_AUDIT_NATIVE_LIMITS.inviteResponseBytes,
+      responseFormat: "text",
+      suppressFailureCause: true,
+    }))
+    assertGuildSecurityAuditNotAborted(captured)
+    const result = projectGuildSecurityInvites(parseGuildSecurityAuditNativeJson(response), id)
+    assertGuildSecurityAuditNotAborted(captured)
+    return result
   }
 
   async getGuildProfile(

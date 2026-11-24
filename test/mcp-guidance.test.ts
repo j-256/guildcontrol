@@ -453,6 +453,7 @@ function guidanceService(options: {
     executeBotProfileChange: unexpected,
     getCurrentBotProfile: unexpected,
     planBotProfileChange: unexpected,
+    auditGuildSecurity: unexpected,
     async auditGuildWebhooks(guildId) {
       calls.guildWebhookAudits += 1
       calls.lastGuildId = guildId
@@ -2405,6 +2406,8 @@ function guidanceService(options: {
         guildIncidentChangesEnabled: false,
         guildIncidentGuildIds: [],
         guildProfileAuditEnabled: false,
+        guildSecurityAuditEnabled: false,
+        guildSecurityGuildIds: [],
         guildProfileChangesEnabled: false,
         guildProfileGuildIds: [],
         guildPruneAuditEnabled: false,

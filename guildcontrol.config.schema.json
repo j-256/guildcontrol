@@ -247,6 +247,10 @@
           "type": "boolean",
           "description": "Enable guild profile audit policy"
         },
+        "guildSecurityAudit": {
+          "type": "boolean",
+          "description": "Read one separately scoped combined guild security report, including structural permissions, connector membership, role counts, onboarding, invite metadata, webhook summaries and AutoMod; grants no content or mutation authority"
+        },
         "guildProfileChanges": {
           "type": "boolean",
           "description": "Enable guild profile changes policy"
@@ -1964,6 +1968,24 @@
             ]
           },
           "description": "Exact Discord ID allowlist for guild profile guild ids; exact guilds groups may be referenced as @name"
+        },
+        "guildSecurityGuildIds": {
+          "minItems": 0,
+          "maxItems": 100,
+          "type": "array",
+          "items": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[0-9]{1,20}$"
+              },
+              {
+                "type": "string",
+                "pattern": "^@[a-z0-9](?:[a-z0-9._-]{0,62}[a-z0-9])?$"
+              }
+            ]
+          },
+          "description": "Exact guild allowlist for combined read-only security audits inside the outer guild read boundary; channel analysis retains channel read scope; exact guilds groups may be referenced as @name"
         },
         "guildPruneGuildIds": {
           "minItems": 0,

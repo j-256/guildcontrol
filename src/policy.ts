@@ -136,6 +136,8 @@ export interface PolicyDescription {
   guildIncidentChangesEnabled: boolean
   guildIncidentGuildIds: string[]
   guildProfileAuditEnabled: boolean
+  guildSecurityAuditEnabled: boolean
+  guildSecurityGuildIds: string[]
   guildProfileChangesEnabled: boolean
   guildProfileGuildIds: string[]
   guildPruneAuditEnabled: boolean
@@ -468,6 +470,9 @@ export class ScopePolicy {
   readonly #allowGuildIncidentAudit: boolean
   readonly #allowGuildIncidentChanges: boolean
   readonly #allowGuildProfileAudit: boolean
+  readonly #allowGuildSecurityAudit: boolean
+  readonly #guildSecurityGuildIds: ReadonlySet<string>
+  readonly #guildSecurityScopeValid: boolean
   readonly #allowGuildProfileChanges: boolean
   readonly #allowGuildPruneAudit: boolean
   readonly #allowGuildPrunes: boolean
@@ -772,6 +777,8 @@ export class ScopePolicy {
     | "allowRoleOrderingAudit"
     | "allowRoleOrderingChanges"
     | "allowGuildProfileAudit"
+    | "allowGuildSecurityAudit"
+    | "guildSecurityGuildIds"
     | "allowGuildProfileChanges"
     | "allowGuildPruneAudit"
     | "allowGuildPrunes"
@@ -1061,6 +1068,10 @@ export class ScopePolicy {
     this.#allowGuildExpressionChanges = config.allowGuildExpressionChanges ?? false
     this.#allowGuildIncidentAudit = config.allowGuildIncidentAudit ?? false
     this.#allowGuildIncidentChanges = config.allowGuildIncidentChanges ?? false
+    this.#allowGuildSecurityAudit = config.allowGuildSecurityAudit === true
+    this.#guildSecurityGuildIds = new Set(config.guildSecurityGuildIds ?? [])
+    this.#guildSecurityScopeValid = this.#guildSecurityGuildIds.size <= CONNECTOR_LIMITS.guildSecurityGuildAllowlist
+      && [...this.#guildSecurityGuildIds].every(id => typeof id === "string" && /^[1-9][0-9]{0,19}$/u.test(id) && BigInt(id) <= DISCORD_SNOWFLAKE_MAX)
     this.#allowGuildProfileAudit = config.allowGuildProfileAudit ?? false
     this.#allowGuildProfileChanges = config.allowGuildProfileChanges ?? false
     this.#allowGuildPruneAudit = config.allowGuildPruneAudit ?? false
@@ -1442,6 +1453,8 @@ export class ScopePolicy {
         && this.#allowGuildIncidentChanges
         && this.#guildIncidentGuildIds.size > 0,
       guildIncidentGuildIds: [...this.#guildIncidentGuildIds].sort(),
+      guildSecurityAuditEnabled: this.#allowGuildSecurityAudit && this.#guildSecurityScopeValid && this.#guildSecurityGuildIds.size > 0,
+      guildSecurityGuildIds: this.#guildSecurityScopeValid ? [...this.#guildSecurityGuildIds].sort() : [],
       guildProfileAuditEnabled: this.#allowGuildProfileAudit
         && this.#guildProfileGuildIds.size > 0,
       guildProfileChangesEnabled: this.#allowGuildProfileAudit
@@ -2217,6 +2230,12 @@ export class ScopePolicy {
     this.assertGuildAllowed(guildId)
     if (!this.#allowWidgetImageUrls) throw new PolicyError("Discord widget image URL generation is disabled by connector configuration")
     if (!this.#widgetImageGuildIds.has(guildId)) throw new PolicyError("Discord guild is outside the exact widget image URL scope")
+  }
+
+  assertGuildSecurityAuditable(guildId: string): void {
+    this.assertGuildAllowed(guildId)
+    if (!this.#allowGuildSecurityAudit) throw new PolicyError("Discord guild security audit is disabled by connector configuration")
+    if (!this.#guildSecurityScopeValid || !this.#guildSecurityGuildIds.has(guildId)) throw new PolicyError("Discord guild security audit requires a valid exact guild scope")
   }
 
   assertGuildProfileAuditable(guildId: string): void {

@@ -125,6 +125,7 @@ export interface ConnectorConfig {
   allowGuildIncidentAudit: boolean
   allowGuildIncidentChanges: boolean
   allowGuildProfileAudit: boolean
+  allowGuildSecurityAudit: boolean
   allowGuildProfileChanges: boolean
   allowGuildPruneAudit: boolean
   allowGuildPrunes: boolean
@@ -257,6 +258,7 @@ export interface ConnectorConfig {
   guildIncidentGuildIds: ReadonlySet<string>
   widgetImageGuildIds: ReadonlySet<string>
   guildProfileGuildIds: ReadonlySet<string>
+  guildSecurityGuildIds: ReadonlySet<string>
   guildPruneGuildIds: ReadonlySet<string>
   guildPruneIncludeRoleIds: ReadonlySet<string>
   guildPruneMaxMembers: number
@@ -807,6 +809,10 @@ export function loadConnectorConfigDocument(
     if (BigInt(guildId) < 1n || BigInt(guildId).toString() !== guildId) throw new ConfigurationError("$.scopes.guildMediaGuildIds requires canonical positive guild IDs")
     if (!guildProfileGuildIds.has(guildId)) throw new ConfigurationError("$.scopes.guildMediaGuildIds must be a subset of $.scopes.guildProfileGuildIds")
   }
+  const guildSecurityGuildIds = configScope(document, "guildSecurityGuildIds", CONNECTOR_LIMITS.guildSecurityGuildAllowlist)
+  for (const guildId of guildSecurityGuildIds) {
+    if (!/^[1-9][0-9]{0,19}$/u.test(guildId) || BigInt(guildId) > DISCORD_SNOWFLAKE_MAX) throw new ConfigurationError("$.scopes.guildSecurityGuildIds requires canonical positive uint64 guild IDs")
+  }
   const guildTemplateGuildIds = configScope(document, "guildTemplateGuildIds")
   const integrationGuildIds = configScope(document, "integrationGuildIds", CONNECTOR_LIMITS.integrationGuildAllowlist)
   const integrationIds = configScope(document, "integrationIds", CONNECTOR_LIMITS.integrationIdAllowlist)
@@ -873,6 +879,7 @@ export function loadConnectorConfigDocument(
     [configPolicyPath("guildExpressionGuildIds"), guildExpressionGuildIds],
     [configPolicyPath("guildIncidentGuildIds"), guildIncidentGuildIds],
     [configPolicyPath("guildProfileGuildIds"), guildProfileGuildIds],
+    [configPolicyPath("guildSecurityGuildIds"), guildSecurityGuildIds],
     [configPolicyPath("widgetImageGuildIds"), widgetImageGuildIds],
     [configPolicyPath("guildBotProfileGuildIds"), guildBotProfileGuildIds],
     [configPolicyPath("guildMediaGuildIds"), guildMediaGuildIds],
@@ -1491,6 +1498,8 @@ export function loadConnectorConfigDocument(
   }
   const allowWidgetImageUrls = configCapability(document, "widgetImageUrls")
   if (allowWidgetImageUrls && widgetImageGuildIds.size === 0) throw new ConfigurationError("$.capabilities.widgetImageUrls requires exact $.scopes.widgetImageGuildIds")
+  const allowGuildSecurityAudit = configCapability(document, "guildSecurityAudit")
+  if (allowGuildSecurityAudit && guildSecurityGuildIds.size === 0) throw new ConfigurationError("$.capabilities.guildSecurityAudit requires exact $.scopes.guildSecurityGuildIds")
   const allowGuildProfileAudit = configCapability(document, "guildProfileAudit")
   const allowGuildProfileChanges = configCapability(document, "guildProfileChanges")
   const allowGuildMediaChanges = configCapability(document, "guildMediaChanges")
@@ -1696,6 +1705,7 @@ export function loadConnectorConfigDocument(
     allowGuildIncidentAudit,
     allowGuildIncidentChanges,
     allowGuildProfileAudit,
+    allowGuildSecurityAudit,
     allowGuildProfileChanges,
     allowGuildPruneAudit,
     allowGuildPrunes,
@@ -1850,6 +1860,7 @@ export function loadConnectorConfigDocument(
     guildIncidentGuildIds,
     widgetImageGuildIds,
     guildProfileGuildIds,
+    guildSecurityGuildIds,
     guildPruneGuildIds,
     guildPruneIncludeRoleIds,
     guildPruneMaxMembers: configLimit(

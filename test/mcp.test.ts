@@ -9821,6 +9821,8 @@ function fixturePolicy(): PolicyDescription {
     guildIncidentChangesEnabled: false,
     guildIncidentGuildIds: [],
     guildProfileAuditEnabled: false,
+    guildSecurityAuditEnabled: false,
+    guildSecurityGuildIds: [],
     guildProfileChangesEnabled: false,
     guildProfileGuildIds: [],
     guildPruneAuditEnabled: false,
@@ -11297,6 +11299,7 @@ function serviceFixture(overrides: {
           userId: arguments_[0],
         })
     },
+    async auditGuildSecurity() { throw new Error("Combined security audit is not configured in this fixture") },
     async auditGuildWebhooks(guildId) {
       calls.guildWebhookAudit += 1
       if (overrides.guildWebhookError) throw overrides.guildWebhookError
@@ -16570,6 +16573,7 @@ test("MCP server advertises bounded tools with accurate write annotations", asyn
       "list_poll_answer_voters",
       "list_message_pins",
       "list_channel_webhooks",
+      "audit_guild_security",
       "audit_guild_webhooks",
       "list_guild_integrations",
       "get_channel_webhook",
@@ -16711,6 +16715,8 @@ test("MCP server advertises bounded tools with accurate write annotations", asyn
       "plan_embed_message",
       "verify_embed_message",
       "execute_embed_message",
+      "plan_message_attachment_edit",
+      "execute_message_attachment_edit",
       "plan_attachment_message",
       "execute_attachment_message",
       "compile_guild_blueprint_starter",

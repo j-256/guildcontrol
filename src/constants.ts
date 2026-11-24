@@ -607,6 +607,7 @@ export const CONNECTOR_LIMITS = Object.freeze({
   guildDepartureGuildPages: 50,
   guildDepartureReviewReasonCharacters: 512,
   guildProfileGuildAllowlist: 100,
+  guildSecurityGuildAllowlist: 100,
   guildPruneIncludeRoles: 5,
   guildPruneMaximumMembers: 250,
   guildPruneRoleAllowlist: 100,
