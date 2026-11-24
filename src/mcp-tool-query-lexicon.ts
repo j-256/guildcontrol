@@ -7,7 +7,7 @@ type Vocabulary = Readonly<Record<McpDiscoveryLexiconLanguage, readonly string[]
 
 // Columns follow MCP_DISCOVERY_QUERY_CONCEPTS; alternatives are complete lexical forms
 export const MCP_DISCOVERY_QUERY_VOCABULARY: Vocabulary = Object.freeze({
-  vi: Object.freeze(['đọc|xem', 'liệt kê|danh sách', 'gần đây|mới nhất', 'tìm kiếm|tìm', 'tạo', 'xây dựng|dựng', 'xóa|xoá', 'gán', 'gửi', 'chỉnh sửa', 'tin nhắn', 'kênh', 'vai trò', 'thành viên', 'máy chủ', 'sự kiện', 'nhật ký kiểm toán', 'quyền', 'ghim', 'lời mời', 'kiểm duyệt tự động']),
+  vi: Object.freeze(['đọc|xem', 'liệt kê|danh sách', 'gần đây|mới nhất', 'tìm kiếm|tìm', 'tạo', 'xây dựng|dựng', 'xóa|xoá', 'gán', 'gửi', 'chỉnh sửa', 'tin nhắn', 'kênh|kênh thoại|có kênh thoại', 'vai trò', 'thành viên', 'máy chủ', 'sự kiện', 'nhật ký kiểm toán', 'quyền', 'ghim', 'lời mời', 'kiểm duyệt tự động']),
   ko: Object.freeze(['읽기|읽다|읽어|읽어 줘|확인해 줘', '목록|보여 줘', '최근|최신', '검색|찾아줘', '생성|만들기|만들어 줘', '구축', '삭제', '할당|부여|부여해 줘', '보내기|전송', '수정|편집', '메시지|메세지', '채널', '역할', '회원|멤버', '서버', '이벤트|행사', '감사 로그', '권한', '고정|핀', '초대', '자동 모더레이션']),
   ja: Object.freeze(['読む|読み取り|読んで|確認して', '一覧', '最近|最新', '検索', '作成', '構築', '削除', '割り当て|付与', '送信|送る', '編集', 'メッセージ', 'チャンネル', 'ロール|役割', 'メンバー', 'サーバー|ギルド', 'イベント', '監査|監査ログ', '権限', 'ピン留め', '招待', '自動モデレーション']),
   zh: Object.freeze(['读取|讀取|查看', '列表|列出', '最近|最新', '搜索|搜尋', '创建|創建|建立', '构建|構建|搭建', '删除|刪除', '分配', '发送|發送', '编辑|編輯', '消息|訊息', '频道|頻道', '角色|身分組', '成员|成員', '服务器|伺服器', '事件|活动|活動', '审计|審計|稽核|审计日志|審計日誌', '权限|權限', '置顶|置頂|釘選', '邀请|邀請', '自动审核|自動審核']),
@@ -16,6 +16,10 @@ export const MCP_DISCOVERY_QUERY_VOCABULARY: Vocabulary = Object.freeze({
   de: Object.freeze(['lesen|lies', 'auflisten|liste|zeige', 'neueste|kürzlich|letzten|neuesten', 'suchen|suche', 'erstellen|plane', 'bauen|baue', 'löschen|lösche', 'zuweisen|weise', 'senden', 'bearbeiten', 'nachricht|nachrichten', 'kanal|kanäle', 'rolle|rollen', 'mitglied|mitglieder', '', 'ereignis|ereignisse|veranstaltung', 'Prüfprotokoll|Auditprotokoll', 'berechtigung|berechtigungen', 'anheften', 'einladung|einladungen', 'automatische moderation']),
   pt: Object.freeze(['ler|leia|consulte', 'listar|lista|enumera|liste', 'recentes|recente|últimas|últimos', 'pesquisar|buscar|procure', 'criar|agende', 'construir|monte', 'excluir|apagar|apague', 'atribuir|atribua', 'enviar', 'editar', 'mensagem|mensagens', 'canal|canais', 'cargo|cargos', 'membro|membros', 'servidor|no servidor|no meu servidor', 'evento|eventos', 'auditoria|registro de auditoria', 'permissão|permissões', 'fixar', 'convite|convites', 'moderação automática']),
 });
+
+export const MCP_DISCOVERY_QUERY_LITERAL_GLOSSES = Object.freeze([
+  Object.freeze({ language: 'vi' as const, surface: 'giải đấu', value: 'tournament' }),
+]);
 
 export const MCP_DISCOVERY_QUERY_COURTESY: Readonly<Record<McpDiscoveryLexiconLanguage, readonly string[]>> = Object.freeze({
   vi: Object.freeze(['vui lòng', 'trong', 'này', 'tất cả', 'cho', 'một', 'của tôi', 'của', 'có chữ', 'và']),

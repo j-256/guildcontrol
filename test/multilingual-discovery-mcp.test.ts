@@ -249,3 +249,29 @@ test("multilingual MCP audit-log phrases find the exact audit-entry readers with
     assert.deepEqual(result.newlyEnabledToolNames, [])
   }
 })
+
+test("multilingual MCP keeps topical search eligible without erasing the translated topic", async context => {
+  const { discover } = await fixture(context, { tools: { surface: "full", toolsets: MCP_TOOLSET_NAMES } })
+  const result = await discover({ query: "vui lòng tìm kiếm tin nhắn giải đấu trong kênh", limit: 5, detail: "full" })
+  assert.ok(result.matches.some(match => match.name === "search_messages" || match.name === "read_messages"))
+  assert.ok(result.matches.every(match => match.annotations?.readOnlyHint === true))
+  assert.deepEqual(evidence(result, "curated-aliases", ["vi"]), {
+    version: "guildcontrol-mcp-discovery-query.v1", mode: "curated-aliases", lexicons: ["vi"], matchedAliasCount: 3, literalTermCount: 1, unknownScriptUnits: 0,
+  })
+  assert.deepEqual(result.newlyEnabledToolNames, [])
+})
+
+test("multilingual MCP finds reviewed blueprint candidates for bounded foreign construction phrases", async context => {
+  const { discover } = await fixture(context, { tools: { surface: "full", toolsets: MCP_TOOLSET_NAMES } })
+  for (const query of ["vui lòng dựng máy chủ gaming có kênh thoại và kiểm duyệt", "Bitte baue einen Server zum Spielen"]) {
+    const result = await discover({ query, limit: 5 })
+    assert.ok(result.matches.some(match => match.name === "execute_guild_blueprint" || match.name === "plan_guild_blueprint"), `${query}: ${result.matches.map(match => match.name).join(', ')}`)
+    assert.deepEqual(result.newlyEnabledToolNames, [])
+  }
+  const limited = await fixture(context, { tools: { surface: "progressive", toolsets: ["messages"] } })
+  const result = await limited.discover({ query: "baue einen Server", toolset: "guild-blueprints" })
+  assert.deepEqual(result.matches, [])
+  assert.deepEqual(result.newlyEnabledToolNames, [])
+  const negative = await discover({ query: "nicht baue einen Server" })
+  assert.deepEqual(negative.matches, [])
+})
