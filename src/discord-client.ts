@@ -1461,6 +1461,10 @@ export interface EditDirectRichEmbedMessageInput {
   embeds: readonly DiscordDirectRichEmbed[]
 }
 
+export interface EditDirectEmbedCaptionMessageInput {
+  content: string
+}
+
 export interface CreateDirectComponentMessageInput {
   components: readonly DiscordStaticComponent[]
   nonce: string
@@ -2035,9 +2039,16 @@ const DIRECT_STATIC_EMBED_SNAPSHOT_LIMITS = Object.freeze({
   objectKeys: 32,
 })
 
+const PRIVATE_DIRECT_EMBED_OPERATIONS: ReadonlySet<DiscordRestOperation> = new Set([
+  "create_direct_rich_embed_message",
+  "edit_direct_rich_embed_message",
+  "edit_direct_embed_caption_message",
+])
+
 const NUMERIC_PROVIDER_CODE_OPERATIONS: ReadonlySet<DiscordRestOperation> = new Set([
   "create_direct_rich_embed_message",
   "edit_direct_rich_embed_message",
+  "edit_direct_embed_caption_message",
   "get_guild_security_evidence",
   "list_guild_security_invites",
   "get_message_for_attachment_edit",
@@ -2101,6 +2112,7 @@ const NUMERIC_PROVIDER_CODE_OPERATIONS: ReadonlySet<DiscordRestOperation> = new 
 const CONTENT_SENSITIVE_REST_OPERATIONS: ReadonlySet<DiscordRestOperation> = new Set([
   "create_direct_rich_embed_message",
   "edit_direct_rich_embed_message",
+  "edit_direct_embed_caption_message",
   "get_guild_security_evidence",
   "list_guild_security_invites",
   "get_message_for_attachment_edit",
@@ -7669,6 +7681,23 @@ function directRichEmbedBody(
   } catch { throw new RangeError("Discord direct rich embed input is invalid or unavailable") }
 }
 
+function directEmbedCaptionBody(value: EditDirectEmbedCaptionMessageInput): Readonly<Record<string, unknown>> {
+  try {
+    const input = captureDirectRichEmbedValue(value)
+    if (!input || typeof input !== "object" || Array.isArray(input)
+      || Object.keys(input).length !== 1 || !Object.hasOwn(input, "content")) throw new RangeError()
+    const content = input.content
+    if (typeof content !== "string" || content.length > DISCORD_LIMITS.messageContentCharacters
+      || DIRECT_STATIC_EMBED_CONTENT_CONTROL_PATTERN.test(content) || /https?:\/\//iu.test(content)) throw new RangeError()
+    const body = Object.assign(Object.create(null) as Record<string, unknown>, {
+      allowed_mentions: { parse: [], roles: [], users: [], replied_user: false },
+      content,
+    })
+    if (new TextEncoder().encode(JSON.stringify(body)).byteLength > DIRECT_RICH_EMBED_LIMITS.requestBytes) throw new RangeError()
+    return Object.freeze(body)
+  } catch { throw new RangeError("Discord direct embed caption input is invalid or unavailable") }
+}
+
 function directRichEmbedOptions(value: RequestOptions): Readonly<RequestOptions> {
   try {
     if (!value || typeof value !== "object" || utilTypes.isProxy(value)) throw new RangeError()
@@ -10870,7 +10899,7 @@ export class DiscordClient {
           }
           if (operation === "get_message_for_attachment_edit" || operation === "edit_message_attachments"
             || operation === "get_guild_security_evidence" || operation === "list_guild_security_invites"
-            || operation === "create_direct_rich_embed_message" || operation === "edit_direct_rich_embed_message") Object.setPrototypeOf(requestInit, null)
+            || PRIVATE_DIRECT_EMBED_OPERATIONS.has(operation)) Object.setPrototypeOf(requestInit, null)
           if (body !== undefined) requestInit.body = body
           response = await this.#fetch(url, requestInit)
         } catch (error) {
@@ -10928,7 +10957,7 @@ export class DiscordClient {
           )
         }
         const parsedBody = parseJson(responseText)
-        const discordError = operation === "create_direct_rich_embed_message" || operation === "edit_direct_rich_embed_message"
+        const discordError = PRIVATE_DIRECT_EMBED_OPERATIONS.has(operation)
           ? directRichEmbedErrorBody(parsedBody)
           : errorBody(parsedBody)
         const retryAfterMs = response.status === 429
@@ -10981,7 +11010,7 @@ export class DiscordClient {
             route: diagnosticRoute,
             status: response.status,
           }
-          if (operation === "create_direct_rich_embed_message" || operation === "edit_direct_rich_embed_message") Object.setPrototypeOf(errorOptions, null)
+          if (PRIVATE_DIRECT_EMBED_OPERATIONS.has(operation)) Object.setPrototypeOf(errorOptions, null)
           throw new DiscordApiError(errorOptions)
         }
 
@@ -17716,6 +17745,32 @@ export class DiscordClient {
     const capturedOptions = directRichEmbedOptions(options)
     assertDirectRichEmbedNotAborted(capturedOptions)
     const raw: unknown = await this.#request("edit_direct_rich_embed_message", `/channels/${channel}/messages/${message}`, Object.assign(Object.create(null) as RequestParameters, {
+      ...capturedOptions,
+      automaticRateLimitRetry: false,
+      body,
+      diagnosticRoute: "/channels/{channel.id}/messages/{message.id}",
+      expectedSuccessStatus: 200,
+      maxResponseBytes: DIRECT_RICH_EMBED_LIMITS.responseBytes,
+      suppressFailureCause: true,
+    }))
+    assertDirectRichEmbedNotAborted(capturedOptions)
+    const captured = capturedDirectRichEmbedMessage(raw)
+    assertDirectRichEmbedNotAborted(capturedOptions)
+    return captured
+  }
+
+  async editDirectEmbedCaptionMessage(
+    channelId: string,
+    messageId: string,
+    input: EditDirectEmbedCaptionMessageInput,
+    options: RequestOptions = {},
+  ): Promise<DiscordMessage> {
+    const channel = directRichEmbedIdentity(channelId)
+    const message = directRichEmbedIdentity(messageId)
+    const body = directEmbedCaptionBody(input)
+    const capturedOptions = directRichEmbedOptions(options)
+    assertDirectRichEmbedNotAborted(capturedOptions)
+    const raw: unknown = await this.#request("edit_direct_embed_caption_message", `/channels/${channel}/messages/${message}`, Object.assign(Object.create(null) as RequestParameters, {
       ...capturedOptions,
       automaticRateLimitRetry: false,
       body,

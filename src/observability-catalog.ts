@@ -434,6 +434,7 @@ export const DISCORD_REST_OPERATIONS = Object.freeze({
   edit_message: "PATCH",
   edit_direct_embed_message: "PATCH",
   edit_direct_rich_embed_message: "PATCH",
+  edit_direct_embed_caption_message: "PATCH",
   edit_direct_message: "PATCH",
   edit_original_interaction_response: "PATCH",
   consume_application_entitlement: "POST",

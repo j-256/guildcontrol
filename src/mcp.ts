@@ -886,6 +886,8 @@ const CHANNEL_PERMISSION_OVERWRITE_CONFIRMATION_KEY = "confirm_channel_permissio
 const CHANNEL_PERMISSION_SYNC_CONFIRMATION_KEY = "confirm_channel_permission_sync"
 const DELETION_CONFIRMATION_KEY = "confirm_deletion"
 const DIRECT_MESSAGE_CONFIRMATION_KEY = "confirm_direct_message_change"
+const DIRECT_EMBED_CAPTION_STATE_ACTION = "direct-message-embed-caption"
+const DIRECT_EMBED_CAPTION_REQUEST_DOMAIN = "guildcontrol-mcp-direct-embed-caption-request.v1\0"
 const FORUM_POST_CONFIRMATION_KEY = "confirm_forum_post"
 const FORUM_TAG_CONFIRMATION_KEY = "confirm_forum_tag_change"
 const GUILD_BLUEPRINT_CONFIRMATION_KEY = "confirm_guild_blueprint"
@@ -4814,10 +4816,18 @@ const directMessageRichEmbedBodySchema = z.strictObject({
     }),
   kind: z.literal("rich-embeds"),
 })
-const directMessageEditableBodySchema = z.discriminatedUnion("kind", [
+const directMessagePresentationBodySchema = z.discriminatedUnion("kind", [
   ...directMessageLegacyEditableBodySchema.options,
   directMessageEmbedBodySchema,
   directMessageRichEmbedBodySchema,
+])
+const directMessageEmbedCaptionBodySchema = z.strictObject({
+  kind: z.literal("embed-caption"),
+  content: directMessageEmbedContentSchema.describe("Exact replacement caption; empty clears only the caption and whitespace is preserved, while existing authored embeds and reply are retained"),
+})
+const directMessageEditableBodySchema = z.discriminatedUnion("kind", [
+  ...directMessagePresentationBodySchema.options,
+  directMessageEmbedCaptionBodySchema,
 ])
 const directMessageAttachmentBodySchema = z.strictObject({
   content: messageContentSchema.optional(),
@@ -4832,8 +4842,8 @@ const directMessageReplyBodySchema = z.discriminatedUnion("kind", [
   ...directMessageLegacyEditableBodySchema.options,
   directMessageAttachmentBodySchema,
 ])
-const directMessageBodySchema = z.discriminatedUnion("kind", [
-  ...directMessageEditableBodySchema.options,
+const directMessageSendBodySchema = z.discriminatedUnion("kind", [
+  ...directMessagePresentationBodySchema.options,
   directMessageAttachmentBodySchema,
 ])
 const normalizedDirectMessageAttachmentBodySchema = z.strictObject({
@@ -4866,7 +4876,7 @@ const directMessageSendInputSchema = z.strictObject({
   acknowledgeExpectedRecipientContact: z.literal(true)
     .describe("Confirm this exact user reasonably expects private contact from the connector"),
   action: z.literal("send"),
-  message: directMessageBodySchema,
+  message: directMessageSendBodySchema,
 })
 const directMessageReplyInputSchema = z.strictObject({
   ...directMessageBaseFields,
@@ -7728,7 +7738,7 @@ const directMessageConfirmationRequestSchema: {
 } = {
   properties: {
     approve: {
-      description: "Set true only after reviewing the exact connector and recipient identities, one-to-one channel and target when present, transient text, static or rich embeds with every exact linked/media destination and preserve-or-replace content intent, static Components V2 layout with exact link destinations and origins when present, or owned local file review and reason, forced mention suppression, privacy boundary, rate limits, risks, one-shot operation key hash, and plan digest",
+      description: "Set true only after reviewing the exact connector and recipient identities, one-to-one channel and target when present, transient text, static or rich embeds with every exact linked/media destination and preserve-or-replace content intent, caption-only exact replacement including empty clearing with preserved embeds and reply, static Components V2 layout with exact link destinations and origins when present, or owned local file review and reason, forced mention suppression, privacy boundary, rate limits, risks, one-shot operation key hash, and plan digest",
       title: "Approve private message change",
       type: "boolean",
     },
@@ -18039,6 +18049,13 @@ function directMessageConfirmationMessage(
       "Remote availability, media bytes, rendering and scan-free status are unverified.",
       `Plaintext intent: ${plan.desired.message.contentMode}; omitted or empty edit content preserves the reviewed plaintext byte-for-byte`,
     ] : []),
+    ...(plan.desired.message?.kind === "embed-caption" ? [
+      "Caption-only edit: exact replacement; an empty string explicitly clears only the caption and whitespace is preserved byte-for-byte.",
+      "Preserve every existing authored embed and the current reply reference; no embed removal, new reply, or file composition is selected.",
+      `Exact replacement caption: ${reviewLiteral(plan.desired.message.content)}`,
+      `Preserved authored embed layout: ${reviewLiteral(plan.current?.richEmbed?.layout ?? plan.current?.embedLayout ?? null)}`,
+      `Preserved reply target: ${plan.current?.replyToMessageId ?? "none"}`,
+    ] : []),
     `Reviewed local file: ${reviewLiteral(plan.file)}`,
     `Transient review reason: ${reviewLiteral(plan.reviewReason)}`,
     `Allowed mentions: ${reviewLiteral(plan.mentionPolicy)}`,
@@ -18062,7 +18079,9 @@ function directMessageConfirmationMessage(
 function directMessageRequestStatePayload(
   request: DirectMessageChangeRequest,
   richRequestDigest?: string,
+  captionRequestDigest?: string,
 ): Readonly<Record<string, unknown>> {
+  if (captionRequestDigest !== undefined) return { action: DIRECT_EMBED_CAPTION_STATE_ACTION, requestDigest: captionRequestDigest }
   if (richRequestDigest !== undefined) return { action: "direct-message-rich-embed", requestDigest: richRequestDigest }
   return { ...normalizeDirectMessageChangeRequest(request) }
 }
@@ -18072,12 +18091,22 @@ const directRichMessageRequestStateSchema = z.strictObject({
   requestDigest: z.string().regex(REVIEWED_PLAN_DIGEST_PATTERN),
   planDigest: z.string().regex(REVIEWED_PLAN_DIGEST_PATTERN),
 })
+const directEmbedCaptionRequestStateSchema = z.strictObject({
+  action: z.literal(DIRECT_EMBED_CAPTION_STATE_ACTION),
+  requestDigest: z.string().regex(REVIEWED_PLAN_DIGEST_PATTERN),
+  planDigest: z.string().regex(REVIEWED_PLAN_DIGEST_PATTERN),
+})
 function validDirectMessageRequestState(
   value: unknown,
   request: DirectMessageChangeRequest,
   planDigest: string,
   richRequestDigest?: string,
+  captionRequestDigest?: string,
 ): boolean {
+  if (captionRequestDigest !== undefined) {
+    const parsed = directEmbedCaptionRequestStateSchema.safeParse(value)
+    return parsed.success && parsed.data.planDigest === planDigest && parsed.data.requestDigest === captionRequestDigest
+  }
   if (richRequestDigest !== undefined) {
     const parsed = directRichMessageRequestStateSchema.safeParse(value)
     return parsed.success && parsed.data.planDigest === planDigest && parsed.data.requestDigest === richRequestDigest
@@ -22646,6 +22675,11 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
   const directRichMessageRequestDigest = (request: DirectMessageChangeRequest) => `hmac-sha256:${createHmac("sha256", directRichMessageRequestKey)
     .update("guildcontrol-mcp-direct-rich-embed-request.v1\0")
     .update(stableString({ ...directRichMessageIdentity, request: normalizeDirectMessageChangeRequest(request) })).digest("hex")}`
+  const directEmbedCaptionRequestKey = randomBytes(REQUEST_BINDING_KEY_BYTES)
+  const directEmbedCaptionIdentity = Object.freeze({ applicationId: config.expectedApplicationId, botId: config.expectedBotId })
+  const directEmbedCaptionRequestDigest = (request: DirectMessageChangeRequest) => `hmac-sha256:${createHmac("sha256", directEmbedCaptionRequestKey)
+    .update(DIRECT_EMBED_CAPTION_REQUEST_DOMAIN)
+    .update(stableString({ ...directEmbedCaptionIdentity, request: normalizeDirectMessageChangeRequest(request) })).digest("hex")}`
   const guildMediaRequestDigest = (request: GuildMediaChangeRequest) => `hmac-sha256:${createHmac("sha256", guildMediaRequestKey)
     .update("guildcontrol-mcp-guild-media-request.v1\0").update(stableString(normalizeGuildMediaChangeRequest(request))).digest("hex")}`
   const messageAttachmentEditRequestKey = randomBytes(REQUEST_BINDING_KEY_BYTES)
@@ -24899,7 +24933,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "plan_direct_message_change",
     {
       annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
-      description: "Prepare a process-bound keyed plan for one exact private-message send, reply, same-format edit, or irreversible deletion involving one separately configured ordinary Discord user. Send and reply accept plain text, bounded static Components V2, or one independently gated owned local file with optional text. Send additionally accepts bounded classic static embeds; edits can replace known classic text or static embeds with static embeds while preserving omitted/empty plaintext byte-for-byte. The separate rich-embeds send/edit mode also supports exact HTTP(S) title and author links, author icons, thumbnails and images, including media-only rows and full removal of prior destinations. Every canonical destination is reviewed and disclosed to Discord and the exact recipient; Discord may fetch media, while the connector never fetches URLs or establishes remote availability, bytes, rendering or scan-free status. Rich edits preserve omitted/empty plaintext. New embed reply creation and file composition are unavailable. Callback-free link rows require every exact canonical HTTPS origin in scopes.componentLinkOrigins before recipient or Discord access, expose every normalized destination in the plan, and are never fetched by the connector. Re-verifies pinned identity, exact participants and message ownership when applicable, complete desired body, fresh file bytes and provenance when present, forced empty mentions, fixed anti-spam limits, privacy omissions, transient review reason, and a unique one-shot operation key without writing or persisting private content. Send planning never opens a DM channel.",
+      description: "Prepare a process-bound keyed plan for one exact private-message send, reply, same-format edit, or irreversible deletion involving one separately configured ordinary Discord user. Send and reply accept plain text, bounded static Components V2, or one independently gated owned local file with optional text. Send additionally accepts bounded classic static embeds; edits can replace known classic text or static embeds with static embeds while preserving omitted/empty plaintext byte-for-byte. The separate rich-embeds send/edit mode also supports exact HTTP(S) title and author links, author icons, thumbnails and images, including media-only rows and full removal of prior destinations. Every canonical destination is reviewed and disclosed to Discord and the exact recipient; Discord may fetch media, while the connector never fetches URLs or establishes remote availability, bytes, rendering or scan-free status. Rich edits preserve omitted/empty plaintext. Edit-only embed-caption replaces just the caption on a known owned static or modeled rich embed, including an explicit empty clear or exact whitespace, while preserving authored embeds and the current reply. New embed reply creation and file composition are unavailable. Callback-free link rows require every exact canonical HTTPS origin in scopes.componentLinkOrigins before recipient or Discord access, expose every normalized destination in the plan, and are never fetched by the connector. Re-verifies pinned identity, exact participants and message ownership when applicable, complete desired body, fresh file bytes and provenance when present, forced empty mentions, fixed anti-spam limits, privacy omissions, transient review reason, and a unique one-shot operation key without writing or persisting private content. Send planning never opens a DM channel.",
       inputSchema: directMessagePlanInputSchema,
       outputSchema: toolOutputSchema,
       title: "Plan exact Discord private-message change",
@@ -24947,7 +24981,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "execute_direct_message_change",
     {
       annotations: NON_IDEMPOTENT_DESTRUCTIVE_ANNOTATIONS,
-      description: "Execute one exact reviewed private-message text, static Components V2, or single owned-file send or reply, classic static or linked/media rich embed send/edit, same-format text or Components V2 edit, or irreversible supported-message deletion only after a fresh matching plan, current exact link-origin enforcement for Components V2, every reviewed rich embed destination, and signed interactive approval. Durably coordinates exact user, channel, and message resources; reserves a schema-v2 one-shot request-bound receipt; records content-free pending evidence before contact; applies fixed anti-spam limits and empty mentions; checkpoints newly opened channels and dispatched message IDs; performs no automatic mutation retry; and requires exact presentation, body, receipt-bound attachment metadata, or absence readback. Indeterminate mutation outcomes require verify_direct_message_change. A matching completed receipt can support read-only recovery despite terminal activity failure; target coordination does not independently compare the stable effective request witness.",
+      description: "Execute one exact reviewed private-message text, static Components V2, or single owned-file send or reply, classic static or linked/media rich embed send/edit, exact embed-caption editing with retained authored embeds and reply, same-format text or Components V2 edit, or irreversible supported-message deletion only after a fresh matching plan, current exact link-origin enforcement for Components V2, every reviewed rich embed destination, and signed interactive approval. Durably coordinates exact user, channel, and message resources; reserves a schema-v2 one-shot request-bound receipt; records content-free pending evidence before contact; applies fixed anti-spam limits and empty mentions; checkpoints newly opened channels and dispatched message IDs; performs no automatic mutation retry; and requires exact presentation, body, receipt-bound attachment metadata, or absence readback. Indeterminate mutation outcomes require verify_direct_message_change. A matching completed receipt can support read-only recovery despite terminal activity failure; target coordination does not independently compare the stable effective request witness.",
       inputSchema: directMessageExecuteInputSchema,
       outputSchema: toolOutputSchema,
       title: "Execute reviewed Discord private-message change",
@@ -24959,6 +24993,8 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
       const request = directMessageRequest(input)
       const richRequestDigest = (request.action === "send" || request.action === "edit") && request.message.kind === "rich-embeds"
         ? directRichMessageRequestDigest(request) : undefined
+      const captionRequestDigest = request.action === "edit" && request.message.kind === "embed-caption"
+        ? directEmbedCaptionRequestDigest(request) : undefined
       return runReviewedToolExecution({
         confirmation: {
           approvalRequiredReason: "Discord private-message change requires explicit approval of the displayed exact plan",
@@ -24967,7 +25003,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
               ? "Discord private-message confirmation was canceled"
               : "Discord private-message confirmation was declined"
           },
-          invalidStateReason: "Signed confirmation state does not match the exact private-message action, recipient, channel and target when present, text, static or rich embeds with every exact linked/media destination and preserve-or-replace content intent, static Components V2, or owned-file body, transient review reason, acknowledgement, one-shot operation key, or plan digest",
+          invalidStateReason: "Signed confirmation state does not match the exact private-message action, recipient, channel and target when present, text, static or rich embeds with every exact linked/media destination and preserve-or-replace content intent, caption-only exact replacement and preservation review, static Components V2, or owned-file body, transient review reason, acknowledgement, one-shot operation key, or plan digest",
           key: DIRECT_MESSAGE_CONFIRMATION_KEY,
           message: directMessageConfirmationMessage,
           missingStateReason: "Discord confirmation responses require signed request state",
@@ -25010,7 +25046,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
         planDigest: input.planDigest,
         render: toolResult,
         requestState: context.mcpReq.requestState(),
-        requestStatePayload: directMessageRequestStatePayload(request, richRequestDigest),
+        requestStatePayload: directMessageRequestStatePayload(request, richRequestDigest, captionRequestDigest),
         summarizeExecution(result) {
           const recovery = result.recovered ? " from its verified receipt" : ""
           return `Discord private-message ${result.action} completed${recovery}; recipient=${result.recipientId}; channel=${result.channelId ?? "none"}; message=${result.messageId ?? "none"}`
@@ -25023,6 +25059,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
           request,
           planDigest,
           richRequestDigest,
+          captionRequestDigest,
         ),
       })
     }, secrets, observability),
