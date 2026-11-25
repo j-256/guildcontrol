@@ -209,6 +209,8 @@ export * from "./write-coordination.js"
 export * from "./widget-settings-service.js"
 export * from "./guild-settings-service.js"
 export * from "./guild-community-service.js"
+export * from "./guild-features.js"
+export * from "./guild-feature-service.js"
 export type * from "./types.js"
 
 if (isMainModule(import.meta.url)) {

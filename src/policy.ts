@@ -19,12 +19,12 @@ import {
 import { PolicyError } from "./errors.js"
 import type { DiscordChannel, DiscordGuild } from "./types.js"
 
-const GUILD_RICH_POLICY_SET_VALUES = Set.prototype.values
-const GUILD_RICH_POLICY_SET_SIZE = Object.getOwnPropertyDescriptor(Set.prototype, "size")!.get!
-const GUILD_RICH_POLICY_SET_HAS = Set.prototype.has
+const POLICY_SET_VALUES = Set.prototype.values
+const POLICY_SET_SIZE = Object.getOwnPropertyDescriptor(Set.prototype, "size")!.get!
+const POLICY_SET_HAS = Set.prototype.has
 function guildRichPolicyOriginValues(value: unknown): string[] {
-  if (!value || typeof value !== "object" || guildRichPolicyTypes.isProxy(value) || Object.getPrototypeOf(value) !== Set.prototype || GUILD_RICH_POLICY_SET_SIZE.call(value) > GUILD_RICH_EMBED_LIMITS.origins) throw new PolicyError("Guild rich embed origin scope is unavailable or invalid")
-  const values = Array.from(GUILD_RICH_POLICY_SET_VALUES.call(value) as SetIterator<unknown>)
+  if (!value || typeof value !== "object" || guildRichPolicyTypes.isProxy(value) || Object.getPrototypeOf(value) !== Set.prototype || POLICY_SET_SIZE.call(value) > GUILD_RICH_EMBED_LIMITS.origins) throw new PolicyError("Guild rich embed origin scope is unavailable or invalid")
+  const values = Array.from(POLICY_SET_VALUES.call(value) as SetIterator<unknown>)
   if (values.some(origin => typeof origin !== "string" || normalizeGuildRichEmbedOrigin(origin) !== origin)) throw new PolicyError("Guild rich embed origin scope is unavailable or invalid")
   return values as string[]
 }
@@ -39,13 +39,33 @@ function guildRichPolicyOriginScope(config: object, key: "embedMessageOrigins" |
 const INVITE_TARGET_CHANGE_POLICY_ID_PATTERN = /^[1-9][0-9]{0,19}$/u
 function validInviteTargetChangePolicyId(value: unknown): value is string { return typeof value === "string" && INVITE_TARGET_CHANGE_POLICY_ID_PATTERN.test(value) && BigInt(value) <= DISCORD_SNOWFLAKE_MAX }
 
-function applicationTagConfigValue(config: object, key: string): unknown {
+function ownConfigValue(config: object, key: string): unknown {
   const descriptor = Object.getOwnPropertyDescriptor(config, key)
   return descriptor && Object.hasOwn(descriptor, "value") ? descriptor.value : undefined
 }
 
-function validApplicationTagPinId(value: unknown): value is string {
+function canonicalPolicyId(value: unknown): value is string {
   return typeof value === "string" && /^[1-9][0-9]{0,19}$/u.test(value) && BigInt(value) <= DISCORD_SNOWFLAKE_MAX
+}
+
+
+function guildFeaturePolicyScope(config: object, key: "guildFeatureAuditGuildIds" | "guildFeatureGuildIds"): ReadonlySet<string> | null {
+  if (guildRichPolicyTypes.isProxy(config)) return null
+  const value = ownConfigValue(config, key)
+  if (value === undefined) return new Set()
+  try {
+    guildFeaturePolicyValues(value)
+    return value as ReadonlySet<string>
+  } catch { return null }
+}
+
+function guildFeaturePolicyValues(value: unknown): string[] {
+  if (!value || typeof value !== "object" || guildRichPolicyTypes.isProxy(value)
+    || Object.getPrototypeOf(value) !== Set.prototype
+    || POLICY_SET_SIZE.call(value) > CONNECTOR_LIMITS.guildCommunityGuildAllowlist) throw new PolicyError("Discord guild feature scope is invalid or unavailable")
+  const ids = Array.from(POLICY_SET_VALUES.call(value) as SetIterator<unknown>)
+  if (!ids.every(canonicalPolicyId)) throw new PolicyError("Discord guild feature scope is invalid or unavailable")
+  return ids as string[]
 }
 
 export interface PolicyDescription {
@@ -168,6 +188,9 @@ export interface PolicyDescription {
   guildCommunityAuditEnabled: boolean
   guildCommunityChangesEnabled: boolean
   guildCommunityGuildIds: string[]
+  guildFeatureAuditEnabled: boolean
+  guildFeatureChangesEnabled: boolean
+  guildFeatureGuildIds: string[]
   guildDepartureGuildIds: string[]
   guildDeparturesEnabled: boolean
   guildIncidentAuditEnabled: boolean
@@ -507,6 +530,9 @@ export class ScopePolicy {
   readonly #allowGateway: boolean
   readonly #allowGuildCommunityAudit: boolean
   readonly #allowGuildCommunityChanges: boolean
+  readonly #explicitGuildFeatureGateway: boolean
+  readonly #allowGuildFeatureAudit: boolean
+  readonly #allowGuildFeatureChanges: boolean
   readonly #allowGuildDepartures: boolean
   readonly #allowGuildExpressionAudit: boolean
   readonly #allowGuildExpressionChanges: boolean
@@ -621,6 +647,8 @@ export class ScopePolicy {
   readonly #gatewayEventBufferSize: number
   readonly #guildScaffoldGuildIds: ReadonlySet<string>
   readonly #guildCommunityGuildIds: ReadonlySet<string>
+  readonly #guildFeatureAuditGuildIds: ReadonlySet<string> | null
+  readonly #guildFeatureGuildIds: ReadonlySet<string> | null
   readonly #guildDepartureGuildIds: ReadonlySet<string>
   readonly #guildExpressionGuildIds: ReadonlySet<string>
   readonly #guildExpressionRoots: readonly string[]
@@ -754,6 +782,8 @@ export class ScopePolicy {
     | "allowGateway"
     | "allowGuildCommunityAudit"
     | "allowGuildCommunityChanges"
+    | "allowGuildFeatureAudit"
+    | "allowGuildFeatureChanges"
     | "allowGuildDepartures"
     | "allowGuildExpressionAudit"
     | "allowGuildExpressionChanges"
@@ -911,6 +941,8 @@ export class ScopePolicy {
     | "gatewayEventBufferSize"
     | "guildScaffoldGuildIds"
     | "guildCommunityGuildIds"
+    | "guildFeatureAuditGuildIds"
+    | "guildFeatureGuildIds"
     | "guildDepartureGuildIds"
     | "guildExpressionGuildIds"
     | "guildExpressionRoots"
@@ -1001,11 +1033,11 @@ export class ScopePolicy {
     this.#allowApplicationCommandChanges = config.allowApplicationCommandChanges ?? false
     this.#allowGlobalApplicationCommandChanges =
       config.allowGlobalApplicationCommandChanges ?? false
-    this.#allowApplicationTagAudit = applicationTagConfigValue(config, "allowApplicationTagAudit") === true
-    this.#allowApplicationTagChanges = applicationTagConfigValue(config, "allowApplicationTagChanges") === true
-    const tagApplicationId: unknown = applicationTagConfigValue(config, "expectedApplicationId")
-    const tagBotId: unknown = applicationTagConfigValue(config, "expectedBotId")
-    this.#applicationTagIdentity = validApplicationTagPinId(tagApplicationId) && validApplicationTagPinId(tagBotId)
+    this.#allowApplicationTagAudit = ownConfigValue(config, "allowApplicationTagAudit") === true
+    this.#allowApplicationTagChanges = ownConfigValue(config, "allowApplicationTagChanges") === true
+    const tagApplicationId: unknown = ownConfigValue(config, "expectedApplicationId")
+    const tagBotId: unknown = ownConfigValue(config, "expectedBotId")
+    this.#applicationTagIdentity = canonicalPolicyId(tagApplicationId) && canonicalPolicyId(tagBotId)
       ? Object.freeze({ applicationId: tagApplicationId, botId: tagBotId }) : null
     this.#allowApplicationEmojiAudit = config.allowApplicationEmojiAudit ?? false
     this.#allowApplicationEmojiChanges = config.allowApplicationEmojiChanges ?? false
@@ -1122,6 +1154,9 @@ export class ScopePolicy {
     this.#allowGateway = config.allowGateway ?? false
     this.#allowGuildCommunityAudit = config.allowGuildCommunityAudit ?? false
     this.#allowGuildCommunityChanges = config.allowGuildCommunityChanges ?? false
+    this.#explicitGuildFeatureGateway = ownConfigValue(config, "allowGateway") === true
+    this.#allowGuildFeatureAudit = ownConfigValue(config, "allowGuildFeatureAudit") === true
+    this.#allowGuildFeatureChanges = ownConfigValue(config, "allowGuildFeatureChanges") === true
     this.#allowGuildDepartures = config.allowGuildDepartures ?? false
     this.#allowGuildExpressionAudit = config.allowGuildExpressionAudit ?? false
     this.#allowGuildExpressionChanges = config.allowGuildExpressionChanges ?? false
@@ -1257,6 +1292,8 @@ export class ScopePolicy {
       ?? GATEWAY_DEFAULTS.eventBufferSize
     this.#guildScaffoldGuildIds = config.guildScaffoldGuildIds ?? new Set()
     this.#guildCommunityGuildIds = config.guildCommunityGuildIds ?? new Set()
+    this.#guildFeatureAuditGuildIds = guildFeaturePolicyScope(config, "guildFeatureAuditGuildIds")
+    this.#guildFeatureGuildIds = guildFeaturePolicyScope(config, "guildFeatureGuildIds")
     this.#guildDepartureGuildIds = config.guildDepartureGuildIds ?? new Set()
     this.#guildExpressionGuildIds = config.guildExpressionGuildIds ?? new Set()
     this.#guildExpressionRoots = config.guildExpressionRoots ?? []
@@ -1516,6 +1553,9 @@ export class ScopePolicy {
         && this.#allowGuildCommunityChanges
         && this.#guildCommunityGuildIds.size > 0,
       guildCommunityGuildIds: [...this.#guildCommunityGuildIds].sort(),
+      guildFeatureAuditEnabled: this.#guildFeatureReadReady(),
+      guildFeatureChangesEnabled: this.#guildFeatureWriteReady(),
+      guildFeatureGuildIds: this.#guildFeatureWriteIds().sort(),
       guildDepartureGuildIds: [...this.#guildDepartureGuildIds].sort(),
       guildDeparturesEnabled: this.#allowGuildDepartures
         && this.#guildDepartureGuildIds.size > 0,
@@ -2256,6 +2296,41 @@ export class ScopePolicy {
     if (!this.#allowGuildCommunityChanges) {
       throw new PolicyError("Discord guild Community changes are disabled by connector configuration")
     }
+  }
+
+  #guildFeatureWriteIds(): string[] {
+    try { return guildFeaturePolicyValues(this.#guildFeatureGuildIds) } catch { return [] }
+  }
+
+  #guildFeatureReadReady(): boolean {
+    try { return this.#allowGuildFeatureAudit && guildFeaturePolicyValues(this.#guildFeatureAuditGuildIds).length > 0 } catch { return false }
+  }
+
+  #guildFeatureWriteReady(): boolean {
+    if (!this.#allowGuildFeatureChanges || !this.#guildFeatureReadReady()) return false
+    try {
+      const auditIds = guildFeaturePolicyValues(this.#guildFeatureAuditGuildIds)
+      const writeIds = guildFeaturePolicyValues(this.#guildFeatureGuildIds)
+      return writeIds.length > 0 && writeIds.every(id => auditIds.includes(id))
+    } catch { return false }
+  }
+
+  assertGuildFeatureAuditable(guildId: string): void {
+    if (!canonicalPolicyId(guildId)) throw new PolicyError("Discord guild feature target must be an exact guild ID")
+    if (!this.#guildFeatureReadReady()) throw new PolicyError("Discord guild feature audit is disabled or has invalid scope")
+    this.assertGuildAllowed(guildId)
+    if (!guildFeaturePolicyValues(this.#guildFeatureAuditGuildIds).includes(guildId)) throw new PolicyError("Discord guild feature target is outside the audit scope")
+  }
+
+  assertGuildFeatureTopologyReadable(guildId: string): void {
+    this.assertGuildFeatureAuditable(guildId)
+    if (!this.#explicitGuildFeatureGateway) throw new PolicyError("Discord guild feature topology requires explicit Gateway access")
+  }
+
+  assertGuildFeatureChangeable(guildId: string): void {
+    this.assertGuildFeatureAuditable(guildId)
+    if (!this.#guildFeatureWriteReady()) throw new PolicyError("Discord guild feature changes are disabled or have invalid scope")
+    if (!guildFeaturePolicyValues(this.#guildFeatureGuildIds).includes(guildId)) throw new PolicyError("Discord guild feature target is outside the exact write scope")
   }
 
   assertGuildDepartureAllowed(guildId: string): void {
@@ -4015,7 +4090,7 @@ export class ScopePolicy {
       if (!Array.isArray(captured)) throw new PolicyError("Guild rich embed destinations are unavailable or invalid")
       for (const url of captured) {
         const canonical = normalizeDirectRichEmbedUrl(url)
-        if (!GUILD_RICH_POLICY_SET_HAS.call(this.#embedMessageOrigins, new GuildRichPolicyURL(canonical).origin)) throw new PolicyError("Guild rich embed destination is outside the exact configured origin scope")
+        if (!POLICY_SET_HAS.call(this.#embedMessageOrigins, new GuildRichPolicyURL(canonical).origin)) throw new PolicyError("Guild rich embed destination is outside the exact configured origin scope")
       }
     } catch { throw new PolicyError("Guild rich embed destinations are outside the exact configured origin scope or unavailable") }
   }
@@ -4032,7 +4107,7 @@ export class ScopePolicy {
       if (!Array.isArray(captured)) throw new PolicyError("Component media destinations are unavailable or invalid")
       for (const url of captured) {
         const canonical = normalizeDirectRichEmbedUrl(url)
-        if (!GUILD_RICH_POLICY_SET_HAS.call(this.#componentMediaOrigins, new GuildRichPolicyURL(canonical).origin)) throw new PolicyError("Component media destination is outside the exact configured origin scope")
+        if (!POLICY_SET_HAS.call(this.#componentMediaOrigins, new GuildRichPolicyURL(canonical).origin)) throw new PolicyError("Component media destination is outside the exact configured origin scope")
       }
     } catch { throw new PolicyError("Component media destinations are outside the exact configured origin scope or unavailable") }
   }

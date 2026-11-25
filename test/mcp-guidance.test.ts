@@ -2300,6 +2300,9 @@ function guidanceService(options: {
     deleteMessages: unexpected,
     describePolicy() {
       return {
+        guildFeatureAuditEnabled: false,
+        guildFeatureChangesEnabled: false,
+        guildFeatureGuildIds: [],
         applicationTagAuditEnabled: false,
         applicationTagChangesEnabled: false,
         administrationEnabled: false,

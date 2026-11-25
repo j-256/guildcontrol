@@ -294,6 +294,7 @@ export function guildChannelLayoutGuildIds(
     | "allowBulkMemberRoleChanges"
     | "allowGuildTemplateAudit"
     | "allowGuildCommunityAudit"
+    | "allowGuildFeatureAudit"
     | "allowGuildSettingsAudit"
     | "allowMemberRoleChanges"
     | "allowOnboardingAudit"
@@ -302,6 +303,7 @@ export function guildChannelLayoutGuildIds(
     | "bulkMemberRoleGuildIds"
     | "guildTemplateGuildIds"
     | "guildCommunityGuildIds"
+    | "guildFeatureAuditGuildIds"
     | "guildSettingsGuildIds"
     | "memberRoleGuildIds"
     | "onboardingGuildIds"
@@ -321,6 +323,7 @@ export function guildChannelLayoutGuildIds(
   )
   add(config.allowGuildTemplateAudit === true, config.guildTemplateGuildIds ?? new Set())
   add(config.allowGuildCommunityAudit === true, config.guildCommunityGuildIds ?? new Set())
+  add(config.allowGateway && config.allowGuildFeatureAudit === true, config.guildFeatureAuditGuildIds ?? new Set())
   add(config.allowGuildSettingsAudit === true, config.guildSettingsGuildIds ?? new Set())
   add(config.allowMemberRoleChanges === true, config.memberRoleGuildIds ?? new Set())
   add(config.allowOnboardingAudit === true, config.onboardingGuildIds ?? new Set())

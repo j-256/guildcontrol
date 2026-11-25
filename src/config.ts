@@ -126,6 +126,8 @@ export interface ConnectorConfig {
   allowGuildExpressionChanges: boolean
   allowGuildCommunityAudit: boolean
   allowGuildCommunityChanges: boolean
+  allowGuildFeatureAudit: boolean
+  allowGuildFeatureChanges: boolean
   allowGuildDepartures: boolean
   allowGuildIncidentAudit: boolean
   allowGuildIncidentChanges: boolean
@@ -259,6 +261,8 @@ export interface ConnectorConfig {
   gatewayEventBufferSize: number
   guildScaffoldGuildIds: ReadonlySet<string>
   guildCommunityGuildIds: ReadonlySet<string>
+  guildFeatureAuditGuildIds: ReadonlySet<string>
+  guildFeatureGuildIds: ReadonlySet<string>
   guildDepartureGuildIds: ReadonlySet<string>
   guildExpressionGuildIds: ReadonlySet<string>
   guildExpressionRoots: readonly string[]
@@ -793,6 +797,8 @@ export function loadConnectorConfigDocument(
     "guildCommunityGuildIds",
     CONNECTOR_LIMITS.guildCommunityGuildAllowlist,
   )
+  const guildFeatureAuditGuildIds = configScope(document, "guildFeatureAuditGuildIds", CONNECTOR_LIMITS.guildCommunityGuildAllowlist)
+  const guildFeatureGuildIds = configScope(document, "guildFeatureGuildIds", CONNECTOR_LIMITS.guildCommunityGuildAllowlist)
   const guildDepartureGuildIds = configScope(
     document,
     "guildDepartureGuildIds",
@@ -884,6 +890,8 @@ export function loadConnectorConfigDocument(
     [configPolicyPath("threadDiscoveryGuildIds"), threadDiscoveryGuildIds],
     [configPolicyPath("guildScaffoldGuildIds"), guildScaffoldGuildIds],
     [configPolicyPath("guildCommunityGuildIds"), guildCommunityGuildIds],
+    [configPolicyPath("guildFeatureAuditGuildIds"), guildFeatureAuditGuildIds],
+    [configPolicyPath("guildFeatureGuildIds"), guildFeatureGuildIds],
     [configPolicyPath("guildDepartureGuildIds"), guildDepartureGuildIds],
     [configPolicyPath("guildExpressionGuildIds"), guildExpressionGuildIds],
     [configPolicyPath("guildIncidentGuildIds"), guildIncidentGuildIds],
@@ -1484,6 +1492,20 @@ export function loadConnectorConfigDocument(
       `${configPolicyPath("allowGuildCommunityAudit")} requires ${configPolicyPath("guildCommunityGuildIds")}`,
     )
   }
+  const allowGuildFeatureAudit = configCapability(document, "guildFeatureAudit")
+  if (allowGuildFeatureAudit && guildFeatureAuditGuildIds.size === 0) {
+    throw new ConfigurationError(`${configPolicyPath("allowGuildFeatureAudit")} requires ${configPolicyPath("guildFeatureAuditGuildIds")}`)
+  }
+  const allowGuildFeatureChanges = configCapability(document, "guildFeatureChanges")
+  if (allowGuildFeatureChanges && !allowGuildFeatureAudit) {
+    throw new ConfigurationError(`${configPolicyPath("allowGuildFeatureChanges")} requires ${configPolicyPath("allowGuildFeatureAudit")}`)
+  }
+  if (allowGuildFeatureChanges && guildFeatureGuildIds.size === 0) {
+    throw new ConfigurationError(`${configPolicyPath("allowGuildFeatureChanges")} requires ${configPolicyPath("guildFeatureGuildIds")}`)
+  }
+  if (allowGuildFeatureChanges && [...guildFeatureGuildIds].some(id => !guildFeatureAuditGuildIds.has(id))) {
+    throw new ConfigurationError(`${configPolicyPath("guildFeatureGuildIds")} requires a subset of ${configPolicyPath("guildFeatureAuditGuildIds")}`)
+  }
   const allowGuildSettingsAudit = configCapability(document, "guildSettingsAudit")
   const allowGuildSettingsChanges = configCapability(document, "guildSettingsChanges")
   if (allowGuildSettingsChanges && !allowGuildSettingsAudit) {
@@ -1713,6 +1735,8 @@ export function loadConnectorConfigDocument(
     allowGateway,
     allowGuildCommunityAudit,
     allowGuildCommunityChanges,
+    allowGuildFeatureAudit,
+    allowGuildFeatureChanges,
     allowGuildDepartures,
     allowGuildExpressionAudit,
     allowGuildExpressionChanges,
@@ -1869,6 +1893,8 @@ export function loadConnectorConfigDocument(
     gatewayEventBufferSize: document.gateway.eventBufferSize,
     guildScaffoldGuildIds,
     guildCommunityGuildIds,
+    guildFeatureAuditGuildIds,
+    guildFeatureGuildIds,
     guildDepartureGuildIds,
     guildExpressionGuildIds,
     guildExpressionRoots: parseOwnedRoots(

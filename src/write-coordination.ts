@@ -1,3 +1,4 @@
+import { captureGuildFeatureReceipt, sameGuildFeatureReceipt, guildFeatureTargets, FEATURE_MASK } from "./guild-feature-proof.js"
 import { createHash, randomBytes } from "node:crypto"
 import { constants } from "node:fs"
 import type { BigIntStats } from "node:fs"
@@ -237,7 +238,7 @@ const DIRECT_MESSAGE_RECEIPT_FIELDS = [
 ] as const
 
 function requiresOutcomeGuard(kind: OperationKind): boolean {
-  return kind === "guild-bot-profile-change" || kind === "guild-media-change"
+  return kind === "guild-feature-change" || kind === "guild-bot-profile-change" || kind === "guild-media-change"
 }
 
 function canonicalPositiveId(value: unknown): value is string {
@@ -650,6 +651,9 @@ function normalizeTargets(
     maximum = CHANNEL_CREATION_MAX_TARGETS
   } else if (kind === "message-deletion") {
     maximum = MAX_DELETION_TARGETS
+  } else if (kind === "guild-feature-change") {
+    minimum = guildFeatureTargets("1", FEATURE_MASK.discoveryEnabled).length
+    maximum = guildFeatureTargets("1", FEATURE_MASK.communityEnabled).length
   } else if (kind === "guild-media-change") {
     maximum = GUILD_MEDIA_TARGETS
     minimum = GUILD_MEDIA_TARGETS
@@ -685,6 +689,15 @@ function normalizeTargets(
       )
     }
     byDescriptor.set(targetDescriptor(target), target)
+  }
+  if (kind === "guild-feature-change") {
+    const targets = [...byDescriptor.values()]
+    const first = targets[0]
+    if (!first || first.kind !== "guild-collection" || !canonicalPositiveId(first.guildId) || values.length !== byDescriptor.size
+      || !Object.values(FEATURE_MASK).some(mask => {
+        const expected = guildFeatureTargets(first.guildId, mask)
+        return expected.length === targets.length && expected.every(target => byDescriptor.has(targetDescriptor(target)))
+      })) throw new WriteCoordinationStateError("Guild feature change requires complete matching guild collections")
   }
   if (kind === "invite-target-change") {
     const targets = [...byDescriptor.values()]
@@ -1833,6 +1846,18 @@ export class FileWriteCoordinator implements WriteCoordinator {
     if (!guard || !sameClaim(guard, record)) return false
     if (!value || typeof value !== "object" || Array.isArray(value)) return false
     const result = value as Record<string, unknown>
+    if (record.kind === "guild-feature-change") {
+      if (failed) return false
+      try {
+        const expected = captureGuildFeatureReceipt(value)
+        if (expected.status !== "completed" || expected.operationKeyHash !== record.operationKeyHash || expected.planDigest !== record.planDigest) return false
+        const targets = guildFeatureTargets(expected.guildId, expected.selectionMask)
+        if (targets.length !== record.targets.length
+          || !targets.every(target => record.targets.some(actual => targetDescriptor(target) === targetDescriptor(actual)))) return false
+        const stored = captureGuildFeatureReceipt(await this.#operationStore.get(record.kind, record.operationKeyHash))
+        return sameGuildFeatureReceipt(expected, stored)
+      } catch { return false }
+    }
     const member = record.targets.find((target) => target.kind === "member")
     const guild = record.targets.find((target) => target.kind === "guild-collection")
     if (member?.kind !== "member" || guild?.kind !== "guild-collection"

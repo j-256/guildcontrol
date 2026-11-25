@@ -2,11 +2,11 @@
 
 [Getting started](getting-started.md) | [Safety and usability decisions](safety-usability.md) | [Complete reference](reference.md) | [Privacy policy](../PRIVACY.md) | [Project overview](../README.md) | [Support](../SUPPORT.md)
 
-GuildControl is a Discord server management tool for an MCP host. An operator-owned bot provides API access; local policy, reviewed changes, transient content, and outcome verification define its operating model. Check fit before setup.
+GuildControl is a Discord server management tool for an MCP host. An operator-owned bot supplies API access. Local scope, review and verification govern changes.
 
-Optional scoped Gateway and native Interactions support live inspection and operator requests. Persistent community automation serves a different purpose. Missing management operations remain capability gaps in the [comparison](comparison.md#narrower-competitor-leads-and-product-gaps).
+Optional scoped Gateway and native Interactions support inspection and operator requests. Persistent community automation serves a different purpose. Missing management operations remain [capability gaps](comparison.md#narrower-competitor-leads-and-product-gaps).
 
-The [reference](reference.md) defines exact permissions, privacy, planning, and recovery contracts.
+See the [reference](reference.md) for contracts. [Feature changes](reference.md#reviewed-guild-feature-changes) do not prove discovery eligibility, admission, alert delivery or undocumented collateral effects.
 
 ## Fit check
 

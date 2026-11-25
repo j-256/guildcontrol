@@ -233,6 +233,8 @@ export const CONFIG_CAPABILITY_NAMES = Object.freeze([
   "guildExpressionChanges",
   "guildCommunityAudit",
   "guildCommunityChanges",
+  "guildFeatureAudit",
+  "guildFeatureChanges",
   "guildDepartures",
   "guildIncidentAudit",
   "guildIncidentChanges",
@@ -375,6 +377,8 @@ export const CONFIG_SCOPE_NAMES = Object.freeze([
   "forumTagChannelIds",
   "guildScaffoldGuildIds",
   "guildCommunityGuildIds",
+  "guildFeatureAuditGuildIds",
+  "guildFeatureGuildIds",
   "guildDepartureGuildIds",
   "guildExpressionGuildIds",
   "guildIncidentGuildIds",
@@ -516,6 +520,8 @@ const GUILD_SCOPE_NAMES = Object.freeze([
   "channelTypeConversionGuildIds",
   "threadDiscoveryGuildIds",
   "guildCommunityGuildIds",
+  "guildFeatureAuditGuildIds",
+  "guildFeatureGuildIds",
   "guildDepartureGuildIds",
   "guildExpressionGuildIds",
   "guildIncidentGuildIds",
@@ -842,6 +848,8 @@ function capabilityDescription(documentKey: string): string {
   if (documentKey === "applicationTagChanges") return "Enable separately reviewed global tag-set replacement or clearance for the pinned current application"
   if (documentKey === "guildSecurityAudit") return "Read one separately scoped combined guild security report, including structural permissions, connector membership, role counts, onboarding, invite metadata, webhook summaries and AutoMod; grants no content or mutation authority"
   if (documentKey === "messageAttachmentEditing") return "Enable reviewed complete attachment-set edits of exact bot-owned guild messages"
+  if (documentKey === "guildFeatureAudit") return "Enable exact-guild feature audits through REST, with separately configured complete topology for Community disablement"
+  if (documentKey === "guildFeatureChanges") return "Enable separately reviewed documented guild feature changes, including Community disablement, with exact guild authority"
   if (documentKey === "guildCommunityAudit") {
     return GUILD_COMMUNITY_AUDIT_CAPABILITY_DESCRIPTION
   }
@@ -981,6 +989,8 @@ function scopeDescription(documentKey: string): string {
   if (documentKey === "componentLinkOrigins") {
     return "Exact canonical HTTPS origin allowlist for Components V2 link buttons"
   }
+  if (documentKey === "guildFeatureAuditGuildIds") return "Exact canonical positive guild IDs for feature audit, within ordinary read scope"
+  if (documentKey === "guildFeatureGuildIds") return "Exact canonical positive guild IDs for separately reviewed mutable feature changes, within feature audit and ordinary read scope"
   if (documentKey === "guildCommunityGuildIds") {
     return GUILD_COMMUNITY_SCOPE_DESCRIPTION
   }
@@ -1129,6 +1139,7 @@ const guildRichEmbedOriginSchema = z.string()
   }, "must be an exact canonical HTTP(S) origin without a path, query, fragment, credentials, wildcard, or trailing slash")
 
 function scopeEntryMaximum(name: ConnectorConfigScopeName): number {
+  if (name === "guildFeatureAuditGuildIds" || name === "guildFeatureGuildIds") return CONNECTOR_LIMITS.guildCommunityGuildAllowlist
   if (name === "embedMessageOrigins" || name === "componentMediaOrigins") return GUILD_RICH_EMBED_LIMITS.origins
   if (name === "guildSecurityGuildIds") return CONNECTOR_LIMITS.guildSecurityGuildAllowlist
   if (name === "messageAttachmentEditChannelIds") return CONNECTOR_LIMITS.messageAttachmentEditChannelAllowlist

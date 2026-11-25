@@ -9842,6 +9842,9 @@ function fixturePolicy(): PolicyDescription {
     guildCommunityAuditEnabled: false,
     guildCommunityChangesEnabled: false,
     guildCommunityGuildIds: [],
+    guildFeatureAuditEnabled: false,
+    guildFeatureChangesEnabled: false,
+    guildFeatureGuildIds: [],
     guildDepartureGuildIds: [],
     guildDeparturesEnabled: false,
     guildSettingsAuditEnabled: false,
@@ -16681,6 +16684,10 @@ test("MCP server advertises bounded tools with accurate write annotations", asyn
       "execute_guild_widget_settings_change",
       "plan_guild_settings_change",
       "execute_guild_settings_change",
+      "get_guild_feature_configuration",
+      "plan_guild_feature_change",
+      "verify_guild_feature_change",
+      "execute_guild_feature_change",
       "plan_guild_community_change",
       "execute_guild_community_change",
       "plan_guild_incident_action_change",
@@ -17008,6 +17015,12 @@ test("MCP server advertises bounded tools with accurate write annotations", asyn
       readOnlyHint: false,
     })
   }
+  assert.deepEqual(result.tools.find(tool => tool.name === "execute_guild_feature_change")?.annotations, {
+    destructiveHint: true,
+    idempotentHint: false,
+    openWorldHint: true,
+    readOnlyHint: false,
+  })
   assert.deepEqual(announcementCrosspost?.annotations, {
     destructiveHint: true,
     idempotentHint: false,

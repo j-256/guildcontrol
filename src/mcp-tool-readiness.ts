@@ -1032,6 +1032,18 @@ function exactRequirement(
   if (name === "get_guild_bot_profile") return guild([
     "$.capabilities.guildBotProfileAudit", "$.scopes.guildBotProfileGuildIds",
   ])
+  if (name === "get_guild_feature_configuration" || name === "plan_guild_feature_change" || name === "execute_guild_feature_change" || name === "verify_guild_feature_change") {
+    const write = name === "plan_guild_feature_change" || name === "execute_guild_feature_change"
+    return guild([
+      "$.capabilities.guildFeatureAudit", "$.scopes.guildFeatureAuditGuildIds",
+      "$.identity.applicationId", "$.identity.botId",
+      ...(write ? ["$.capabilities.guildFeatureChanges", "$.scopes.guildFeatureGuildIds"] : []),
+    ], [], {
+      conditions: write ? [condition("community-or-discovery-change", ["ADMINISTRATOR"]), condition("invite-or-raid-flag-change", ["MANAGE_GUILD"])] : [],
+      intents: name === "get_guild_feature_configuration" ? [] : [intent("GUILDS", "conditional")],
+      permissionMode: write ? "conditional" : "none",
+    })
+  }
   if (name === "get_current_application_tags" || name === "plan_application_tag_change" || name === "execute_application_tag_change") {
     return application(["$.capabilities.applicationTagAudit", ...(name === "get_current_application_tags" ? [] : ["$.capabilities.applicationTagChanges"]), "$.identity.applicationId", "$.identity.botId"])
   }
