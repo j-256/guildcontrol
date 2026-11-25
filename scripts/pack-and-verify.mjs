@@ -52,10 +52,16 @@ const EXPECTED_CONFIG_RECIPES = [
   "scheduled-event-manager",
   "webhook-administrator",
   "guild-command-manager",
+  "application-tag-auditor",
+  "application-tag-manager",
 ]
 const EXPECTED_READ_ONLY_CONFIG_RECIPES = new Set([
   "member-directory",
   "ban-auditor",
+])
+const EXPECTED_APPLICATION_CONFIG_RECIPES = new Set([
+  "application-tag-auditor",
+  "application-tag-manager",
 ])
 const EXPECTED_RECIPE_GATEWAY_REQUIREMENTS = Object.freeze({
   "coordination-channel": Object.freeze({
@@ -114,6 +120,16 @@ const EXPECTED_RECIPE_GATEWAY_REQUIREMENTS = Object.freeze({
     intents: Object.freeze([]),
   }),
   "guild-command-manager": Object.freeze({
+    evidenceConnection: "none",
+    eventFeedPolicy: "unchanged",
+    intents: Object.freeze([]),
+  }),
+  "application-tag-auditor": Object.freeze({
+    evidenceConnection: "none",
+    eventFeedPolicy: "unchanged",
+    intents: Object.freeze([]),
+  }),
+  "application-tag-manager": Object.freeze({
     evidenceConnection: "none",
     eventFeedPolicy: "unchanged",
     intents: Object.freeze([]),
@@ -859,7 +875,19 @@ async function verifyInstalledPackage(archive, workDirectory, version) {
     assertSortedUniqueStrings(recipe.riskClasses, `installed configuration recipe ${recipe.name} risk inventory`)
     assertSortedUniqueStrings(recipe.toolNames, `installed configuration recipe ${recipe.name} tool inventory`)
     assertSortedUniqueStrings(recipe.toolsets, `installed configuration recipe ${recipe.name} toolset inventory`)
-    invariant(recipe.requirements.scope.targets.length > 0, `installed configuration recipe ${recipe.name} has no scope target`)
+    if (EXPECTED_APPLICATION_CONFIG_RECIPES.has(recipe.name)) {
+      assert.deepEqual(recipe.requirements.scope, {
+        kind: "application", maximum: 0, minimum: 0, option: null,
+        outerBoundary: null, targets: [],
+      })
+      assert.deepEqual(recipe.capabilities, recipe.name === "application-tag-auditor"
+        ? ["applicationTagAudit"]
+        : ["applicationTagAudit", "applicationTagChanges"])
+      assert.deepEqual(recipe.requirements.botPermissions, [])
+      assert.deepEqual(recipe.requirements.privilegedIntents, [])
+    } else {
+      invariant(recipe.requirements.scope.targets.length > 0, `installed configuration recipe ${recipe.name} has no scope target`)
+    }
     assert.deepEqual(
       recipe.requirements.gateway,
       EXPECTED_RECIPE_GATEWAY_REQUIREMENTS[recipe.name],

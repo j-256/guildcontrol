@@ -16,7 +16,8 @@ test("audited DM embed migration preserves reviewed linked/media coverage and re
     assert.match(mapping.instruction, /provider-fetch disclosure/u)
     assert.match(mapping.instruction, /never fetches URLs/u)
     assert.match(mapping.instruction, /New embed replies, full embed removal and file composition remain unsupported/u)
-    assert.match(mapping.instruction, /timestamp booleans require reconstruction/u)
+    assert.match(mapping.instruction, /timestamp:true, choose message.kind timed-embed with timestampMode execution-now/u)
+    assert.match(mapping.instruction, /Timestamp false or omission retains the existing no-timestamp route/u)
   }
 })
 

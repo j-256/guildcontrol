@@ -61,6 +61,8 @@ const VERSION_MATCH_EXCEPTIONS = Object.freeze([
   "src/migration-audited-releases.ts",
   "src/migration-manifests.ts",
   "test/cli.test.ts",
+  "test/host-launcher-version.test.ts",
+  "test/host-toml-launcher.test.ts",
   "test/migration-html.test.ts",
   "test/migration-planner.test.ts",
   "test/prepare-version.test.ts",
