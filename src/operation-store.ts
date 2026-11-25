@@ -1,3 +1,4 @@
+import { captureGuildFeatureReceipt, type GuildFeatureOperationReceipt } from "./guild-feature-proof.js"
 export { operationKeyHash } from "./write-input.js"
 import { constants } from "node:fs"
 import type { BigIntStats } from "node:fs"
@@ -62,6 +63,7 @@ export const OPERATION_KINDS = [
   "guild-bot-profile-change",
   "guild-media-change",
   "guild-community-change",
+  "guild-feature-change",
   "guild-departure",
   "guild-expression-change",
   "guild-incident-action-change",
@@ -126,7 +128,7 @@ export type GuildOperationKind = Exclude<
 >
 export type StandardGuildOperationKind = Exclude<
   GuildOperationKind,
-  "automod-change" | "component-message" | "embed-message" | "guild-bot-profile-change" | "guild-media-change"
+  "guild-feature-change" | "automod-change" | "component-message" | "embed-message" | "guild-bot-profile-change" | "guild-media-change"
 >
 export type OperationReceiptStatus = "completed" | "failed" | "pending" | "uncertain"
 export type OperationVerification = "drift" | "match" | null
@@ -223,6 +225,7 @@ export type OperationReceipt =
   | EmbedMessageOperationReceipt
   | GuildBotProfileOperationReceipt
   | GuildMediaOperationReceipt
+  | GuildFeatureOperationReceipt
   | StandardOperationReceipt
 
 interface ApplicationOperationReceiptFields {
@@ -595,6 +598,7 @@ function parseReceipt(value: unknown): OperationReceipt {
     || !version?.enumerable || !Object.hasOwn(version, "value") || typeof version.value !== "number") {
     throw new OperationStoreError("Discord operation receipt has an invalid shape")
   }
+  if (kind.value === "guild-feature-change") return captureGuildFeatureReceipt(value)
   if (version.value === 3) return captureComponentMediaMessageReceipt(value)
   const requestBound = ["automod-change", "component-message", "embed-message"].includes(kind.value)
   const record = ownedScalarRecord(value, requestBound ? REQUEST_BOUND_RECEIPT_KEYS : RECEIPT_KEYS)
@@ -1164,6 +1168,8 @@ function assertIdentity(
 ): void {
   if (
     pending.status !== "pending"
+    || pending.kind === "guild-feature-change" && (terminal.kind !== pending.kind || pending.applicationId !== terminal.applicationId || pending.botId !== terminal.botId
+      || pending.selectionMask !== terminal.selectionMask || pending.effectDigest !== terminal.effectDigest || pending.timestamp !== terminal.timestamp)
     || pending.activityId !== terminal.activityId
     || pending.guildId !== terminal.guildId
     || pending.kind !== terminal.kind
@@ -1188,7 +1194,9 @@ function assertIdentity(
 }
 
 function sameTerminal(left: OperationReceipt, right: OperationReceipt): boolean {
-  return left.activityId === right.activityId
+  return (left.kind !== "guild-feature-change" || right.kind === left.kind && left.receiptProof === right.receiptProof && left.effectDigest === right.effectDigest
+    && left.selectionMask === right.selectionMask && left.applicationId === right.applicationId && left.botId === right.botId && left.timestamp === right.timestamp)
+    && left.activityId === right.activityId
     && left.error === right.error
     && left.guildId === right.guildId
     && left.kind === right.kind

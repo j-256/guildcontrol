@@ -1,3 +1,5 @@
+import { assertGuildFeatureId, type GuildFeatureAuthorityEvidence, type GuildFeatureTopologyEvidence } from "./guild-features.js"
+import { captureNativeRequestOptions } from "./native-request-options.js"
 import { createHash, randomUUID } from "node:crypto"
 
 import type {
@@ -30,6 +32,7 @@ import {
 import type { GatewayChannelLayoutSource } from "./gateway-channel-layout.js"
 import {
   collectGuildChannelEvidence,
+  DIRECT_GUILD_CHANNEL_TYPES,
   GuildChannelEvidenceError,
   type GuildChannelEvidence,
   type GuildChannelEvidenceView,
@@ -235,7 +238,9 @@ export interface GuildCommunityServiceClient extends Pick<
   | "getGuildMember"
   | "getGuildRoles"
   | "modifyGuildCommunity"
-> {}
+> {
+  getGuildFeatureEvidence?: DiscordClient["getGuildFeatureEvidence"]
+}
 
 export interface GuildCommunityServiceOptions {
   activityStore: ActivityStore
@@ -248,7 +253,7 @@ export interface GuildCommunityServiceOptions {
     ScopePolicy,
     | "assertGuildCommunityAuditable"
     | "assertGuildCommunityChangeable"
-  >
+  > & Partial<Pick<ScopePolicy, "assertGuildFeatureAuditable" | "assertGuildFeatureTopologyReadable">>
   randomId?: () => string
 }
 
@@ -1081,6 +1086,100 @@ export class GuildCommunityService {
     this.#planKey = options.planKey || createReviewedPlanKey()
     this.#policy = options.policy
     this.#randomId = options.randomId || randomUUID
+  }
+
+  async inspectFeatureAuthority(applicationId: string, botId: string, guildId: string, selection: { requireTopology: boolean }, options: RequestOptions = {}): Promise<GuildFeatureAuthorityEvidence> {
+    assertGuildFeatureId(applicationId)
+    assertGuildFeatureId(botId)
+    assertGuildFeatureId(guildId)
+    const requireTopology = selection.requireTopology
+    if (typeof requireTopology !== "boolean") throw evidenceError("Invalid guild feature topology selection")
+    const captured = captureNativeRequestOptions(options)
+    const check = () => {
+      if (typeof this.#policy.assertGuildFeatureAuditable !== "function") throw evidenceError("Guild feature audit policy is unavailable")
+      this.#policy.assertGuildFeatureAuditable(guildId)
+      if (requireTopology) {
+        if (typeof this.#policy.assertGuildFeatureTopologyReadable !== "function") throw evidenceError("Guild feature topology policy is unavailable")
+        this.#policy.assertGuildFeatureTopologyReadable(guildId)
+      }
+      if (captured.signal?.aborted) throw evidenceError("Guild feature evidence unavailable")
+    }
+    check()
+    try {
+      const evidence = await this.#readFeatureAuthority(applicationId, botId, guildId, requireTopology, captured, check)
+      check()
+      return evidence
+    } catch {
+      check()
+      throw evidenceError("Guild feature authority evidence is unavailable")
+    }
+  }
+
+  async #readFeatureAuthority(
+    applicationId: string,
+    botId: string,
+    guildId: string,
+    requireTopology: boolean,
+    captured: RequestOptions,
+    check: () => void,
+  ): Promise<GuildFeatureAuthorityEvidence> {
+    if (!this.#client.getGuildFeatureEvidence) throw evidenceError("Guild feature evidence unavailable")
+    const [guild, rawMember, rawRoles] = await Promise.all([
+      this.#client.getGuildFeatureEvidence(guildId, captured), this.#client.getGuildMember(guildId, botId, captured), this.#client.getGuildRoles(guildId, captured),
+    ])
+    check()
+    if (guild.id !== guildId) throw evidenceError("Guild feature identity mismatch")
+    const member = exactBotMember(rawMember, guildId, botId)
+    const roles = exactRoles(rawRoles, guildId)
+    for (const id of [...member.roles, ...roles.map(role => role.id)]) assertGuildFeatureId(id)
+    if (roles.some(role => unknownDiscordPermissionBits(BigInt(role.permissions)) !== 0n)) throw evidenceError("Unknown guild feature role permissions")
+    const access = accessEvidence(completePermissions(member, guildId, roles), guild.ownerId === botId)
+    let topology: GuildFeatureTopologyEvidence | null = null
+    let layoutObservation: Pick<GuildChannelEvidence["layout"], "revision" | "updatedAt"> | null = null
+    if (requireTopology) {
+      let rawChannels: readonly DiscordChannel[] = []
+      const inventory = await collectGuildChannelEvidence({ guildId, layoutSource: this.#layoutSource, readChannels: async () => {
+        check()
+        rawChannels = await this.#client.getGuildChannels(guildId, captured)
+        check()
+        return rawChannels
+      } })
+      check()
+      const rawById = new Map(rawChannels.map(channel => [channel.id, channel]))
+      const roleIds = new Set(roles.map(role => role.id))
+      let modeledChannelCount = 0
+      const structural = inventory.layout.channels.map(entry => {
+        assertGuildFeatureId(entry.channelId)
+        if (entry.parentChannelId !== null) assertGuildFeatureId(entry.parentChannelId)
+        const raw = rawById.get(entry.channelId)
+        const modeled = DIRECT_GUILD_CHANNEL_TYPES.has(entry.type)
+        if (modeled) {
+          modeledChannelCount++
+          if (!raw || entry.obfuscated || !Object.hasOwn(raw, "parent_id") || !Array.isArray(raw.permission_overwrites)) throw evidenceError("Incomplete modeled guild feature channel")
+        }
+        let overwrites: unknown
+        if (raw && Object.hasOwn(raw, "permission_overwrites")) {
+          if (modeled) {
+            if (!Array.isArray(raw.permission_overwrites) || raw.permission_overwrites.some(row => !row || !Object.hasOwn(row, "allow") || !Object.hasOwn(row, "deny") || row.allow == null || row.deny == null)) throw evidenceError("Incomplete guild feature channel overwrite")
+            for (const row of raw.permission_overwrites) assertGuildFeatureId(row.id)
+            overwrites = exactOverwrites(raw.permission_overwrites, roleIds).sort((a, b) => a.type - b.type || compareSnowflakes(a.id, b.id))
+          } else {
+            // Opaque channel overwrites bind the observed structure without assigning modeled permission semantics
+            overwrites = contentFreeDigest("guildcontrol-guild-feature-opaque-overwrites.v1", raw.permission_overwrites)
+          }
+        }
+        return { entry, http: raw ? { id: raw.id, guildId: raw.guild_id, type: raw.type, position: raw.position,
+          ...(Object.hasOwn(raw, "parent_id") ? { parentId: raw.parent_id } : {}), ...(overwrites ? { overwrites } : {}) } : null }
+      })
+      for (const id of [guild.rulesChannelId, guild.publicUpdatesChannelId, guild.safetyAlertsChannelId]) {
+        if (id !== null && !inventory.layout.channels.some(entry => entry.channelId === id)) throw evidenceError("Guild feature routing channel is missing")
+      }
+      topology = { digest: contentFreeDigest("guildcontrol-guild-feature-topology.v1", structural), modeledChannelCount, opaqueChannelCount: structural.length - modeledChannelCount }
+      layoutObservation = { revision: inventory.layout.revision, updatedAt: inventory.layout.updatedAt }
+    }
+    return { guild, administrator: access.authorizedForEnablement, manageGuild: access.authorizedForRoutingChange, topology,
+      authorityDigest: contentFreeDigest("guildcontrol-guild-feature-authority.v1", { applicationId, botId, guildId, ownerId: guild.ownerId, member,
+        roles: roles.map(({ id, managed, permissions, position }) => ({ id, managed, permissions, position })), layoutObservation }) }
   }
 
   async #state(

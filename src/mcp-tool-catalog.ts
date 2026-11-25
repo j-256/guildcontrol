@@ -92,6 +92,7 @@ export type McpToolWorkflow =
   | "forum-tag-change"
   | "guild-blueprint"
   | "guild-community-change"
+  | "guild-feature-change"
   | "guild-application-command-change"
   | "global-application-command-change"
   | "guild-scaffold"
@@ -699,6 +700,11 @@ export const MCP_TOOL_CATALOG = Object.freeze({
     toolset: "guild-settings",
     workflow: "guild-settings-change",
   },
+  execute_guild_feature_change: {
+    keywords: ["community", "disable", "discovery", "execute", "feature", "guild", "invite", "raid"],
+    toolset: "guild-community",
+    workflow: "guild-feature-change",
+  },
   execute_guild_community_change: {
     keywords: ["community", "configure", "enable", "execute", "guild", "routing"],
     toolset: "guild-community",
@@ -877,6 +883,10 @@ export const MCP_TOOL_CATALOG = Object.freeze({
   get_guild_settings: {
     keywords: ["afk", "audit", "content filter", "guild", "notifications", "safety", "settings"],
     toolset: "guild-settings",
+  },
+  get_guild_feature_configuration: {
+    keywords: ["audit", "community", "discovery", "feature", "guild", "invite", "raid"],
+    toolset: "guild-community",
   },
   audit_guild_community: {
     keywords: ["audit", "community", "guild", "routing", "rules", "safety"],
@@ -1506,6 +1516,16 @@ export const MCP_TOOL_CATALOG = Object.freeze({
     keywords: ["afk", "configure", "guild", "notifications", "plan", "review", "safety", "settings"],
     toolset: "guild-settings",
     workflow: "guild-settings-change",
+  },
+  plan_guild_feature_change: {
+    keywords: ["community", "disable", "discovery", "feature", "guild", "invite", "plan", "raid", "review"],
+    toolset: "guild-community",
+    workflow: "guild-feature-change",
+  },
+  verify_guild_feature_change: {
+    keywords: ["community", "discovery", "feature", "guild", "invite", "proof", "raid", "verify"],
+    toolset: "guild-community",
+    workflow: "guild-feature-change",
   },
   plan_guild_community_change: {
     keywords: ["community", "configure", "enable", "guild", "plan", "review", "routing"],

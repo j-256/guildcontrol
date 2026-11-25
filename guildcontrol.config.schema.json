@@ -239,6 +239,14 @@
           "type": "boolean",
           "description": "Enable reviewed monotonic Community enablement and exact routing changes"
         },
+        "guildFeatureAudit": {
+          "type": "boolean",
+          "description": "Enable exact-guild feature audits through REST, with separately configured complete topology for Community disablement"
+        },
+        "guildFeatureChanges": {
+          "type": "boolean",
+          "description": "Enable separately reviewed documented guild feature changes, including Community disablement, with exact guild authority"
+        },
         "guildDepartures": {
           "type": "boolean",
           "description": "Enable reviewed exact-guild connector departure with access-loss, re-entry, and quiescence acknowledgments"
@@ -1928,6 +1936,42 @@
             ]
           },
           "description": "Exact guild ID allowlist for Discord Community audit and reviewed changes; exact guilds groups may be referenced as @name"
+        },
+        "guildFeatureAuditGuildIds": {
+          "minItems": 0,
+          "maxItems": 100,
+          "type": "array",
+          "items": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[0-9]{1,20}$"
+              },
+              {
+                "type": "string",
+                "pattern": "^@[a-z0-9](?:[a-z0-9._-]{0,62}[a-z0-9])?$"
+              }
+            ]
+          },
+          "description": "Exact canonical positive guild IDs for feature audit, within ordinary read scope; exact guilds groups may be referenced as @name"
+        },
+        "guildFeatureGuildIds": {
+          "minItems": 0,
+          "maxItems": 100,
+          "type": "array",
+          "items": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[0-9]{1,20}$"
+              },
+              {
+                "type": "string",
+                "pattern": "^@[a-z0-9](?:[a-z0-9._-]{0,62}[a-z0-9])?$"
+              }
+            ]
+          },
+          "description": "Exact canonical positive guild IDs for separately reviewed mutable feature changes, within feature audit and ordinary read scope; exact guilds groups may be referenced as @name"
         },
         "guildDepartureGuildIds": {
           "minItems": 0,

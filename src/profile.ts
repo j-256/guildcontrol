@@ -102,6 +102,7 @@ export function parseConnectorProfile(
     if (profile.readScope.guildMode !== "allowlist") {
       throw new ProfileError("Profiles require an exact guild read allowlist")
     }
+    if (profile.capabilities.guildFeatureChanges || Object.hasOwn(profile.scopes, "guildFeatureGuildIds")) throw new ProfileError("Guild feature write authority and exact scope must remain outside portable profiles; use a private local configuration")
     if (Object.hasOwn(profile.scopes, "componentMediaOrigins")) throw new ProfileError("Component media origin write scope must remain outside portable profiles; use a private local configuration")
     if (Object.hasOwn(profile.scopes, "embedMessageOrigins")) throw new ProfileError("Guild rich embed origin write scope must remain outside portable profiles; use a private local configuration")
     if (profile.capabilities.applicationTagChanges) throw new ProfileError("Application tag write authority must remain outside portable profiles; use a private local configuration")

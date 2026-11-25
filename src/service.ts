@@ -10,6 +10,8 @@ import { captureNativeRequestOptions } from "./native-request-options.js"
 import { captureComponentMediaValue, hasComponentMediaSelection, canonicalComponentMediaId, normalizeComponentMediaIntent, reviewComponentMediaIntent, type ComponentMediaIntentInput, type ComponentMediaReview } from "./component-media-layout.js"
 import { normalizeComponentMediaMessageRequest, type ComponentMediaMessageRequest } from "./component-media-request.js"
 import { componentMediaVerificationKey } from "./component-media-proof.js"
+import { assertGuildFeatureId, captureGuildFeatureChangeRequest, type GuildFeatureChangeRequest } from "./guild-features.js"
+import { GuildFeatureService, guildFeatureVerificationKey, type GuildFeatureServiceOptions, type GuildFeatureAuditResult, type GuildFeatureChangePlan, type GuildFeatureChangeResult, type GuildFeatureVerificationResult } from "./guild-feature-service.js"
 import { MessageAttachmentEditPlanChangedError } from "./errors.js"
 import { ThreadDiscoveryService, type ListThreadDiscoveryRequest, type SearchThreadDiscoveryRequest, type ThreadDiscoveryListResult, type ThreadDiscoverySearchResult } from "./thread-discovery-service.js"
 import { captureThreadDiscoveryValue, captureThreadDiscoveryRequestOptions, normalizeListThreadsRequest, normalizeSearchThreadsRequest } from "./thread-discovery.js"
@@ -1328,6 +1330,8 @@ export interface DiscordServiceClient {
   modifyGuildWelcomeScreen: DiscordClient["modifyGuildWelcomeScreen"]
   modifyGuildWidgetSettings: DiscordClient["modifyGuildWidgetSettings"]
   modifyGuildCommunity: DiscordClient["modifyGuildCommunity"]
+  getGuildFeatureEvidence?: DiscordClient["getGuildFeatureEvidence"]
+  modifyGuildFeatures?: DiscordClient["modifyGuildFeatures"]
   modifyGuildSettings: DiscordClient["modifyGuildSettings"]
   modifyGuildSettingsForLocaleReview?: DiscordClient["modifyGuildSettingsForLocaleReview"]
   modifyGuildIncidentActions: DiscordClient["modifyGuildIncidentActions"]
@@ -1519,6 +1523,7 @@ export interface ConnectorServiceOptions {
     GuildIncidentServiceOptions,
     "clock" | "planKey" | "randomId"
   >
+  guildFeatureOptions?: Pick<GuildFeatureServiceOptions, "clock" | "planKey" | "randomId">
   guildCommunityOptions?: Pick<
     GuildCommunityServiceOptions,
     "clock" | "planKey" | "randomId"
@@ -2029,6 +2034,7 @@ export class ConnectorService {
   readonly #guildScaffoldService: GuildScaffoldService
   readonly #guildExpressionService: GuildExpressionService
   readonly #guildCommunityService: GuildCommunityService
+  readonly #guildFeatureService: GuildFeatureService
   readonly #guildIncidentService: GuildIncidentService
   readonly #guildProfileService: GuildProfileService
   readonly #guildSettingsService: GuildSettingsService
@@ -2622,6 +2628,18 @@ export class ConnectorService {
       operationStore,
       policy: this.#policy,
       ...options.guildCommunityOptions,
+    })
+    this.#guildFeatureService = new GuildFeatureService({
+      activityStore: this.#activityStore,
+      client: this.#client as Pick<DiscordClient, "modifyGuildFeatures">,
+      community: this.#guildCommunityService,
+      operationStore,
+      policy: this.#policy,
+      writeCoordinator: this.#writeCoordinator,
+      verificationKey: guildFeatureVerificationKey(options.config.token),
+      ...(options.guildFeatureOptions?.clock === undefined ? {} : { clock: options.guildFeatureOptions.clock }),
+      ...(options.guildFeatureOptions?.planKey === undefined ? {} : { planKey: options.guildFeatureOptions.planKey }),
+      ...(options.guildFeatureOptions?.randomId === undefined ? {} : { randomId: options.guildFeatureOptions.randomId }),
     })
     this.#guildSettingsService = new GuildSettingsService({
       activityStore: this.#activityStore,
@@ -5150,6 +5168,55 @@ export class ConnectorService {
       request,
       options,
     )
+  }
+
+  async #guildFeatureIdentity(options: RequestOptions): Promise<Readonly<{ applicationId: string; botId: string }>> {
+    const pins = this.#configuredWriteIdentity
+    if (!pins) throw new RangeError("Guild feature workflows require configured application and bot identity pins")
+    const identity = await this.#verifyIdentity(options)
+    if (identity.application.id !== pins.applicationId || identity.bot.id !== pins.botId || identity.bot.bot !== true
+      || identity.application.bot?.id !== undefined && identity.application.bot.id !== pins.botId) {
+      throw new RangeError("Guild feature identity does not match the configured connector")
+    }
+    return pins
+  }
+
+  async getGuildFeatureConfiguration(guildId: string, options: RequestOptions = {}): Promise<GuildFeatureAuditResult> {
+    assertGuildFeatureId(guildId)
+    const capturedOptions = captureNativeRequestOptions(options)
+    this.#policy.assertGuildFeatureAuditable(guildId)
+    const identity = await this.#guildFeatureIdentity(capturedOptions)
+    return this.#guildFeatureService.get(identity.applicationId, identity.botId, guildId, capturedOptions)
+  }
+
+  async planGuildFeatureChange(request: GuildFeatureChangeRequest, options: RequestOptions = {}): Promise<GuildFeatureChangePlan> {
+    const capturedRequest = captureGuildFeatureChangeRequest(request), capturedOptions = captureNativeRequestOptions(options)
+    this.#policy.assertGuildFeatureChangeable(capturedRequest.guildId)
+    const identity = await this.#guildFeatureIdentity(capturedOptions)
+    return this.#guildFeatureService.plan(identity.applicationId, identity.botId, capturedRequest, capturedOptions)
+  }
+
+  async executeGuildFeatureChange(request: GuildFeatureChangeRequest, planDigest: string, options: RequestOptions = {}): Promise<GuildFeatureChangeResult> {
+    const capturedRequest = captureGuildFeatureChangeRequest(request), capturedOptions = captureNativeRequestOptions(options)
+    if (typeof planDigest !== "string" || !REVIEWED_PLAN_DIGEST_PATTERN.test(planDigest)) throw new RangeError("Guild feature plan digest is invalid")
+    this.#policy.assertGuildFeatureChangeable(capturedRequest.guildId)
+    const identity = await this.#guildFeatureIdentity(capturedOptions)
+    return this.#guildFeatureService.execute(identity.applicationId, identity.botId, capturedRequest, planDigest, capturedOptions)
+  }
+
+  async checkGuildFeatureNoOp(request: GuildFeatureChangeRequest, planDigest: string, options: RequestOptions = {}): Promise<GuildFeatureChangeResult> {
+    const capturedRequest = captureGuildFeatureChangeRequest(request), capturedOptions = captureNativeRequestOptions(options)
+    if (typeof planDigest !== "string" || !REVIEWED_PLAN_DIGEST_PATTERN.test(planDigest)) throw new RangeError("Guild feature plan digest is invalid")
+    this.#policy.assertGuildFeatureChangeable(capturedRequest.guildId)
+    const identity = await this.#guildFeatureIdentity(capturedOptions)
+    return this.#guildFeatureService.checkNoOp(identity.applicationId, identity.botId, capturedRequest, planDigest, capturedOptions)
+  }
+
+  async verifyGuildFeatureChange(request: GuildFeatureChangeRequest, options: RequestOptions = {}): Promise<GuildFeatureVerificationResult> {
+    const capturedRequest = captureGuildFeatureChangeRequest(request), capturedOptions = captureNativeRequestOptions(options)
+    this.#policy.assertGuildFeatureAuditable(capturedRequest.guildId)
+    const identity = await this.#guildFeatureIdentity(capturedOptions)
+    return this.#guildFeatureService.verify(identity.applicationId, identity.botId, capturedRequest, capturedOptions)
   }
 
   async planGuildCommunityChange(

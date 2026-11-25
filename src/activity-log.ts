@@ -1,3 +1,4 @@
+import { parseGuildFeatureActivity, type GuildFeatureActivity } from "./guild-feature-proof.js"
 import { captureInviteTargetChangeValue, INVITE_TARGET_CHANGE_LIMITS } from "./invite-target-change.js"
 import { captureEventInviteValue } from "./event-invite.js"
 import { captureStageParticipantValue } from "./stage-participant.js"
@@ -2024,6 +2025,7 @@ export type ActivityEntry =
   | GuildApplicationCommandActivity
   | GuildBotProfileActivityEntry
   | GuildMediaActivityEntry
+  | GuildFeatureActivity
   | GuildCommunityActivity
   | GuildDepartureActivity
   | GuildExpressionActivity
@@ -7840,6 +7842,7 @@ function parseActivityEntry(value: unknown): ActivityEntry | undefined {
     const selfSelection = stageSelfActivitySelection(value)
     if (stageSelection === "invalid" || selfSelection === "invalid") return undefined
     const kind = Object.getOwnPropertyDescriptor(value, "kind")
+    if (kind?.value === "guild-feature-change") return parseGuildFeatureActivity(value)
     const inviteTargetSelection = inviteTargetActivitySelection(value)
     if (inviteTargetSelection === "invalid") return undefined
     if (inviteTargetSelection === "selected" || kind && "value" in kind && kind.value === "invite-target-change") return parseInviteTargetChangeActivity(value)

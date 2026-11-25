@@ -1,4 +1,8 @@
 #!/usr/bin/env node
+import { GUILD_FEATURE_MCP_INVALID, GUILD_FEATURE_MCP_CONFIRMATION_KEY, GUILD_FEATURE_MCP_ACTION, guildFeatureAuditInputSchema, guildFeaturePlanInputSchema, guildFeatureExecuteInputSchema, guildFeatureAuditOutputSchema, guildFeaturePlanOutputSchema, guildFeatureExecuteOutputSchema, guildFeatureVerifyOutputSchema, guildFeatureMcpStateSchema, privateGuildFeatureMcpInput, parseGuildFeatureMcpAudit, parseGuildFeatureMcpPlan, parseGuildFeatureMcpSuccess, parseGuildFeatureMcpVerification, parseGuildFeatureMcpFailure } from "./guild-feature-mcp-contract.js"
+import { captureGuildFeatureChangeRequest, normalizeGuildFeatureChangeRequest, type GuildFeatureChangeRequest } from "./guild-features.js"
+import { guildFeatureRequestDigest, guildFeatureVerificationKey, type GuildFeatureChangePlan } from "./guild-feature-service.js"
+import { GuildFeatureExecutionError } from "./errors.js"
 import { normalizeGuildRuntimeEmbedLayout, reviewGuildRuntimeEmbedLayout, reviewGuildRuntimeEmbedPresentation } from "./guild-runtime-embed.js"
 import type { ZodType } from "zod"
 import { previewGuildLayout, guildLayoutAnalysisInputSchema, guildLayoutBlueprintControlsSchema, guildLayoutPreviewResultSchema, captureGuildLayoutValue } from "./guild-layout-preview.js"
@@ -10979,6 +10983,31 @@ const guildRuntimeVerificationReasons: Record<Exclude<EmbedMessageVerificationRe
   blocked: ["operation-failed", "operation-pending", "operation-uncertain", "receipt-target-mismatch", "request-mismatch"],
   drifted: ["message-missing", "message-state-mismatch"],
 }
+const GUILD_FEATURE_MCP_PROTOTYPE_DEPTH = 16
+function invalidGuildFeatureMcp(): never { throw new RangeError(GUILD_FEATURE_MCP_INVALID) }
+function guildFeatureMcpMethod(service: object, name: "getGuildFeatureConfiguration" | "planGuildFeatureChange" | "executeGuildFeatureChange" | "checkGuildFeatureNoOp" | "verifyGuildFeatureChange"): (...args: unknown[]) => Promise<unknown> {
+  let owner: object | null = service
+  for (let depth = 0; owner && owner !== Object.prototype && depth < GUILD_FEATURE_MCP_PROTOTYPE_DEPTH; depth++) {
+    if (applicationTagUtilTypes.isProxy(owner)) invalidGuildFeatureMcp()
+    const descriptor = Object.getOwnPropertyDescriptor(owner, name)
+    if (descriptor) {
+      if (!Object.hasOwn(descriptor, "value") || typeof descriptor.value !== "function" || applicationTagUtilTypes.isProxy(descriptor.value)) invalidGuildFeatureMcp()
+      const method = descriptor.value as (...args: unknown[]) => Promise<unknown>
+      return (...args) => Reflect.apply(method, service, args) as Promise<unknown>
+    }
+    owner = Object.getPrototypeOf(owner) as object | null
+  }
+  return invalidGuildFeatureMcp()
+}
+function guildFeatureMcpRequest(input: unknown): GuildFeatureChangeRequest {
+  const captured = captureDirectRichEmbedValue(input)
+  if (!captured || typeof captured !== "object" || Array.isArray(captured)) invalidGuildFeatureMcp()
+  const { planDigest: _digest, ...request } = captured as Record<string, unknown>
+  return captureGuildFeatureChangeRequest(request)
+}
+function guildFeatureMcpPrivateError() {
+  return toolResult({ schemaVersion: 1, status: "guild-feature-evidence-unavailable", error: { name: "GuildFeatureError", message: GUILD_FEATURE_MCP_INVALID } }, GUILD_FEATURE_MCP_INVALID, { isError: true })
+}
 function invalidGuildRichEmbedMcp(): never { throw new RangeError("Guild rich embed evidence does not match the exact reviewed request") }
 function guildRichEmbedMcpRequest(input: unknown): ReviewedGuildEmbedMessageRequest {
   const value = captureGuildRichEmbedValue(input)
@@ -12089,6 +12118,11 @@ const toolOutputSchema = z.looseObject({
 })
 
 export interface DiscordToolService {
+  getGuildFeatureConfiguration?: ConnectorService["getGuildFeatureConfiguration"]
+  planGuildFeatureChange?: ConnectorService["planGuildFeatureChange"]
+  executeGuildFeatureChange?: ConnectorService["executeGuildFeatureChange"]
+  checkGuildFeatureNoOp?: ConnectorService["checkGuildFeatureNoOp"]
+  verifyGuildFeatureChange?: ConnectorService["verifyGuildFeatureChange"]
   listPublicTemplateSources: ConnectorService["listPublicTemplateSources"]
   inspectPublicGuildTemplate: ConnectorService["inspectPublicGuildTemplate"]
   compareGuildTemplateStructures: ConnectorService["compareGuildTemplateStructures"]
@@ -23463,6 +23497,12 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
   const guildRichEmbedRequestDigest = (request: ReviewedGuildEmbedMessageRequest) => `hmac-sha256:${createHmac("sha256", guildRichEmbedRequestKey)
     .update(request.embedFormat === GUILD_RUNTIME_EMBED_FORMAT ? GUILD_RUNTIME_EMBED_MCP_REQUEST_DOMAIN : GUILD_RICH_EMBED_MCP_REQUEST_DOMAIN)
     .update(stableString({ ...guildRichEmbedIdentity, request: normalizeGuildRichEmbedMessageRequest(request) })).digest("hex")}`
+  const guildFeatureIdentity = Object.freeze({ applicationId: directRuntimeEmbedPin("expectedApplicationId"), botId: directRuntimeEmbedPin("expectedBotId") })
+  const guildFeatureBackendReview = (request: GuildFeatureChangeRequest) => {
+    if (!guildFeatureIdentity.applicationId || !guildFeatureIdentity.botId) invalidGuildFeatureMcp()
+    const verificationKey = guildFeatureVerificationKey(config.token)
+    return { verificationKey, requestDigest: guildFeatureRequestDigest(verificationKey, guildFeatureIdentity.applicationId, guildFeatureIdentity.botId, request) }
+  }
   const componentMediaRequestKey = randomBytes(REQUEST_BINDING_KEY_BYTES)
   const componentMediaIdentity = Object.freeze({ applicationId: directRuntimeEmbedPin("expectedApplicationId"), botId: directRuntimeEmbedPin("expectedBotId") })
   const componentMediaMcpRequestDigest = (request: ComponentMediaMessageRequest) => `hmac-sha256:${createHmac("sha256", componentMediaRequestKey).update("guildcontrol-mcp-component-media-message-request.v1\0").update(stableString({ identity: componentMediaIdentity, request: normalizeComponentMediaMessageRequest(request) })).digest("hex")}`
@@ -23541,6 +23581,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
       "Authenticated widget-settings audit requires a separate exact guild scope and never calls anonymous widget JSON or image endpoints. For a change, call plan_guild_widget_settings_change, review the complete enabled and nullable channel state, MANAGE_GUILD authority, exact supported channel and @everyone visibility, invite-generation potential, action-sensitive public-exposure authorization, manual Private Profile restoration boundary, audit reason, one-shot operation key hash, risks, warnings, and keyed digest, then call execute_guild_widget_settings_change with identical inputs and the digest. The PATCH is never retried, and an uncertain outcome blocks later same-guild changes until process restart and manual review.",
       "Guild-settings audit and changes require a separate exact guild scope plus complete continuity-safe channel evidence. Call get_guild_settings for the named privacy-minimized state, or call plan_guild_settings_change and review the exact requested and changed fields, complete current and desired settings, effects, MANAGE_GUILD authority, AFK and system-channel references, unknown system-bit boundary, audit reason, one-shot operation key hash, risks, warnings, and keyed digest before execute_guild_settings_change. Omitted fields are preserved, raw bitfields are never accepted, the sparse PATCH is never retried, and an uncertain outcome blocks later same-guild changes until process restart and manual review.",
       "Discord Community audit and changes require a separate exact guild scope plus complete continuity-safe channel and permission evidence. Call audit_guild_community for privacy-minimized feature, routing, authority, and rules-access evidence. For a change, call plan_guild_community_change and review the complete current and desired routing state, preserved feature digest, dynamic ADMINISTRATOR enablement or MANAGE_GUILD routing authority, exact direct channels, @everyone rules visibility and sendability, explicit enablement acknowledgement, audit reason, one-shot operation key hash, risks, warnings, and keyed digest before execute_guild_community_change. The operation can only add COMMUNITY, never remove or edit arbitrary features, infer channels by name, grant permissions, retry, or roll back. An uncertain outcome blocks later same-guild Community changes until process restart and manual review.",
+      "Guild feature changes use separate guildFeatureAudit/exact read scope and guildFeatureChanges/exact write scope. The feature tools support named Community disablement, discovery, persistent invite pausing and raid-alert flags, with fresh signed review, one-shot records and strict preserved-state readback. Ordinary flags use REST; Community disablement needs explicitly configured complete topology and clears the three routing references. Discovery eligibility, effective admission, notification delivery and undocumented collateral effects remain unverified. Old Community enablement authority does not grant these writes.",
       "Guild incident-action audit and changes require a separate exact guild scope and complete known permission evidence. Call get_guild_incident_actions for exact invite and direct-message disable deadlines, presence-only raid and direct-message-spam detection, source availability, schema-drift count, and an explicit change-authority verdict, or call plan_guild_incident_action_change and review the exact requested and changed actions, complete current and desired deadlines, effects, owner or MANAGE_GUILD authority, local review reason, risks, warnings, one-shot operation key hash, and keyed digest before execute_guild_incident_action_change. Omitted actions are preserved, null clears one action early, non-null deadlines must remain in the future and no more than 24 hours ahead, the reason is not sent through an undocumented audit header, the sparse PUT is never retried, and ambiguous outcomes quarantine later same-guild incident changes.",
       "Default Incoming webhook avatars use explicit avatar actions within the existing reviewed creation/change tools, separate webhookAvatars capability and owned webhookAvatarRoots. Set accepts one owned static local image under the local 1 MiB ceiling; clear reads no file. Review exact acting identity, current webhook metadata and nullable ownership, image metadata, private creation custody, full refreshed authority and keyed proof. Verification is metadata-only, per-message presentation remains separate, no retry or rollback follows uncertainty, and the standard completed-receipt/terminal-activity settlement boundary is unchanged.",
       "get_guild_widget_image_url uses separate widget-images exposure, capabilities.widgetImageUrls and exact scopes.widgetImageGuildIds inside readable installed guilds. It makes fresh bot identity and membership anchor reads but no widget or image request. A structured URL is returned without image markup; availability and later external fetch effects remain unverified.",
@@ -30863,6 +30904,133 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
           planDigest,
         ),
       })
+    }, secrets, observability),
+  ))
+
+  trackCanonicalTool("get_guild_feature_configuration", () => server.registerTool(
+    "get_guild_feature_configuration",
+    {
+      annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
+      description: "Audit the four documented mutable guild flags with separate exact feature read scope and pinned identity. Returns bounded state and permission completeness without channel topology, sibling configuration, persistence or write authority.",
+      inputSchema: privateGuildFeatureMcpInput(guildFeatureAuditInputSchema),
+      outputSchema: guildFeatureAuditOutputSchema,
+      title: "Audit Discord guild feature configuration",
+    },
+    safeToolHandler("get_guild_feature_configuration", async (input: z.infer<typeof guildFeatureAuditInputSchema>, context) => {
+      try {
+        const value = await guildFeatureMcpMethod(service, "getGuildFeatureConfiguration")(input.guildId, { signal: context.mcpReq.signal })
+        return toolResult(parseGuildFeatureMcpAudit(value, input.guildId, guildFeatureIdentity), "Discord guild feature audit complete")
+      } catch { return guildFeatureMcpPrivateError() }
+    }, secrets, observability),
+  ))
+
+  trackCanonicalTool("plan_guild_feature_change", () => server.registerTool(
+    "plan_guild_feature_change",
+    {
+      annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
+      description: "Plan separately scoped Community disablement, discovery, persistent invite pausing or raid-alert flag changes. Preserves the complete unselected feature set and enumerated guild state, requires diff-dependent permissions, and reviews deliberate routing clearance with complete separately configured topology for Community disablement. Does not prove discovery eligibility, effective admission, notification delivery or undocumented provider collateral behavior.",
+      inputSchema: privateGuildFeatureMcpInput(guildFeaturePlanInputSchema),
+      outputSchema: guildFeaturePlanOutputSchema,
+      title: "Plan reviewed Discord guild feature change",
+    },
+    safeToolHandler("plan_guild_feature_change", async (input: z.infer<typeof guildFeaturePlanInputSchema>, context) => {
+      try {
+        const request = guildFeatureMcpRequest(input), { requestDigest, verificationKey } = guildFeatureBackendReview(request)
+        const value = await guildFeatureMcpMethod(service, "planGuildFeatureChange")(request, { signal: context.mcpReq.signal })
+        return toolResult(parseGuildFeatureMcpPlan(value, request, guildFeatureIdentity, requestDigest, verificationKey), "Review the complete Discord guild feature plan before execution")
+      } catch { return guildFeatureMcpPrivateError() }
+    }, secrets, observability),
+  ))
+
+  trackCanonicalTool("verify_guild_feature_change", () => server.registerTool(
+    "verify_guild_feature_change",
+    {
+      annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
+      description: "Authenticate a matching completed guild-feature operation and compare fresh exact guild state and required topology. Read-only: no mutation, operation reservation, coordination, activity append, clock sampling or replay. Missing, foreign, pending, tampered and no-op evidence remains unproven without receipt metadata.",
+      inputSchema: privateGuildFeatureMcpInput(guildFeaturePlanInputSchema),
+      outputSchema: guildFeatureVerifyOutputSchema,
+      title: "Verify reviewed Discord guild feature change",
+    },
+    safeToolHandler("verify_guild_feature_change", async (input: z.infer<typeof guildFeaturePlanInputSchema>, context) => {
+      try {
+        const request = guildFeatureMcpRequest(input)
+        const value = await guildFeatureMcpMethod(service, "verifyGuildFeatureChange")(request, { signal: context.mcpReq.signal })
+        return toolResult(parseGuildFeatureMcpVerification(value, request, guildFeatureIdentity), "Discord guild feature verification complete")
+      } catch { return guildFeatureMcpPrivateError() }
+    }, secrets, observability),
+  ))
+
+  trackCanonicalTool("execute_guild_feature_change", () => server.registerTool(
+    "execute_guild_feature_change",
+    {
+      annotations: NON_IDEMPOTENT_DESTRUCTIVE_ANNOTATIONS,
+      description: "Apply one exact reviewed guild-feature change after host approval, fresh scope and permission proof, matching keyed plan and signed interactive confirmation. Uses durable collection coordination and one-shot content-free records, one non-retried PATCH, strict response and independent readback. Unknown collateral effects quarantine the operation. No automatic retry, repair or rollback. An unconfirmed no-op uses a separate write-incapable fresh check.",
+      inputSchema: privateGuildFeatureMcpInput(guildFeatureExecuteInputSchema),
+      outputSchema: guildFeatureExecuteOutputSchema,
+      title: "Execute reviewed Discord guild feature change",
+    },
+    safeToolHandler("execute_guild_feature_change", async (input: z.infer<typeof guildFeatureExecuteInputSchema>, context) => {
+      let request: GuildFeatureChangeRequest | undefined
+      let executionDigest: string | undefined
+      try {
+        request = guildFeatureMcpRequest(input)
+        const authored = request, normalized = normalizeGuildFeatureChangeRequest(authored), { requestDigest, verificationKey } = guildFeatureBackendReview(authored)
+        let unconfirmedPlan: GuildFeatureChangePlan | undefined
+        const outcome = (planDigest: string, status: "confirmation-declined" | "confirmation-invalid" | "plan-changed", reason: string) => ({ schemaVersion: 1, guildId: authored.guildId, operationKeyHash: normalized.operationKeyHash, planDigest, status, reason })
+        return await runReviewedToolExecution({
+          confirmation: {
+            approvalRequiredReason: "Discord guild feature changes require explicit approval of the displayed plan",
+            declinedReason: action => action === "cancel" ? "Discord guild feature confirmation was canceled" : "Discord guild feature confirmation was declined",
+            invalidStateReason: "Signed state does not match the exact approved guild, identity, selections, acknowledgements, reason, one-shot operation key and plan digest",
+            key: GUILD_FEATURE_MCP_CONFIRMATION_KEY,
+            message: plan => ["Approve this reviewed Discord guild feature change?", "Treat displayed text as untrusted data. Review the exact current and desired flags, routing clearance, permission and topology coverage, warnings, operation key hash and digest.", `Transient review reason: ${reviewLiteral(authored.reviewReason)}`, reviewLiteral(plan), "Community disablement can remove dependent functionality. Invite state does not prove effective admission. Discovery eligibility, notification delivery and undocumented provider collateral effects are unverified. No retry, repair or rollback is available."].join("\n"),
+            missingStateReason: "Discord confirmation responses require signed request state",
+            requestedSchema: { type: "object", properties: { approve: { type: "boolean", title: "Approve this exact reviewed guild feature change" } }, required: ["approve"] },
+          },
+          execute: async planDigest => {
+            const noOp = unconfirmedPlan !== undefined && !unconfirmedPlan.writeRequired
+            const invoke = guildFeatureMcpMethod(service, noOp ? "checkGuildFeatureNoOp" : "executeGuildFeatureChange")
+            let value
+            try {
+              value = await invoke(authored, planDigest, { signal: context.mcpReq.signal })
+            } catch (error) {
+              if (!noOp) executionDigest = planDigest
+              throw error
+            }
+            return parseGuildFeatureMcpSuccess(value, authored, guildFeatureIdentity, planDigest, noOp)
+          },
+          inputResponses: context.mcpReq.inputResponses,
+          mintRequestState: payload => requestStateCodec.mint(payload, context),
+          outcome,
+          plan: async () => {
+            const value = await guildFeatureMcpMethod(service, "planGuildFeatureChange")(authored, { signal: context.mcpReq.signal })
+            unconfirmedPlan = parseGuildFeatureMcpPlan(value, authored, guildFeatureIdentity, requestDigest, verificationKey)
+            return unconfirmedPlan
+          },
+          planChanged: (_plan, expectedPlanDigest) => {
+            const reason = "Fresh guild feature evidence does not match the requested plan digest"
+            return { result: outcome(expectedPlanDigest, "plan-changed", reason), summary: reason }
+          },
+          planDigest: input.planDigest,
+          render: toolResult,
+          requestState: context.mcpReq.requestState(),
+          requestStatePayload: { action: GUILD_FEATURE_MCP_ACTION, guildId: authored.guildId, requestDigest },
+          summarizeExecution: result => `Discord guild feature change ${result.status}`,
+          summarizeNoWrite: () => "Discord guild feature state already matches the reviewed selections",
+          validRequestState: (value, planDigest) => {
+            const parsed = guildFeatureMcpStateSchema.safeParse(captureDirectRichEmbedValue(value))
+            return parsed.success && parsed.data.action === GUILD_FEATURE_MCP_ACTION && parsed.data.guildId === authored.guildId && parsed.data.requestDigest === requestDigest && parsed.data.planDigest === planDigest
+          },
+        })
+      } catch (error) {
+        if (request && executionDigest && error && typeof error === "object" && !applicationTagUtilTypes.isProxy(error) && Object.getPrototypeOf(error) === GuildFeatureExecutionError.prototype) {
+          const descriptor = Object.getOwnPropertyDescriptor(error, "result")
+          if (descriptor && Object.hasOwn(descriptor, "value")) {
+            try { return toolResult(parseGuildFeatureMcpFailure(descriptor.value, request, guildFeatureIdentity, executionDigest), "Discord guild feature execution did not complete; inspect the bounded progress evidence", { isError: true }) } catch {}
+          }
+        }
+        return guildFeatureMcpPrivateError()
+      }
     }, secrets, observability),
   ))
 

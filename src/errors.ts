@@ -2741,3 +2741,11 @@ export class MessageAttachmentEditExecutionError extends Error {
     this.result = result
   }
 }
+
+export class GuildFeatureExecutionError extends Error {
+  override name = "GuildFeatureExecutionError"
+
+  constructor(readonly result: import("./guild-feature-service.js").GuildFeatureFailureResult) {
+    super("Reviewed guild feature execution did not complete")
+  }
+}

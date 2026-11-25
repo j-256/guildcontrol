@@ -1,3 +1,4 @@
+import { assertGuildFeatureId, guildFeatureBody, projectGuildFeatureEvidence, GUILD_FEATURE_LIMITS, type GuildFeatureGuildEvidence, type ModifyGuildFeaturesInput } from "./guild-features.js"
 import { SILENT_EMBED_PUBLICATION_LIMITS, captureSilentEmbedPublicationValue, captureSilentEmbedPublicationRequestOptions, canonicalSilentEmbedPublicationId } from "./silent-embed-publication.js"
 import { APPLICATION_TAG_LIMITS, normalizeApplicationTags, projectApplicationTagEvidence, type ApplicationTagEvidence } from "./application-tags.js"
 import { parseStrictConfigJson } from "./config-document.js"
@@ -2084,6 +2085,8 @@ const DIRECT_STATIC_EMBED_SNAPSHOT_LIMITS = Object.freeze({
 })
 
 const PRIVATE_OWN_DATA_RESPONSE_OPERATIONS: ReadonlySet<DiscordRestOperation> = new Set([
+  "get_guild_feature_evidence",
+  "modify_guild_features",
   "create_component_media_message",
   "edit_component_media_message",
   "get_component_media_message",
@@ -2100,6 +2103,8 @@ const PRIVATE_OWN_DATA_RESPONSE_OPERATIONS: ReadonlySet<DiscordRestOperation> = 
 ])
 
 const NUMERIC_PROVIDER_CODE_OPERATIONS: ReadonlySet<DiscordRestOperation> = new Set([
+  "get_guild_feature_evidence",
+  "modify_guild_features",
   "create_component_media_message",
   "edit_component_media_message",
   "get_component_media_message",
@@ -2174,6 +2179,8 @@ const NUMERIC_PROVIDER_CODE_OPERATIONS: ReadonlySet<DiscordRestOperation> = new 
 ])
 
 const CONTENT_SENSITIVE_REST_OPERATIONS: ReadonlySet<DiscordRestOperation> = new Set([
+  "get_guild_feature_evidence",
+  "modify_guild_features",
   "create_component_media_message",
   "edit_component_media_message",
   "get_component_media_message",
@@ -13362,6 +13369,32 @@ export class DiscordClient {
       body: guildSettingsBody(input),
       suppressFailureCause: true,
     })
+  }
+
+  async getGuildFeatureEvidence(guildId: string, options: RequestOptions = {}): Promise<GuildFeatureGuildEvidence> {
+    return this.#guildFeatureRequest(guildId, undefined, undefined, options)
+  }
+
+  async modifyGuildFeatures(guildId: string, input: ModifyGuildFeaturesInput, reviewReason: string, options: RequestOptions = {}): Promise<GuildFeatureGuildEvidence> {
+    if (typeof reviewReason !== "string") throw new RangeError("Invalid guild feature review reason")
+    encodeDiscordAuditReason(reviewReason)
+    return this.#guildFeatureRequest(guildId, guildFeatureBody(input), reviewReason, options)
+  }
+
+  async #guildFeatureRequest(guildId: string, body: ReturnType<typeof guildFeatureBody> | undefined, auditReason: string | undefined, options: RequestOptions): Promise<GuildFeatureGuildEvidence> {
+    assertGuildFeatureId(guildId)
+    const captured = captureNativeRequestOptions(options)
+    const response = await this.#request<unknown>(body ? "modify_guild_features" : "get_guild_feature_evidence", `/guilds/${guildId}`, {
+      ...captured, ...(body ? { body } : {}), ...(auditReason !== undefined ? { auditReason } : {}), automaticRateLimitRetry: false,
+      expectedSuccessStatus: 200, diagnosticRoute: "/guilds/{guild.id}", maxResponseBytes: GUILD_FEATURE_LIMITS.responseBytes,
+      responseFormat: "text", suppressFailureCause: true,
+    })
+    if (captured.signal?.aborted || typeof response !== "string") throw new RangeError("Guild feature response unavailable")
+    let payload: unknown
+    try { payload = parseStrictConfigJson(response.endsWith("\n") ? response : `${response}\n`) } catch { throw new RangeError("Guild feature response unavailable") }
+    const evidence = projectGuildFeatureEvidence(payload, guildId)
+    if (body && !evidence.preserved.complete) throw new RangeError("Guild feature mutation response is incomplete")
+    return evidence
   }
 
   async modifyGuildCommunity(
