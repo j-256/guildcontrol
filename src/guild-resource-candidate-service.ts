@@ -31,7 +31,7 @@ import { captureNativeRequestOptions } from "./native-request-options.js"
 import type { ScopePolicy } from "./policy.js"
 import { DiscordRoleEvidenceError, normalizeDiscordRoleInventory } from "./role-administration-service.js"
 import { type ThreadDiscoveryService, throwGlobalResourceReadError } from "./thread-discovery-service.js"
-import { captureActiveMetadataObservation, ThreadDiscoveryEvidenceError } from "./thread-discovery.js"
+import { type ActiveThreadMetadataRow, captureActiveMetadataObservation, ThreadDiscoveryEvidenceError } from "./thread-discovery.js"
 import type { RequestOptions } from "./types.js"
 
 type CandidatePolicy = Pick<
@@ -104,14 +104,19 @@ export class GuildResourceCandidateService {
     const request = normalizeFindGuildResourcesRequest(input), options = captureNativeRequestOptions(supplied)
     const { guildId, query } = request, ports = this.#ports, channelIds = new Set<string>()
     let assertThreadScope: (() => void) | undefined
+    let admittedThreads: ReadonlyArray<Pick<ActiveThreadMetadataRow, "id" | "parentChannelId">> = []
     const assertCurrent = () => {
+      assertThreadScope?.()
       assertCandidateScope(ports.policy, request, options)
       try {
         for (const id of channelIds) if (!ports.policy.channelIdReadable(id)) throw new PolicyError("scope")
+        for (const row of admittedThreads) {
+          if (ports.policy.channelIdReadable(row.id, row.parentChannelId) !== true) throw new PolicyError("scope")
+        }
       } catch {
         throw new PolicyError("Discord resource read scope could not be verified")
       }
-      assertThreadScope?.()
+      assertGuildOverviewNotAborted(options)
     }
     assertCurrent()
     const exact = GUILD_OVERVIEW_ID_PATTERN.test(query)
@@ -215,6 +220,7 @@ export class GuildResourceCandidateService {
               guildId,
               parentChannelIds,
             }, options)
+            admittedThreads = observation.parents.flatMap(parent => parent.rows.map(({ id, parentChannelId }) => ({ id, parentChannelId })))
             assertThreadScope = observation.assertCurrent
             assertCurrent()
             const observed = observation.parents.filter((p) => p.status !== "unavailable")

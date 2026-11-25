@@ -7,8 +7,8 @@ const GUILD = "100000000000000001"
 const USER = "100000000000000002"
 
 test("guild overview accepts only owned exact request fields and opt-in page limits", () => {
-  assert.deepEqual(normalizeGuildOverviewRequest({ guildId: GUILD }), { guildId: GUILD, includeMemberTypes: false })
-  assert.deepEqual(normalizeGuildOverviewRequest({ guildId: GUILD, includeMemberTypes: true }), { guildId: GUILD, includeMemberTypes: true, memberPageLimit: 10 })
+  assert.deepEqual(normalizeGuildOverviewRequest({ guildId: GUILD }), { guildId: GUILD, includeMemberTypes: false, includeActiveThreads: false })
+  assert.deepEqual(normalizeGuildOverviewRequest({ guildId: GUILD, includeMemberTypes: true }), { guildId: GUILD, includeMemberTypes: true, memberPageLimit: 10, includeActiveThreads: false })
   for (const invalid of [
     { guildId: "01" }, { guildId: "0" }, { guildId: "18446744073709551616" },
     { guildId: GUILD, memberPageLimit: 1 }, { guildId: GUILD, includeMemberTypes: false, memberPageLimit: 1 },
@@ -18,6 +18,23 @@ test("guild overview accepts only owned exact request fields and opt-in page lim
   assert.throws(() => normalizeGuildOverviewRequest(getter), /guild overview request/iu)
   const proxy = new Proxy({}, { getPrototypeOf() { assert.fail("Invoked request proxy") } })
   assert.throws(() => normalizeGuildOverviewRequest(proxy), /guild overview request/iu)
+})
+
+test("guild overview owns unique selected parent IDs in authored order", () => {
+  const selected = [USER, GUILD]
+  const request = normalizeGuildOverviewRequest({ guildId: GUILD, includeActiveThreads: true, threadParentChannelIds: selected })
+  selected.reverse()
+  assert.deepEqual(request, { guildId: GUILD, includeMemberTypes: false, includeActiveThreads: true, threadParentChannelIds: [USER, GUILD] })
+  const base = { guildId: GUILD, includeActiveThreads: true }
+  const parentAccessor = Object.defineProperty([USER], "0", { enumerable: true, get() { assert.fail("Read parent accessor") } })
+  for (const bad of [
+    { ...base }, { ...base, threadParentChannelIds: [] }, { ...base, threadParentChannelIds: [USER, USER] },
+    { ...base, threadParentChannelIds: Array.from({ length: 11 }, (_, i) => String(i + 1)) },
+    { ...base, threadParentChannelIds: ["01"] }, { ...base, threadParentChannelIds: new Array(1) },
+    { ...base, threadParentChannelIds: parentAccessor }, { ...base, threadParentChannelIds: new Proxy([USER], {}) },
+    { guildId: GUILD, threadParentChannelIds: [USER] },
+    { ...base, includeActiveThreads: false, threadParentChannelIds: [USER] },
+  ]) assert.throws(() => normalizeGuildOverviewRequest(bad), /guild overview request/iu)
 })
 
 test("guild overview projects missing metrics as null and preserves observed zero", () => {

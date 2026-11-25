@@ -1,12 +1,14 @@
 import { types as utilTypes } from "node:util"
 import { parseStrictConfigJson } from "./config-document.js"
 import { DISCORD_CHANNEL_TYPES, DISCORD_LIMITS, DISCORD_SNOWFLAKE_MAX, SCHEMA_VERSION } from "./constants.js"
+import { ACTIVE_METADATA_REASONS, type ActiveThreadMetadataParent, type ActiveThreadMetadataReason, type ActiveThreadMetadataRow } from "./thread-discovery.js"
 import type { DiscordChannel, DiscordRole, RequestOptions } from "./types.js"
 
 export const GUILD_OVERVIEW_LIMITS = Object.freeze({
   defaultMemberPages: 10,
   maxMemberPages: 100,
   memberPageSize: 1_000,
+  maxThreadParents: 10,
   guildResponseBytes: 262_144,
   memberResponseBytes: 8_388_608,
   channelResponseBytes: 8_388_608,
@@ -25,10 +27,14 @@ export interface GuildOverviewRequest {
   guildId: string
   includeMemberTypes?: boolean
   memberPageLimit?: number
+  includeActiveThreads?: boolean
+  threadParentChannelIds?: readonly string[]
 }
 
 export type NormalizedGuildOverviewRequest = Readonly<{ guildId: string } & (
   { includeMemberTypes: false } | { includeMemberTypes: true; memberPageLimit: number }
+) & (
+  { includeActiveThreads: false } | { includeActiveThreads: true; threadParentChannelIds: readonly string[] }
 )>
 
 export interface GuildOverviewMetricsEvidence {
@@ -86,6 +92,35 @@ export type GuildOverviewMemberTypesSection =
   | (GuildOverviewUnavailableSection & { completeness: "unavailable" } & GuildOverviewMemberWindow
     & (GuildOverviewMemberCounts | { [K in keyof GuildOverviewMemberCounts]: null }))
 
+export interface GuildOverviewThreadTypeCount {
+  type: ActiveThreadMetadataRow["type"]
+  count: number
+}
+
+export type GuildOverviewActiveThreadParent = {
+  parentChannelId: string
+  byType: GuildOverviewThreadTypeCount[]
+  reasons: ActiveThreadMetadataReason[]
+} & (
+  | { status: "observed" | "partial"; observedCount: number }
+  | { status: "unavailable"; observedCount: null }
+)
+
+export const GUILD_OVERVIEW_ACTIVE_THREAD_SCOPE = "selected-parents-and-discord-visibility"
+
+export type GuildOverviewActiveThreadObservation = {
+  scope: typeof GUILD_OVERVIEW_ACTIVE_THREAD_SCOPE
+  archivedThreadsIncluded: false
+  parents: GuildOverviewActiveThreadParent[]
+  byType: GuildOverviewThreadTypeCount[]
+  reasons: ActiveThreadMetadataReason[]
+} & (
+  | { status: "observed" | "partial"; totalObserved: number }
+  | { status: "unavailable"; totalObserved: null }
+)
+
+export type GuildOverviewActiveThreadsSection = { status: "not-requested" } | GuildOverviewActiveThreadObservation
+
 export interface GuildOverviewResult {
   schemaVersion: typeof SCHEMA_VERSION
   status: "ok"
@@ -100,13 +135,14 @@ export interface GuildOverviewResult {
   channels: GuildOverviewChannelsSection
   roles: GuildOverviewRolesSection
   memberTypes: GuildOverviewMemberTypesSection
+  activeThreads: GuildOverviewActiveThreadsSection
 }
 
 const DISCORD_EPOCH_MS = 1_420_070_400_000n
 const SNOWFLAKE_TIMESTAMP_SHIFT = 22n
 const MISSING = Symbol("missing-overview-evidence")
 const ABORTED = Object.getOwnPropertyDescriptor(AbortSignal.prototype, "aborted")!.get!
-const REQUEST_KEYS = new Set(["guildId", "includeMemberTypes", "memberPageLimit"])
+const REQUEST_KEYS = new Set(["guildId", "includeMemberTypes", "memberPageLimit", "includeActiveThreads", "threadParentChannelIds"])
 
 // Share the exact uint64 string bound with the published MCP schema
 const SNOWFLAKE_MAX_DIGITS = DISCORD_SNOWFLAKE_MAX.toString()
@@ -175,22 +211,84 @@ export function guildOverviewCreatedAt(guildId: string): string {
   return new Date(Number((BigInt(guildId) >> SNOWFLAKE_TIMESTAMP_SHIFT) + DISCORD_EPOCH_MS)).toISOString()
 }
 
+function normalizeGuildOverviewThreadParents(value: unknown): readonly string[] {
+  if (utilTypes.isProxy(value) || !Array.isArray(value) || Object.getPrototypeOf(value) !== Array.prototype
+    || value.length < 1 || value.length > GUILD_OVERVIEW_LIMITS.maxThreadParents
+    || Reflect.ownKeys(value).length !== value.length + 1) invalidEvidence()
+  const ids: string[] = []
+  for (let index = 0; index < value.length; index++) {
+    ids.push(canonicalGuildOverviewId(selected(value, String(index))))
+  }
+  if (new Set(ids).size !== ids.length) invalidEvidence()
+  return Object.freeze(ids)
+}
+
 export function normalizeGuildOverviewRequest(value: unknown): NormalizedGuildOverviewRequest {
   try {
     if (!plainRecord(value) || Reflect.ownKeys(value).some(key => typeof key !== "string" || !REQUEST_KEYS.has(key))) invalidEvidence()
     const guildId = canonicalGuildOverviewId(selected(value, "guildId"))
+    const includeActiveThreads = selected(value, "includeActiveThreads")
+    const threadParentChannelIds = selected(value, "threadParentChannelIds")
+    if (includeActiveThreads !== true && (
+      includeActiveThreads !== MISSING && includeActiveThreads !== false || threadParentChannelIds !== MISSING
+    )) invalidEvidence()
+    const threads = includeActiveThreads === true
+      ? { includeActiveThreads, threadParentChannelIds: normalizeGuildOverviewThreadParents(threadParentChannelIds) } as const
+      : { includeActiveThreads: false } as const
     const includeMemberTypes = selected(value, "includeMemberTypes")
     const memberPageLimit = selected(value, "memberPageLimit")
     if (includeMemberTypes === true) {
       const limit = memberPageLimit === MISSING ? GUILD_OVERVIEW_LIMITS.defaultMemberPages : requiredCount(memberPageLimit)
       if (limit < 1 || limit > GUILD_OVERVIEW_LIMITS.maxMemberPages) invalidEvidence()
-      return Object.freeze({ guildId, includeMemberTypes: true, memberPageLimit: limit })
+      return Object.freeze({ guildId, includeMemberTypes: true, memberPageLimit: limit, ...threads })
     }
     if ((includeMemberTypes !== MISSING && includeMemberTypes !== false) || memberPageLimit !== MISSING) invalidEvidence()
-    return Object.freeze({ guildId, includeMemberTypes: false })
+    return Object.freeze({ guildId, includeMemberTypes: false, ...threads })
   } catch {
-    throw new RangeError("Discord guild overview request requires an exact guild ID and a bounded page limit only for an explicit member-type request")
+    throw new RangeError("Discord guild overview request requires an exact guild ID, a bounded page limit only with member types, and one through ten unique parent IDs only with active threads")
   }
+}
+
+export function orderedGuildOverviewThreadReasons(
+  reasons: readonly ActiveThreadMetadataReason[],
+): ActiveThreadMetadataReason[] {
+  const selected = new Set(reasons)
+  return ACTIVE_METADATA_REASONS.filter(reason => selected.has(reason))
+}
+
+type ThreadType = GuildOverviewThreadTypeCount["type"]
+
+function sortedThreadTypes(counts: ReadonlyMap<ThreadType, number>): GuildOverviewThreadTypeCount[] {
+  return Array.from(counts, ([type, count]) => ({ type, count })).sort((left, right) => left.type - right.type)
+}
+
+export function projectGuildOverviewActiveThreadParent(parent: ActiveThreadMetadataParent): GuildOverviewActiveThreadParent {
+  const { parentChannelId, status, rows } = parent
+  const reasons = orderedGuildOverviewThreadReasons(parent.reasons)
+  if (status === "unavailable") return { parentChannelId, status, observedCount: null, byType: [], reasons }
+  const counts = new Map<ThreadType, number>()
+  for (const { type } of rows) counts.set(type, (counts.get(type) ?? 0) + 1)
+  return { parentChannelId, status, observedCount: rows.length, byType: sortedThreadTypes(counts), reasons }
+}
+
+export function summarizeGuildOverviewActiveThreads(parents: GuildOverviewActiveThreadParent[]): GuildOverviewActiveThreadObservation {
+  const counts = new Map<ThreadType, number>()
+  let totalObserved = 0
+  for (const row of parents) {
+    if (row.status === "unavailable") continue
+    totalObserved += row.observedCount
+    for (const { type, count } of row.byType) counts.set(type, (counts.get(type) ?? 0) + count)
+  }
+  const common = {
+    scope: GUILD_OVERVIEW_ACTIVE_THREAD_SCOPE,
+    archivedThreadsIncluded: false,
+    parents,
+    byType: sortedThreadTypes(counts),
+    reasons: orderedGuildOverviewThreadReasons(parents.flatMap(parent => parent.reasons)),
+  } as const
+  if (parents.every(parent => parent.status === "unavailable")) return { ...common, status: "unavailable", totalObserved: null }
+  const status = parents.every(parent => parent.status === "observed") ? "observed" : "partial"
+  return { ...common, status, totalObserved }
 }
 
 export function assertGuildOverviewNotAborted(options: Readonly<RequestOptions>): void {

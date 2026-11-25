@@ -42,7 +42,7 @@ const query = z.string().min(1).max(CANDIDATE_LIMITS.query).regex(/^(?!\s*[#@]*[
 )
 export const guildResourceCandidateInputSchema = z.strictObject({
   guildId: id,
-  query,
+  query: query.describe("The connector trims and applies NFC normalization. Non-ID member prefixes must have at least two UTF-16 code units after normalization and removal of leading sigils."),
   kinds: z.array(z.enum(RESOURCE_KINDS)).min(1).max(RESOURCE_KINDS.length).refine(unique).meta({
     uniqueItems: true,
   }).optional(),

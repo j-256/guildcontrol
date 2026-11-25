@@ -24309,7 +24309,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "get_server_overview",
     {
       annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
-      description: "Read fresh boost and approximate population metrics, role counts, and policy- and Discord-visibility-bounded direct channel counts for one exact guild. Threads are excluded. Optional member-type counts require separate member-directory grants and the privileged Guild Members intent. Counts reflect finite REST observations and explicit bot markers. Each section reports its coverage. Persists nothing and uses no Gateway or message content.",
+      description: "Read fresh boost and approximate population metrics, role counts, and policy- and Discord-visibility-bounded direct channel counts for one exact guild. Optional active-thread counts use explicitly selected parents under existing thread discovery scope and exclude archives. Optional member-type counts require separate member-directory grants and the privileged Guild Members intent. Counts reflect finite REST observations and explicit bot markers. Each section reports its coverage. Persists nothing and uses no Gateway or message content.",
       inputSchema: guildOverviewMcpInputSchema,
       outputSchema: guildOverviewMcpOutputSchema,
       title: "Get finite Discord server overview",

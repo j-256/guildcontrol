@@ -22,7 +22,7 @@ import {
 import { assertCandidateApplicationBinding, assertCandidateBotBinding, normalizeFindGuildResourcesRequest, projectCandidateChannels, type FindGuildResourcesRequest, type FindGuildResourcesResult } from "./guild-resource-candidates.js"
 import { GUILD_OVERVIEW_ID_PATTERN } from "./guild-overview.js"
 import { GuildResourceCandidateService, assertCandidateScope } from "./guild-resource-candidate-service.js"
-import { GuildOverviewService } from "./guild-overview-service.js"
+import { assertGuildOverviewRequestScope, captureGuildOverviewPort, GuildOverviewService } from "./guild-overview-service.js"
 import { captureComponentMediaValue, hasComponentMediaSelection, canonicalComponentMediaId, normalizeComponentMediaIntent, reviewComponentMediaIntent, type ComponentMediaIntentInput, type ComponentMediaReview } from "./component-media-layout.js"
 import { normalizeComponentMediaMessageRequest, type ComponentMediaMessageRequest } from "./component-media-request.js"
 import { componentMediaVerificationKey } from "./component-media-proof.js"
@@ -1692,24 +1692,6 @@ export interface ConnectorServiceOptions {
 interface VerifiedIdentity {
   application: DiscordApplication
   bot: DiscordUser
-}
-
-const GUILD_OVERVIEW_CLIENT_PROTOTYPE_LIMIT = 16
-type GuildOverviewClientPort = "getCurrentApplication" | "getCurrentUser" | "prepareResourceIdentityClient" | "listGuildCandidateChannels" | "getGuildCandidateMember" | "searchGuildCandidateMembers" | "getGuildOverviewMetrics" | "listGuildOverviewRoles" | "listGuildOverviewChannels" | "listGuildOverviewMembers"
-
-function captureGuildOverviewPort<K extends GuildOverviewClientPort>(client: object, key: K): DiscordClient[K] {
-  let source: object | null = client
-  for (let depth = 0; source && depth < GUILD_OVERVIEW_CLIENT_PROTOTYPE_LIMIT; depth++) {
-    if (nodeUtilTypes.isProxy(source)) break
-    const descriptor = Object.getOwnPropertyDescriptor(source, key)
-    if (descriptor) {
-      const operation: unknown = descriptor.value
-      if (typeof operation !== "function" || nodeUtilTypes.isProxy(operation)) break
-      return Function.prototype.bind.call(operation, client) as DiscordClient[K]
-    }
-    source = Object.getPrototypeOf(source) as object | null
-  }
-  throw new ConfigurationError("Discord guild overview requires complete selected client support")
 }
 
 function applicationMessageContentIntent(application: DiscordApplication) {
@@ -3599,12 +3581,10 @@ export class ConnectorService {
 
   async getServerOverview(request: GuildOverviewRequest, options: RequestOptions = {}): Promise<GuildOverviewResult> {
     const selected = normalizeGuildOverviewRequest(request)
-    const { guildId } = selected
     const captured = captureNativeRequestOptions(options)
     const assertCurrent = () => {
       assertGuildOverviewNotAborted(captured)
-      this.#policy.assertGuildAllowed(guildId)
-      if (selected.includeMemberTypes) this.#policy.assertMemberDirectoryAllowed(guildId)
+      assertGuildOverviewRequestScope(this.#policy, selected)
     }
     assertCurrent()
 
@@ -3614,9 +3594,19 @@ export class ConnectorService {
     const listGuildOverviewMembers = selected.includeMemberTypes
       ? captureGuildOverviewPort(this.#client, "listGuildOverviewMembers")
       : undefined
+    const preparedThreads = selected.includeActiveThreads
+      ? captureGuildOverviewPort(this.#threadDiscoveryService, "prepareActiveMetadata")()
+      : undefined
+    const observeActiveMetadata = preparedThreads ? captureGuildOverviewPort(preparedThreads, "observeActiveMetadata") : undefined
+    const identityClient = selected.includeActiveThreads && !nodeUtilTypes.isProxy(this.#client) && this.#client instanceof DiscordClient
+      ? captureGuildOverviewPort(this.#client, "prepareResourceIdentityClient")()
+      : this.#client
+    const readApplication = selected.includeActiveThreads ? captureGuildOverviewPort(identityClient, "getCurrentApplication") : undefined
+    const readBot = selected.includeActiveThreads ? captureGuildOverviewPort(identityClient, "getCurrentUser") : undefined
     const overview = new GuildOverviewService({
       getGuildOverviewMetrics, getGuildRoles, policy: this.#policy,
       ...(listGuildOverviewMembers ? { listGuildOverviewMembers } : {}),
+      ...(observeActiveMetadata ? { activeThreads: { observeActiveMetadata } } : {}),
       channels: new ChannelInventoryService({
         policy: this.#policy,
         client: {
@@ -3631,8 +3621,15 @@ export class ConnectorService {
     try {
       applicationId = canonicalGuildOverviewId(this.#config.expectedApplicationId)
       botUserId = canonicalGuildOverviewId(this.#config.expectedBotId)
-      await readGuildSecurityAuditIdentity(this.#client, { applicationId, botId: botUserId }, captured)
-    } catch {
+      if (readApplication && readBot) {
+        assertCandidateApplicationBinding(await readApplication(captured), applicationId, botUserId)
+        assertCurrent()
+        assertCandidateBotBinding(await readBot(captured), botUserId)
+      } else {
+        await readGuildSecurityAuditIdentity(this.#client, { applicationId, botId: botUserId }, captured)
+      }
+    } catch (error) {
+      if (selected.includeActiveThreads) throwGlobalResourceReadError(error, captured)
       throw new ConfigurationError("Discord guild overview pinned identity could not be verified")
     } finally {
       assertCurrent()

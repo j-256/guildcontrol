@@ -76,7 +76,11 @@ test("unmatched and nameless channel revocation fails the request after later se
     await assert.rejects(f.service.find("1", "2", { guildId: "5", query: "dev", limit: 1 }), /scope/i)
   }
 })
-function activeFixture(source: () => unknown, now = () => new Date()) {
+function activeFixture(
+  source: () => unknown,
+  now = () => new Date(),
+  channelIdReadable: (id: string, parentId?: string | null) => boolean = () => true,
+) {
   return new GuildResourceCandidateService({
     activeThreads: {
       async observeActiveMetadata() {
@@ -89,9 +93,7 @@ function activeFixture(source: () => unknown, now = () => new Date()) {
       assertThreadDiscoveryAllowed() {
         return "5"
       },
-      channelIdReadable() {
-        return true
-      },
+      channelIdReadable,
     },
     now,
   })
@@ -262,4 +264,48 @@ test("invalid and backwards observation clocks cannot produce results", async ()
     f.times[1] = date
     await assert.rejects(f.service.find("1", "2", { guildId: "5", query: "dev" }), /window/i)
   }
+})
+
+test("candidate consumer rechecks denied unmatched and capped threads under its own exact row scope", async () => {
+  const sample = observation()
+  for (const label of ["irrelevant", "dev-thread"]) {
+    sample.parents[1]!.rows[0]!.name = label
+    for (const late of [false, true]) {
+      let clockReads = 0, allowed = late
+      sample.assertCurrent = () => { if (clockReads === 2) allowed = false }
+      const service = activeFixture(() => sample, () => {
+        clockReads++
+        return new Date("2026-11-25T00:00:00Z")
+      }, (id, parentId) => {
+        if (id === "20") return parentId === "7"
+        return id === "21" && parentId === "8" && allowed
+      })
+      await assert.rejects(service.find("1", "2", { ...activeRequest, limit: 1 }), /resource read scope/iu)
+    }
+  }
+})
+
+test("candidate finder refuses delivery when its final exact thread lookup aborts", async () => {
+  const controller = new AbortController()
+  const reason = new Error("private candidate cancellation")
+  let clockReads = 0, finalLookups = 0
+  const service = activeFixture(observation, () => {
+    clockReads++
+    return new Date("2026-11-25T00:00:00Z")
+  }, (id, parentId) => {
+    if (id === "20" && parentId === "7") return true
+    if (id !== "21" || parentId !== "8") return false
+    if (clockReads === 2) {
+      finalLookups++
+      controller.abort(reason)
+    }
+    return true
+  })
+  await assert.rejects(
+    service.find("1", "2", activeRequest, { signal: controller.signal }),
+    (error: Error) => error.name === "AbortError" && error !== reason && error.cause === undefined &&
+      !String(error).includes(reason.message),
+  )
+  assert.equal(finalLookups, 1)
+  assert.equal(controller.signal.aborted, true)
 })
