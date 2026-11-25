@@ -21,6 +21,8 @@ import {
 } from "./guild-overview.js"
 import { assertCandidateApplicationBinding, assertCandidateBotBinding, normalizeFindGuildResourcesRequest, projectCandidateChannels, type FindGuildResourcesRequest, type FindGuildResourcesResult } from "./guild-resource-candidates.js"
 import { GUILD_OVERVIEW_ID_PATTERN } from "./guild-overview.js"
+import { normalizeMemberExportRequest, type MemberExportRequest, type MemberExportResult } from "./member-export.js"
+import { assertMemberExportScope, captureMemberExportPolicy, GuildMemberExportService, throwMemberExportAccessError } from "./member-export-service.js"
 import { GuildResourceCandidateService, assertCandidateScope } from "./guild-resource-candidate-service.js"
 import { assertGuildOverviewRequestScope, captureGuildOverviewPort, GuildOverviewService } from "./guild-overview-service.js"
 import { captureComponentMediaValue, hasComponentMediaSelection, canonicalComponentMediaId, normalizeComponentMediaIntent, reviewComponentMediaIntent, type ComponentMediaIntentInput, type ComponentMediaReview } from "./component-media-layout.js"
@@ -1243,6 +1245,7 @@ export interface DiscordServiceClient {
   getGuildCandidateMember?: DiscordClient["getGuildCandidateMember"]
   searchGuildCandidateMembers?: DiscordClient["searchGuildCandidateMembers"]
   getGuildOverviewMetrics?: DiscordClient["getGuildOverviewMetrics"]
+  listGuildMemberExportPage?: DiscordClient["listGuildMemberExportPage"]
   listGuildOverviewMembers?: DiscordClient["listGuildOverviewMembers"]
   listGuildOverviewChannels?: DiscordClient["listGuildOverviewChannels"]
   listGuildOverviewRoles?: DiscordClient["listGuildOverviewRoles"]
@@ -2008,6 +2011,11 @@ function captureWebhookThreadChangeOptions(options: ConnectorServiceOptions): No
     Object.defineProperty(captured, key, { value: leaf, enumerable: true })
   }
   return captured
+}
+
+interface GuardedRead<T> {
+  readonly result: T
+  readonly assertCurrent: () => void
 }
 
 export class ConnectorService {
@@ -3516,6 +3524,43 @@ export class ConnectorService {
       schemaVersion: SCHEMA_VERSION,
       status: "ok",
     }
+  }
+
+  async exportGuildMembers(input: MemberExportRequest, options: RequestOptions = {}): Promise<MemberExportResult> {
+    const prepared = await this.prepareGuildMemberExport(input, options)
+    prepared.assertCurrent()
+    return prepared.result
+  }
+
+  async prepareGuildMemberExport(input: MemberExportRequest, options: RequestOptions = {}): Promise<GuardedRead<MemberExportResult>> {
+    const request = normalizeMemberExportRequest(input), captured = captureNativeRequestOptions(options)
+    const policy = captureMemberExportPolicy(this.#policy)
+    const assertCurrent = () => assertMemberExportScope(policy, request.guildId, captured)
+    assertCurrent()
+    const exporter = new GuildMemberExportService({
+      policy, outputMaxBytes: this.#config.mcpReadResponseMaxBytes,
+      listGuildMemberExportPage: captureGuildOverviewPort(this.#client, "listGuildMemberExportPage"),
+    })
+    let applicationId: string, botUserId: string
+    try {
+      const identity = !nodeUtilTypes.isProxy(this.#client) && this.#client instanceof DiscordClient
+        ? captureGuildOverviewPort(this.#client, "prepareResourceIdentityClient")()
+        : this.#client
+      const readApplication = captureGuildOverviewPort(identity, "getCurrentApplication")
+      const readBot = captureGuildOverviewPort(identity, "getCurrentUser")
+      applicationId = canonicalGuildOverviewId(this.#config.expectedApplicationId)
+      botUserId = canonicalGuildOverviewId(this.#config.expectedBotId)
+      assertCurrent()
+      assertCandidateApplicationBinding(await readApplication(captured), applicationId, botUserId)
+      assertCurrent()
+      assertCandidateBotBinding(await readBot(captured), botUserId)
+    } catch (error) {
+      throwMemberExportAccessError(error, captured)
+      throw new ConfigurationError("Discord member export pinned identity could not be verified")
+    } finally { assertCurrent() }
+    const result = await exporter.collect(applicationId, botUserId, request, captured)
+    assertCurrent()
+    return Object.freeze({ result, assertCurrent })
   }
 
   async findGuildResources(

@@ -1198,6 +1198,10 @@ export const MCP_TOOL_CATALOG = Object.freeze({
     keywords: ["audit", "bot", "guild", "integration", "inventory", "oauth", "webhook"],
     toolset: "integrations",
   },
+  export_guild_members: {
+    keywords: ["cursor", "directory", "export", "guild", "id", "json", "member", "role", "state"],
+    toolset: "members",
+  },
   list_guild_members: {
     keywords: ["cursor", "directory", "guild", "list", "member", "user"],
     toolset: "members",
