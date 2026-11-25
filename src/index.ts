@@ -219,3 +219,6 @@ if (isMainModule(import.meta.url)) {
   )
   process.exitCode = 1
 }
+
+export * from "./webhook-thread-publication.js"
+export * from "./webhook-thread-publication-service.js"

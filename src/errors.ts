@@ -2749,3 +2749,10 @@ export class GuildFeatureExecutionError extends Error {
     super("Reviewed guild feature execution did not complete")
   }
 }
+
+export class WebhookThreadPublicationExecutionError extends Error {
+  override name = "WebhookThreadPublicationExecutionError"
+  constructor(readonly result: import("./webhook-thread-publication-service.js").WebhookThreadPublicationFailureResult) {
+    super("Discord webhook thread publication did not complete")
+  }
+}

@@ -933,6 +933,22 @@ function exactRequirement(
   if (name === "inspect_public_guild_template") return { ...local(["$.capabilities.publicTemplateAudit", "$.storage.publicTemplateCodeFiles"]), targetScope: "catalog" }
   if (name === "audit_guild_security") return guild(["$.capabilities.guildSecurityAudit", "$.scopes.guildSecurityGuildIds"], [], { conditions: [condition("onboarding-invite-metadata-and-AutoMod-sections-otherwise-unavailable", ["MANAGE_GUILD"]), condition("webhook-section-otherwise-unavailable", ["MANAGE_WEBHOOKS"])], intents: [intent("GUILDS", "recommended")], permissionMode: "conditional" })
   if (name === "get_guild_preview") return guild(["$.capabilities.guildProfileAudit", "$.scopes.guildProfileGuildIds"])
+  if (name === "get_webhook_thread_message" || name === "plan_webhook_thread_publication" || name === "execute_webhook_thread_publication" || name === "verify_webhook_thread_publication") {
+    const write = name === "plan_webhook_thread_publication" || name === "execute_webhook_thread_publication"
+    return {
+      authentication: "bot-and-stored-webhook-token",
+      targetScope: "webhook",
+      policyPaths: [GUILD_READ_SCOPE, CHANNEL_READ_SCOPE, "$.identity.applicationId", "$.identity.botId", "$.storage.webhookCredentialRoot",
+        "$.capabilities.webhookThreadAudit", "$.scopes.webhookThreadGuildIds", "$.scopes.webhookThreadParentChannelIds", "$.scopes.webhookThreadWebhookIds",
+        "$.scopes.webhookThreadIds",
+        ...(write ? ["$.capabilities.webhookThreadPublications", "$.scopes.webhookPublicationThreadIds", "$.scopes.webhookPostParentChannelIds"] : [])],
+      permissions: ["VIEW_CHANNEL", "READ_MESSAGE_HISTORY"],
+      conditions: write ? [condition("existing-thread-exact-read-and-write-scopes", ["SEND_MESSAGES_IN_THREADS"]), condition("new-post-exact-parent-write-scope", ["SEND_MESSAGES"]), condition("locked-thread-or-selected-moderated-tag", ["MANAGE_THREADS"])]
+        : name === "verify_webhook_thread_publication" ? [condition("existing-thread-exact-read-scope-or-authenticated-created-post-under-readable-parent", ["VIEW_CHANNEL", "READ_MESSAGE_HISTORY"])] : [],
+      permissionMode: write ? "conditional" : "all-listed",
+      intents: [],
+    }
+  }
   if (STORED_WEBHOOK_TOOL_NAMES.has(name)) {
     const policyPaths = [
       GUILD_READ_SCOPE,

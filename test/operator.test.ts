@@ -523,6 +523,14 @@ function status(
       webhookChangesEnabled: false,
       webhookCreationEnabled: false,
       webhookDeletionsEnabled: false,
+      webhookThreadAuditEnabled: false,
+      webhookThreadPublicationsEnabled: false,
+      webhookThreadGuildIds: [],
+      webhookThreadParentChannelIds: [],
+      webhookThreadWebhookIds: [],
+      webhookThreadIds: [],
+      webhookPublicationThreadIds: [],
+      webhookPostParentChannelIds: [],
       webhookMessageAuditEnabled: false,
       webhookMessageChannelIds: [],
       webhookMessageChangesEnabled: false,
@@ -6637,6 +6645,7 @@ test("MCP smoke negotiates the adapter, validates risk annotations, and calls st
     "execute_webhook_creation",
     "execute_webhook_deletion",
     "execute_webhook_message_deletion",
+    "execute_webhook_thread_publication",
     "remove_own_reaction",
   ])
   assert.equal(report.readOnlyTools.includes("get_connector_status"), true)

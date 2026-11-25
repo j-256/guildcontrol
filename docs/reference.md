@@ -2200,6 +2200,43 @@ Discord's token-authenticated message deletion route accepts no guild audit-log 
 
 Send claims the exact webhook, while edit and deletion claim both the exact webhook and message, so overlapping private message operations and webhook administration cannot race through the production facade. Durable records retain only exact Discord identifiers, fixed operation kind, process-keyed plan digests, domain-separated operation-key hashes, timestamps, activity ID, verification state, outcome, and sanitized error category. They never contain credentials, execution URLs, message content or standalone content hashes, notification users, review reasons, raw operation keys, raw responses, or transport causes. See Discord's [webhook message execution and retrieval endpoints](https://docs.discord.com/developers/resources/webhook#execute-webhook), [webhook message modification and deletion endpoints](https://docs.discord.com/developers/resources/webhook#edit-webhook-message), [allowed mentions](https://docs.discord.com/developers/resources/message#allowed-mentions-object), and [rate limits](https://docs.discord.com/developers/topics/rate-limits).
 
+## Reviewed webhook thread publication
+
+Use `get_webhook_thread_message`, `plan_webhook_thread_publication`, `execute_webhook_thread_publication` and `verify_webhook_thread_publication` for separately scoped plaintext incoming-webhook messages in threads. Existing ordinary-channel webhook calls keep their own contracts. Select the `webhooks` toolset, configured application and bot identity pins, and existing private file-backed webhook credential custody. No tool accepts or returns a webhook token or execution URL. Planning, exact reading and verification use REST without activating Gateway.
+
+Enable `capabilities.webhookThreadAudit` with exact `scopes.webhookThreadGuildIds`, `webhookThreadParentChannelIds`, `webhookThreadWebhookIds` and `webhookThreadIds` inside ordinary read boundaries. Enable `capabilities.webhookThreadPublications` with private `webhookPublicationThreadIds` for existing-thread publication, `webhookPostParentChannelIds` for creation, or both. Each write set must remain inside its corresponding read set. Stored-webhook thread tools require private local configuration because their credential-directory path cannot enter a portable profile. Profiles may retain disabled read selectors but cannot activate this family; write scopes remain private. Existing webhook delivery authority does not enable this family.
+
+A publication requires exact `guildId`, `parentChannelId`, `webhookId`, nonblank `content`, explicit `notifyUserIds`, a unique `operationKey`, transient `reviewReason` and `acknowledgeWebhookPublication: true`. Choose exactly one target:
+
+```json
+{
+  "kind": "existing-thread",
+  "threadId": "200000000000000002",
+  "acknowledgeThreadReopening": true
+}
+```
+
+```json
+{
+  "kind": "new-post",
+  "name": "Reviewed update",
+  "appliedTagIds": ["300000000000000001"],
+  "acknowledgePostCreation": true
+}
+```
+
+An existing target must belong to the exact reviewed parent and guild. False reopening acknowledgement permits only a reviewed active thread. A change from active to archived changes the plan even if acknowledgement is true. Archived targets require positive exact connector membership; private threads require it for reads as well. Reading requires View Channel and Read Message History, publication adds Send Messages in Threads, and a locked target requires Manage Threads. There is no join or unlock step. New posts require an observed forum/media parent, complete tag policy, View Channel, Read Message History and Send Messages, plus Manage Threads for a selected moderated tag. Preserving an existing moderated tag adds no tag mutation. Provider acceptance for private, locked or media targets remains unverified.
+
+Plan first, inspect the authenticated exact target, text, user notifications, permissions, reopening/creation effects, coverage, warnings and digest, then execute identical inputs with that digest and approve the signed confirmation. Every operation creates a message; there is no no-op send. The existing-thread route sends the thread query, while new-post creation sends the name and tags in one webhook POST. It does not create a bot-authored thread first or apply tags afterward. Rich payloads, files, polls, per-message identity overrides and thread-message edits/deletion remain separate unfinished functionality.
+
+Execution holds the known webhook, parent, bot-member and affected guild collection claims, reserves one key and records pending content-free activity before a fresh matching plan and one non-retried POST. A valid response is checkpointed before independent readback. The exact thread must join the expected parent and guild before fetching its message with the thread query. A second independently issued thread observation and refreshed parent policy must agree. A message without a guild field is joined through this evidence; an explicit wrong guild or contradictory embedded thread is rejected. A missing checkpoint or uncertain response cannot be repaired by searching for the post name.
+
+Discord assigns a new thread ID, so it is not prelocked against another actor's changes. Matching observations establish a modeled post/message outcome; they do not prove isolation, creation causation, a first-message relationship or equality of message and thread IDs. Archive timestamps are observed activity metadata, including explicit null, without a preservation or local-clock guarantee. Unknown optional metadata remains explicitly uncovered rather than defaulted. Covered existing thread state and explicit parent defaults must agree. Later auto-archiving or other covered drift can change verification results.
+
+Once reservation begins, only exact authenticated completion releases the guard automatically. Reserved failures, including definite refusals, checkpoint failures and incomplete records, retain quarantine for deliberate inspection. Cancellation while waiting can release the claim only when the connector proves reservation never began and independently confirms no receipt exists; an ambiguous reservation remains quarantined. Authenticated duplicate rejection cannot publish again or leave a needless new guard after a proven success. There is no retry, automatic recovery or rollback. Partial failures expose bounded progress flags without discovered resource IDs, credentials, content or transport diagnostics.
+
+`get_webhook_thread_message` fetches the exact scoped message's plaintext. Completed verification needs read authority and private credential access but no publication grant, execution clock, reservation, activity append, coordination or mutation. It returns only bound identity and `match`, `drift` or `unproven`, with no receipt metadata. A created-post receipt permits only its authenticated IDs under the exact original parent/webhook grant and a fresh live relationship check; it grants no arbitrary child lookup. Durable records contain only IDs, timestamps, counts, fixed codes and keyed hashes, never message text, post names, notification content, review reasons or credentials. See Discord's [webhook execution and thread-message endpoints](https://docs.discord.com/developers/resources/webhook#execute-webhook).
+
 ## Privacy-safe guild integration audit and reviewed deletion
 
 `list_guild_integrations` exposes one bounded privacy-safe inventory for a separately allowlisted guild. Set `capabilities.integrationAudit: true` and list every eligible guild in `scopes.integrationGuildIds`. The integration-guild allowlist must be a subset of `readScope.guildIds` when the outer read allowlist exists. Every read verifies the expected application and bot, exact guild and owner, connector membership, complete bounded roles, and effective guild-level `MANAGE_GUILD`. The equivalent `discord://guilds/{guildId}/integrations` resource applies the same checks and projection.

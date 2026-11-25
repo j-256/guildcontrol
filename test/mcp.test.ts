@@ -10011,6 +10011,14 @@ function fixturePolicy(): PolicyDescription {
     webhookChangesEnabled: false,
     webhookCreationEnabled: false,
     webhookDeletionsEnabled: false,
+    webhookThreadAuditEnabled: false,
+    webhookThreadPublicationsEnabled: false,
+    webhookThreadGuildIds: [],
+    webhookThreadParentChannelIds: [],
+    webhookThreadWebhookIds: [],
+    webhookThreadIds: [],
+    webhookPublicationThreadIds: [],
+    webhookPostParentChannelIds: [],
     webhookMessageAuditEnabled: false,
     webhookMessageChannelIds: [],
     webhookMessageChangesEnabled: false,
@@ -16657,6 +16665,10 @@ test("MCP server advertises bounded tools with accurate write annotations", asyn
       "execute_global_application_command_change",
       "plan_guild_template_change",
       "execute_guild_template_change",
+      "get_webhook_thread_message",
+      "plan_webhook_thread_publication",
+      "verify_webhook_thread_publication",
+      "execute_webhook_thread_publication",
       "get_webhook_message",
       "send_webhook_message",
       "edit_webhook_message",
@@ -17015,12 +17027,14 @@ test("MCP server advertises bounded tools with accurate write annotations", asyn
       readOnlyHint: false,
     })
   }
-  assert.deepEqual(result.tools.find(tool => tool.name === "execute_guild_feature_change")?.annotations, {
-    destructiveHint: true,
-    idempotentHint: false,
-    openWorldHint: true,
-    readOnlyHint: false,
-  })
+  for (const name of ["execute_guild_feature_change", "execute_webhook_thread_publication"]) {
+    assert.deepEqual(result.tools.find(tool => tool.name === name)?.annotations, {
+      destructiveHint: true,
+      idempotentHint: false,
+      openWorldHint: true,
+      readOnlyHint: false,
+    })
+  }
   assert.deepEqual(announcementCrosspost?.annotations, {
     destructiveHint: true,
     idempotentHint: false,

@@ -604,6 +604,7 @@ export const CONNECTOR_LIMITS = Object.freeze({
   gatewayEventBufferSize: 1_000,
   gatewayEventPage: 100,
   guildCommunityGuildAllowlist: 100,
+  webhookThreadScopeIds: 100,
   guildDepartureGuildAllowlist: 100,
   guildDepartureGuildPages: 50,
   guildDepartureReviewReasonCharacters: 512,
@@ -1009,3 +1010,12 @@ export const DIRECT_MESSAGE_RESPONSE_LIMITS = Object.freeze({
   messageBytes: 256 * 1_024,
   pageBytes: 2_500_000,
 })
+
+export const WEBHOOK_THREAD_SCOPE_NAMES = Object.freeze([
+  "webhookThreadGuildIds",
+  "webhookThreadParentChannelIds",
+  "webhookThreadWebhookIds",
+  "webhookThreadIds",
+  "webhookPublicationThreadIds",
+  "webhookPostParentChannelIds",
+] as const)

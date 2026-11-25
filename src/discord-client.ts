@@ -1,3 +1,4 @@
+import { webhookThreadId, webhookThreadPublicationBody, projectWebhookPublicationMessage, projectWebhookPublicationThread, invalidWebhookThreadEvidence, type ExecuteWebhookThreadPublicationInput } from "./webhook-thread-publication.js"
 import { assertGuildFeatureId, guildFeatureBody, projectGuildFeatureEvidence, GUILD_FEATURE_LIMITS, type GuildFeatureGuildEvidence, type ModifyGuildFeaturesInput } from "./guild-features.js"
 import { SILENT_EMBED_PUBLICATION_LIMITS, captureSilentEmbedPublicationValue, captureSilentEmbedPublicationRequestOptions, canonicalSilentEmbedPublicationId } from "./silent-embed-publication.js"
 import { APPLICATION_TAG_LIMITS, normalizeApplicationTags, projectApplicationTagEvidence, type ApplicationTagEvidence } from "./application-tags.js"
@@ -2103,6 +2104,9 @@ const PRIVATE_OWN_DATA_RESPONSE_OPERATIONS: ReadonlySet<DiscordRestOperation> = 
 ])
 
 const NUMERIC_PROVIDER_CODE_OPERATIONS: ReadonlySet<DiscordRestOperation> = new Set([
+  "execute_webhook_thread_publication",
+  "get_webhook_thread_publication_message",
+  "get_webhook_thread_publication_thread",
   "get_guild_feature_evidence",
   "modify_guild_features",
   "create_component_media_message",
@@ -2179,6 +2183,9 @@ const NUMERIC_PROVIDER_CODE_OPERATIONS: ReadonlySet<DiscordRestOperation> = new 
 ])
 
 const CONTENT_SENSITIVE_REST_OPERATIONS: ReadonlySet<DiscordRestOperation> = new Set([
+  "execute_webhook_thread_publication",
+  "get_webhook_thread_publication_message",
+  "get_webhook_thread_publication_thread",
   "get_guild_feature_evidence",
   "modify_guild_features",
   "create_component_media_message",
@@ -4479,6 +4486,11 @@ function projectCreatedWebhook(
     token: record.token as string,
     webhook: projected,
   }
+}
+
+function webhookPublicationJson(value: unknown, options: RequestOptions): unknown {
+  if (options.signal?.aborted || typeof value !== "string") return invalidWebhookThreadEvidence()
+  try { return parseStrictConfigJson(value.endsWith("\n") ? value : value + "\n") } catch { return invalidWebhookThreadEvidence() }
 }
 
 function webhookTokenRoute(webhookId: string, token: string): string {
@@ -16707,6 +16719,44 @@ export class DiscordClient {
       )
     }
     return webhook
+  }
+
+  async executeWebhookThreadPublication(webhookId: string, token: string, input: ExecuteWebhookThreadPublicationInput, options: RequestOptions = {}) {
+    const captured = captureNativeRequestOptions(options)
+    const route = webhookTokenRoute(webhookThreadId(webhookId), token)
+    const { body, threadId } = webhookThreadPublicationBody(input)
+    const response = await this.#request<unknown>("execute_webhook_thread_publication", route + (threadId === null ? "?wait=true" : `?wait=true&thread_id=${threadId}`), {
+      ...captured, authentication: "none", automaticRateLimitRetry: false, body,
+      diagnosticRoute: "/webhooks/{webhook.id}/{webhook.token}", expectedSuccessStatus: 200,
+      maxResponseBytes: DISCORD_LIMITS.forumChannelResponseBytes, responseFormat: "text", suppressFailureCause: true,
+    })
+    const message = projectWebhookPublicationMessage(webhookPublicationJson(response, captured))
+    if (message.webhookId !== webhookId || threadId !== null && message.threadId !== threadId) return invalidWebhookThreadEvidence()
+    return message
+  }
+
+  async getWebhookThreadPublicationMessage(webhookId: string, token: string, threadId: string, messageId: string, options: RequestOptions = {}) {
+    const captured = captureNativeRequestOptions(options)
+    const route = webhookTokenRoute(webhookThreadId(webhookId), token)
+    const response = await this.#request<unknown>("get_webhook_thread_publication_message", `${route}/messages/${webhookThreadId(messageId)}?thread_id=${webhookThreadId(threadId)}`, {
+      ...captured, authentication: "none", automaticRateLimitRetry: false,
+      diagnosticRoute: "/webhooks/{webhook.id}/{webhook.token}/messages/{message.id}", expectedSuccessStatus: 200,
+      maxResponseBytes: DISCORD_LIMITS.forumChannelResponseBytes, responseFormat: "text", suppressFailureCause: true,
+    })
+    const message = projectWebhookPublicationMessage(webhookPublicationJson(response, captured))
+    if (message.webhookId !== webhookId || message.threadId !== threadId || message.messageId !== messageId) return invalidWebhookThreadEvidence()
+    return message
+  }
+
+  async getWebhookThreadPublicationThread(threadId: string, options: RequestOptions = {}) {
+    const captured = captureNativeRequestOptions(options)
+    const response = await this.#request<unknown>("get_webhook_thread_publication_thread", `/channels/${webhookThreadId(threadId)}`, {
+      ...captured, automaticRateLimitRetry: false, diagnosticRoute: "/channels/{thread.id}", expectedSuccessStatus: 200,
+      maxResponseBytes: DISCORD_LIMITS.forumChannelResponseBytes, responseFormat: "text", suppressFailureCause: true,
+    })
+    const thread = projectWebhookPublicationThread(webhookPublicationJson(response, captured))
+    if (thread.threadId !== threadId) return invalidWebhookThreadEvidence()
+    return thread
   }
 
   async executeWebhookMessage(

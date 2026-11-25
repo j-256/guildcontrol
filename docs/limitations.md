@@ -6,7 +6,7 @@ GuildControl is a Discord server management tool for an MCP host. An operator-ow
 
 Optional scoped Gateway and native Interactions support inspection and operator requests. Persistent community automation serves a different purpose. Missing management operations remain [capability gaps](comparison.md#narrower-competitor-leads-and-product-gaps).
 
-See the [reference](reference.md) for contracts. [Feature changes](reference.md#reviewed-guild-feature-changes) do not prove discovery eligibility, admission, alert delivery or undocumented collateral effects.
+[Guild flags](reference.md#reviewed-guild-feature-changes) and [webhook thread posts](reference.md#reviewed-webhook-thread-publication) retain explicit provider, observed-state and delivery limits.
 
 ## Fit check
 

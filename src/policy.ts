@@ -8,6 +8,7 @@ import { normalizePublicTemplateCodeFiles } from "./config-document.js"
 import type { ConnectorConfig } from "./config.js"
 import {
   CONNECTOR_LIMITS,
+  WEBHOOK_THREAD_SCOPE_NAMES,
   DISCORD_CHANNEL_TYPES,
   DISCORD_SNOWFLAKE_MAX,
   GATEWAY_DEFAULTS,
@@ -49,24 +50,28 @@ function canonicalPolicyId(value: unknown): value is string {
 }
 
 
-function guildFeaturePolicyScope(config: object, key: "guildFeatureAuditGuildIds" | "guildFeatureGuildIds"): ReadonlySet<string> | null {
+function exactPolicyScope(config: object, key: string, maximum = CONNECTOR_LIMITS.guildCommunityGuildAllowlist): ReadonlySet<string> | null {
   if (guildRichPolicyTypes.isProxy(config)) return null
-  const value = ownConfigValue(config, key)
-  if (value === undefined) return new Set()
+  const descriptor = Object.getOwnPropertyDescriptor(config, key)
+  if (!descriptor) return new Set()
+  if (!Object.hasOwn(descriptor, "value")) return null
+  const value = descriptor.value as unknown
   try {
-    guildFeaturePolicyValues(value)
+    exactPolicyValues(value, maximum)
     return value as ReadonlySet<string>
   } catch { return null }
 }
 
-function guildFeaturePolicyValues(value: unknown): string[] {
+function exactPolicyValues(value: unknown, maximum = CONNECTOR_LIMITS.guildCommunityGuildAllowlist): string[] {
   if (!value || typeof value !== "object" || guildRichPolicyTypes.isProxy(value)
     || Object.getPrototypeOf(value) !== Set.prototype
-    || POLICY_SET_SIZE.call(value) > CONNECTOR_LIMITS.guildCommunityGuildAllowlist) throw new PolicyError("Discord guild feature scope is invalid or unavailable")
+    || POLICY_SET_SIZE.call(value) > maximum) throw new PolicyError("Discord exact scope is invalid or unavailable")
   const ids = Array.from(POLICY_SET_VALUES.call(value) as SetIterator<unknown>)
-  if (!ids.every(canonicalPolicyId)) throw new PolicyError("Discord guild feature scope is invalid or unavailable")
+  if (!ids.every(canonicalPolicyId)) throw new PolicyError("Discord exact scope is invalid or unavailable")
   return ids as string[]
 }
+
+type WebhookThreadPolicyScope = typeof WEBHOOK_THREAD_SCOPE_NAMES[number]
 
 export interface PolicyDescription {
   publicTemplateAuditEnabled: boolean
@@ -364,6 +369,14 @@ export interface PolicyDescription {
   webhookChangesEnabled: boolean
   webhookCreationEnabled: boolean
   webhookDeletionsEnabled: boolean
+  webhookThreadAuditEnabled: boolean
+  webhookThreadPublicationsEnabled: boolean
+  webhookThreadGuildIds: string[]
+  webhookThreadParentChannelIds: string[]
+  webhookThreadWebhookIds: string[]
+  webhookThreadIds: string[]
+  webhookPublicationThreadIds: string[]
+  webhookPostParentChannelIds: string[]
   webhookMessageAuditEnabled: boolean
   webhookMessageChannelIds: string[]
   webhookMessageChangesEnabled: boolean
@@ -712,6 +725,9 @@ export class ScopePolicy {
   readonly #welcomeScreenGuildIds: ReadonlySet<string>
   readonly #webhookChannelIds: ReadonlySet<string>
   readonly #webhookGuildIds: ReadonlySet<string>
+  readonly #webhookThreadAudit: boolean
+  readonly #webhookThreadPublications: boolean
+  readonly #webhookThreadScopes: Readonly<Record<WebhookThreadPolicyScope, ReadonlySet<string> | null>>
   readonly #webhookMessageChannelIds: ReadonlySet<string>
   readonly #widgetSettingsGuildIds: ReadonlySet<string>
 
@@ -897,6 +913,8 @@ export class ScopePolicy {
     | "allowWebhookMessageChanges"
     | "allowWebhookMessageDeletions"
     | "allowWebhookMessageDelivery"
+    | "allowWebhookThreadAudit"
+    | "allowWebhookThreadPublications"
     | "allowWidgetPublicExposure"
     | "allowWidgetSettingsAudit"
     | "allowWidgetSettingsChanges"
@@ -1020,6 +1038,12 @@ export class ScopePolicy {
     | "webhookChannelIds"
     | "webhookGuildIds"
     | "webhookMessageChannelIds"
+    | "webhookThreadGuildIds"
+    | "webhookThreadParentChannelIds"
+    | "webhookThreadWebhookIds"
+    | "webhookThreadIds"
+    | "webhookPublicationThreadIds"
+    | "webhookPostParentChannelIds"
     | "widgetSettingsGuildIds"
   >>) {
     this.#adminGuildIds = config.adminGuildIds
@@ -1292,8 +1316,8 @@ export class ScopePolicy {
       ?? GATEWAY_DEFAULTS.eventBufferSize
     this.#guildScaffoldGuildIds = config.guildScaffoldGuildIds ?? new Set()
     this.#guildCommunityGuildIds = config.guildCommunityGuildIds ?? new Set()
-    this.#guildFeatureAuditGuildIds = guildFeaturePolicyScope(config, "guildFeatureAuditGuildIds")
-    this.#guildFeatureGuildIds = guildFeaturePolicyScope(config, "guildFeatureGuildIds")
+    this.#guildFeatureAuditGuildIds = exactPolicyScope(config, "guildFeatureAuditGuildIds")
+    this.#guildFeatureGuildIds = exactPolicyScope(config, "guildFeatureGuildIds")
     this.#guildDepartureGuildIds = config.guildDepartureGuildIds ?? new Set()
     this.#guildExpressionGuildIds = config.guildExpressionGuildIds ?? new Set()
     this.#guildExpressionRoots = config.guildExpressionRoots ?? []
@@ -1363,6 +1387,9 @@ export class ScopePolicy {
     this.#welcomeScreenGuildIds = config.welcomeScreenGuildIds ?? new Set()
     this.#webhookChannelIds = config.webhookChannelIds ?? new Set()
     this.#webhookGuildIds = config.webhookGuildIds ?? new Set()
+    this.#webhookThreadAudit = ownConfigValue(config, "allowWebhookThreadAudit") === true
+    this.#webhookThreadPublications = ownConfigValue(config, "allowWebhookThreadPublications") === true
+    this.#webhookThreadScopes = Object.freeze(Object.fromEntries(WEBHOOK_THREAD_SCOPE_NAMES.map(name => [name, exactPolicyScope(config, name, CONNECTOR_LIMITS.webhookThreadScopeIds)])) as Record<WebhookThreadPolicyScope, ReadonlySet<string> | null>)
     this.#webhookMessageChannelIds = config.webhookMessageChannelIds ?? new Set()
     this.#widgetSettingsGuildIds = config.widgetSettingsGuildIds ?? new Set()
   }
@@ -1860,6 +1887,14 @@ export class ScopePolicy {
       webhookDeletionsEnabled: this.#allowWebhookAudit
         && this.#allowWebhookDeletions
         && this.#webhookChannelIds.size > 0,
+      webhookThreadAuditEnabled: this.#webhookThreadReadReady(),
+      webhookThreadPublicationsEnabled: this.#webhookThreadWriteReady(),
+      webhookThreadGuildIds: this.#webhookThreadDescribe("webhookThreadGuildIds"),
+      webhookThreadParentChannelIds: this.#webhookThreadDescribe("webhookThreadParentChannelIds"),
+      webhookThreadWebhookIds: this.#webhookThreadDescribe("webhookThreadWebhookIds"),
+      webhookThreadIds: this.#webhookThreadDescribe("webhookThreadIds"),
+      webhookPublicationThreadIds: this.#webhookThreadDescribe("webhookPublicationThreadIds"),
+      webhookPostParentChannelIds: this.#webhookThreadDescribe("webhookPostParentChannelIds"),
       webhookMessageAuditEnabled: this.#allowWebhookMessageAudit
         && this.#webhookMessageChannelIds.size > 0,
       webhookMessageChannelIds: [...this.#webhookMessageChannelIds].sort(),
@@ -2299,18 +2334,18 @@ export class ScopePolicy {
   }
 
   #guildFeatureWriteIds(): string[] {
-    try { return guildFeaturePolicyValues(this.#guildFeatureGuildIds) } catch { return [] }
+    try { return exactPolicyValues(this.#guildFeatureGuildIds) } catch { return [] }
   }
 
   #guildFeatureReadReady(): boolean {
-    try { return this.#allowGuildFeatureAudit && guildFeaturePolicyValues(this.#guildFeatureAuditGuildIds).length > 0 } catch { return false }
+    try { return this.#allowGuildFeatureAudit && exactPolicyValues(this.#guildFeatureAuditGuildIds).length > 0 } catch { return false }
   }
 
   #guildFeatureWriteReady(): boolean {
     if (!this.#allowGuildFeatureChanges || !this.#guildFeatureReadReady()) return false
     try {
-      const auditIds = guildFeaturePolicyValues(this.#guildFeatureAuditGuildIds)
-      const writeIds = guildFeaturePolicyValues(this.#guildFeatureGuildIds)
+      const auditIds = exactPolicyValues(this.#guildFeatureAuditGuildIds)
+      const writeIds = exactPolicyValues(this.#guildFeatureGuildIds)
       return writeIds.length > 0 && writeIds.every(id => auditIds.includes(id))
     } catch { return false }
   }
@@ -2319,7 +2354,7 @@ export class ScopePolicy {
     if (!canonicalPolicyId(guildId)) throw new PolicyError("Discord guild feature target must be an exact guild ID")
     if (!this.#guildFeatureReadReady()) throw new PolicyError("Discord guild feature audit is disabled or has invalid scope")
     this.assertGuildAllowed(guildId)
-    if (!guildFeaturePolicyValues(this.#guildFeatureAuditGuildIds).includes(guildId)) throw new PolicyError("Discord guild feature target is outside the audit scope")
+    if (!exactPolicyValues(this.#guildFeatureAuditGuildIds).includes(guildId)) throw new PolicyError("Discord guild feature target is outside the audit scope")
   }
 
   assertGuildFeatureTopologyReadable(guildId: string): void {
@@ -2330,7 +2365,7 @@ export class ScopePolicy {
   assertGuildFeatureChangeable(guildId: string): void {
     this.assertGuildFeatureAuditable(guildId)
     if (!this.#guildFeatureWriteReady()) throw new PolicyError("Discord guild feature changes are disabled or have invalid scope")
-    if (!guildFeaturePolicyValues(this.#guildFeatureGuildIds).includes(guildId)) throw new PolicyError("Discord guild feature target is outside the exact write scope")
+    if (!exactPolicyValues(this.#guildFeatureGuildIds).includes(guildId)) throw new PolicyError("Discord guild feature target is outside the exact write scope")
   }
 
   assertGuildDepartureAllowed(guildId: string): void {
@@ -3802,6 +3837,62 @@ export class ScopePolicy {
     if (!this.#allowWebhookDeletions) {
       throw new PolicyError("Discord webhook deletion is disabled by connector configuration")
     }
+  }
+
+  #webhookThreadValues(name: WebhookThreadPolicyScope): string[] {
+    return exactPolicyValues(this.#webhookThreadScopes[name], CONNECTOR_LIMITS.webhookThreadScopeIds)
+  }
+
+  #webhookThreadDescribe(name: WebhookThreadPolicyScope): string[] {
+    try { return this.#webhookThreadValues(name).sort() } catch { return [] }
+  }
+
+  #webhookThreadReadReady(): boolean {
+    if (!this.#webhookThreadAudit) return false
+    try {
+      this.#webhookThreadValues("webhookThreadIds")
+      return this.#webhookThreadValues("webhookThreadGuildIds").length > 0
+        && this.#webhookThreadValues("webhookThreadParentChannelIds").length > 0
+        && this.#webhookThreadValues("webhookThreadWebhookIds").length > 0
+    } catch { return false }
+  }
+
+  #webhookThreadWriteReady(): boolean {
+    if (!this.#webhookThreadPublications || !this.#webhookThreadReadReady()) return false
+    try {
+      const threads = this.#webhookThreadValues("webhookPublicationThreadIds")
+      const parents = this.#webhookThreadValues("webhookPostParentChannelIds")
+      return threads.length + parents.length > 0
+        && threads.every(id => this.#webhookThreadValues("webhookThreadIds").includes(id))
+        && parents.every(id => this.#webhookThreadValues("webhookThreadParentChannelIds").includes(id))
+    } catch { return false }
+  }
+
+  assertWebhookThreadParentReadable(guildId: string, parentChannelId: string, webhookId: string): void {
+    if (![guildId, parentChannelId, webhookId].every(canonicalPolicyId)) throw new PolicyError("Discord webhook thread target requires exact canonical IDs")
+    if (!this.#webhookThreadReadReady()) throw new PolicyError("Discord webhook thread audit is disabled or has invalid scope")
+    this.assertGuildAllowed(guildId)
+    if (!this.channelIdReadable(parentChannelId)
+      || !this.#webhookThreadValues("webhookThreadGuildIds").includes(guildId)
+      || !this.#webhookThreadValues("webhookThreadParentChannelIds").includes(parentChannelId)
+      || !this.#webhookThreadValues("webhookThreadWebhookIds").includes(webhookId)) throw new PolicyError("Discord webhook thread target is outside the exact read scope")
+  }
+
+  assertWebhookThreadMessageReadable(guildId: string, parentChannelId: string, webhookId: string, threadId: string): void {
+    this.assertWebhookThreadParentReadable(guildId, parentChannelId, webhookId)
+    if (!canonicalPolicyId(threadId) || !this.channelIdReadable(threadId, parentChannelId) || !this.#webhookThreadValues("webhookThreadIds").includes(threadId)) throw new PolicyError("Discord webhook message thread is outside the exact read scope")
+  }
+
+  assertWebhookThreadPublicationAllowed(guildId: string, parentChannelId: string, webhookId: string, threadId: string): void {
+    this.assertWebhookThreadMessageReadable(guildId, parentChannelId, webhookId, threadId)
+    if (!this.#webhookThreadWriteReady()) throw new PolicyError("Discord webhook thread publication is disabled or has invalid scope")
+    if (!this.#webhookThreadValues("webhookPublicationThreadIds").includes(threadId)) throw new PolicyError("Discord webhook publication thread is outside the exact write scope")
+  }
+
+  assertWebhookPostCreationAllowed(guildId: string, parentChannelId: string, webhookId: string): void {
+    this.assertWebhookThreadParentReadable(guildId, parentChannelId, webhookId)
+    if (!this.#webhookThreadWriteReady()) throw new PolicyError("Discord webhook thread publication is disabled or has invalid scope")
+    if (!this.#webhookThreadValues("webhookPostParentChannelIds").includes(parentChannelId)) throw new PolicyError("Discord webhook post parent is outside the exact write scope")
   }
 
   assertChannelWebhookMessageAuditable(channel: DiscordChannel): string {
