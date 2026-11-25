@@ -38,3 +38,23 @@ export function componentMediaFilename(value: unknown, referenced: boolean): str
   if (referenced && (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/u.test(value) || value.endsWith("."))) invalidFile()
   return value
 }
+
+export const COMPONENT_MEDIA_LABEL_PATTERN = /^(?=[\s\S]*\S)[^\p{Cc}\u2028\u2029\ud800-\udfff]+(?![\s\S])/u
+
+export const COMPONENT_MEDIA_EMOJI_NAME_MAX_CODEPOINTS = 32
+
+const EMOJI_CODE_POINT = /[\p{Extended_Pictographic}\p{Regional_Indicator}\u20e3]/u
+const EMOJI_NAME_CHARACTERS = /[^\u0000-\u0020\u007f\ud800-\udfff]/u
+export const COMPONENT_MEDIA_EMOJI_NAME_PATTERN = new RegExp(
+  `^(?=[\\s\\S]*${EMOJI_CODE_POINT.source})${EMOJI_NAME_CHARACTERS.source}+(?![\\s\\S])`, "u",
+)
+const GRAPHEMES = new Intl.Segmenter("en", { granularity: "grapheme" })
+
+export function isComponentMediaEmojiName(value: unknown): value is string {
+  return typeof value === "string"
+    && value.length <= 2 * COMPONENT_MEDIA_EMOJI_NAME_MAX_CODEPOINTS
+    && [...value].length <= COMPONENT_MEDIA_EMOJI_NAME_MAX_CODEPOINTS
+    && COMPONENT_MEDIA_EMOJI_NAME_PATTERN.test(value)
+    && value.normalize("NFC") === value
+    && [...GRAPHEMES.segment(value)].length === 1
+}

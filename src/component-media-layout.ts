@@ -1,4 +1,4 @@
-import { componentMediaFilename, componentMediaUploadDescription } from "./component-media-validation.js"
+import { COMPONENT_MEDIA_LABEL_PATTERN, componentMediaFilename, componentMediaUploadDescription, isComponentMediaEmojiName } from "./component-media-validation.js"
 import { isAbsolute } from "node:path"
 import { URL } from "node:url"
 import { types } from "node:util"
@@ -47,8 +47,11 @@ export type ComponentMediaSourceInput = { readonly kind: "remote"; readonly url:
 export type ComponentMediaResolvedSource = { readonly kind: "remote"; readonly url: string } | { readonly kind: "attachment"; readonly filename: string }
 export type ComponentMediaTextInput = { readonly kind: "text"; readonly content: string }
 export type ComponentMediaSeparatorInput = { readonly kind: "separator"; readonly divider?: boolean; readonly spacing?: ComponentSeparatorSpacing }
-type LinkFields = { readonly label: string; readonly url: string; readonly disabled?: boolean }
-type RequestFields = { readonly label: string; readonly style?: RequestButtonStyle; readonly disabled?: boolean }
+type UnicodeEmoji = { readonly kind: "unicode"; readonly name: string }
+type LinkPresentation = { readonly label: string; readonly emoji?: UnicodeEmoji }
+  | { readonly label?: never; readonly emoji: UnicodeEmoji }
+type LinkFields = LinkPresentation & { readonly url: string; readonly disabled?: boolean }
+type RequestFields = { readonly label: string; readonly style?: RequestButtonStyle; readonly disabled?: boolean; readonly emoji?: UnicodeEmoji }
 export type ComponentMediaLinkButtonInput = LinkFields & { readonly kind: "link-button" }
 export type ComponentMediaRequestButtonInput = RequestFields & { readonly kind: "request-button" }
 type ItemInput = { readonly media: ComponentMediaSourceInput; readonly description?: string | null; readonly spoiler?: boolean }
@@ -67,8 +70,8 @@ export type ComponentMediaAttachmentDeclaration =
 export type ComponentMediaIntentInput = { readonly components: readonly ComponentMediaLayoutInput[]; readonly attachments?: readonly ComponentMediaAttachmentDeclaration[] }
 type Source = ComponentMediaSourceInput | ComponentMediaResolvedSource
 type Item<S> = { readonly media: S; readonly description: string | null; readonly spoiler: boolean }
-type LinkButton = Required<LinkFields>
-type RequestButton = Required<RequestFields>
+type LinkButton = LinkFields & { readonly disabled: boolean }
+type RequestButton = RequestFields & { readonly style: RequestButtonStyle; readonly disabled: boolean }
 type Accessory<S> = (Item<S> & { readonly kind: "thumbnail" }) | (LinkButton & { readonly kind: "link-button" }) | (RequestButton & { readonly kind: "request-button" })
 type Child<S> =
   | ComponentMediaTextInput | Required<ComponentMediaSeparatorInput>
@@ -263,9 +266,9 @@ function resolvedSource(value: unknown): ComponentMediaResolvedSource {
   return source
 }
 
-function label(value: unknown): string {
+function label(value: unknown, hasEmoji: boolean): string {
   const text = string(value, COMPONENT_LINK_LIMITS.labelCharacters)
-  if (!text.trim() || SINGLE_LINE.test(text)) invalid()
+  if (hasEmoji ? !COMPONENT_MEDIA_LABEL_PATTERN.test(text) : !text.trim() || SINGLE_LINE.test(text)) invalid()
   return text
 }
 function linkUrl(value: unknown): string {
@@ -274,11 +277,25 @@ function linkUrl(value: unknown): string {
   if (url.protocol !== "https:" || url.username || url.password || url.href.length > COMPONENT_LINK_LIMITS.urlCharacters) invalid()
   return url.href
 }
-function link(row: Data): LinkButton { return { label: label(row.label), url: linkUrl(row.url), disabled: flag(row.disabled) } }
+function selectedEmoji(value: unknown): UnicodeEmoji {
+  const row = fields(value, ["kind", "name"])
+  if (row.kind !== "unicode" || !isComponentMediaEmojiName(row.name)) invalid()
+  return { kind: "unicode", name: row.name }
+}
+
+function link(row: Data): LinkButton {
+  const emoji = row.emoji === undefined ? undefined : selectedEmoji(row.emoji)
+  if (row.label !== undefined) {
+    return { label: label(row.label, emoji !== undefined), url: linkUrl(row.url), disabled: flag(row.disabled), ...(emoji === undefined ? {} : { emoji }) }
+  }
+  if (emoji === undefined) invalid()
+  return { url: linkUrl(row.url), disabled: flag(row.disabled), emoji }
+}
 function request(row: Data): RequestButton {
   const style = row.style === undefined ? "secondary" : row.style
   if (!REQUEST_BUTTON_STYLES.includes(style as RequestButtonStyle)) invalid()
-  return { label: label(row.label), style: style as RequestButtonStyle, disabled: flag(row.disabled) }
+  const emoji = row.emoji === undefined ? undefined : selectedEmoji(row.emoji)
+  return { label: label(row.label, emoji !== undefined), style: style as RequestButtonStyle, disabled: flag(row.disabled), ...(emoji === undefined ? {} : { emoji }) }
 }
 
 export interface ComponentMediaButtonDescriptor {
@@ -333,17 +350,17 @@ function analyze<S extends Source>(value: unknown, parseSource: (value: unknown)
   function requestFields(row: Data, path: string): RequestButton {
     add("requestButtons")
     const button = request(row)
-    requestButtons.push({ index: requestButtons.length, path, ...button })
+    requestButtons.push({ index: requestButtons.length, path, label: button.label, style: button.style, disabled: button.disabled })
     return button
   }
   function accessory(raw: unknown, path: string): Accessory<S> {
     const row = object(raw)
     switch (row.kind) {
       case "link-button":
-        fields(row, ["kind", "label", "url"], ["disabled"])
+        fields(row, ["kind", "url"], ["label", "disabled", "emoji"])
         return { kind: row.kind, ...linkFields(row) }
       case "request-button":
-        fields(row, ["kind", "label"], ["style", "disabled"])
+        fields(row, ["kind", "label"], ["style", "disabled", "emoji"])
         return { kind: row.kind, ...requestFields(row, path) }
       case "thumbnail":
         fields(row, ["kind", "media"], ["description", "spoiler"])
@@ -366,11 +383,11 @@ function analyze<S extends Source>(value: unknown, parseSource: (value: unknown)
       case "link-row":
         fields(row, ["kind", "buttons"])
         add("actionRows")
-        return { kind: row.kind, buttons: list(row.buttons, LIMIT.buttonsPerRow).map(raw => linkFields(fields(raw, ["label", "url"], ["disabled"]))) }
+        return { kind: row.kind, buttons: list(row.buttons, LIMIT.buttonsPerRow).map(raw => linkFields(fields(raw, ["url"], ["label", "disabled", "emoji"]))) }
       case "request-row":
         fields(row, ["kind", "buttons"])
         add("actionRows")
-        return { kind: row.kind, buttons: list(row.buttons, LIMIT.buttonsPerRow).map((raw, i) => requestFields(fields(raw, ["label"], ["style", "disabled"]), path + ".buttons[" + i + "]")) }
+        return { kind: row.kind, buttons: list(row.buttons, LIMIT.buttonsPerRow).map((raw, i) => requestFields(fields(raw, ["label"], ["style", "disabled", "emoji"]), path + ".buttons[" + i + "]")) }
       case "section":
         fields(row, ["kind", "components", "accessory"])
         add("sections")
@@ -586,8 +603,11 @@ function buttonIds(value: unknown, count: number) {
 type WireMedia = { readonly url: string }
 type WireItem = { readonly media: WireMedia; readonly description: string | null; readonly spoiler: boolean }
 type WireText = { readonly type: 10; readonly content: string }
-type WireLink = { readonly type: 2; readonly style: 5; readonly label: string; readonly disabled: boolean; readonly url: string }
-type WireRequest = { readonly type: 2; readonly style: 1 | 2 | 3 | 4; readonly label: string; readonly disabled: boolean; readonly custom_id: string }
+type WireEmoji = { readonly name: string }
+type WireLinkPresentation = { readonly label: string; readonly emoji?: WireEmoji }
+  | { readonly label?: never; readonly emoji: WireEmoji }
+type WireLink = WireLinkPresentation & { readonly type: 2; readonly style: 5; readonly disabled: boolean; readonly url: string }
+type WireRequest = { readonly type: 2; readonly style: 1 | 2 | 3 | 4; readonly label: string; readonly disabled: boolean; readonly custom_id: string; readonly emoji?: WireEmoji }
 type WireAccessory = WireLink | WireRequest | (WireItem & { readonly type: 11 })
 type WireChild = WireText
   | { readonly type: 14; readonly divider: boolean; readonly spacing: 1 | 2 }
@@ -597,17 +617,26 @@ type WireChild = WireText
   | { readonly type: 13; readonly file: WireMedia; readonly spoiler: boolean }
 export type DiscordComponentMediaNode = WireChild | { readonly type: 17; readonly accent_color?: number; readonly components: readonly WireChild[]; readonly spoiler: boolean }
 
+function wireEmoji(emoji: UnicodeEmoji | undefined) {
+  return emoji === undefined ? {} : { emoji: { name: emoji.name } }
+}
+
 function wireNodes(components: readonly ComponentMediaResolvedNode[], ids: readonly string[]): DiscordComponentMediaNode[] {
   let index = 0
   function media(source: ComponentMediaResolvedSource): WireMedia {
     return { url: source.kind === "attachment" ? ATTACHMENT_PREFIX + source.filename : source.url }
   }
   function text(node: ComponentMediaTextInput): WireText { return { type: TYPE.textDisplay, content: node.content } }
-  function link(button: LinkButton): WireLink { return { type: TYPE.button, style: LINK_STYLE, label: button.label, disabled: button.disabled, url: button.url } }
+  function link(button: LinkButton): WireLink {
+    if (button.label === undefined) {
+      return { type: TYPE.button, style: LINK_STYLE, disabled: button.disabled, url: button.url, emoji: { name: button.emoji.name } }
+    }
+    return { type: TYPE.button, style: LINK_STYLE, label: button.label, disabled: button.disabled, url: button.url, ...wireEmoji(button.emoji) }
+  }
   function request(button: RequestButton): WireRequest {
     const id = ids[index++]
     if (!id) invalid()
-    return { type: TYPE.button, style: DISCORD_REQUEST_BUTTON_STYLES[button.style] as WireRequest["style"], label: button.label, disabled: button.disabled, custom_id: id }
+    return { type: TYPE.button, style: DISCORD_REQUEST_BUTTON_STYLES[button.style] as WireRequest["style"], label: button.label, disabled: button.disabled, custom_id: id, ...wireEmoji(button.emoji) }
   }
   function item(node: Item<ComponentMediaResolvedSource>): WireItem { return { media: media(node.media), description: node.description, spoiler: node.spoiler } }
   function accessory(node: Accessory<ComponentMediaResolvedSource>): WireAccessory {
@@ -795,19 +824,28 @@ function readWire(input: unknown, reader?: WireReader) {
     if (row.type !== TYPE.textDisplay) invalid()
     return { kind: "text", content: row.content }
   }
+  function selectedWireEmoji(value: unknown) {
+    const emoji = fields(value, ["name"], reader ? ["id", "animated"] : [])
+    if ((Object.hasOwn(emoji, "id") && emoji.id !== null)
+      || (Object.hasOwn(emoji, "animated") && emoji.animated !== false)) invalid()
+    return { kind: "unicode", name: emoji.name }
+  }
   function button(raw: unknown): Accessory<ComponentMediaResolvedSource> & { kind: "link-button" | "request-button" } {
     const linkStyle = object(raw).style === LINK_STYLE
-    const row = component(raw, ["style", "label", linkStyle ? "url" : "custom_id"], ["disabled"])
+    const row = linkStyle
+      ? component(raw, ["style", "url"], ["label", "disabled", "emoji"])
+      : component(raw, ["style", "label", "custom_id"], ["disabled", "emoji"])
     if (row.type !== TYPE.button) invalid()
+    const selected = row.emoji === undefined ? row : { ...row, emoji: selectedWireEmoji(row.emoji) }
     if (linkStyle) {
-      const result = link(row)
+      const result = link(selected)
       if (result.url !== row.url) invalid()
       return { kind: "link-button", ...result }
     }
     const style = REQUEST_BUTTON_STYLES.find(style => DISCORD_REQUEST_BUTTON_STYLES[style] === row.style)
     if (!style || typeof row.custom_id !== "string") invalid()
     customIds.push(row.custom_id)
-    return { kind: "request-button", ...request({ ...row, style }) }
+    return { kind: "request-button", ...request({ ...selected, style }) }
   }
   function item(row: Data, path: string) {
     return { media: readMedia(row.media, path + ".media", reader), description: row.description, spoiler: row.spoiler }

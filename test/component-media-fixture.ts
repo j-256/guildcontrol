@@ -83,6 +83,7 @@ export function createComponentMediaServiceFixture(dir: string, override: Partia
         const node = { ...raw, id: nextId++ }
         if (raw.type === 13) return { ...node, file: media(raw.file as Data), size: null, name: null }
         if (raw.type === 12) return { ...node, items: (raw.items as Data[]).map(item => ({ ...item, media: media(item.media as Data) })) }
+        if (raw.type === 9) return { ...node, components: (raw.components as Data[]).map(component), accessory: component(raw.accessory as Data) }
         if (Array.isArray(raw.components)) return { ...node, components: raw.components.map(component) }
         return node
       }
