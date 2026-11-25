@@ -73,6 +73,7 @@ const REFERENCE_GROUPS = Object.freeze([
       "Search",
       "Discord-native task coordination",
       "Native exact message-attachment reads",
+      "Scoped guild resource candidates",
       "Finite scoped server overview",
       "Privacy-safe member directory",
       "Finite exact voice-member directory",

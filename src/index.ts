@@ -225,6 +225,9 @@ export * from "./webhook-thread-publication-service.js"
 export * from "./webhook-thread-message-change.js"
 export * from "./webhook-thread-message-change-service.js"
 
+export { GuildResourceCandidateService, type GuildResourceCandidateServiceOptions } from "./guild-resource-candidate-service.js"
+export { CANDIDATE_LIMITS, normalizeFindGuildResourcesRequest, type CandidateCoverage, type CandidateMember, type FindGuildResourcesRequest, type NormalizedFindGuildResourcesRequest, type GuildResourceCandidate, type FindGuildResourcesResult, type CandidateReason, type ResourceKind } from "./guild-resource-candidates.js"
+export type { ActiveThreadMetadataRequest, ActiveThreadMetadataObservation, ActiveThreadMetadataParent, ActiveThreadMetadataRow, ActiveThreadMetadataReason } from "./thread-discovery.js"
 export { GuildOverviewService, type GuildOverviewServiceOptions } from "./guild-overview-service.js"
 export {
   GUILD_OVERVIEW_FAILURE_CODES,

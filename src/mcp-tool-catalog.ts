@@ -1118,6 +1118,10 @@ export const MCP_TOOL_CATALOG = Object.freeze({
     keywords: ["archive", "forum", "list", "thread"],
     toolset: "threads",
   },
+  find_guild_resources: {
+    keywords: ["alias", "candidate", "channel", "find", "guild", "member", "name", "role", "search", "thread"],
+    toolset: "guilds",
+  },
   get_server_overview: {
     keywords: ["server", "guild", "overview", "statistics", "stats", "population", "boosts", "counts"],
     toolset: "guilds",

@@ -344,7 +344,10 @@ test("migration offers finite voice baselines without importing cached rosters o
   assert.deepEqual(directory.targetTools, ["list_voice_members"])
   assert.match(directory.instruction, /finite Gateway baseline/u)
   assert.match(directory.instruction, /no persistent roster/u)
-  for (const name of ["find", "subscribe_events", "unsubscribe_events", "list_event_subscriptions"]) {
+  const candidates = plan.mappings.find(mapping => mapping.sourceTools.includes("find"))
+  assert.deepEqual(candidates?.targetTools, ["find_guild_resources"])
+  assert.equal(candidates?.disposition, "review-required")
+  for (const name of ["subscribe_events", "unsubscribe_events", "list_event_subscriptions"]) {
     const excluded = plan.mappings.find((mapping) => mapping.sourceTools.includes(name))
     assert.equal(excluded?.disposition, "intentionally-excluded")
     assert.deepEqual(excluded?.targetTools, [])

@@ -1,4 +1,6 @@
 import { isDeepStrictEqual, types as utilTypes } from "node:util"
+import { DiscordApiError, PolicyError } from "./errors.js"
+import { assertGuildOverviewNotAborted } from "./guild-overview.js"
 import { createHash } from "node:crypto"
 import { DISCORD_CHANNEL_FLAGS, DISCORD_SNOWFLAKE_MAX } from "./constants.js"
 import { captureChannelMoveSyncData, captureChannelMoveSyncValue } from "./channel-move-sync.js"
@@ -26,6 +28,208 @@ export const THREAD_DISCOVERY_LIMITS = Object.freeze({
   archiveLimit: 100,
   membershipProofs: 100,
 })
+export const ACTIVE_METADATA_REASONS = [
+  "provider-unavailable",
+  "invalid-evidence",
+  "unsupported-metadata",
+  "conflicting-observations",
+  "scope-filtered",
+  "private-membership-unverified",
+  "membership-proof-bound",
+] as const
+export type ActiveThreadMetadataReason = typeof ACTIVE_METADATA_REASONS[number]
+export interface ActiveThreadMetadataRow {
+  id: string
+  parentChannelId: string
+  type: 10 | 11 | 12
+  name: string
+}
+export interface ActiveThreadMetadataParent {
+  parentChannelId: string
+  status: "observed" | "partial" | "unavailable"
+  rows: ActiveThreadMetadataRow[]
+  observedCount: number | null
+  withheldCount: number | null
+  membershipProofReads: number
+  reasons: ActiveThreadMetadataReason[]
+}
+export interface ActiveMetadataReadClient {
+  getCurrentApplication(options?: RequestOptions): Promise<unknown>
+  getCurrentUser(options?: RequestOptions): Promise<unknown>
+  getGuild(guildId: string, options?: RequestOptions): Promise<unknown>
+  getGuildMember(guildId: string, botId: string, options?: RequestOptions): Promise<unknown>
+  getGuildRoles(guildId: string, options?: RequestOptions): Promise<unknown>
+  getChannelForThreadDiscovery(parentId: string, options?: RequestOptions): Promise<unknown>
+  getActiveThreadsForDiscovery(guildId: string, options?: RequestOptions): Promise<unknown>
+  getThreadMembershipForDiscovery(threadId: string, botId: string, options?: RequestOptions): Promise<unknown>
+}
+export interface ActiveThreadMetadataRequest {
+  guildId: string
+  parentChannelIds: readonly string[]
+}
+export interface ActiveThreadMetadataObservation {
+  applicationId: string
+  botUserId: string
+  guildId: string
+  parents: readonly ActiveThreadMetadataParent[]
+  assertCurrent(): void
+}
+export function throwGlobalResourceReadError(error: unknown, options: RequestOptions): void {
+  assertGuildOverviewNotAborted(options)
+  if (!error || typeof error !== "object" || utilTypes.isProxy(error)) return
+  const prototype = Object.getPrototypeOf(error)
+  if (prototype === DiscordApiError.prototype && Object.getOwnPropertyDescriptor(error, "status")?.value === 401) {
+    throw new DiscordApiError({
+      status: 401,
+      method: "GET",
+      route: "/guilds/{guild.id}",
+      message: "Discord resource authentication failed",
+    })
+  }
+  if (prototype === PolicyError.prototype) {
+    throw new PolicyError("Discord resource read scope could not be verified")
+  }
+  let name: unknown = Object.getOwnPropertyDescriptor(error, "name")?.value
+  if (prototype === DOMException.prototype) {
+    try {
+      name = Object.getOwnPropertyDescriptor(DOMException.prototype, "name")!.get!.call(error)
+    } catch {
+      return
+    }
+  }
+  if (name === "AbortError") throw new DOMException("Discord resource read was aborted", "AbortError")
+}
+
+const NATIVE_PROMISE_THEN = Promise.prototype.then
+
+export function captureActiveMetadataObservation(
+  value: unknown,
+  expected: ActiveThreadMetadataRequest & { applicationId: string; botUserId: string },
+  supplied: RequestOptions = {},
+): ActiveThreadMetadataObservation {
+  const options = captureNativeRequestOptions(supplied)
+  const envelope = ownRecord(value, ["applicationId", "botUserId", "guildId", "parents", "assertCurrent"])
+  const applicationId = canonicalThreadDiscoveryId(envelope.applicationId)
+  const botUserId = canonicalThreadDiscoveryId(envelope.botUserId)
+  const guildId = canonicalThreadDiscoveryId(envelope.guildId)
+  const witness = envelope.assertCurrent
+  if (
+    applicationId !== expected.applicationId || botUserId !== expected.botUserId || guildId !== expected.guildId ||
+    typeof witness !== "function" || utilTypes.isProxy(witness) || utilTypes.isAsyncFunction(witness) ||
+    utilTypes.isGeneratorFunction(witness)
+  ) fail("response")
+  const rawParents = captureThreadDiscoveryValue(envelope.parents)
+  if (!Array.isArray(rawParents) || !rawParents.length || rawParents.length !== expected.parentChannelIds.length) {
+    fail("response")
+  }
+  const selected = new Set(expected.parentChannelIds)
+  if (selected.size !== rawParents.length) fail("response")
+  const seen = new Set<string>()
+  let proofs = 0, accounted = 0
+  const parents = rawParents.map((raw, index): ActiveThreadMetadataParent => {
+    const parent = ownRecord(raw, [
+      "parentChannelId",
+      "status",
+      "rows",
+      "observedCount",
+      "withheldCount",
+      "membershipProofReads",
+      "reasons",
+    ])
+    const parentChannelId = canonicalThreadDiscoveryId(parent.parentChannelId)
+    if (
+      parentChannelId !== expected.parentChannelIds[index] || !Array.isArray(parent.rows) ||
+      !Array.isArray(parent.reasons)
+    ) fail("response")
+    const status = oneOf(parent.status, ["observed", "partial", "unavailable"] as const)
+    const membershipProofReads = integer(parent.membershipProofReads, 0, THREAD_DISCOVERY_LIMITS.membershipProofs)
+    proofs += membershipProofReads
+    if (proofs > THREAD_DISCOVERY_LIMITS.membershipProofs) fail("response")
+    const reasons = parent.reasons.map((reason) => oneOf(reason, ACTIVE_METADATA_REASONS))
+    if (new Set(reasons).size !== reasons.length) fail("response")
+    if (status === "unavailable") {
+      if (
+        parent.rows.length || parent.observedCount !== null || parent.withheldCount !== null || !reasons.length ||
+        reasons.some((reason) => reason !== "provider-unavailable" && reason !== "invalid-evidence")
+      ) fail("response")
+      return {
+        parentChannelId,
+        status,
+        rows: [],
+        observedCount: null,
+        withheldCount: null,
+        membershipProofReads,
+        reasons,
+      }
+    }
+    const observedCount = integer(parent.observedCount, 0, THREAD_DISCOVERY_LIMITS.array)
+    const withheldCount = integer(parent.withheldCount, 0, THREAD_DISCOVERY_LIMITS.array)
+    accounted += observedCount + withheldCount
+    if (
+      accounted > THREAD_DISCOVERY_LIMITS.array || observedCount !== parent.rows.length ||
+      status === "observed" && (withheldCount !== 0 || reasons.length !== 0) ||
+      status === "partial" && (!reasons.length || reasons.some((reason) =>
+          reason === "provider-unavailable" || reason === "invalid-evidence"
+        )) ||
+      withheldCount === 0 &&
+        reasons.some((reason) => reason !== "scope-filtered" && reason !== "conflicting-observations") ||
+      withheldCount > 0 && reasons.every((reason) => reason === "scope-filtered")
+    ) fail("response")
+    const rows = parent.rows.map((rawRow): ActiveThreadMetadataRow => {
+      const row = ownRecord(rawRow, ["id", "parentChannelId", "type", "name"])
+      const id = canonicalThreadDiscoveryId(row.id), { type, name } = row
+      if (
+        row.parentChannelId !== parentChannelId || selected.has(id) || id === guildId || seen.has(id) ||
+        type !== 10 && type !== 11 && type !== 12 || typeof name !== "string" || !name.length ||
+        name.length > THREAD_DISCOVERY_LIMITS.nameCodeUnits || /[\p{Cc}\p{Cs}]/u.test(name)
+      ) fail("response")
+      seen.add(id)
+      return { id, parentChannelId, type, name }
+    })
+    return { parentChannelId, status, rows, observedCount, withheldCount, membershipProofReads, reasons }
+  })
+  if (
+    parents.some((parent) => parent.reasons.includes("membership-proof-bound")) &&
+    proofs !== THREAD_DISCOVERY_LIMITS.membershipProofs
+  ) fail("response")
+  const assertCurrent = () => {
+    assertGuildOverviewNotAborted(options)
+    try {
+      const returned: unknown = Reflect.apply(witness, value, [])
+      if (returned !== undefined) {
+        // Observe a native rejection without calling a returned object's then or catch method
+        if (utilTypes.isPromise(returned)) Reflect.apply(NATIVE_PROMISE_THEN, returned, [() => {}, () => {}])
+        throw new PolicyError("Discord active thread scope witness is invalid")
+      }
+      assertGuildOverviewNotAborted(options)
+    } catch (error) {
+      throwGlobalResourceReadError(error, options)
+      throw new PolicyError("Discord active thread read scope could not be verified")
+    }
+  }
+  return Object.freeze({ applicationId, botUserId, guildId, parents: freeze(parents), assertCurrent })
+}
+
+export function groupActiveMetadata(raw: unknown, guildId: string) {
+  const body = record(captureThreadDiscoveryValue(raw), undefined, ["threads"])
+  if (
+    !Array.isArray(body.threads) || body.threads.length > THREAD_DISCOVERY_LIMITS.array ||
+    Object.hasOwn(body, "has_more") && body.has_more !== false ||
+    Object.hasOwn(body, "members") && !Array.isArray(body.members) ||
+    Object.hasOwn(body, "first_messages") && !Array.isArray(body.first_messages)
+  ) fail("response")
+  const groups = new Map<string, { identity: ReturnType<typeof identityRow>; data: unknown }[]>()
+  for (const data of body.threads) {
+    const identity = identityRow(data, guildId)
+    const group = groups.get(identity.id)
+    if (group) group.push({ identity, data })
+    else groups.set(identity.id, [{ identity, data }])
+  }
+  return [...groups.values()].sort(([a], [b]) =>
+    a!.identity.id.length - b!.identity.id.length || (a!.identity.id < b!.identity.id ? -1 : 1)
+  )
+}
+
 export type ThreadDiscoveryEvidenceReason =
   | "input"
   | "cursor-context"
