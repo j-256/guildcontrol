@@ -2074,3 +2074,8 @@ export class ThreadGovernanceService {
     return result
   }
 }
+
+export const threadAuthorityEvidence = Object.freeze({
+  guild: exactGuild, member: exactMember, roles: exactRoles, overwrites: exactOverwrites,
+  threadMember: exactThreadMember, permissions: permissionEvidence, hasPermission,
+})

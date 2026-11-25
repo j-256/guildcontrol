@@ -591,6 +591,14 @@
           "type": "boolean",
           "description": "Enable bounded plain-text Incoming-webhook message delivery with mention containment and one-shot coordination"
         },
+        "webhookThreadAudit": {
+          "type": "boolean",
+          "description": "Enable exact incoming-webhook thread message reads and reviewed publication evidence, without enabling Gateway or writes"
+        },
+        "webhookThreadPublications": {
+          "type": "boolean",
+          "description": "Enable separately reviewed plaintext webhook publication to exact existing threads or new tagged forum/media posts"
+        },
         "widgetPublicExposure": {
           "type": "boolean",
           "description": "Enable widget public exposure policy"
@@ -3164,6 +3172,106 @@
             ]
           },
           "description": "Exact direct text or announcement channel ID allowlist for privately credentialed Incoming-webhook message access; exact channels groups may be referenced as @name"
+        },
+        "webhookThreadGuildIds": {
+          "minItems": 0,
+          "maxItems": 100,
+          "type": "array",
+          "items": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[0-9]{1,20}$"
+              },
+              {
+                "type": "string",
+                "pattern": "^@[a-z0-9](?:[a-z0-9._-]{0,62}[a-z0-9])?$"
+              }
+            ]
+          },
+          "description": "Exact guild IDs for webhook thread evidence, within ordinary guild read scope; exact guilds groups may be referenced as @name"
+        },
+        "webhookThreadParentChannelIds": {
+          "minItems": 0,
+          "maxItems": 100,
+          "type": "array",
+          "items": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[0-9]{1,20}$"
+              },
+              {
+                "type": "string",
+                "pattern": "^@[a-z0-9](?:[a-z0-9._-]{0,62}[a-z0-9])?$"
+              }
+            ]
+          },
+          "description": "Exact parent channel IDs for webhook thread evidence, within ordinary channel read scope; exact channels groups may be referenced as @name"
+        },
+        "webhookThreadWebhookIds": {
+          "minItems": 0,
+          "maxItems": 100,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[0-9]{1,20}$"
+          },
+          "description": "Exact incoming webhook IDs whose privately stored credentials may authorize thread evidence"
+        },
+        "webhookThreadIds": {
+          "minItems": 0,
+          "maxItems": 100,
+          "type": "array",
+          "items": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[0-9]{1,20}$"
+              },
+              {
+                "type": "string",
+                "pattern": "^@[a-z0-9](?:[a-z0-9._-]{0,62}[a-z0-9])?$"
+              }
+            ]
+          },
+          "description": "Exact existing thread IDs for webhook message reads, within ordinary channel read scope; exact channels groups may be referenced as @name"
+        },
+        "webhookPublicationThreadIds": {
+          "minItems": 0,
+          "maxItems": 100,
+          "type": "array",
+          "items": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[0-9]{1,20}$"
+              },
+              {
+                "type": "string",
+                "pattern": "^@[a-z0-9](?:[a-z0-9._-]{0,62}[a-z0-9])?$"
+              }
+            ]
+          },
+          "description": "Exact private write scope for reviewed webhook publication into existing readable threads; exact channels groups may be referenced as @name"
+        },
+        "webhookPostParentChannelIds": {
+          "minItems": 0,
+          "maxItems": 100,
+          "type": "array",
+          "items": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[0-9]{1,20}$"
+              },
+              {
+                "type": "string",
+                "pattern": "^@[a-z0-9](?:[a-z0-9._-]{0,62}[a-z0-9])?$"
+              }
+            ]
+          },
+          "description": "Exact private write scope for new webhook-authored forum/media posts within readable parent channels; exact channels groups may be referenced as @name"
         },
         "widgetImageGuildIds": {
           "minItems": 0,

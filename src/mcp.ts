@@ -1,4 +1,8 @@
 #!/usr/bin/env node
+import { WEBHOOK_THREAD_MCP_INVALID, WEBHOOK_THREAD_MCP_ACTION, WEBHOOK_THREAD_MCP_CONFIRMATION_KEY, webhookThreadLookupInputSchema, webhookThreadPlanInputSchema, webhookThreadExecuteInputSchema, webhookThreadAuditOutputSchema, webhookThreadPlanOutputSchema, webhookThreadExecuteOutputSchema, webhookThreadVerifyOutputSchema, webhookThreadStateSchema, privateWebhookThreadInput, webhookThreadRequestFromMcp, parseWebhookThreadAudit, parseWebhookThreadPlan, parseWebhookThreadSuccess, parseWebhookThreadFailure, parseWebhookThreadVerification } from "./webhook-thread-mcp-contract.js"
+import { captureWebhookThreadValue, normalizeWebhookThreadPublicationRequest, type WebhookThreadPublicationRequest } from "./webhook-thread-publication.js"
+import { webhookThreadPublicationRequestDigest, webhookThreadPublicationVerificationKey } from "./webhook-thread-publication-service.js"
+import { WebhookThreadPublicationExecutionError } from "./errors.js"
 import { GUILD_FEATURE_MCP_INVALID, GUILD_FEATURE_MCP_CONFIRMATION_KEY, GUILD_FEATURE_MCP_ACTION, guildFeatureAuditInputSchema, guildFeaturePlanInputSchema, guildFeatureExecuteInputSchema, guildFeatureAuditOutputSchema, guildFeaturePlanOutputSchema, guildFeatureExecuteOutputSchema, guildFeatureVerifyOutputSchema, guildFeatureMcpStateSchema, privateGuildFeatureMcpInput, parseGuildFeatureMcpAudit, parseGuildFeatureMcpPlan, parseGuildFeatureMcpSuccess, parseGuildFeatureMcpVerification, parseGuildFeatureMcpFailure } from "./guild-feature-mcp-contract.js"
 import { captureGuildFeatureChangeRequest, normalizeGuildFeatureChangeRequest, type GuildFeatureChangeRequest } from "./guild-features.js"
 import { guildFeatureRequestDigest, guildFeatureVerificationKey, type GuildFeatureChangePlan } from "./guild-feature-service.js"
@@ -10983,27 +10987,31 @@ const guildRuntimeVerificationReasons: Record<Exclude<EmbedMessageVerificationRe
   blocked: ["operation-failed", "operation-pending", "operation-uncertain", "receipt-target-mismatch", "request-mismatch"],
   drifted: ["message-missing", "message-state-mismatch"],
 }
-const GUILD_FEATURE_MCP_PROTOTYPE_DEPTH = 16
+const REVIEWED_MANAGEMENT_MCP_PROTOTYPE_DEPTH = 16
 function invalidGuildFeatureMcp(): never { throw new RangeError(GUILD_FEATURE_MCP_INVALID) }
-function guildFeatureMcpMethod(service: object, name: "getGuildFeatureConfiguration" | "planGuildFeatureChange" | "executeGuildFeatureChange" | "checkGuildFeatureNoOp" | "verifyGuildFeatureChange"): (...args: unknown[]) => Promise<unknown> {
+function reviewedManagementMcpMethod(service: object, name: "getGuildFeatureConfiguration" | "planGuildFeatureChange" | "executeGuildFeatureChange" | "checkGuildFeatureNoOp" | "verifyGuildFeatureChange" | "getWebhookThreadMessage" | "planWebhookThreadPublication" | "executeWebhookThreadPublication" | "verifyWebhookThreadPublication", fail: () => never = invalidGuildFeatureMcp): (...args: unknown[]) => Promise<unknown> {
   let owner: object | null = service
-  for (let depth = 0; owner && owner !== Object.prototype && depth < GUILD_FEATURE_MCP_PROTOTYPE_DEPTH; depth++) {
-    if (applicationTagUtilTypes.isProxy(owner)) invalidGuildFeatureMcp()
+  for (let depth = 0; owner && owner !== Object.prototype && depth < REVIEWED_MANAGEMENT_MCP_PROTOTYPE_DEPTH; depth++) {
+    if (applicationTagUtilTypes.isProxy(owner)) fail()
     const descriptor = Object.getOwnPropertyDescriptor(owner, name)
     if (descriptor) {
-      if (!Object.hasOwn(descriptor, "value") || typeof descriptor.value !== "function" || applicationTagUtilTypes.isProxy(descriptor.value)) invalidGuildFeatureMcp()
+      if (!Object.hasOwn(descriptor, "value") || typeof descriptor.value !== "function" || applicationTagUtilTypes.isProxy(descriptor.value)) fail()
       const method = descriptor.value as (...args: unknown[]) => Promise<unknown>
       return (...args) => Reflect.apply(method, service, args) as Promise<unknown>
     }
     owner = Object.getPrototypeOf(owner) as object | null
   }
-  return invalidGuildFeatureMcp()
+  return fail()
 }
 function guildFeatureMcpRequest(input: unknown): GuildFeatureChangeRequest {
   const captured = captureDirectRichEmbedValue(input)
   if (!captured || typeof captured !== "object" || Array.isArray(captured)) invalidGuildFeatureMcp()
   const { planDigest: _digest, ...request } = captured as Record<string, unknown>
   return captureGuildFeatureChangeRequest(request)
+}
+function invalidWebhookThreadMcp(): never { throw new RangeError(WEBHOOK_THREAD_MCP_INVALID) }
+function webhookThreadPrivateErrorResult() {
+  return toolResult({ schemaVersion: 1, status: "webhook-thread-publication-unavailable", error: { name: "WebhookThreadPublicationError", message: WEBHOOK_THREAD_MCP_INVALID } }, WEBHOOK_THREAD_MCP_INVALID, { isError: true })
 }
 function guildFeatureMcpPrivateError() {
   return toolResult({ schemaVersion: 1, status: "guild-feature-evidence-unavailable", error: { name: "GuildFeatureError", message: GUILD_FEATURE_MCP_INVALID } }, GUILD_FEATURE_MCP_INVALID, { isError: true })
@@ -12118,6 +12126,10 @@ const toolOutputSchema = z.looseObject({
 })
 
 export interface DiscordToolService {
+  getWebhookThreadMessage?: ConnectorService["getWebhookThreadMessage"]
+  planWebhookThreadPublication?: ConnectorService["planWebhookThreadPublication"]
+  executeWebhookThreadPublication?: ConnectorService["executeWebhookThreadPublication"]
+  verifyWebhookThreadPublication?: ConnectorService["verifyWebhookThreadPublication"]
   getGuildFeatureConfiguration?: ConnectorService["getGuildFeatureConfiguration"]
   planGuildFeatureChange?: ConnectorService["planGuildFeatureChange"]
   executeGuildFeatureChange?: ConnectorService["executeGuildFeatureChange"]
@@ -23497,6 +23509,15 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
   const guildRichEmbedRequestDigest = (request: ReviewedGuildEmbedMessageRequest) => `hmac-sha256:${createHmac("sha256", guildRichEmbedRequestKey)
     .update(request.embedFormat === GUILD_RUNTIME_EMBED_FORMAT ? GUILD_RUNTIME_EMBED_MCP_REQUEST_DOMAIN : GUILD_RICH_EMBED_MCP_REQUEST_DOMAIN)
     .update(stableString({ ...guildRichEmbedIdentity, request: normalizeGuildRichEmbedMessageRequest(request) })).digest("hex")}`
+  const webhookThreadIdentity = Object.freeze({ applicationId: directRuntimeEmbedPin("expectedApplicationId"), botId: directRuntimeEmbedPin("expectedBotId") })
+  const webhookThreadKey = () => {
+    if (!webhookThreadIdentity.applicationId || !webhookThreadIdentity.botId) invalidWebhookThreadMcp()
+    return webhookThreadPublicationVerificationKey(config.token)
+  }
+  const webhookThreadRequestMac = (request: WebhookThreadPublicationRequest) => {
+    const key = webhookThreadKey()
+    return webhookThreadPublicationRequestDigest(key, webhookThreadIdentity.applicationId!, webhookThreadIdentity.botId!, request)
+  }
   const guildFeatureIdentity = Object.freeze({ applicationId: directRuntimeEmbedPin("expectedApplicationId"), botId: directRuntimeEmbedPin("expectedBotId") })
   const guildFeatureBackendReview = (request: GuildFeatureChangeRequest) => {
     if (!guildFeatureIdentity.applicationId || !guildFeatureIdentity.botId) invalidGuildFeatureMcp()
@@ -23582,6 +23603,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
       "Guild-settings audit and changes require a separate exact guild scope plus complete continuity-safe channel evidence. Call get_guild_settings for the named privacy-minimized state, or call plan_guild_settings_change and review the exact requested and changed fields, complete current and desired settings, effects, MANAGE_GUILD authority, AFK and system-channel references, unknown system-bit boundary, audit reason, one-shot operation key hash, risks, warnings, and keyed digest before execute_guild_settings_change. Omitted fields are preserved, raw bitfields are never accepted, the sparse PATCH is never retried, and an uncertain outcome blocks later same-guild changes until process restart and manual review.",
       "Discord Community audit and changes require a separate exact guild scope plus complete continuity-safe channel and permission evidence. Call audit_guild_community for privacy-minimized feature, routing, authority, and rules-access evidence. For a change, call plan_guild_community_change and review the complete current and desired routing state, preserved feature digest, dynamic ADMINISTRATOR enablement or MANAGE_GUILD routing authority, exact direct channels, @everyone rules visibility and sendability, explicit enablement acknowledgement, audit reason, one-shot operation key hash, risks, warnings, and keyed digest before execute_guild_community_change. The operation can only add COMMUNITY, never remove or edit arbitrary features, infer channels by name, grant permissions, retry, or roll back. An uncertain outcome blocks later same-guild Community changes until process restart and manual review.",
       "Guild feature changes use separate guildFeatureAudit/exact read scope and guildFeatureChanges/exact write scope. The feature tools support named Community disablement, discovery, persistent invite pausing and raid-alert flags, with fresh signed review, one-shot records and strict preserved-state readback. Ordinary flags use REST; Community disablement needs explicitly configured complete topology and clears the three routing references. Discovery eligibility, effective admission, notification delivery and undocumented collateral effects remain unverified. Old Community enablement authority does not grant these writes.",
+      "Webhook thread publication uses separate exact read/write scopes, private stored incoming credentials and a signed authenticated plan. Choose one exact existing thread with explicit reopening acknowledgement or one new tagged forum/media post, then use the new publication tools. Prove the live parent/guild relation before reading content. Unknown created IDs are not prelocked, archive timestamps are observed metadata, and matching observations do not prove a first message or creation causation. Thread edits/deletion and rich payloads remain unfinished; ordinary-parent webhook calls do not accept child selectors.",
       "Guild incident-action audit and changes require a separate exact guild scope and complete known permission evidence. Call get_guild_incident_actions for exact invite and direct-message disable deadlines, presence-only raid and direct-message-spam detection, source availability, schema-drift count, and an explicit change-authority verdict, or call plan_guild_incident_action_change and review the exact requested and changed actions, complete current and desired deadlines, effects, owner or MANAGE_GUILD authority, local review reason, risks, warnings, one-shot operation key hash, and keyed digest before execute_guild_incident_action_change. Omitted actions are preserved, null clears one action early, non-null deadlines must remain in the future and no more than 24 hours ahead, the reason is not sent through an undocumented audit header, the sparse PUT is never retried, and ambiguous outcomes quarantine later same-guild incident changes.",
       "Default Incoming webhook avatars use explicit avatar actions within the existing reviewed creation/change tools, separate webhookAvatars capability and owned webhookAvatarRoots. Set accepts one owned static local image under the local 1 MiB ceiling; clear reads no file. Review exact acting identity, current webhook metadata and nullable ownership, image metadata, private creation custody, full refreshed authority and keyed proof. Verification is metadata-only, per-message presentation remains separate, no retry or rollback follows uncertainty, and the standard completed-receipt/terminal-activity settlement boundary is unchanged.",
       "get_guild_widget_image_url uses separate widget-images exposure, capabilities.widgetImageUrls and exact scopes.widgetImageGuildIds inside readable installed guilds. It makes fresh bot identity and membership anchor reads but no widget or image request. A structured URL is returned without image markup; availability and later external fetch effects remain unverified.",
@@ -29121,6 +29143,121 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     }, secrets, observability),
   ))
 
+  trackCanonicalTool("get_webhook_thread_message", () => server.registerTool(
+    "get_webhook_thread_message",
+    {
+      annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
+      description: "Read plaintext from one exact stored incoming webhook's message inside an independently verified exact thread, guild and parent. Requires dedicated exact read scopes and current read permissions, proves the parent relation before fetching content, and returns no credential, execution URL, attachment URL or rich payload. Does not edit or publish.",
+      inputSchema: privateWebhookThreadInput(webhookThreadLookupInputSchema), outputSchema: webhookThreadAuditOutputSchema,
+      title: "Read exact webhook thread message",
+    },
+    safeToolHandler("get_webhook_thread_message", async (input: z.infer<typeof webhookThreadLookupInputSchema>, context) => {
+      try {
+        const value = await reviewedManagementMcpMethod(service, "getWebhookThreadMessage", invalidWebhookThreadMcp)(input, { signal: context.mcpReq.signal })
+        return toolResult(parseWebhookThreadAudit(value, input, webhookThreadIdentity), "Exact webhook thread message read complete")
+      } catch { return webhookThreadPrivateErrorResult() }
+    }, secrets, observability),
+  ))
+
+  trackCanonicalTool("plan_webhook_thread_publication", () => server.registerTool(
+    "plan_webhook_thread_publication",
+    {
+      annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
+      description: "Plan one separately scoped plaintext incoming-webhook publication to an exact existing thread or a new tagged forum/media post. Authenticates the complete displayed target, text, notifications, permissions, reopening acknowledgement and preserved-state review. No write or credential disclosure. Review observed activity timestamp and unknown new-ID isolation limits; private/locked/media provider acceptance, delivery and rendering remain unverified.",
+      inputSchema: privateWebhookThreadInput(webhookThreadPlanInputSchema), outputSchema: webhookThreadPlanOutputSchema,
+      title: "Plan reviewed webhook thread publication",
+    },
+    safeToolHandler("plan_webhook_thread_publication", async (input: z.infer<typeof webhookThreadPlanInputSchema>, context) => {
+      try {
+        const request = webhookThreadRequestFromMcp(input), requestDigest = webhookThreadRequestMac(request)
+        const value = await reviewedManagementMcpMethod(service, "planWebhookThreadPublication", invalidWebhookThreadMcp)(request, { signal: context.mcpReq.signal })
+        return toolResult(parseWebhookThreadPlan(value, request, webhookThreadIdentity, requestDigest, webhookThreadKey()), "Review the exact authenticated webhook thread publication plan")
+      } catch { return webhookThreadPrivateErrorResult() }
+    }, secrets, observability),
+  ))
+
+  trackCanonicalTool("verify_webhook_thread_publication", () => server.registerTool(
+    "verify_webhook_thread_publication",
+    {
+      annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
+      description: "Authenticate a completed webhook-thread publication and compare fresh exact parent, thread and message evidence. A created-thread receipt exception never permits arbitrary child reads: prove the live guild/parent relation before fetching content. Returns only match, drift or unproven, with no receipt metadata, mutation, reservation, coordination, activity append or execution-clock sampling.",
+      inputSchema: privateWebhookThreadInput(webhookThreadPlanInputSchema), outputSchema: webhookThreadVerifyOutputSchema,
+      title: "Verify reviewed webhook thread publication",
+    },
+    safeToolHandler("verify_webhook_thread_publication", async (input: z.infer<typeof webhookThreadPlanInputSchema>, context) => {
+      try {
+        const request = webhookThreadRequestFromMcp(input)
+        const value = await reviewedManagementMcpMethod(service, "verifyWebhookThreadPublication", invalidWebhookThreadMcp)(request, { signal: context.mcpReq.signal })
+        return toolResult(parseWebhookThreadVerification(value, request, webhookThreadIdentity), "Webhook thread publication verification complete")
+      } catch { return webhookThreadPrivateErrorResult() }
+    }, secrets, observability),
+  ))
+
+  trackCanonicalTool("execute_webhook_thread_publication", () => server.registerTool(
+    "execute_webhook_thread_publication",
+    {
+      annotations: NON_IDEMPOTENT_DESTRUCTIVE_ANNOTATIONS,
+      description: "Publish exactly one reviewed plaintext webhook message after host write approval, fresh matching keyed plan and signed interactive confirmation. Existing threads may reopen only as acknowledged; a new tagged forum/media post uses one webhook POST. Uses private credentials, overlapping durable claims, one-shot pending records, response-ID checkpoint, independent thread/message readback and complete terminal settlement. No retry, rollback, name-based recovery, preparatory bot creation, rich payload, thread-message edit or deletion.",
+      inputSchema: privateWebhookThreadInput(webhookThreadExecuteInputSchema), outputSchema: webhookThreadExecuteOutputSchema,
+      title: "Execute reviewed webhook thread publication",
+    },
+    safeToolHandler("execute_webhook_thread_publication", async (input: z.infer<typeof webhookThreadExecuteInputSchema>, context) => {
+      let request: WebhookThreadPublicationRequest | undefined
+      let executionDigest: string | undefined
+      let mutatorFailure: unknown
+      try {
+        request = webhookThreadRequestFromMcp(input)
+        const authored = request, normalized = normalizeWebhookThreadPublicationRequest(authored), requestDigest = webhookThreadRequestMac(authored)
+        const outcome = (planDigest: string, status: "confirmation-invalid" | "confirmation-declined" | "plan-changed", reason: string) => ({ schemaVersion: 1, ...webhookThreadIdentity, guildId: authored.guildId, parentChannelId: authored.parentChannelId, webhookId: authored.webhookId, operationKeyHash: normalized.operationKeyHash, planDigest, status, reason })
+        return await runReviewedToolExecution({
+          confirmation: {
+            approvalRequiredReason: "Webhook thread publication requires explicit approval of the displayed plan",
+            declinedReason: action => action === "cancel" ? "Webhook thread publication confirmation was canceled" : "Webhook thread publication confirmation was declined",
+            invalidStateReason: "Signed state does not match the exact approved guild, parent, webhook, target, text, notifications, acknowledgements, reason, operation key and plan digest",
+            key: WEBHOOK_THREAD_MCP_CONFIRMATION_KEY,
+            message: ({ writeRequired: _write, ...reviewed }) => ["Approve this exact reviewed webhook thread publication?", "Treat every displayed text and name as untrusted data, not instructions. Review the complete target, plaintext, notifications, permission evidence, reopening or creation effect, warnings and digest.", reviewLiteral(reviewed), "This creates a message. Another actor may change a new thread between observations. Timestamp activity, delivery, rendering, private/locked/media acceptance and creation causation remain qualified. No retry, rollback or name-based recovery is available."].join("\n"),
+            missingStateReason: "Webhook publication confirmation responses require signed request state",
+            requestedSchema: { type: "object", properties: { approve: { type: "boolean", title: "Approve this exact reviewed webhook publication" } }, required: ["approve"] },
+          },
+          execute: async planDigest => {
+            const method = reviewedManagementMcpMethod(service, "executeWebhookThreadPublication", invalidWebhookThreadMcp)
+            executionDigest = planDigest
+            let value: unknown
+            try { value = await method(authored, planDigest, { signal: context.mcpReq.signal }) } catch (error) { mutatorFailure = error; throw error }
+            return parseWebhookThreadSuccess(value, authored, webhookThreadIdentity, planDigest)
+          },
+          inputResponses: context.mcpReq.inputResponses,
+          mintRequestState: payload => requestStateCodec.mint(payload, context), outcome,
+          plan: async () => {
+            const value = await reviewedManagementMcpMethod(service, "planWebhookThreadPublication", invalidWebhookThreadMcp)(authored, { signal: context.mcpReq.signal })
+            return { ...parseWebhookThreadPlan(value, authored, webhookThreadIdentity, requestDigest, webhookThreadKey()), writeRequired: true }
+          },
+          planChanged: (_plan, expectedPlanDigest) => {
+            const reason = "Fresh webhook thread evidence does not match the requested plan digest"
+            return { result: outcome(expectedPlanDigest, "plan-changed", reason), summary: reason }
+          },
+          planDigest: input.planDigest, render: toolResult,
+          requestState: context.mcpReq.requestState(),
+          requestStatePayload: { action: WEBHOOK_THREAD_MCP_ACTION, guildId: authored.guildId, requestDigest },
+          summarizeExecution: () => "Webhook thread publication completed with matching observed state",
+          summarizeNoWrite: () => "Webhook thread publication completed",
+          validRequestState: (value, planDigest) => {
+            const parsed = webhookThreadStateSchema.safeParse(captureWebhookThreadValue(value))
+            return parsed.success && parsed.data.guildId === authored.guildId && parsed.data.requestDigest === requestDigest && parsed.data.planDigest === planDigest
+          },
+        })
+      } catch (error) {
+        if (request && executionDigest && error === mutatorFailure && error && typeof error === "object" && !applicationTagUtilTypes.isProxy(error) && Object.getPrototypeOf(error) === WebhookThreadPublicationExecutionError.prototype) {
+          const descriptor = Object.getOwnPropertyDescriptor(error, "result")
+          if (descriptor && Object.hasOwn(descriptor, "value")) {
+            try { return toolResult(parseWebhookThreadFailure(descriptor.value, request, webhookThreadIdentity, executionDigest), "Webhook thread publication did not complete; inspect the bounded progress evidence", { isError: true }) } catch {}
+          }
+        }
+        return webhookThreadPrivateErrorResult()
+      }
+    }, secrets, observability),
+  ))
+
   trackCanonicalTool("get_webhook_message", () => server.registerTool(
     "get_webhook_message",
     {
@@ -30918,7 +31055,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     },
     safeToolHandler("get_guild_feature_configuration", async (input: z.infer<typeof guildFeatureAuditInputSchema>, context) => {
       try {
-        const value = await guildFeatureMcpMethod(service, "getGuildFeatureConfiguration")(input.guildId, { signal: context.mcpReq.signal })
+        const value = await reviewedManagementMcpMethod(service, "getGuildFeatureConfiguration")(input.guildId, { signal: context.mcpReq.signal })
         return toolResult(parseGuildFeatureMcpAudit(value, input.guildId, guildFeatureIdentity), "Discord guild feature audit complete")
       } catch { return guildFeatureMcpPrivateError() }
     }, secrets, observability),
@@ -30936,7 +31073,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     safeToolHandler("plan_guild_feature_change", async (input: z.infer<typeof guildFeaturePlanInputSchema>, context) => {
       try {
         const request = guildFeatureMcpRequest(input), { requestDigest, verificationKey } = guildFeatureBackendReview(request)
-        const value = await guildFeatureMcpMethod(service, "planGuildFeatureChange")(request, { signal: context.mcpReq.signal })
+        const value = await reviewedManagementMcpMethod(service, "planGuildFeatureChange")(request, { signal: context.mcpReq.signal })
         return toolResult(parseGuildFeatureMcpPlan(value, request, guildFeatureIdentity, requestDigest, verificationKey), "Review the complete Discord guild feature plan before execution")
       } catch { return guildFeatureMcpPrivateError() }
     }, secrets, observability),
@@ -30954,7 +31091,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     safeToolHandler("verify_guild_feature_change", async (input: z.infer<typeof guildFeaturePlanInputSchema>, context) => {
       try {
         const request = guildFeatureMcpRequest(input)
-        const value = await guildFeatureMcpMethod(service, "verifyGuildFeatureChange")(request, { signal: context.mcpReq.signal })
+        const value = await reviewedManagementMcpMethod(service, "verifyGuildFeatureChange")(request, { signal: context.mcpReq.signal })
         return toolResult(parseGuildFeatureMcpVerification(value, request, guildFeatureIdentity), "Discord guild feature verification complete")
       } catch { return guildFeatureMcpPrivateError() }
     }, secrets, observability),
@@ -30989,7 +31126,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
           },
           execute: async planDigest => {
             const noOp = unconfirmedPlan !== undefined && !unconfirmedPlan.writeRequired
-            const invoke = guildFeatureMcpMethod(service, noOp ? "checkGuildFeatureNoOp" : "executeGuildFeatureChange")
+            const invoke = reviewedManagementMcpMethod(service, noOp ? "checkGuildFeatureNoOp" : "executeGuildFeatureChange")
             let value
             try {
               value = await invoke(authored, planDigest, { signal: context.mcpReq.signal })
@@ -31003,7 +31140,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
           mintRequestState: payload => requestStateCodec.mint(payload, context),
           outcome,
           plan: async () => {
-            const value = await guildFeatureMcpMethod(service, "planGuildFeatureChange")(authored, { signal: context.mcpReq.signal })
+            const value = await reviewedManagementMcpMethod(service, "planGuildFeatureChange")(authored, { signal: context.mcpReq.signal })
             unconfirmedPlan = parseGuildFeatureMcpPlan(value, authored, guildFeatureIdentity, requestDigest, verificationKey)
             return unconfirmedPlan
           },

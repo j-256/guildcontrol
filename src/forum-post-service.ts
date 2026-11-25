@@ -602,7 +602,7 @@ function assertPermissionOverwrites(
   }
 }
 
-function assertForumTags(tags: unknown): asserts tags is DiscordForumTag[] {
+export function assertForumTags(tags: unknown): asserts tags is DiscordForumTag[] {
   if (
     !Array.isArray(tags)
     || tags.length > DISCORD_LIMITS.forumAvailableTags

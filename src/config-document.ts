@@ -23,6 +23,7 @@ import {
 } from "./component-link.js"
 import {
   CONNECTOR_LIMITS,
+  WEBHOOK_THREAD_SCOPE_NAMES,
   DEFAULT_TOKEN_ENVIRONMENT_VARIABLE,
   DISCORD_LIMITS,
   DISCORD_SNOWFLAKE_PATTERN,
@@ -321,6 +322,8 @@ export const CONFIG_CAPABILITY_NAMES = Object.freeze([
   "webhookMessageChanges",
   "webhookMessageDeletions",
   "webhookMessageDelivery",
+  "webhookThreadAudit",
+  "webhookThreadPublications",
   "widgetPublicExposure",
   "widgetImageUrls",
   "widgetSettingsAudit",
@@ -447,6 +450,7 @@ export const CONFIG_SCOPE_NAMES = Object.freeze([
   "webhookChannelIds",
   "webhookGuildIds",
   "webhookMessageChannelIds",
+  ...WEBHOOK_THREAD_SCOPE_NAMES,
   "widgetImageGuildIds",
   "widgetSettingsGuildIds",
 ] as const)
@@ -551,6 +555,7 @@ const GUILD_SCOPE_NAMES = Object.freeze([
   "soundboardPlaybackSourceGuildIds",
   "threadGuildIds",
   "webhookGuildIds",
+  "webhookThreadGuildIds",
   "welcomeScreenGuildIds",
   "widgetImageGuildIds",
   "widgetSettingsGuildIds",
@@ -596,6 +601,10 @@ const CHANNEL_SCOPE_NAMES = Object.freeze([
   "threadParentIds",
   "webhookChannelIds",
   "webhookMessageChannelIds",
+  "webhookThreadParentChannelIds",
+  "webhookThreadIds",
+  "webhookPublicationThreadIds",
+  "webhookPostParentChannelIds",
 ] satisfies readonly ConnectorConfigScopeName[])
 
 const ROLE_SCOPE_NAMES = Object.freeze([
@@ -930,6 +939,8 @@ function capabilityDescription(documentKey: string): string {
   if (documentKey === "guildPrunes") {
     return GUILD_PRUNES_CAPABILITY_DESCRIPTION
   }
+  if (documentKey === "webhookThreadAudit") return "Enable exact incoming-webhook thread message reads and reviewed publication evidence, without enabling Gateway or writes"
+  if (documentKey === "webhookThreadPublications") return "Enable separately reviewed plaintext webhook publication to exact existing threads or new tagged forum/media posts"
   if (documentKey === "webhookMessageAudit") {
     return WEBHOOK_MESSAGE_AUDIT_CAPABILITY_DESCRIPTION
   }
@@ -1059,6 +1070,12 @@ function scopeDescription(documentKey: string): string {
   if (documentKey === "guildPruneIncludeRoleIds") {
     return GUILD_PRUNE_ROLE_SCOPE_DESCRIPTION
   }
+  if (documentKey === "webhookThreadGuildIds") return "Exact guild IDs for webhook thread evidence, within ordinary guild read scope"
+  if (documentKey === "webhookThreadParentChannelIds") return "Exact parent channel IDs for webhook thread evidence, within ordinary channel read scope"
+  if (documentKey === "webhookThreadWebhookIds") return "Exact incoming webhook IDs whose privately stored credentials may authorize thread evidence"
+  if (documentKey === "webhookThreadIds") return "Exact existing thread IDs for webhook message reads, within ordinary channel read scope"
+  if (documentKey === "webhookPublicationThreadIds") return "Exact private write scope for reviewed webhook publication into existing readable threads"
+  if (documentKey === "webhookPostParentChannelIds") return "Exact private write scope for new webhook-authored forum/media posts within readable parent channels"
   if (documentKey === "webhookMessageChannelIds") {
     return WEBHOOK_MESSAGE_SCOPE_DESCRIPTION
   }
@@ -1139,6 +1156,7 @@ const guildRichEmbedOriginSchema = z.string()
   }, "must be an exact canonical HTTP(S) origin without a path, query, fragment, credentials, wildcard, or trailing slash")
 
 function scopeEntryMaximum(name: ConnectorConfigScopeName): number {
+  if (WEBHOOK_THREAD_SCOPE_NAMES.some(scope => scope === name)) return CONNECTOR_LIMITS.webhookThreadScopeIds
   if (name === "guildFeatureAuditGuildIds" || name === "guildFeatureGuildIds") return CONNECTOR_LIMITS.guildCommunityGuildAllowlist
   if (name === "embedMessageOrigins" || name === "componentMediaOrigins") return GUILD_RICH_EMBED_LIMITS.origins
   if (name === "guildSecurityGuildIds") return CONNECTOR_LIMITS.guildSecurityGuildAllowlist

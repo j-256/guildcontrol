@@ -1,3 +1,4 @@
+import { assertWebhookThreadAdvance, captureWebhookThreadReceipt, sameWebhookThreadReceipt, WEBHOOK_THREAD_KIND, type WebhookThreadPublicationReceipt } from "./webhook-thread-publication-proof.js"
 import { captureGuildFeatureReceipt, type GuildFeatureOperationReceipt } from "./guild-feature-proof.js"
 export { operationKeyHash } from "./write-input.js"
 import { constants } from "node:fs"
@@ -103,6 +104,7 @@ export const OPERATION_KINDS = [
   "thread-governance-change",
   "voice-channel-status-change",
   "welcome-screen-change",
+  "webhook-thread-publication",
   "webhook-change",
   "webhook-creation",
   "webhook-deletion",
@@ -128,7 +130,7 @@ export type GuildOperationKind = Exclude<
 >
 export type StandardGuildOperationKind = Exclude<
   GuildOperationKind,
-  "guild-feature-change" | "automod-change" | "component-message" | "embed-message" | "guild-bot-profile-change" | "guild-media-change"
+  "webhook-thread-publication" | "guild-feature-change" | "automod-change" | "component-message" | "embed-message" | "guild-bot-profile-change" | "guild-media-change"
 >
 export type OperationReceiptStatus = "completed" | "failed" | "pending" | "uncertain"
 export type OperationVerification = "drift" | "match" | null
@@ -225,6 +227,7 @@ export type OperationReceipt =
   | EmbedMessageOperationReceipt
   | GuildBotProfileOperationReceipt
   | GuildMediaOperationReceipt
+  | WebhookThreadPublicationReceipt
   | GuildFeatureOperationReceipt
   | StandardOperationReceipt
 
@@ -343,6 +346,7 @@ export interface ComponentMediaOperationStore extends ComponentMediaButtonSource
 }
 
 export interface OperationStore {
+  checkpointWebhookThreadPublication?(expected: WebhookThreadPublicationReceipt, next: WebhookThreadPublicationReceipt): Promise<void>
   ensureComponentMediaButtonRoute?: ComponentMediaOperationStore["ensureComponentMediaButtonRoute"]
   getComponentMediaButtonSource?: ComponentMediaButtonSourceReader["getComponentMediaButtonSource"]
   finish(receipt: OperationReceipt): Promise<void>
@@ -598,6 +602,7 @@ function parseReceipt(value: unknown): OperationReceipt {
     || !version?.enumerable || !Object.hasOwn(version, "value") || typeof version.value !== "number") {
     throw new OperationStoreError("Discord operation receipt has an invalid shape")
   }
+  if (kind.value === WEBHOOK_THREAD_KIND) return captureWebhookThreadReceipt(value)
   if (kind.value === "guild-feature-change") return captureGuildFeatureReceipt(value)
   if (version.value === 3) return captureComponentMediaMessageReceipt(value)
   const requestBound = ["automod-change", "component-message", "embed-message"].includes(kind.value)
@@ -1486,9 +1491,9 @@ async function readReceiptFile<T = OperationReceipt>(
       const data: unknown = JSON.parse(lines[0])
       const parsed = parser(data)
       // A second scalar key can disappear during JSON parsing
-      if ((parser === parseMediaPointer || parser === parseReceipt && (parsed as OperationReceipt).schemaVersion === 3)
+      if ((parser === parseMediaPointer || parser === parseReceipt && ((parsed as OperationReceipt).schemaVersion === 3 || (parsed as OperationReceipt).kind === WEBHOOK_THREAD_KIND) || parser === captureWebhookThreadReceipt)
         && JSON.stringify(Object.assign(Object.create(null), data)) !== lines[0]) {
-        throw new OperationStoreError("Discord component media receipt is not a canonical record")
+        throw new OperationStoreError("Discord operation receipt is not a canonical record")
       }
       return parsed
     } catch (error) {
@@ -1686,6 +1691,18 @@ export class FileOperationStore implements
     if (pending.status !== "pending" || pending.kind !== kind || pending.operationKeyHash !== hash) {
       throw new OperationStoreError("Discord operation reservation does not match its pending identity")
     }
+    if (kind === WEBHOOK_THREAD_KIND) {
+      const reserved = captureWebhookThreadReceipt(pending)
+      if (reserved.threadId !== null) throw new OperationStoreError("Invalid initial webhook publication checkpoint")
+      const advance = await readTerminalReceipt(join(paths.operation, "response"), "receipt.json", captureWebhookThreadReceipt)
+      if (!advance && terminal) throw new OperationStoreError("Missing webhook publication transition")
+      if (!advance) return reserved
+      assertWebhookThreadAdvance(reserved, advance)
+      if (!terminal) return advance
+      const completed = captureWebhookThreadReceipt(terminal)
+      assertWebhookThreadAdvance(advance, completed)
+      return completed
+    }
     if (!terminal) return pending
     assertIdentity(pending, terminal)
     return terminal
@@ -1729,7 +1746,7 @@ export class FileOperationStore implements
 
   async reserve(receipt: OperationReceipt): Promise<OperationReservation> {
     const normalized = parseReceipt(receipt)
-    if (normalized.status !== "pending") {
+    if (normalized.status !== "pending" || normalized.kind === WEBHOOK_THREAD_KIND && normalized.threadId !== null) {
       throw new OperationStoreError("Discord operation reservation must be pending")
     }
     await this.#assertDirectory(true)
@@ -1748,6 +1765,19 @@ export class FileOperationStore implements
     return { created: false, receipt: existing }
   }
 
+  async checkpointWebhookThreadPublication(expected: WebhookThreadPublicationReceipt, next: WebhookThreadPublicationReceipt): Promise<void> {
+    const before = captureWebhookThreadReceipt(expected)
+    const after = captureWebhookThreadReceipt(next)
+    assertWebhookThreadAdvance(before, after)
+    if (after.status !== "pending") throw new OperationStoreError("Expected a pending webhook response checkpoint")
+    const current = captureWebhookThreadReceipt(await this.get(before.kind, before.operationKeyHash))
+    if (!sameWebhookThreadReceipt(current, before)) throw new OperationStoreError("Webhook response checkpoint lost its reservation")
+    const paths = this.#paths(before.kind, before.operationKeyHash)
+    if (!await publishReceiptDirectory(paths.operation, join(paths.operation, "response"), "receipt.json", after)) {
+      throw new OperationStoreError("Webhook publication reservation was already advanced")
+    }
+  }
+
   async finish(receipt: OperationReceipt): Promise<void> {
     const normalized = parseReceipt(receipt)
     if (normalized.status === "pending") {
@@ -1761,6 +1791,18 @@ export class FileOperationStore implements
     const pending = await readReceiptFile(paths.pending)
     if (!pending) {
       throw new OperationStoreError("Discord operation has no reservation")
+    }
+    if (normalized.kind === WEBHOOK_THREAD_KIND) {
+      const current = captureWebhookThreadReceipt(await this.get(normalized.kind, normalized.operationKeyHash))
+      if (sameWebhookThreadReceipt(current, normalized)) return
+      assertWebhookThreadAdvance(current, normalized)
+      // A failed reservation and its response checkpoint compete for the same exclusive transition
+      const destination = current.threadId === null ? join(paths.operation, "response") : paths.terminalDirectory
+      if (!await publishReceiptDirectory(paths.operation, destination, "receipt.json", normalized)) {
+        const stored = captureWebhookThreadReceipt(await this.get(normalized.kind, normalized.operationKeyHash))
+        if (!sameWebhookThreadReceipt(stored, normalized)) throw new OperationStoreError("Webhook publication terminal evidence changed")
+      }
+      return
     }
     assertIdentity(pending, normalized)
     if (await publishReceiptDirectory(

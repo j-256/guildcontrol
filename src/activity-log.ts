@@ -1,3 +1,4 @@
+import { parseWebhookThreadActivity, type WebhookThreadActivity } from "./webhook-thread-publication-proof.js"
 import { parseGuildFeatureActivity, type GuildFeatureActivity } from "./guild-feature-proof.js"
 import { captureInviteTargetChangeValue, INVITE_TARGET_CHANGE_LIMITS } from "./invite-target-change.js"
 import { captureEventInviteValue } from "./event-invite.js"
@@ -2025,6 +2026,7 @@ export type ActivityEntry =
   | GuildApplicationCommandActivity
   | GuildBotProfileActivityEntry
   | GuildMediaActivityEntry
+  | WebhookThreadActivity
   | GuildFeatureActivity
   | GuildCommunityActivity
   | GuildDepartureActivity
@@ -7842,6 +7844,7 @@ function parseActivityEntry(value: unknown): ActivityEntry | undefined {
     const selfSelection = stageSelfActivitySelection(value)
     if (stageSelection === "invalid" || selfSelection === "invalid") return undefined
     const kind = Object.getOwnPropertyDescriptor(value, "kind")
+    if (kind?.value === "webhook-thread-publication") return parseWebhookThreadActivity(value)
     if (kind?.value === "guild-feature-change") return parseGuildFeatureActivity(value)
     const inviteTargetSelection = inviteTargetActivitySelection(value)
     if (inviteTargetSelection === "invalid") return undefined

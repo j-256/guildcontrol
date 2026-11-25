@@ -1,3 +1,5 @@
+import { normalizeWebhookThreadPublicationRequest, normalizeWebhookThreadMessageLookupRequest, type WebhookThreadPublicationRequest, type WebhookThreadMessageLookupRequest } from "./webhook-thread-publication.js"
+import { WebhookThreadPublicationService, webhookThreadPublicationVerificationKey, type WebhookThreadPublicationServiceOptions, type WebhookThreadMessageAuditResult, type WebhookThreadPublicationPlan, type WebhookThreadPublicationResult, type WebhookThreadPublicationVerificationResult } from "./webhook-thread-publication-service.js"
 import { normalizePublicTemplateCodeFiles } from "./config-document.js"
 import { PublicGuildTemplateClient, PublicTemplateError } from "./public-template-client.js"
 import { PublicTemplateService, type PublicTemplateSourceInventory } from "./public-template-service.js"
@@ -1158,6 +1160,9 @@ export interface DiscordServiceClient {
   editDirectEmbedMessage?: DiscordClient["editDirectEmbedMessage"]
   editDirectRichEmbedMessage?: DiscordClient["editDirectRichEmbedMessage"]
   editDirectEmbedCaptionMessage?: DiscordClient["editDirectEmbedCaptionMessage"]
+  executeWebhookThreadPublication?: DiscordClient["executeWebhookThreadPublication"]
+  getWebhookThreadPublicationMessage?: DiscordClient["getWebhookThreadPublicationMessage"]
+  getWebhookThreadPublicationThread?: DiscordClient["getWebhookThreadPublicationThread"]
   executeWebhookMessage: DiscordClient["executeWebhookMessage"]
   getChannel: DiscordClient["getChannel"]
   getApplicationEmoji: DiscordClient["getApplicationEmoji"]
@@ -1643,6 +1648,7 @@ export interface ConnectorServiceOptions {
   >
   webhookAvatarOptions?: Pick<WebhookAvatarServiceOptions, "clock" | "planKey" | "randomId">
   webhookOptions?: Pick<WebhookServiceOptions, "clock" | "planKey" | "randomId">
+  webhookThreadPublicationOptions?: Pick<WebhookThreadPublicationServiceOptions, "clock" | "planKey" | "randomId">
   webhookMessageOptions?: Pick<
     WebhookMessageServiceOptions,
     "clock" | "intentKey" | "planKey" | "randomId"
@@ -2066,6 +2072,7 @@ export class ConnectorService {
   readonly #webhookAvatarService: WebhookAvatarService
   readonly #webhookService: WebhookService
   readonly #webhookCredentialStore: WebhookCredentialStore | undefined
+  readonly #webhookThreadPublicationService: WebhookThreadPublicationService | undefined
   readonly #webhookMessageService: WebhookMessageService | undefined
   readonly #welcomeScreenService: WelcomeScreenService
   readonly #writeCoordinator: WriteCoordinator
@@ -2737,6 +2744,21 @@ export class ConnectorService {
         : {}),
       ...options.webhookOptions,
     })
+    this.#webhookThreadPublicationService = this.#webhookCredentialStore
+      ? new WebhookThreadPublicationService({
+          activityStore: this.#activityStore,
+          client: this.#client,
+          credentialStore: this.#webhookCredentialStore,
+          limiter: interactionLimiter,
+          operationStore,
+          policy: this.#policy,
+          writeCoordinator: this.#writeCoordinator,
+          verificationKey: webhookThreadPublicationVerificationKey(options.config.token),
+          ...(options.webhookThreadPublicationOptions?.clock === undefined ? {} : { clock: options.webhookThreadPublicationOptions.clock }),
+          ...(options.webhookThreadPublicationOptions?.planKey === undefined ? {} : { planKey: options.webhookThreadPublicationOptions.planKey }),
+          ...(options.webhookThreadPublicationOptions?.randomId === undefined ? {} : { randomId: options.webhookThreadPublicationOptions.randomId }),
+        })
+      : undefined
     this.#webhookMessageService = this.#webhookCredentialStore
       ? new WebhookMessageService({
           activityStore: this.#activityStore,
@@ -2990,6 +3012,21 @@ export class ConnectorService {
 
   messageNotificationAuthorization(userIds: readonly string[]) {
     return this.#policy.notificationAuthorization(userIds)
+  }
+
+  #webhookThreadPublications(): WebhookThreadPublicationService {
+    if (!this.#webhookThreadPublicationService) throw new ConfigurationError("Discord webhook thread workflows require a private credential store")
+    return this.#webhookThreadPublicationService
+  }
+
+  #webhookThreadAuthored(request: WebhookThreadPublicationRequest): WebhookThreadPublicationRequest {
+    const { operationKeyHash: _hash, ...captured } = normalizeWebhookThreadPublicationRequest(request)
+    return captured
+  }
+
+  #assertWebhookThreadPublicationAllowed(request: WebhookThreadPublicationRequest): void {
+    if (request.target.kind === "existing-thread") this.#policy.assertWebhookThreadPublicationAllowed(request.guildId, request.parentChannelId, request.webhookId, request.target.threadId)
+    else this.#policy.assertWebhookPostCreationAllowed(request.guildId, request.parentChannelId, request.webhookId)
   }
 
   #webhookMessages(): WebhookMessageService {
@@ -4888,6 +4925,44 @@ export class ConnectorService {
     )
   }
 
+  async getWebhookThreadMessage(request: WebhookThreadMessageLookupRequest, options: RequestOptions = {}): Promise<WebhookThreadMessageAuditResult> {
+    const captured = normalizeWebhookThreadMessageLookupRequest(request), capturedOptions = captureNativeRequestOptions(options)
+    this.#policy.assertWebhookThreadMessageReadable(captured.guildId, captured.parentChannelId, captured.webhookId, captured.threadId)
+    const service = this.#webhookThreadPublications()
+    service.assertPortsAvailable(false)
+    const identity = await this.#pinnedManagementIdentity(capturedOptions)
+    return service.get(identity.applicationId, identity.botId, captured, capturedOptions)
+  }
+
+  async planWebhookThreadPublication(request: WebhookThreadPublicationRequest, options: RequestOptions = {}): Promise<WebhookThreadPublicationPlan> {
+    const captured = this.#webhookThreadAuthored(request), capturedOptions = captureNativeRequestOptions(options)
+    this.#assertWebhookThreadPublicationAllowed(captured)
+    const service = this.#webhookThreadPublications()
+    service.assertPortsAvailable(true)
+    const identity = await this.#pinnedManagementIdentity(capturedOptions)
+    return service.plan(identity.applicationId, identity.botId, captured, capturedOptions)
+  }
+
+  async executeWebhookThreadPublication(request: WebhookThreadPublicationRequest, planDigest: string, options: RequestOptions = {}): Promise<WebhookThreadPublicationResult> {
+    const captured = this.#webhookThreadAuthored(request), capturedOptions = captureNativeRequestOptions(options)
+    if (typeof planDigest !== "string" || !REVIEWED_PLAN_DIGEST_PATTERN.test(planDigest)) throw new RangeError("Webhook thread publication plan digest is invalid")
+    this.#assertWebhookThreadPublicationAllowed(captured)
+    const service = this.#webhookThreadPublications()
+    service.assertPortsAvailable(true)
+    const identity = await this.#pinnedManagementIdentity(capturedOptions)
+    return service.execute(identity.applicationId, identity.botId, captured, planDigest, capturedOptions)
+  }
+
+  async verifyWebhookThreadPublication(request: WebhookThreadPublicationRequest, options: RequestOptions = {}): Promise<WebhookThreadPublicationVerificationResult> {
+    const captured = this.#webhookThreadAuthored(request), capturedOptions = captureNativeRequestOptions(options)
+    if (captured.target.kind === "existing-thread") this.#policy.assertWebhookThreadMessageReadable(captured.guildId, captured.parentChannelId, captured.webhookId, captured.target.threadId)
+    else this.#policy.assertWebhookThreadParentReadable(captured.guildId, captured.parentChannelId, captured.webhookId)
+    const service = this.#webhookThreadPublications()
+    service.assertPortsAvailable(false)
+    const identity = await this.#pinnedManagementIdentity(capturedOptions)
+    return service.verify(identity.applicationId, identity.botId, captured, capturedOptions)
+  }
+
   async getWebhookMessage(
     request: WebhookMessageLookupRequest,
     options: RequestOptions = {},
@@ -5170,13 +5245,13 @@ export class ConnectorService {
     )
   }
 
-  async #guildFeatureIdentity(options: RequestOptions): Promise<Readonly<{ applicationId: string; botId: string }>> {
+  async #pinnedManagementIdentity(options: RequestOptions): Promise<Readonly<{ applicationId: string; botId: string }>> {
     const pins = this.#configuredWriteIdentity
-    if (!pins) throw new RangeError("Guild feature workflows require configured application and bot identity pins")
+    if (!pins) throw new RangeError("Reviewed management workflows require configured application and bot identity pins")
     const identity = await this.#verifyIdentity(options)
     if (identity.application.id !== pins.applicationId || identity.bot.id !== pins.botId || identity.bot.bot !== true
       || identity.application.bot?.id !== undefined && identity.application.bot.id !== pins.botId) {
-      throw new RangeError("Guild feature identity does not match the configured connector")
+      throw new RangeError("Reviewed management identity does not match the configured connector")
     }
     return pins
   }
@@ -5185,14 +5260,14 @@ export class ConnectorService {
     assertGuildFeatureId(guildId)
     const capturedOptions = captureNativeRequestOptions(options)
     this.#policy.assertGuildFeatureAuditable(guildId)
-    const identity = await this.#guildFeatureIdentity(capturedOptions)
+    const identity = await this.#pinnedManagementIdentity(capturedOptions)
     return this.#guildFeatureService.get(identity.applicationId, identity.botId, guildId, capturedOptions)
   }
 
   async planGuildFeatureChange(request: GuildFeatureChangeRequest, options: RequestOptions = {}): Promise<GuildFeatureChangePlan> {
     const capturedRequest = captureGuildFeatureChangeRequest(request), capturedOptions = captureNativeRequestOptions(options)
     this.#policy.assertGuildFeatureChangeable(capturedRequest.guildId)
-    const identity = await this.#guildFeatureIdentity(capturedOptions)
+    const identity = await this.#pinnedManagementIdentity(capturedOptions)
     return this.#guildFeatureService.plan(identity.applicationId, identity.botId, capturedRequest, capturedOptions)
   }
 
@@ -5200,7 +5275,7 @@ export class ConnectorService {
     const capturedRequest = captureGuildFeatureChangeRequest(request), capturedOptions = captureNativeRequestOptions(options)
     if (typeof planDigest !== "string" || !REVIEWED_PLAN_DIGEST_PATTERN.test(planDigest)) throw new RangeError("Guild feature plan digest is invalid")
     this.#policy.assertGuildFeatureChangeable(capturedRequest.guildId)
-    const identity = await this.#guildFeatureIdentity(capturedOptions)
+    const identity = await this.#pinnedManagementIdentity(capturedOptions)
     return this.#guildFeatureService.execute(identity.applicationId, identity.botId, capturedRequest, planDigest, capturedOptions)
   }
 
@@ -5208,14 +5283,14 @@ export class ConnectorService {
     const capturedRequest = captureGuildFeatureChangeRequest(request), capturedOptions = captureNativeRequestOptions(options)
     if (typeof planDigest !== "string" || !REVIEWED_PLAN_DIGEST_PATTERN.test(planDigest)) throw new RangeError("Guild feature plan digest is invalid")
     this.#policy.assertGuildFeatureChangeable(capturedRequest.guildId)
-    const identity = await this.#guildFeatureIdentity(capturedOptions)
+    const identity = await this.#pinnedManagementIdentity(capturedOptions)
     return this.#guildFeatureService.checkNoOp(identity.applicationId, identity.botId, capturedRequest, planDigest, capturedOptions)
   }
 
   async verifyGuildFeatureChange(request: GuildFeatureChangeRequest, options: RequestOptions = {}): Promise<GuildFeatureVerificationResult> {
     const capturedRequest = captureGuildFeatureChangeRequest(request), capturedOptions = captureNativeRequestOptions(options)
     this.#policy.assertGuildFeatureAuditable(capturedRequest.guildId)
-    const identity = await this.#guildFeatureIdentity(capturedOptions)
+    const identity = await this.#pinnedManagementIdentity(capturedOptions)
     return this.#guildFeatureService.verify(identity.applicationId, identity.botId, capturedRequest, capturedOptions)
   }
 
