@@ -1,8 +1,9 @@
-import type { ZodType } from "zod"
+import type { ZodRawShape, ZodType } from "zod"
 import { isAbsolute } from "node:path"
 import { z } from "./lazy-z.js"
 import { CONNECTOR_LIMITS, DISCORD_SNOWFLAKE_MAX, IDEMPOTENCY_KEY_PATTERN } from "./constants.js"
 import { captureComponentMediaValue, hasComponentMediaSelection, normalizeComponentMediaIntent, normalizeComponentMediaUrl, reviewComponentMediaIntent, COMPONENT_MEDIA_LIMITS, COMPONENT_MEDIA_DISPLAY_VERSION } from "./component-media-layout.js"
+import { COMPONENT_MEDIA_EMOJI_NAME_MAX_CODEPOINTS, COMPONENT_MEDIA_EMOJI_NAME_PATTERN, COMPONENT_MEDIA_LABEL_PATTERN, isComponentMediaEmojiName } from "./component-media-validation.js"
 import { COMPONENT_MEDIA_FORMAT, normalizeComponentMediaMessageRequest } from "./component-media-request.js"
 import { COMPONENT_LINK_LIMITS, normalizeComponentLinkUrl } from "./component-link.js"
 import { REQUEST_BUTTON_STYLES } from "./request-button.js"
@@ -18,19 +19,34 @@ function characters(maximum: number, minimum = 1) {
   }, { message: INVALID }).meta({ minLength: minimum, maxLength: maximum })
 }
 const text = characters(LIMIT.textCharacters).refine(value => value.trim().length > 0 && !/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/u.test(value), { message: INVALID })
-const label = characters(COMPONENT_LINK_LIMITS.labelCharacters).refine(value => value.trim().length > 0 && !/[\p{Cc}\u2028\u2029]/u.test(value), { message: INVALID })
+const label = characters(COMPONENT_LINK_LIMITS.labelCharacters)
+  .refine(value => COMPONENT_MEDIA_LABEL_PATTERN.test(value), { message: INVALID })
+  .meta({ pattern: COMPONENT_MEDIA_LABEL_PATTERN.source })
 const remote = z.strictObject({ kind: z.literal("remote"), url: characters(LIMIT.urlCharacters).refine(value => { try { normalizeComponentMediaUrl(value); return true } catch { return false } }, { message: INVALID }) })
 const local = z.strictObject({ kind: z.literal("attachment"), ref })
 const source = z.discriminatedUnion("kind", [remote, local])
 const mediaItem = z.strictObject({ media: source, description: characters(LIMIT.descriptionCharacters).nullable().optional(), spoiler: z.boolean().optional() })
 const textNode = z.strictObject({ kind: z.literal("text"), content: text })
 const separator = z.strictObject({ kind: z.literal("separator"), divider: z.boolean().optional(), spacing: z.enum(["small", "large"]).optional() })
-const linkFields = { label, url: characters(COMPONENT_LINK_LIMITS.urlCharacters).refine(value => { try { normalizeComponentLinkUrl(value); return true } catch { return false } }, { message: INVALID }), disabled: z.boolean().optional() }
-const requestFields = { label, style: z.enum(REQUEST_BUTTON_STYLES).optional(), disabled: z.boolean().optional() }
-const linkRow = z.strictObject({ kind: z.literal("link-row"), buttons: z.array(z.strictObject(linkFields)).min(1).max(LIMIT.buttonsPerRow) })
+const emoji = z.strictObject({
+  kind: z.literal("unicode"),
+  name: z.string().refine(isComponentMediaEmojiName, { message: INVALID }).meta({
+    minLength: 1, maxLength: COMPONENT_MEDIA_EMOJI_NAME_MAX_CODEPOINTS, pattern: COMPONENT_MEDIA_EMOJI_NAME_PATTERN.source,
+    description: "One Unicode emoji grapheme. NFC normalization and grapheme count are validated at runtime.",
+  }),
+})
+const linkFields = { url: characters(COMPONENT_LINK_LIMITS.urlCharacters).refine(value => { try { normalizeComponentLinkUrl(value); return true } catch { return false } }, { message: INVALID }), disabled: z.boolean().optional() }
+function linkButton<Fields extends ZodRawShape>(fields: Fields) {
+  return z.union([
+    z.strictObject({ ...fields, label, emoji: emoji.optional() }),
+    z.strictObject({ ...fields, emoji }),
+  ])
+}
+const requestFields = { label, emoji: emoji.optional(), style: z.enum(REQUEST_BUTTON_STYLES).optional(), disabled: z.boolean().optional() }
+const linkRow = z.strictObject({ kind: z.literal("link-row"), buttons: z.array(linkButton(linkFields)).min(1).max(LIMIT.buttonsPerRow) })
 const requestRow = z.strictObject({ kind: z.literal("request-row"), buttons: z.array(z.strictObject(requestFields)).min(1).max(LIMIT.buttonsPerRow) })
 const thumbnail = mediaItem.extend({ kind: z.literal("thumbnail") })
-const section = z.strictObject({ kind: z.literal("section"), components: z.array(textNode).min(1).max(LIMIT.sectionTextDisplays), accessory: z.union([thumbnail, z.strictObject({ kind: z.literal("link-button"), ...linkFields }), z.strictObject({ kind: z.literal("request-button"), ...requestFields })]) })
+const section = z.strictObject({ kind: z.literal("section"), components: z.array(textNode).min(1).max(LIMIT.sectionTextDisplays), accessory: z.union([thumbnail, linkButton({ kind: z.literal("link-button"), ...linkFields }), z.strictObject({ kind: z.literal("request-button"), ...requestFields })]) })
 const gallery = z.strictObject({ kind: z.literal("media-gallery"), items: z.array(mediaItem).min(1).max(LIMIT.galleryItems) })
 const file = z.strictObject({ kind: z.literal("file"), media: local, spoiler: z.boolean().optional() })
 const child = z.union([textNode, separator, linkRow, requestRow, section, gallery, file])
@@ -39,13 +55,13 @@ export const componentMediaLayoutInputSchema = z.array(z.union([container, child
 const resolvedLocal = z.strictObject({ kind: z.literal("attachment"), filename: z.string().min(1).max(LIMIT.filenameCharacters) })
 const resolvedSource = z.union([remote, resolvedLocal])
 const resolvedItem = z.strictObject({ media: resolvedSource, description: characters(LIMIT.descriptionCharacters, 0).nullable(), spoiler: z.boolean() })
-const resolvedLink = z.strictObject({ ...linkFields, disabled: z.boolean() })
+const resolvedLinkFields = { ...linkFields, disabled: z.boolean() }
 const resolvedRequest = z.strictObject({ ...requestFields, disabled: z.boolean(), style: z.enum(REQUEST_BUTTON_STYLES) })
 const resolvedChild = z.union([
   textNode, separator.extend({ divider: z.boolean(), spacing: z.enum(["small", "large"]) }),
-  z.strictObject({ kind: z.literal("link-row"), buttons: z.array(resolvedLink).min(1).max(LIMIT.buttonsPerRow) }),
+  z.strictObject({ kind: z.literal("link-row"), buttons: z.array(linkButton(resolvedLinkFields)).min(1).max(LIMIT.buttonsPerRow) }),
   z.strictObject({ kind: z.literal("request-row"), buttons: z.array(resolvedRequest).min(1).max(LIMIT.buttonsPerRow) }),
-  z.strictObject({ kind: z.literal("section"), components: z.array(textNode).min(1).max(LIMIT.sectionTextDisplays), accessory: z.union([resolvedItem.extend({ kind: z.literal("thumbnail") }), resolvedLink.extend({ kind: z.literal("link-button") }), resolvedRequest.extend({ kind: z.literal("request-button") })]) }),
+  z.strictObject({ kind: z.literal("section"), components: z.array(textNode).min(1).max(LIMIT.sectionTextDisplays), accessory: z.union([resolvedItem.extend({ kind: z.literal("thumbnail") }), linkButton({ kind: z.literal("link-button"), ...resolvedLinkFields }), resolvedRequest.extend({ kind: z.literal("request-button") })]) }),
   z.strictObject({ kind: z.literal("media-gallery"), items: z.array(resolvedItem).min(1).max(LIMIT.galleryItems) }),
   z.strictObject({ kind: z.literal("file"), media: resolvedLocal, spoiler: z.boolean() }),
 ])
