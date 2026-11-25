@@ -5,6 +5,18 @@ import {
   timingSafeEqual,
 } from "node:crypto"
 
+import { types as utilTypes } from "node:util"
+import { isExplicitOffsetIso8601Timestamp } from "./iso-timestamp.js"
+import { projectApplicationPrivilegedIntents } from "./application-posture.js"
+import { captureNativeRequestOptions } from "./native-request-options.js"
+import { captureComponentMediaValue, canonicalComponentMediaId, hasComponentMediaSelection, componentMediaResponseView, componentMediaResponseWitness, componentMediaResponseMatches, componentMediaDisplayProjection, snapshotComponentMediaResponse, compileComponentMediaLayout, COMPONENT_MEDIA_BUTTON_VERSION, type ComponentMediaResponseSnapshot, type ComponentMediaDisplay, type ComponentMediaReview } from "./component-media-layout.js"
+import { eligibleComponentMediaFlags, ordinaryComponentMediaProvenance } from "./component-media-validation.js"
+import { assertComponentMediaNativeInput } from "./discord-client.js"
+import { signComponentMediaButtons, componentMediaSourceProofDigest, createComponentMediaButtonVerifier, verifyComponentMediaSource } from "./component-media-proof.js"
+import { normalizeComponentMediaMessageRequest, COMPONENT_MEDIA_FORMAT, type ComponentMediaMessageRequest, type NormalizedComponentMediaMessageRequest } from "./component-media-request.js"
+import { copyMediaKey, expectedMediaInventory, mediaAttachmentMetadata, mediaBoundary, mediaDisplayEvidence, mediaErrorCode, mediaMethod, mediaReadPort, mediaRequestIdentity, mediaStatus, mediaUnavailable, prepareMediaAttachments, validateMediaPermissionInputs, type MediaAttachmentReview } from "./component-media-message-service.js"
+import { writeResourceTarget, type WriteCoordinator } from "./write-coordination.js"
+import type { RequestButtonScope } from "./request-button.js"
 import type {
   ActivityStore,
   ComponentMessageActivity,
@@ -54,8 +66,10 @@ import {
   discordReviewedNotificationAuthorization,
   type DiscordNotificationAuthorization,
 } from "./message-safety.js"
-import { discordMessageUrl } from "./normalize.js"
+import { discordMessageUrl, stableString } from "./normalize.js"
 import {
+  captureComponentMediaMessageReceipt,
+  type ComponentMediaMessageOperationReceipt,
   type OperationReceipt,
   type OperationStore,
   operationKeyHash,
@@ -92,6 +106,11 @@ export const COMPONENT_MESSAGE_ACTIONS = [
 export type ComponentMessageAction = typeof COMPONENT_MESSAGE_ACTIONS[number]
 export type ComponentMessageContentIntentStatus = "disabled" | "enabled" | "unknown"
 
+function mediaEffectProof(key: Uint8Array, sourceProofDigest: string, envelope: object): string {
+  return "hmac-sha256:" + createHmac("sha256", key).update("guildcontrol-component-media-effect.v1\0").update(stableString({ sourceProofDigest, envelope })).digest("hex")
+}
+
+const MEDIA_DATE_ISO = Date.prototype.toISOString
 const STATE_UNAVAILABLE = "component-message-state-unavailable"
 const ISO_8601_TIMESTAMP_PATTERN = /^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]+)?(?:Z|[+-][0-9]{2}:[0-9]{2})$/
 const TEXT_CONTROL_PATTERN = /[\u0000-\u001F\u007F]/u
@@ -304,6 +323,74 @@ export interface ComponentMessageVerificationResult {
   url: string | null
 }
 
+type CommonRequest = Pick<NormalizedComponentMediaMessageRequest, "action" | "channelId" | "messageId" | "notifyReplyAuthor" | "notifyUserIds" | "operationKeyHash" | "replyToMessageId">
+type MediaNative = Pick<DiscordClient, "getCurrentApplication" | "getCurrentUser" | "getComponentMediaMessage" | "createComponentMediaMessage" | "editComponentMediaMessage">
+type StateReader = Pick<DiscordClient, "getChannel" | "getGuild" | "getGuildMember" | "getGuildRoles" | "getMessage" | "getThreadMember">
+type MediaFiles = Awaited<ReturnType<typeof prepareMediaAttachments>>
+type MediaReceipt = Readonly<ComponentMediaMessageOperationReceipt>
+type MediaFileMetadata = ReturnType<typeof mediaAttachmentMetadata>
+export type ComponentMediaMessageResult = ComponentMessageResult & { layoutFormat: "media" }
+export type ComponentMediaMessageVerificationResult = ComponentMessageVerificationResult & { layoutFormat: "media" }
+export interface ComponentMediaMessagePlan extends Omit<ComponentMessagePlan, "target" | "current" | "notificationUserIds"> {
+  layoutFormat: "media"
+  requestDigest: string
+  requestButtons: {
+    count: number
+    ingress: (ComponentMessageRequestButtonIngress & { componentMediaProofVersion: typeof COMPONENT_MEDIA_BUTTON_VERSION }) | null
+  }
+  notificationUserIds: readonly string[]
+  current: {
+    messageId: string
+    flags: number
+    pinned: boolean
+    timestamp: string
+    editedTimestamp: string | null
+    layout: ComponentMediaDisplay["components"] | NormalizedComponentLayout
+    parsedUserMentionIds: readonly string[]
+    attachments: readonly MediaFileMetadata[]
+  } | null
+  target: ComponentMediaReview & {
+    messageId: string | null
+    resolvedLayout: ComponentMediaDisplay
+    finalAttachments: readonly MediaAttachmentReview[]
+    removedAttachmentIds: readonly string[]
+    uploadBytes: number
+    compiledComponentBytes: number
+  }
+}
+interface MediaContext {
+  applicationId: string
+  botId: string
+  read: StateReader & Pick<MediaNative, "getCurrentApplication" | "getCurrentUser" | "getComponentMediaMessage">
+  policy: ScopePolicy
+  get: OperationStore["get"]
+  options: Readonly<RequestOptions>
+  key: Uint8Array
+  buttonKey: Uint8Array
+  approved: WeakSet<object>
+  sourceReader?: NonNullable<OperationStore["getComponentMediaButtonSource"]>
+}
+interface MediaCurrent {
+  snapshot: ComponentMediaResponseSnapshot | null
+  flags: number
+  pinned: boolean
+  timestamp: string
+  editedTimestamp: string | null
+  mentions: string[]
+  view: NonNullable<ComponentMediaMessagePlan["current"]>
+  witness: unknown
+  mediaUrls: readonly string[]
+  linkOrigins: readonly string[]
+}
+interface MediaPrepared {
+  plan: ComponentMediaMessagePlan
+  state: ComponentMessageState
+  current: MediaCurrent | null
+  files: MediaFiles
+  signed: ReturnType<typeof signComponentMediaButtons>
+  compiled: ReturnType<typeof compileComponentMediaLayout>
+}
+
 export interface ComponentMessageServiceClient extends Pick<
   DiscordClient,
   | "createComponentMessage"
@@ -314,10 +401,14 @@ export interface ComponentMessageServiceClient extends Pick<
   | "getGuildRoles"
   | "getMessage"
   | "getThreadMember"
-> {}
+>, Partial<MediaNative> {}
 
 export interface ComponentMessageServiceOptions {
   activityStore: ActivityStore
+  attachmentRoots?: readonly string[]
+  attachmentMaxBytes?: number
+  mediaVerificationKey?: Uint8Array
+  writeCoordinator?: Pick<WriteCoordinator, "run">
   client: ComponentMessageServiceClient
   clock?: () => Date
   limiter: InteractionLimiter
@@ -348,6 +439,7 @@ interface ComponentMessageState {
   botMember: DiscordGuildMember
   channel: DiscordChannel
   current: ExistingComponentMessage | null
+  membership: DiscordThreadMember | null
   guild: DiscordGuild
   guildId: string
   notificationAuthorization: DiscordNotificationAuthorization
@@ -365,6 +457,7 @@ interface BuiltComponentMessagePlan {
 interface ComponentMessageStateOptions {
   allowOperationReceipt?: boolean
   includeCurrent?: boolean
+  media?: MediaContext
   permissionMode?: ComponentMessagePermissionMode
 }
 
@@ -703,7 +796,7 @@ function exactPrivateThreadMember(
   member: DiscordThreadMember,
   threadId: string,
   botId: string,
-): void {
+): DiscordThreadMember {
   if (
     !member
     || typeof member !== "object"
@@ -716,6 +809,7 @@ function exactPrivateThreadMember(
   ) {
     throw evidenceError("Discord returned mismatched private-thread component-message membership")
   }
+  return member
 }
 
 function requiredPermissions(
@@ -821,6 +915,7 @@ function exactMessageBase(
   channelId: string,
   guildId: string,
   messageId: string,
+  allowAttachments = false,
 ): void {
   if (
     !message
@@ -836,7 +931,7 @@ function exactMessageBase(
     || message.webhook_id !== undefined
     || message.content !== ""
     || !Array.isArray(message.attachments)
-    || message.attachments.length !== 0
+    || !allowAttachments && message.attachments.length !== 0
     || !Array.isArray(message.embeds)
     || message.embeds.length !== 0
     || !emptyArray(message.sticker_items)
@@ -1113,6 +1208,7 @@ function safeErrorCode(error: unknown): string {
 }
 
 function receiptView(receipt: OperationReceipt) {
+  if (receipt.schemaVersion === 3 && receipt.kind === "component-message") return { status: "existing-or-unowned-operation" }
   return {
     activityId: receipt.activityId,
     error: receipt.error,
@@ -1129,8 +1225,8 @@ function activityEntry(options: {
   activityId: string
   error?: string | null
   messageId?: string | null
-  plan: ComponentMessagePlan
-  request: NormalizedComponentMessageRequest
+  plan: Pick<ComponentMessagePlan, "channel" | "digest">
+  request: CommonRequest
   status: ComponentMessageActivityStatus
   timestamp: string
   verification?: "match" | null
@@ -1320,7 +1416,7 @@ function editInput(
 }
 
 function expectedCreateParsedUserMentionIds(
-  request: NormalizedComponentMessageRequest,
+  request: CommonRequest,
   reply: DiscordMessage | null,
 ): string[] {
   return [...new Set([
@@ -1342,9 +1438,21 @@ export class ComponentMessageService {
   readonly #requestButtonReadiness: ((
     guildId: string,
   ) => NativeInteractionRequestButtonReadiness | Promise<NativeInteractionRequestButtonReadiness>) | undefined
+  readonly #mediaKey: Uint8Array | undefined
+  readonly #mediaButtonKey: Uint8Array | undefined
+  readonly #mediaPlanKey: Uint8Array | undefined
+  readonly #roots: readonly string[]
+  readonly #maxBytes: number
+  readonly #coordinator: Pick<WriteCoordinator, "run"> | undefined
   readonly #verificationKey: Uint8Array
 
   constructor(options: ComponentMessageServiceOptions) {
+    if (utilTypes.isProxy(options) || ![null, Object.prototype].includes(Object.getPrototypeOf(options))) throw mediaUnavailable()
+    for (const key of ["activityStore", "client", "clock", "limiter", "operationStore", "planKey", "policy", "randomId", "requestButtonKey", "requestButtonReadiness", "verificationKey", "mediaVerificationKey", "attachmentRoots", "attachmentMaxBytes", "writeCoordinator"]) {
+      const field = Object.getOwnPropertyDescriptor(options, key)
+      if (field ? !Object.hasOwn(field, "value") || !field.enumerable : key in options) throw mediaUnavailable()
+    }
+    if (options.mediaVerificationKey && [options.clock, options.randomId, options.requestButtonReadiness].some(fn => fn !== undefined && (typeof fn !== "function" || utilTypes.isProxy(fn)))) throw mediaUnavailable()
     this.#activityStore = options.activityStore
     this.#client = options.client
     this.#clock = options.clock || (() => new Date())
@@ -1356,16 +1464,24 @@ export class ComponentMessageService {
     this.#requestButtonKey = options.requestButtonKey || this.#planKey
     this.#requestButtonReadiness = options.requestButtonReadiness
     this.#verificationKey = options.verificationKey || this.#planKey
+    this.#mediaKey = options.mediaVerificationKey && copyMediaKey(options.mediaVerificationKey)
+    this.#mediaButtonKey = this.#mediaKey && options.requestButtonKey && copyMediaKey(options.requestButtonKey)
+    this.#mediaPlanKey = this.#mediaKey && copyMediaKey(this.#planKey)
+    this.#roots = captureComponentMediaValue(options.attachmentRoots ?? [])
+    this.#maxBytes = options.attachmentMaxBytes ?? 0
+    this.#coordinator = options.writeCoordinator
   }
 
   async #state(
     applicationId: string,
     botId: string,
     intent: ComponentMessageContentIntentStatus,
-    request: NormalizedComponentMessageRequest,
+    request: CommonRequest,
     options: RequestOptions,
     stateOptions: ComponentMessageStateOptions = {},
   ): Promise<ComponentMessageState> {
+    const client = stateOptions.media?.read ?? this.#client
+    const policy = stateOptions.media?.policy ?? this.#policy
     assertPositiveSnowflake(applicationId, "Discord connector application ID")
     assertPositiveSnowflake(botId, "Discord connector bot ID")
     if (intent !== "enabled") {
@@ -1383,24 +1499,27 @@ export class ComponentMessageService {
       }
     }
     const channel = exactChannel(
-      await this.#client.getChannel(request.channelId, options),
+      await client.getChannel(request.channelId, options),
       request.channelId,
       "component-message target",
     )
-    const guildId = this.#policy.assertChannelMessagePublishable(channel)
+    const guildId = stateOptions.media && stateOptions.permissionMode === "read"
+      ? policy.assertChannelReadable(channel)
+      : policy.assertChannelMessagePublishable(channel)
     let parent: DiscordChannel | null = null
+    let membership: DiscordThreadMember | null = null
     if (THREAD_CHANNEL_TYPES.has(channel.type)) {
       parent = exactParent(
-        await this.#client.getChannel(channel.parent_id as string, options),
+        await client.getChannel(channel.parent_id as string, options),
         channel,
         guildId,
       )
-      if (this.#policy.assertChannelReadable(parent) !== guildId) {
+      if (policy.assertChannelReadable(parent) !== guildId) {
         throw evidenceError("Discord component-message parent belongs to another guild")
       }
       if (channel.type === DISCORD_CHANNEL_TYPES.privateThread) {
-        exactPrivateThreadMember(
-          await this.#client.getThreadMember(channel.id, botId, options),
+        membership = exactPrivateThreadMember(
+          await client.getThreadMember(channel.id, botId, options),
           channel.id,
           botId,
         )
@@ -1408,19 +1527,20 @@ export class ComponentMessageService {
     }
 
     const [rawGuild, rawMember, rawRoles, rawReply, rawCurrent] = await Promise.all([
-      this.#client.getGuild(guildId, options),
-      this.#client.getGuildMember(guildId, botId, options),
-      this.#client.getGuildRoles(guildId, options),
+      client.getGuild(guildId, options),
+      client.getGuildMember(guildId, botId, options),
+      client.getGuildRoles(guildId, options),
       request.replyToMessageId === null
         ? Promise.resolve(null)
-        : this.#client.getMessage(request.channelId, request.replyToMessageId, options),
+        : client.getMessage(request.channelId, request.replyToMessageId, options),
       request.messageId === null || stateOptions.includeCurrent === false
         ? Promise.resolve(null)
-        : this.#client.getMessage(request.channelId, request.messageId, options),
+        : client.getMessage(request.channelId, request.messageId, options),
     ])
     const guild = exactGuild(rawGuild, guildId)
     const botMember = exactBotMember(rawMember, botId)
     const roles = exactRoles(rawRoles, guildId)
+    if (stateOptions.media) validateMediaPermissionInputs(parent ?? channel, botMember, roles)
     let rawPermission: BotChannelPermissionResult
     try {
       rawPermission = evaluateBotChannelPermissions({
@@ -1449,7 +1569,7 @@ export class ComponentMessageService {
         )
     const notificationAuthorization = discordReviewedNotificationAuthorization(
       request.notifyUserIds,
-      this.#policy,
+      policy,
       reply && request.notifyReplyAuthor ? reply.author.id : undefined,
     )
     const current = rawCurrent === null
@@ -1472,6 +1592,7 @@ export class ComponentMessageService {
       botMember,
       channel,
       current,
+      membership,
       guild,
       guildId,
       notificationAuthorization,
@@ -1481,6 +1602,424 @@ export class ComponentMessageService {
       roles,
     }
   }
+
+  #mediaContext(applicationId: string, botId: string, intent: ComponentMessageContentIntentStatus, options: RequestOptions): MediaContext {
+    canonicalComponentMediaId(applicationId)
+    canonicalComponentMediaId(botId)
+    const captured = Object.freeze(Object.assign(Object.create(null) as RequestOptions, captureNativeRequestOptions(options)))
+    if (!this.#mediaKey || !this.#mediaButtonKey || !this.#mediaPlanKey || intent === "disabled") throw mediaUnavailable()
+    const read = {
+      getChannel: mediaReadPort(mediaMethod(this.#client, "getChannel")),
+      getGuild: mediaReadPort(mediaMethod(this.#client, "getGuild")),
+      getGuildMember: mediaReadPort(mediaMethod(this.#client, "getGuildMember")),
+      getGuildRoles: mediaReadPort(mediaMethod(this.#client, "getGuildRoles")),
+      getMessage: mediaReadPort(mediaMethod(this.#client, "getComponentMediaMessage")),
+      getThreadMember: mediaReadPort(mediaMethod(this.#client, "getThreadMember")),
+      getCurrentApplication: mediaReadPort(mediaMethod(this.#client, "getCurrentApplication")),
+      getCurrentUser: mediaReadPort(mediaMethod(this.#client, "getCurrentUser")),
+      getComponentMediaMessage: mediaReadPort(mediaMethod(this.#client, "getComponentMediaMessage")),
+    }
+    const policy = {
+      assertChannelMessagePublishable: mediaMethod(this.#policy, "assertChannelMessagePublishable"),
+      assertChannelReadable: mediaMethod(this.#policy, "assertChannelReadable"),
+      assertChannelAttachmentAllowed: mediaMethod(this.#policy, "assertChannelAttachmentAllowed"),
+      assertMessageAttachmentEditAllowed: mediaMethod(this.#policy, "assertMessageAttachmentEditAllowed"),
+      assertComponentMediaOrigins: mediaMethod(this.#policy, "assertComponentMediaOrigins"),
+      assertComponentLinkOrigins: mediaMethod(this.#policy, "assertComponentLinkOrigins"),
+      assertNativeInteractionTargetAllowed: mediaMethod(this.#policy, "assertNativeInteractionTargetAllowed"),
+      notificationAuthorization: mediaMethod(this.#policy, "notificationAuthorization"),
+    } as ScopePolicy
+    return {
+      applicationId, botId, read, policy, get: mediaReadPort(mediaMethod(this.#operationStore, "get")), options: captured,
+      key: this.#mediaKey, buttonKey: this.#mediaButtonKey, approved: new WeakSet(),
+      ...("getComponentMediaButtonSource" in this.#operationStore
+        ? { sourceReader: mediaReadPort(mediaMethod(this.#operationStore, "getComponentMediaButtonSource")) } : {}),
+    }
+  }
+
+  async #mediaBoundary<T>(ctx: MediaContext, run: () => Promise<T>): Promise<T> {
+    try { return await run() } catch (error) {
+      if (error && typeof error === "object" && ctx.approved.has(error)) throw error
+      throw mediaBoundary(error)
+    }
+  }
+
+  #mediaFailure(ctx: MediaContext, error: Error): never {
+    Object.freeze(error)
+    ctx.approved.add(error)
+    throw error
+  }
+
+  #mediaTime(): string {
+    const date = this.#clock()
+    if (!utilTypes.isDate(date) || utilTypes.isProxy(date) || Object.getPrototypeOf(date) !== Date.prototype || Reflect.ownKeys(date).length) throw mediaUnavailable()
+    return MEDIA_DATE_ISO.call(date)
+  }
+
+  async #mediaUnspent(ctx: MediaContext, request: NormalizedComponentMediaMessageRequest): Promise<void> {
+    if (await ctx.get("component-message", request.operationKeyHash) !== undefined) {
+      this.#mediaFailure(ctx, new ComponentMessageOperationConflictError(Object.freeze({ status: "existing-or-unowned-operation" })))
+    }
+  }
+
+  async #mediaAuthority(ctx: MediaContext, request: NormalizedComponentMediaMessageRequest, mode: ComponentMessagePermissionMode) {
+    captureNativeRequestOptions(ctx.options)
+    ctx.policy.assertComponentMediaOrigins(request.review.mediaUrls)
+    ctx.policy.assertComponentLinkOrigins(request.review.linkOrigins)
+    const [app, user] = await Promise.all([ctx.read.getCurrentApplication(ctx.options), ctx.read.getCurrentUser(ctx.options)])
+    if (app.id !== ctx.applicationId || app.bot?.id !== ctx.botId || app.bot.bot !== true || user.id !== ctx.botId || user.bot !== true
+      || user.system !== undefined && user.system !== false || app.bot.system !== undefined && app.bot.system !== false
+      || projectApplicationPrivilegedIntents(app).messageContent !== "enabled") throw mediaUnavailable()
+    const state = await this.#state(ctx.applicationId, ctx.botId, "enabled", request, ctx.options, {
+      media: ctx, includeCurrent: false, allowOperationReceipt: true, permissionMode: mode,
+    })
+    if (request.replyToMessageId !== null && state.reply === null) throw mediaUnavailable()
+    if (state.channel.guild_id !== state.guildId || state.permission.unknownPermissionBits !== "0" || state.botMember.pending !== undefined && state.botMember.pending !== false || state.botMember.user?.system !== undefined && state.botMember.user.system !== false) throw mediaUnavailable()
+    const timeout = state.botMember.communication_disabled_until
+    // A timeout preserves VIEW_CHANNEL and READ_MESSAGE_HISTORY when granted
+    if (timeout != null && (!isExplicitOffsetIso8601Timestamp(timeout)
+      || mode === "write" && Date.parse(timeout) > Date.parse(this.#mediaTime()))) throw mediaUnavailable()
+    return { state, identity: { applicationId: app.id, botId: user.id, flags: app.flags ?? null, flagsNew: app.flags_new ?? null } }
+  }
+
+  #mediaLocal(ctx: MediaContext, request: NormalizedComponentMediaMessageRequest, state: ComponentMessageState, current: MediaCurrent | null, readOnly = false): void {
+    if (ctx.policy.assertChannelReadable(state.channel) !== state.guildId || state.parent && ctx.policy.assertChannelReadable(state.parent) !== state.guildId) throw mediaUnavailable()
+    ctx.policy.assertComponentMediaOrigins([...request.review.mediaUrls, ...(current?.mediaUrls ?? [])])
+    ctx.policy.assertComponentLinkOrigins([...request.review.linkOrigins, ...(current?.linkOrigins ?? [])])
+    if (!readOnly) {
+      if (ctx.policy.assertChannelMessagePublishable(state.channel) !== state.guildId) throw mediaUnavailable()
+      if (request.action === "create" && request.intent.attachments.length && ctx.policy.assertChannelAttachmentAllowed(state.channel) !== state.guildId) throw mediaUnavailable()
+      if (request.action === "edit" && (request.intent.attachments.length || current?.view.attachments.length || request.acknowledgeRemovedAttachmentIds?.length)
+        && ctx.policy.assertMessageAttachmentEditAllowed(state.channel) !== state.guildId) throw mediaUnavailable()
+      if (request.review.requestButtons.length) {
+        const ids = ctx.policy.assertNativeInteractionTargetAllowed(state.guildId, request.channelId)
+        if (ids.length === 0) throw mediaUnavailable()
+      }
+    }
+    const notifications = discordReviewedNotificationAuthorization(request.notifyUserIds, ctx.policy, state.reply && request.notifyReplyAuthor ? state.reply.author.id : undefined)
+    if (stableString(notifications) !== stableString(state.notificationAuthorization)) throw mediaUnavailable()
+    captureNativeRequestOptions(ctx.options)
+  }
+
+  #mediaEnvelope(raw: DiscordMessage, scope: RequestButtonScope, messageId: string): number {
+    exactMessageBase(raw, scope.botId, scope.channelId, scope.guildId, messageId, true)
+    if (!ordinaryComponentMediaProvenance(raw, scope.channelId, scope.guildId)
+      || typeof raw.pinned !== "boolean" || !Object.hasOwn(raw, "edited_timestamp")
+      || !(raw.edited_timestamp === null || validTimestamp(raw.edited_timestamp))) throw mediaUnavailable()
+    if (!isExplicitOffsetIso8601Timestamp(raw.timestamp) || raw.edited_timestamp !== null && !isExplicitOffsetIso8601Timestamp(raw.edited_timestamp)) throw mediaUnavailable()
+    if (!eligibleComponentMediaFlags(raw.flags)) throw mediaUnavailable()
+    return raw.flags
+  }
+
+  async #mediaCurrent(ctx: MediaContext, scope: RequestButtonScope, messageId: string): Promise<MediaCurrent> {
+    const raw = await ctx.read.getComponentMediaMessage(scope.channelId, messageId, ctx.options)
+    const flags = this.#mediaEnvelope(raw, scope, messageId)
+    if (raw.type !== DISCORD_MESSAGE_TYPES.default || raw.message_reference !== undefined || raw.referenced_message != null) throw mediaUnavailable()
+    const mentions = exactParsedUserMentionIds(raw)
+    const common = { flags, pinned: raw.pinned!, timestamp: raw.timestamp, editedTimestamp: raw.edited_timestamp!, mentions }
+    const viewBase = { flags, pinned: common.pinned, timestamp: common.timestamp, editedTimestamp: common.editedTimestamp, messageId, parsedUserMentionIds: mentions }
+    let snapshot: ComponentMediaResponseSnapshot
+    try { snapshot = snapshotComponentMediaResponse(raw.components, raw.attachments, scope.channelId) } catch {
+      const old = exactExistingMessage(raw, scope.botId, scope.channelId, scope.guildId, messageId, requestButtonVerification(ctx.buttonKey, scope.applicationId, scope.botId, scope.channelId, scope.guildId))
+      if (old.requestButtonCount === 0) throw mediaUnavailable()
+      const review = reviewComponentLayout(old.layout, [])
+      return { ...common, view: { ...viewBase, layout: old.layout, attachments: [] }, snapshot: null, mediaUrls: [], linkOrigins: review.linkOrigins,
+        witness: { ...common, layout: old.layout, components: raw.components, routeHash: old.requestButtonRouteHash } }
+    }
+    const view = componentMediaResponseView(snapshot)
+    let source: { operationKeyHash: string; sourceProofDigest: string } | null = null
+    if (view.route !== null) {
+      if (!ctx.sourceReader) throw mediaUnavailable()
+      const verifier = createComponentMediaButtonVerifier(ctx.key, ctx.buttonKey, { getComponentMediaButtonSource: ctx.sourceReader })
+      const receipt = await verifier.verifyMessage(scope, messageId, snapshot)
+      if (!receipt) throw mediaUnavailable()
+      source = { operationKeyHash: receipt.operationKeyHash, sourceProofDigest: receipt.sourceProofDigest }
+    }
+    const { text, linkOrigins } = mediaDisplayEvidence(view.display)
+    if (mentions.some(id => !discordMentionedUserIds(text).includes(id))) throw mediaUnavailable()
+    return { ...common, snapshot, view: { ...viewBase, layout: view.display.components, attachments: view.attachments.map(mediaAttachmentMetadata) },
+      witness: { ...common, response: componentMediaResponseWitness(snapshot), source },
+      mediaUrls: view.occurrences.flatMap(row => row.source.kind === "remote" ? [row.source.url] : []), linkOrigins }
+  }
+
+  async #mediaBuild(ctx: MediaContext, request: NormalizedComponentMediaMessageRequest, check = async () => { captureNativeRequestOptions(ctx.options) }, stagedFiles?: MediaFiles): Promise<MediaPrepared> {
+    const createdAt = this.#mediaTime()
+    const { state, identity } = await this.#mediaAuthority(ctx, request, "write")
+    const scope = { applicationId: ctx.applicationId, botId: ctx.botId, channelId: request.channelId, guildId: state.guildId }
+    const current = request.messageId === null ? null : await this.#mediaCurrent(ctx, scope, request.messageId)
+    this.#mediaLocal(ctx, request, state, current)
+    const permission = permissionEvidence(state.permission, state.channel)
+    const required: DiscordPermissionName[] = []
+    if (request.intent.occurrences.length || current?.snapshot && componentMediaResponseView(current.snapshot).occurrences.length) required.push("EMBED_LINKS")
+    if (request.intent.attachments.some(file => file.kind === "upload")) required.push("ATTACH_FILES")
+    const effective = BigInt(permission.effectivePermissions)
+    if (!permission.administrator && required.some(key => (effective & DISCORD_PERMISSIONS[key]) !== DISCORD_PERMISSIONS[key])) throw mediaUnavailable()
+    permission.requiredPermissionNames.push(...required)
+    let ingress: ComponentMediaMessagePlan["requestButtons"]["ingress"] = null
+    if (request.review.requestButtons.length) {
+      if (!ctx.sourceReader || !this.#requestButtonReadiness || utilTypes.isProxy(this.#requestButtonReadiness)) throw mediaUnavailable()
+      const readiness = captureComponentMediaValue(await this.#requestButtonReadiness(state.guildId))
+      if (!Object.hasOwn(readiness, "componentMediaProofVersion") || Reflect.get(readiness, "componentMediaProofVersion") !== COMPONENT_MEDIA_BUTTON_VERSION) throw mediaUnavailable()
+      ingress = { ...exactRequestButtonIngress(readiness, state.guildId, ctx.policy.assertNativeInteractionTargetAllowed(state.guildId, request.channelId)), componentMediaProofVersion: COMPONENT_MEDIA_BUTTON_VERSION }
+    }
+    const before = current?.snapshot ? componentMediaResponseView(current.snapshot).attachments : []
+    const files = stagedFiles ?? await prepareMediaAttachments(request, before, this.#roots, this.#maxBytes, this.#mediaPlanKey!, check)
+    const signed = signComponentMediaButtons(ctx.buttonKey, scope, request.operationKeyHash, request.intent, files.files.map(({ ref, filename }) => ({ ref, filename })))
+    const compiled = compileComponentMediaLayout(signed.layout, signed.customIds)
+    const writeRequired = !current?.snapshot || files.uploads.length > 0 || !!signed.routeHash || !componentMediaResponseMatches(signed.layout, current.snapshot)
+      || !expectedMediaInventory(files.files, before.map(row => row.id), before) || current.mentions.length > 0 || request.notifyUserIds.length > 0
+    const requestDigest = mediaRequestIdentity(ctx.key, ctx.applicationId, ctx.botId, request)
+    const channel = { id: state.channel.id, guildId: state.guildId, type: state.channel.type, parentId: state.channel.parent_id ?? null }
+    const reply = state.reply && { authorId: state.reply.author.id, messageId: state.reply.id, type: state.reply.type }
+    const target = { ...request.review, messageId: request.messageId, resolvedLayout: componentMediaDisplayProjection(signed.layout), finalAttachments: files.files,
+      removedAttachmentIds: files.removedIds, uploadBytes: files.totalBytes, compiledComponentBytes: Buffer.byteLength(JSON.stringify(compiled)) }
+    const digest = reviewedPlanDigest(this.#mediaPlanKey!, { domain: "guildcontrol-component-media-plan.v1", scope, requestDigest, identity,
+      custody: files.uploads.length ? { roots: this.#roots, maximum: this.#maxBytes } : null, current: current?.witness ?? null,
+      channel: channelSnapshot(state.channel), parent: state.parent && channelSnapshot(state.parent), guild: { id: state.guildId, name: state.guild.name, owner: state.guild.owner_id },
+      membership: state.membership && { id: state.membership.id, userId: state.membership.user_id, flags: state.membership.flags, joinedAt: state.membership.join_timestamp },
+      member: { roles: [...state.botMember.roles].sort(), timeout: state.botMember.communication_disabled_until ?? null, pending: state.botMember.pending ?? null, system: state.botMember.user?.system ?? null }, roles: roleSnapshot(state.roles), permission,
+      notificationAuthorization: state.notificationAuthorization, reply: state.reply && { ...reply, timestamp: state.reply.timestamp, reference: referenceSnapshot(state.reply) },
+      target, files: files.witnesses, routeHash: signed.routeHash, ingress, writeRequired })
+    const plan: ComponentMediaMessagePlan = captureComponentMediaValue({
+      layoutFormat: COMPONENT_MEDIA_FORMAT, action: request.action, applicationId: scope.applicationId, botId: scope.botId, channel, guild: { id: state.guildId, name: state.guild.name },
+      createdAt, current: current?.view ?? null, digest, requestDigest, messageContentIntent: "enabled", notificationAuthorization: state.notificationAuthorization,
+      notificationUserIds: request.notifyUserIds, notifyReplyAuthor: request.notifyReplyAuthor, operationKeyHash: request.operationKeyHash, permission, privacy: privacyProjection(), reply,
+      requestButtons: { count: request.review.requestButtons.length, ingress }, schemaVersion: SCHEMA_VERSION, status: writeRequired ? "planned" : "already-current",
+      target, warnings: [...request.review.warnings, "The completed proof covers the observed attachment identities, descriptions, sizes and layout. Remote bytes and local file availability may change."], writeRequired,
+    })
+    this.#mediaLocal(ctx, request, state, current)
+    return { plan, state, current, files, signed, compiled }
+  }
+
+  async #mediaPlan(ctx: MediaContext, request: NormalizedComponentMediaMessageRequest): Promise<ComponentMediaMessagePlan> {
+    await this.#mediaUnspent(ctx, request)
+    return (await this.#mediaBuild(ctx, request)).plan
+  }
+
+  #mediaObserved(ctx: MediaContext, request: NormalizedComponentMediaMessageRequest, state: ComponentMessageState, message: DiscordMessage, id: string, current: MediaCurrent | null, mutation: boolean) {
+    const scope = { applicationId: ctx.applicationId, botId: ctx.botId, guildId: state.guildId, channelId: request.channelId }
+    const flags = this.#mediaEnvelope(message, scope, id)
+    exactReplyReference(message, scope.channelId, scope.guildId, request.replyToMessageId)
+    if (request.action === "create") {
+      if (message.type !== (request.replyToMessageId === null ? DISCORD_MESSAGE_TYPES.default : DISCORD_MESSAGE_TYPES.reply)
+        || flags !== DISCORD_MESSAGE_FLAGS.isComponentsV2 || message.pinned !== false || message.edited_timestamp !== null
+        || (mutation || message.nonce !== undefined) && message.nonce !== componentMessageNonce(request.channelId, request.operationKey)) throw mediaUnavailable()
+    } else if (id !== request.messageId || message.type !== DISCORD_MESSAGE_TYPES.default || message.referenced_message != null
+      || current && (flags !== current.flags || message.pinned !== current.pinned || message.timestamp !== current.timestamp)) throw mediaUnavailable()
+    const mentions = exactParsedUserMentionIds(message)
+    if (stableString(mentions) !== stableString(expectedCreateParsedUserMentionIds(request, state.reply))) throw mediaUnavailable()
+    const snapshot = snapshotComponentMediaResponse(message.components, message.attachments, request.channelId)
+    return { snapshot, envelope: { flags, type: message.type, pinned: message.pinned, timestamp: message.timestamp, editedTimestamp: message.edited_timestamp, reference: referenceSnapshot(message), mentions } }
+  }
+
+  async #mediaVerify(ctx: MediaContext, request: NormalizedComponentMediaMessageRequest): Promise<ComponentMediaMessageVerificationResult> {
+    const base: ComponentMediaMessageVerificationResult = {
+      layoutFormat: COMPONENT_MEDIA_FORMAT, action: request.action, channelId: request.channelId, operationKeyHash: request.operationKeyHash, schemaVersion: SCHEMA_VERSION,
+      activityId: null, guildId: null, messageId: null, planDigest: null, readbackMatched: false, reason: "operation-not-found", receiptStatus: null,
+      requestMatched: false, status: "not-found", timestamp: null, url: null,
+    }
+    const blocked = (reason: ComponentMessageVerificationReason): ComponentMediaMessageVerificationResult => ({ ...base, status: "blocked", reason })
+    let receipt: MediaReceipt
+    try {
+      const raw = await ctx.get("component-message", request.operationKeyHash)
+      if (raw === undefined) return base
+      receipt = captureComponentMediaMessageReceipt(raw)
+    } catch { return blocked("receipt-target-mismatch") }
+    if (receipt.applicationId !== ctx.applicationId || receipt.botId !== ctx.botId || receipt.channelId !== request.channelId
+      || receipt.action !== request.action || receipt.operationKeyHash !== request.operationKeyHash || request.action === "edit" && request.messageId !== receipt.resourceId) return blocked("receipt-target-mismatch")
+    if (!matchingDigest(mediaRequestIdentity(ctx.key, ctx.applicationId, ctx.botId, request), receipt.requestDigest)) return blocked("request-mismatch")
+    if (receipt.status !== "completed") return blocked(receipt.status === "pending" ? "operation-pending" : receipt.status === "failed" ? "operation-failed" : "operation-uncertain")
+    const id = receipt.resourceId
+    if (!id) return blocked("receipt-target-mismatch")
+    let readingMessage = false
+    try {
+      const { state } = await this.#mediaAuthority(ctx, request, "read")
+      if (state.guildId !== receipt.guildId) return blocked("receipt-target-mismatch")
+      readingMessage = true
+      const message = await ctx.read.getComponentMediaMessage(request.channelId, id, ctx.options)
+      readingMessage = false
+      const { snapshot, envelope } = this.#mediaObserved(ctx, request, state, message, id, null, false)
+      const scope = { applicationId: ctx.applicationId, botId: ctx.botId, channelId: request.channelId, guildId: state.guildId }
+      if (!verifyComponentMediaSource(ctx.key, ctx.buttonKey, scope, id, snapshot, receipt) || !receipt.sourceProofDigest || !receipt.effectProofDigest
+        || !matchingDigest(receipt.effectProofDigest, mediaEffectProof(ctx.key, receipt.sourceProofDigest, envelope))) throw mediaUnavailable()
+      if (receipt.routeHash) {
+        if (!ctx.sourceReader) throw mediaUnavailable()
+        const verifier = createComponentMediaButtonVerifier(ctx.key, ctx.buttonKey, { getComponentMediaButtonSource: ctx.sourceReader })
+        const source = await verifier.verifyMessage(scope, id, snapshot)
+        if (!source || stableString(source) !== stableString(receipt)) throw mediaUnavailable()
+      }
+      const last = captureComponentMediaMessageReceipt(await ctx.get("component-message", request.operationKeyHash))
+      if (stableString(last) !== stableString(receipt)) return blocked("receipt-target-mismatch")
+      this.#mediaLocal(ctx, request, state, null, true)
+      return { ...base, activityId: receipt.activityId, guildId: receipt.guildId, messageId: id, planDigest: receipt.planDigest,
+        receiptStatus: receipt.status, timestamp: receipt.timestamp, reason: null, requestMatched: true, readbackMatched: true,
+        status: "verified", url: discordMessageUrl(state.guildId, request.channelId, id) }
+    } catch (error) {
+      return { ...base, status: "drifted", reason: readingMessage && mediaStatus(error) === 404 ? "message-missing" : "message-state-mismatch" }
+    }
+  }
+
+  #mediaNoWriteResult(request: NormalizedComponentMediaMessageRequest, plan: ComponentMediaMessagePlan): ComponentMediaMessageResult {
+    if (plan.writeRequired || request.action !== "edit" || !request.messageId) throw mediaUnavailable()
+    const base = { layoutFormat: COMPONENT_MEDIA_FORMAT, action: request.action, channelId: request.channelId, guildId: plan.channel.guildId,
+      operationKeyHash: request.operationKeyHash, planDigest: plan.digest, schemaVersion: SCHEMA_VERSION } as const
+    return { ...base, activityId: null, messageId: request.messageId, status: "already-current", readbackMatched: true, responseMatched: true,
+      url: discordMessageUrl(base.guildId, base.channelId, request.messageId) }
+  }
+
+  #mediaMutation(request: NormalizedComponentMediaMessageRequest, fresh: MediaPrepared) {
+    const common = { components: fresh.compiled, uploads: Object.freeze(fresh.files.uploads.map(upload => Object.freeze(upload))),
+      allowedMentions: captureComponentMediaValue(discordAllowedMentions(request.notifyUserIds, request.notifyReplyAuthor)) }
+    return request.action === "create"
+      ? Object.freeze({ action: "create" as const, body: Object.freeze({ ...common, nonce: componentMessageNonce(request.channelId, request.operationKey),
+          ...(request.replyToMessageId ? { reply: Object.freeze({ guildId: fresh.plan.guild.id, messageId: request.replyToMessageId }) } : {}) }) })
+      : Object.freeze({ action: "edit" as const, body: Object.freeze({ ...common, retained: Object.freeze(fresh.files.files.flatMap(file => file.retainedId === null ? [] : [Object.freeze({ id: file.retainedId, filename: file.filename })])), flags: fresh.current!.flags }) })
+  }
+
+  async #mediaExecute(ctx: MediaContext, request: NormalizedComponentMediaMessageRequest, expectedDigest: string): Promise<ComponentMediaMessageResult> {
+    if (typeof expectedDigest !== "string" || !REVIEWED_PLAN_DIGEST_PATTERN.test(expectedDigest)) throw mediaUnavailable()
+    const create = request.action === "create" ? mediaReadPort(mediaMethod(this.#client, "createComponentMediaMessage")) : null
+    const edit = request.action === "edit" ? mediaReadPort(mediaMethod(this.#client, "editComponentMediaMessage")) : null
+    const reserve = mediaReadPort(mediaMethod(this.#operationStore, "reserve"))
+    const finish = mediaMethod(this.#operationStore, "finish")
+    const ensureRoute = request.review.requestButtons.length ? mediaMethod(this.#operationStore, "ensureComponentMediaButtonRoute") : null
+    const append = mediaMethod(this.#activityStore, "append")
+    const limit = mediaMethod(this.#limiter, "reserve")
+    const coordinate = this.#coordinator && mediaMethod(this.#coordinator, "run")
+    await this.#mediaUnspent(ctx, request)
+    const { plan } = await this.#mediaBuild(ctx, request)
+    if (expectedDigest !== plan.digest) this.#mediaFailure(ctx, new ComponentMessagePlanChangedError(expectedDigest, plan.digest))
+    if (!plan.writeRequired) return this.#mediaNoWriteResult(request, plan)
+    const base = { layoutFormat: COMPONENT_MEDIA_FORMAT, action: request.action, channelId: request.channelId, guildId: plan.channel.guildId,
+      operationKeyHash: request.operationKeyHash, planDigest: plan.digest, schemaVersion: SCHEMA_VERSION } as const
+    if (!coordinate) throw mediaUnavailable()
+    let entered = false
+    let active = true
+    let result: ComponentMediaMessageResult | undefined
+    const targets = [writeResourceTarget("channel", request.channelId)]
+    if (request.messageId) targets.push(writeResourceTarget("message", request.messageId))
+    try {
+      const returned = await coordinate({ kind: "component-message", operationKeyHash: request.operationKeyHash, planDigest: plan.digest, targets }, async () => {
+        if (entered || !active) throw mediaUnavailable()
+        entered = true
+        await this.#mediaUnspent(ctx, request)
+        const initial = await this.#mediaBuild(ctx, request)
+        if (initial.plan.digest !== expectedDigest) this.#mediaFailure(ctx, new ComponentMessagePlanChangedError(expectedDigest, initial.plan.digest))
+        const preflight = this.#mediaMutation(request, initial)
+        assertComponentMediaNativeInput(request.channelId, preflight.action, preflight.body)
+        limit(request.channelId)
+        const activityId = this.#randomId()
+        const pending = captureComponentMediaMessageReceipt({
+          kind: "component-message", schemaVersion: 3, status: "pending", action: request.action, applicationId: ctx.applicationId,
+          botId: ctx.botId, guildId: plan.channel.guildId, channelId: request.channelId, resourceId: request.messageId, timestamp: this.#mediaTime(),
+          operationKeyHash: request.operationKeyHash, planDigest: plan.digest, requestDigest: plan.requestDigest, activityId, routeHash: initial.signed.routeHash,
+          sourceProofDigest: null, effectProofDigest: null, verification: null, error: null,
+        })
+        captureNativeRequestOptions(ctx.options)
+        if (!active) throw mediaUnavailable()
+        const reservation = await reserve(pending)
+        if (!reservation || Object.keys(reservation).length !== 2 || reservation.created !== true || stableString(captureComponentMediaMessageReceipt(reservation.receipt)) !== stableString(pending)) {
+          this.#mediaFailure(ctx, new ComponentMessageOperationConflictError(Object.freeze({ status: "reservation-mismatch" })))
+        }
+        let ownershipLost = false
+        const owned = async () => {
+          try {
+            const stored = captureComponentMediaMessageReceipt(await ctx.get("component-message", request.operationKeyHash))
+            if (stableString(stored) !== stableString(pending)) throw mediaUnavailable()
+          } catch { ownershipLost = true; throw mediaUnavailable() }
+        }
+        const checked = async () => { await owned(); if (!active) throw mediaUnavailable(); captureNativeRequestOptions(ctx.options) }
+        const journal = (receipt: MediaReceipt) => append(activityEntry({
+          request, plan, activityId, timestamp: receipt.timestamp, messageId: receipt.status === "pending" || receipt.status === "failed" ? null : receipt.resourceId, status: receipt.status,
+          error: receipt.error, verification: receipt.verification,
+        }))
+        let dispatched = false, acknowledged = false, pendingAuditFailed = false
+        let messageId = request.messageId
+        let responseMatched: true | null = null, readbackMatched: true | null = null
+        let completed: MediaReceipt
+        try {
+          await checked()
+          try { await journal(pending) } catch { pendingAuditFailed = true; throw mediaUnavailable() }
+          await checked()
+          if (ensureRoute) { await ensureRoute(pending); await checked() }
+          const staged = await this.#mediaBuild(ctx, request, checked)
+          if (staged.plan.digest !== expectedDigest) throw mediaUnavailable()
+          await checked()
+          const fresh = await this.#mediaBuild(ctx, request, checked, staged.files)
+          if (fresh.plan.digest !== expectedDigest) throw mediaUnavailable()
+          const mutation = this.#mediaMutation(request, fresh)
+          await checked()
+          if (ensureRoute) { await ensureRoute(pending); await checked() }
+          this.#mediaLocal(ctx, request, fresh.state, fresh.current)
+          if (initial.plan.requestButtons.ingress && stableString(ctx.policy.assertNativeInteractionTargetAllowed(base.guildId, request.channelId)) !== stableString(initial.plan.requestButtons.ingress.authorizedUserIds)) throw mediaUnavailable()
+          if (!active) throw mediaUnavailable()
+          dispatched = true
+          const raw = mutation.action === "create" ? await create!(request.channelId, mutation.body, ctx.options) : await edit!(request.channelId, request.messageId!, mutation.body, ctx.options)
+          acknowledged = true
+          if (request.action === "create") messageId = canonicalComponentMediaId(raw.id)
+          if (!messageId) throw mediaUnavailable()
+          const beforeIds = fresh.current?.view.attachments.map(row => row.id) ?? []
+          const prove = (raw: DiscordMessage, mutation: boolean) => {
+            const observed = this.#mediaObserved(ctx, request, fresh.state, raw, messageId!, fresh.current, mutation)
+            const view = componentMediaResponseView(observed.snapshot)
+            if (!expectedMediaInventory(fresh.files.files, beforeIds, view.attachments)) throw mediaUnavailable()
+            const proof = componentMediaSourceProofDigest(ctx.key, ctx.buttonKey, pending, messageId!, fresh.signed.layout, observed.snapshot)
+            return { proof, envelope: observed.envelope }
+          }
+          const response = prove(raw, true)
+          responseMatched = true
+          const readback = prove(await ctx.read.getComponentMediaMessage(request.channelId, messageId, ctx.options), false)
+          if (stableString(response) !== stableString(readback)) throw mediaUnavailable()
+          readbackMatched = true
+          completed = captureComponentMediaMessageReceipt({ ...pending, status: "completed", resourceId: messageId, timestamp: this.#mediaTime(), verification: "match", sourceProofDigest: readback.proof, effectProofDigest: mediaEffectProof(ctx.key, readback.proof, readback.envelope) })
+          await checked()
+        } catch (error) {
+          const statusCode = mediaStatus(error)
+          let failureAt: string | null = null
+          try { failureAt = this.#mediaTime() } catch { /* Preserve the pending operation when the clock is unavailable */ }
+          try { await owned() } catch { /* Ownership loss forbids terminal writes */ }
+          const definite = !dispatched || !acknowledged && statusCode !== null && statusCode < 500 && statusCode !== 408 && statusCode !== 429
+          const status = !ownershipLost && definite ? "failed" : "uncertain"
+          const errorCode = mediaErrorCode(error)
+          if (status === "failed" && request.action === "create") messageId = null
+          let operationRecordError: string | null = null, activityRecordError: string | null = null
+          if (ownershipLost || !failureAt) operationRecordError = "ComponentMessageEvidenceError"
+          else {
+            const failure = captureComponentMediaMessageReceipt({ ...pending, status, resourceId: messageId, timestamp: failureAt, error: errorCode })
+            try { await finish(failure) } catch { operationRecordError = "OperationStoreError" }
+            try { await journal(failure) } catch { activityRecordError = "ActivityLogError" }
+          }
+          this.#mediaFailure(ctx, new ComponentMessageExecutionError("Discord component media execution did not complete", captureComponentMediaValue({
+            ...base, activityId, status: pendingAuditFailed && status === "failed" ? "blocked-audit-failed" : status, messageId, responseMatched, readbackMatched, operationRecordError, activityRecordError, error: errorCode,
+          })))
+        }
+        const verified: ComponentMediaMessageResult = { ...base, activityId, messageId: messageId!, status: "completed", responseMatched: true, readbackMatched: true,
+          url: discordMessageUrl(base.guildId, request.channelId, messageId!) }
+        try {
+          await finish(completed)
+          if (stableString(captureComponentMediaMessageReceipt(await ctx.get("component-message", request.operationKeyHash))) !== stableString(completed)) throw mediaUnavailable()
+        } catch {
+          let activityRecordError: string | null = null
+          try {
+            await journal({ ...pending, status: "uncertain", resourceId: messageId, timestamp: completed.timestamp, error: "OperationStoreError" })
+          } catch { activityRecordError = "ActivityLogError" }
+          this.#mediaFailure(ctx, new ComponentMessageExecutionError("Discord component media terminal receipt failed", captureComponentMediaValue({
+            ...verified, status: "completed-operation-record-failed", operationRecordError: "OperationStoreError", activityRecordError,
+          })))
+        }
+        try { await journal(completed) } catch {
+          this.#mediaFailure(ctx, new ComponentMessageExecutionError("Discord component media terminal activity failed", captureComponentMediaValue({
+            ...verified, status: "completed-audit-failed", activityRecordError: "ActivityLogError",
+          })))
+        }
+        result = captureComponentMediaValue(verified)
+        return result
+      })
+      if (!result || returned !== result) throw mediaUnavailable()
+      return result
+    } finally { active = false }
+  }
+
 
   async #buildPlan(
     applicationId: string,
@@ -1662,30 +2201,46 @@ export class ComponentMessageService {
     return { plan, state }
   }
 
+  plan(applicationId: string, botId: string, intent: ComponentMessageContentIntentStatus, request: ComponentMediaMessageRequest, options?: RequestOptions): Promise<ComponentMediaMessagePlan>
+  plan(applicationId: string, botId: string, intent: ComponentMessageContentIntentStatus, request: ComponentMessageRequest, options?: RequestOptions): Promise<ComponentMessagePlan>
+  plan(applicationId: string, botId: string, intent: ComponentMessageContentIntentStatus, request: ComponentMessageRequest | ComponentMediaMessageRequest, options?: RequestOptions): Promise<ComponentMessagePlan | ComponentMediaMessagePlan>
   plan(
     applicationId: string,
     botId: string,
     intent: ComponentMessageContentIntentStatus,
-    request: ComponentMessageRequest,
+    request: ComponentMessageRequest | ComponentMediaMessageRequest,
     options: RequestOptions = {},
-  ): Promise<ComponentMessagePlan> {
+  ): Promise<ComponentMessagePlan | ComponentMediaMessagePlan> {
+    if (hasComponentMediaSelection(request)) {
+      const normalized = normalizeComponentMediaMessageRequest(request)
+      const context = this.#mediaContext(applicationId, botId, intent, options)
+      return this.#mediaBoundary(context, () => this.#mediaPlan(context, normalized))
+    }
     return this.#buildPlan(
       applicationId,
       botId,
       intent,
-      normalizeComponentMessageRequest(request),
+      normalizeComponentMessageRequest(request as ComponentMessageRequest),
       options,
     ).then(({ plan }) => plan)
   }
 
+  verify(applicationId: string, botId: string, intent: ComponentMessageContentIntentStatus, request: ComponentMediaMessageRequest, options?: RequestOptions): Promise<ComponentMediaMessageVerificationResult>
+  verify(applicationId: string, botId: string, intent: ComponentMessageContentIntentStatus, request: ComponentMessageRequest, options?: RequestOptions): Promise<ComponentMessageVerificationResult>
+  verify(applicationId: string, botId: string, intent: ComponentMessageContentIntentStatus, request: ComponentMessageRequest | ComponentMediaMessageRequest, options?: RequestOptions): Promise<ComponentMessageVerificationResult | ComponentMediaMessageVerificationResult>
   async verify(
     applicationId: string,
     botId: string,
     intent: ComponentMessageContentIntentStatus,
-    request: ComponentMessageRequest,
+    request: ComponentMessageRequest | ComponentMediaMessageRequest,
     options: RequestOptions = {},
-  ): Promise<ComponentMessageVerificationResult> {
-    const normalized = normalizeComponentMessageRequest(request)
+  ): Promise<ComponentMessageVerificationResult | ComponentMediaMessageVerificationResult> {
+    if (hasComponentMediaSelection(request)) {
+      const normalized = normalizeComponentMediaMessageRequest(request)
+      const context = this.#mediaContext(applicationId, botId, intent, options)
+      return this.#mediaBoundary(context, () => this.#mediaVerify(context, normalized))
+    }
+    const normalized = normalizeComponentMessageRequest(request as ComponentMessageRequest)
     this.#policy.assertComponentLinkOrigins(normalized.review.linkOrigins)
     if (intent !== "enabled") {
       throw evidenceError(
@@ -1736,7 +2291,7 @@ export class ComponentMessageService {
         planDigest: null,
         readbackMatched: false,
         reason: "request-mismatch",
-        receiptStatus: receipt.status,
+        receiptStatus: receipt.schemaVersion === 3 ? null : receipt.status,
         requestMatched: false,
         status: "blocked",
         timestamp: null,
@@ -1900,15 +2455,38 @@ export class ComponentMessageService {
     }
   }
 
+  async executeMediaNoWrite(applicationId: string, botId: string, intent: ComponentMessageContentIntentStatus, input: ComponentMediaMessageRequest, expectedDigest: string, options: RequestOptions = {}): Promise<ComponentMediaMessageResult> {
+    const request = normalizeComponentMediaMessageRequest(input)
+    if (request.action !== "edit" || typeof expectedDigest !== "string" || !REVIEWED_PLAN_DIGEST_PATTERN.test(expectedDigest)) throw mediaUnavailable()
+    const ctx = this.#mediaContext(applicationId, botId, intent, options)
+    return this.#mediaBoundary(ctx, async () => {
+      await this.#mediaUnspent(ctx, request)
+      const { plan, state, current } = await this.#mediaBuild(ctx, request)
+      if (plan.digest !== expectedDigest) this.#mediaFailure(ctx, new ComponentMessagePlanChangedError(expectedDigest, plan.digest))
+      const result = this.#mediaNoWriteResult(request, plan)
+      await this.#mediaUnspent(ctx, request)
+      this.#mediaLocal(ctx, request, state, current)
+      return result
+    })
+  }
+
+  execute(applicationId: string, botId: string, intent: ComponentMessageContentIntentStatus, request: ComponentMediaMessageRequest, expectedDigest: string, options?: RequestOptions): Promise<ComponentMediaMessageResult>
+  execute(applicationId: string, botId: string, intent: ComponentMessageContentIntentStatus, request: ComponentMessageRequest, expectedDigest: string, options?: RequestOptions): Promise<ComponentMessageResult>
+  execute(applicationId: string, botId: string, intent: ComponentMessageContentIntentStatus, request: ComponentMessageRequest | ComponentMediaMessageRequest, expectedDigest: string, options?: RequestOptions): Promise<ComponentMessageResult | ComponentMediaMessageResult>
   async execute(
     applicationId: string,
     botId: string,
     intent: ComponentMessageContentIntentStatus,
-    request: ComponentMessageRequest,
+    request: ComponentMessageRequest | ComponentMediaMessageRequest,
     expectedDigest: string,
     options: RequestOptions = {},
-  ): Promise<ComponentMessageResult> {
-    const normalized = normalizeComponentMessageRequest(request)
+  ): Promise<ComponentMessageResult | ComponentMediaMessageResult> {
+    if (hasComponentMediaSelection(request)) {
+      const normalized = normalizeComponentMediaMessageRequest(request)
+      const context = this.#mediaContext(applicationId, botId, intent, options)
+      return this.#mediaBoundary(context, () => this.#mediaExecute(context, normalized, expectedDigest))
+    }
+    const normalized = normalizeComponentMessageRequest(request as ComponentMessageRequest)
     const requestDigest = componentMessageRequestDigest(
       this.#verificationKey,
       applicationId,

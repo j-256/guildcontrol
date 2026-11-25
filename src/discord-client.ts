@@ -37,6 +37,9 @@ import {
 } from "./invite-target-change.js"
 import { encodeInviteTargetReplacementCsv } from "./invite-target-replacement.js"
 import { captureNativeRequestOptions } from "./native-request-options.js"
+import { componentMediaFilename, componentMediaUploadDescription, eligibleComponentMediaFlags } from "./component-media-validation.js"
+import { canonicalDiscordNotificationUserIds } from "./message-safety.js"
+import { assertCompiledComponentMediaLayout, captureComponentMediaValue, canonicalComponentMediaId, COMPONENT_MEDIA_LIMITS, type DiscordComponentMediaNode } from "./component-media-layout.js"
 import { assertCompiledGuildRichEmbedLayout, captureGuildRichEmbedValue, captureGuildRichEmbedRequestOptions, canonicalGuildRichEmbedId, GUILD_RICH_EMBED_LIMITS, type DiscordGuildRichEmbed } from "./guild-rich-embed.js"
 import { assertCompiledDirectRichEmbedLayout, captureDirectRichEmbedValue, DIRECT_RICH_EMBED_LIMITS, type DiscordDirectRichEmbed } from "./direct-rich-embed.js"
 import { canonicalGuildSecurityAuditId, captureGuildSecurityAuditRequestOptions, assertGuildSecurityAuditNotAborted, parseGuildSecurityAuditNativeJson, projectGuildSecurityEvidence, projectGuildSecurityInvites, GUILD_SECURITY_AUDIT_NATIVE_LIMITS, type GuildSecurityEvidence, type GuildSecurityInviteEvidence } from "./guild-security-audit-native.js"
@@ -133,6 +136,7 @@ import {
 } from "./application-activity-instance.js"
 import {
   assertCompiledComponentLayout,
+  DISCORD_COMPONENT_TYPES,
   type DiscordStaticComponent,
 } from "./component-layout.js"
 import {
@@ -1516,6 +1520,27 @@ export interface CreateComponentMessageInput {
   }
 }
 
+export interface ComponentMediaMessageUpload {
+  slot: number
+  bytes: Uint8Array
+  filename: string
+  description?: string
+}
+export interface CreateComponentMediaMessageInput {
+  allowedMentions: DiscordAllowedMentions
+  components: readonly DiscordComponentMediaNode[]
+  uploads: readonly ComponentMediaMessageUpload[]
+  nonce: string
+  reply?: { guildId: string; messageId: string }
+}
+export interface EditComponentMediaMessageInput {
+  allowedMentions: DiscordAllowedMentions
+  components: readonly DiscordComponentMediaNode[]
+  retained: readonly { id: string; filename: string }[]
+  uploads: readonly ComponentMediaMessageUpload[]
+  flags: number
+}
+
 export interface CreateGuildRichEmbedMessageInput {
   allowedMentions: DiscordAllowedMentions
   content?: string
@@ -2059,6 +2084,9 @@ const DIRECT_STATIC_EMBED_SNAPSHOT_LIMITS = Object.freeze({
 })
 
 const PRIVATE_OWN_DATA_RESPONSE_OPERATIONS: ReadonlySet<DiscordRestOperation> = new Set([
+  "create_component_media_message",
+  "edit_component_media_message",
+  "get_component_media_message",
   "create_guild_rich_embed_message",
   "edit_guild_rich_embed_message",
   "get_guild_rich_embed_message",
@@ -2072,6 +2100,9 @@ const PRIVATE_OWN_DATA_RESPONSE_OPERATIONS: ReadonlySet<DiscordRestOperation> = 
 ])
 
 const NUMERIC_PROVIDER_CODE_OPERATIONS: ReadonlySet<DiscordRestOperation> = new Set([
+  "create_component_media_message",
+  "edit_component_media_message",
+  "get_component_media_message",
   "create_guild_rich_embed_message",
   "edit_guild_rich_embed_message",
   "get_guild_rich_embed_message",
@@ -2143,6 +2174,9 @@ const NUMERIC_PROVIDER_CODE_OPERATIONS: ReadonlySet<DiscordRestOperation> = new 
 ])
 
 const CONTENT_SENSITIVE_REST_OPERATIONS: ReadonlySet<DiscordRestOperation> = new Set([
+  "create_component_media_message",
+  "edit_component_media_message",
+  "get_component_media_message",
   "create_guild_rich_embed_message",
   "edit_guild_rich_embed_message",
   "get_guild_rich_embed_message",
@@ -8329,7 +8363,7 @@ function attachmentEditArray(value: unknown): unknown[] {
     return descriptor.value as unknown
   })
 }
-function snapshotMessageAttachmentEdit(value: EditMessageAttachmentsInput): {
+function snapshotMessageAttachmentEdit(value: EditMessageAttachmentsInput, descriptionUnit: "utf16" | "media-code-points" = "utf16"): {
   retained: readonly Readonly<RetainedMessageAttachmentInput>[]
   uploads: readonly { slot: number; bytes: Uint8Array<ArrayBuffer>; filename: string; description?: string }[]
   content?: string
@@ -8365,9 +8399,12 @@ function snapshotMessageAttachmentEdit(value: EditMessageAttachmentsInput): {
       if (filename.normalize("NFC") !== filename || filenames.has(key)) throw new RangeError()
       filenames.add(key)
       if (Object.hasOwn(item, "description")) {
-        if (typeof item.description !== "string" || !item.description.trim() || item.description.length > DISCORD_LIMITS.attachmentDescriptionCharacters
-          || CHANNEL_FILE_MESSAGE_CONTROL_PATTERN.test(item.description)) throw new RangeError()
-        encodeURIComponent(item.description)
+        if (descriptionUnit === "media-code-points") componentMediaUploadDescription(item.description)
+        else {
+          if (typeof item.description !== "string" || !item.description.trim() || item.description.length > DISCORD_LIMITS.attachmentDescriptionCharacters
+            || CHANNEL_FILE_MESSAGE_CONTROL_PATTERN.test(item.description)) throw new RangeError()
+          encodeURIComponent(item.description)
+        }
       }
       return Object.freeze({ slot: item.slot, bytes: copied, filename, ...(Object.hasOwn(item, "description") ? { description: item.description as string } : {}) })
     })
@@ -8398,6 +8435,92 @@ function capturedAttachmentEditResponse(value: unknown): unknown {
     if (!result || typeof result !== "object" || Array.isArray(result)) throw new RangeError()
     return result
   } catch { throw new DiscordTransportError("Discord message attachment edit response evidence is unavailable", "discord-client-error") }
+}
+
+const COMPONENT_MEDIA_NATIVE_LIMITS = Object.freeze({ wireBytes: 12 * 1024 * 1024, responseBytes: COMPONENT_MEDIA_LIMITS.responseBytes })
+type ComponentMediaNativeSnapshot = Readonly<{
+  body: Readonly<Record<string, unknown>>
+  uploads: ReturnType<typeof snapshotMessageAttachmentEdit>["uploads"]
+}>
+function componentMediaNativeSnapshot(value: CreateComponentMediaMessageInput | EditComponentMediaMessageInput, channelId: string, create: boolean): ComponentMediaNativeSnapshot {
+  try {
+    assertAttachmentEditSerialization()
+    const input = attachmentEditOwnData(value, create ? ["allowedMentions", "components", "uploads", "nonce"] : ["allowedMentions", "components", "retained", "uploads", "flags"], create ? ["reply"] : [])
+    const components = captureComponentMediaValue(input.components)
+    assertCompiledComponentMediaLayout(components)
+    const allowedMentions = captureComponentMediaValue(input.allowedMentions) as DiscordAllowedMentions
+    assertAllowedMentions(allowedMentions)
+    if ("users" in allowedMentions) for (const id of allowedMentions.users) canonicalComponentMediaId(id)
+    if (allowedMentions.replied_user && (!create || !Object.hasOwn(input, "reply"))) throw new RangeError()
+    const retained = create ? [] : attachmentEditArray(input.retained).map(raw => {
+      const row = captureComponentMediaValue(attachmentEditOwnData(raw, ["id", "filename"]))
+      return { id: canonicalComponentMediaId(row.id), filename: componentMediaFilename(row.filename, false) }
+    })
+    const files = snapshotMessageAttachmentEdit({ retained: retained.map(({ id }) => ({ id })), uploads: input.uploads } as EditMessageAttachmentsInput, "media-code-points")
+    const names = [...retained, ...files.uploads].map(file => file.filename)
+    if (new Set(names.map(name => name.normalize("NFKC").toLocaleLowerCase("en-US"))).size !== names.length) throw new RangeError()
+    const textDisplays: string[] = []
+    const references = new Set<string>()
+    function visit(value: unknown): void {
+      if (!value || typeof value !== "object") return
+      if (Array.isArray(value)) { for (const item of value) visit(item); return }
+      if ("type" in value && value.type === DISCORD_COMPONENT_TYPES.textDisplay && "content" in value && typeof value.content === "string") textDisplays.push(value.content)
+      for (const [key, item] of Object.entries(value)) {
+        if (key === "url" && typeof item === "string" && item.startsWith("attachment://")) references.add(item.slice("attachment://".length))
+        else visit(item)
+      }
+    }
+    visit(components)
+    for (const file of files.uploads) {
+      componentMediaFilename(file.filename, true)
+      if (!references.has(file.filename)) throw new RangeError()
+    }
+    if ([...references].some(name => !names.includes(name))) throw new RangeError()
+    if ("users" in allowedMentions) canonicalDiscordNotificationUserIds(textDisplays.join("\n"), allowedMentions.users)
+    const body: Record<string, unknown> = Object.assign(Object.create(null) as Record<string, unknown>, {
+      allowed_mentions: allowedMentions,
+      attachments: [...files.retained.map(file => ({ id: file.id })), ...files.uploads.map(file => ({ id: String(file.slot), filename: file.filename, ...(Object.hasOwn(file, "description") ? { description: file.description } : {}) }))],
+      components,
+      flags: DISCORD_MESSAGE_FLAGS.isComponentsV2,
+    })
+    if (create) {
+      if (typeof input.nonce !== "string" || !/^[A-Za-z0-9_-]+$/u.test(input.nonce) || input.nonce.length > DISCORD_LIMITS.messageNonceCharacters) throw new RangeError()
+      body.enforce_nonce = true; body.nonce = input.nonce; body.tts = false
+      if (Object.hasOwn(input, "reply")) {
+        const reply = captureComponentMediaValue(attachmentEditOwnData(input.reply, ["guildId", "messageId"]))
+        body.message_reference = { channel_id: channelId, fail_if_not_exists: true, guild_id: canonicalComponentMediaId(reply.guildId), message_id: canonicalComponentMediaId(reply.messageId), type: DISCORD_MESSAGE_REFERENCE_TYPES.default }
+      }
+    } else {
+      if (!eligibleComponentMediaFlags(input.flags)) throw new RangeError()
+      body.flags = input.flags
+    }
+    if (Buffer.byteLength(JSON.stringify(body)) > COMPONENT_MEDIA_NATIVE_LIMITS.wireBytes) throw new RangeError()
+    return Object.freeze({ body: captureComponentMediaValue(body), uploads: files.uploads })
+  } catch { throw new RangeError("Discord component media input is invalid or unavailable") }
+}
+export function assertComponentMediaNativeInput(channelId: string, action: "create" | "edit", body: CreateComponentMediaMessageInput | EditComponentMediaMessageInput): void {
+  if (action !== "create" && action !== "edit") throw new RangeError("Discord component media action is invalid")
+  componentMediaNativeSnapshot(body, canonicalComponentMediaId(channelId), action === "create")
+}
+function captureComponentMediaNativeOptions(value: RequestOptions): Readonly<RequestOptions> {
+  try {
+    assertAttachmentEditSerialization()
+    if (!value || typeof value !== "object" || utilTypes.isProxy(value) || Object.getPrototypeOf(value) !== null && Object.getPrototypeOf(value) !== Object.prototype
+      || !Object.hasOwn(value, "signal") && "signal" in value) throw new RangeError()
+    return captureNativeRequestOptions(value)
+  } catch { throw new RangeError("Discord component media options are invalid or unavailable") }
+}
+function assertComponentMediaNativeNotAborted(options: Readonly<RequestOptions>): void {
+  const signal = Object.getOwnPropertyDescriptor(options, "signal")?.value as AbortSignal | undefined
+  if (signal && NATIVE_CREATION_SIGNAL_ABORTED.call(signal)) throw new DiscordTransportError("Discord component media request was cancelled", "cancelled")
+}
+function componentMediaNativeResponse(value: unknown): DiscordMessage {
+  try {
+    if (typeof value !== "string") throw new RangeError()
+    const result: unknown = captureComponentMediaValue(parseStrictConfigJson(value.endsWith("\n") ? value : `${value}\n`))
+    if (!result || typeof result !== "object" || Array.isArray(result)) throw new RangeError()
+    return result as DiscordMessage
+  } catch { throw new DiscordTransportError("Discord component media response is invalid or unavailable", "discord-client-error") }
 }
 
 function assertAttachmentFilename(filename: string): void {
@@ -17599,6 +17722,57 @@ export class DiscordClient {
         },
       },
     )
+  }
+
+  async #componentMediaRequest(operation: "create_component_media_message" | "edit_component_media_message" | "get_component_media_message", route: string, options: Readonly<RequestOptions>, snapshot?: ComponentMediaNativeSnapshot): Promise<DiscordMessage> {
+    assertComponentMediaNativeNotAborted(options)
+    const parameters: RequestParameters = Object.assign(Object.create(null) as RequestParameters, {
+      ...options,
+      automaticRateLimitRetry: false,
+      diagnosticRoute: operation === "create_component_media_message" ? "/channels/{channel.id}/messages" : "/channels/{channel.id}/messages/{message.id}",
+      expectedSuccessStatus: 200,
+      maxResponseBytes: COMPONENT_MEDIA_NATIVE_LIMITS.responseBytes,
+      responseFormat: "text",
+      suppressFailureCause: true,
+    })
+    if (snapshot && snapshot.uploads.length === 0) parameters.body = snapshot.body
+    else if (snapshot) {
+      try {
+        const form = new FormData()
+        form.set("payload_json", JSON.stringify(snapshot.body))
+        for (const file of snapshot.uploads) form.set(`files[${file.slot}]`, new Blob([file.bytes]), file.filename)
+        const request = new Request(`${this.#apiBaseUrl}${route}`, Object.assign(Object.create(null) as RequestInit, { method: DISCORD_REST_OPERATIONS[operation], body: form }))
+        const encoded = await ATTACHMENT_EDIT_ENCODE_MULTIPART.call(request)
+        assertComponentMediaNativeNotAborted(options)
+        if (ATTACHMENT_EDIT_BLOB_SIZE.call(encoded) > COMPONENT_MEDIA_NATIVE_LIMITS.wireBytes) throw new RangeError()
+        parameters.multipartBody = encoded
+      } catch {
+        assertComponentMediaNativeNotAborted(options)
+        throw new RangeError("Discord component media encoded body is invalid or exceeds the supported bound")
+      }
+    }
+    assertAttachmentEditSerialization()
+    assertComponentMediaNativeNotAborted(options)
+    const raw = await this.#request<unknown>(operation, route, parameters)
+    assertComponentMediaNativeNotAborted(options)
+    const result = componentMediaNativeResponse(raw)
+    assertComponentMediaNativeNotAborted(options)
+    return result
+  }
+
+  async createComponentMediaMessage(channelId: string, input: CreateComponentMediaMessageInput, options: RequestOptions = {}): Promise<DiscordMessage> {
+    const channel = canonicalComponentMediaId(channelId), snapshot = componentMediaNativeSnapshot(input, channel, true), capturedOptions = captureComponentMediaNativeOptions(options)
+    return this.#componentMediaRequest("create_component_media_message", `/channels/${channel}/messages`, capturedOptions, snapshot)
+  }
+
+  async editComponentMediaMessage(channelId: string, messageId: string, input: EditComponentMediaMessageInput, options: RequestOptions = {}): Promise<DiscordMessage> {
+    const channel = canonicalComponentMediaId(channelId), message = canonicalComponentMediaId(messageId), snapshot = componentMediaNativeSnapshot(input, channel, false), capturedOptions = captureComponentMediaNativeOptions(options)
+    return this.#componentMediaRequest("edit_component_media_message", `/channels/${channel}/messages/${message}`, capturedOptions, snapshot)
+  }
+
+  async getComponentMediaMessage(channelId: string, messageId: string, options: RequestOptions = {}): Promise<DiscordMessage> {
+    const channel = canonicalComponentMediaId(channelId), message = canonicalComponentMediaId(messageId), capturedOptions = captureComponentMediaNativeOptions(options)
+    return this.#componentMediaRequest("get_component_media_message", `/channels/${channel}/messages/${message}`, capturedOptions)
   }
 
   async createGuildRichEmbedMessage(channelId: string, input: CreateGuildRichEmbedMessageInput, options: RequestOptions = {}): Promise<DiscordMessage> {

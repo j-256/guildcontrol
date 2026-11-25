@@ -151,9 +151,12 @@ import {
   reviewComponentLayout,
   type ComponentLayoutInput,
 } from "../src/component-layout.js"
+import type { ConnectorService } from "../src/service.js"
 import type {
   ComponentMessagePlan,
   ComponentMessageRequest,
+  ComponentMessageResult,
+  ComponentMessageVerificationResult,
 } from "../src/component-message-service.js"
 import type { GuildRuntimeEmbedMessageRequest } from "../src/guild-rich-embed-message-service.js"
 import type { CommunityActivityService } from "../src/community-activity-service.js"
@@ -9805,6 +9808,7 @@ function fixturePolicy(): PolicyDescription {
     directMessageEditingEnabled: false,
     directMessageUserIds: [],
     embedMessageOrigins: [],
+    componentMediaOrigins: [],
     richEmbedMessagesReady: false,
     embedMessageChannelIds: [],
     embedMessagesEnabled: false,
@@ -13562,7 +13566,7 @@ function serviceFixture(overrides: {
         url: `https://discord.com/channels/${GUILD_ID}/${request.channelId}/${MESSAGE_ID}`,
       }
     },
-    async executeComponentMessage(request, planDigest) {
+    executeComponentMessage: (async (request: ComponentMessageRequest, planDigest: string): Promise<ComponentMessageResult> => {
       if (overrides.componentMessageError) throw overrides.componentMessageError
       calls.componentMessageExecute += 1
       const writeRequired = overrides.componentMessageWriteRequired ?? true
@@ -13581,7 +13585,7 @@ function serviceFixture(overrides: {
         status: writeRequired ? "completed" : "already-current",
         url: `https://discord.com/channels/${GUILD_ID}/${request.channelId}/${request.messageId ?? MESSAGE_ID}`,
       }
-    },
+    }) as ConnectorService["executeComponentMessage"],
     async executeEmbedMessage(request, planDigest) {
       if (overrides.embedMessageError) throw overrides.embedMessageError
       calls.embedMessageExecute += 1
@@ -15360,16 +15364,16 @@ function serviceFixture(overrides: {
         ? attachmentFilesPlan(request, overrides.attachmentPlanDigest || DIGEST)
         : attachmentPlan(request, overrides.attachmentPlanDigest || DIGEST)
     },
-    async planComponentMessage(request) {
+    planComponentMessage: (async (request: ComponentMessageRequest): Promise<ComponentMessagePlan> => {
       calls.componentMessagePlan += 1
       return componentMessagePlan(
         request,
         overrides.componentMessagePlanDigest || DIGEST,
         overrides.componentMessageWriteRequired ?? true,
       )
-    },
+    }) as ConnectorService["planComponentMessage"],
     planEmbedMessage,
-    async verifyComponentMessage(request) {
+    verifyComponentMessage: (async (request: ComponentMessageRequest): Promise<ComponentMessageVerificationResult> => {
       if (overrides.componentMessageVerificationError) {
         throw overrides.componentMessageVerificationError
       }
@@ -15401,7 +15405,7 @@ function serviceFixture(overrides: {
           ? `https://discord.com/channels/${GUILD_ID}/${request.channelId}/${messageId}`
           : null,
       }
-    },
+    }) as ConnectorService["verifyComponentMessage"],
     async verifyEmbedMessage(request) {
       if (overrides.embedMessageVerificationError) {
         throw overrides.embedMessageVerificationError
@@ -15435,10 +15439,10 @@ function serviceFixture(overrides: {
           : null,
       }
     },
-    previewComponentLayout(components, notifyUserIds) {
+    previewComponentLayout: ((components: readonly ComponentLayoutInput[], notifyUserIds?: readonly string[]) => {
       calls.componentMessagePreview += 1
       return reviewComponentLayout(components, notifyUserIds)
-    },
+    }) as ConnectorService["previewComponentLayout"],
     previewEmbedMessage(presentation, notifyUserIds) {
       calls.embedMessagePreview += 1
       return reviewEmbedPresentation(presentation, notifyUserIds)

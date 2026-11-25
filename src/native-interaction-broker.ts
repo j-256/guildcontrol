@@ -18,6 +18,11 @@ import {
   SCHEMA_VERSION,
 } from "./constants.js"
 import type { DiscordClient } from "./discord-client.js"
+import { URL as NativeURL } from "node:url"
+import { captureComponentMediaValue, componentMediaResponseView, snapshotComponentMediaResponse, COMPONENT_MEDIA_BUTTON_VERSION, type ComponentMediaResponseSnapshot, type ComponentMediaResolvedNode } from "./component-media-layout.js"
+import { eligibleComponentMediaFlags, ordinaryComponentMediaProvenance } from "./component-media-validation.js"
+import type { ComponentMediaButtonVerifier } from "./component-media-proof.js"
+import type { CompletedComponentMediaMessageReceipt } from "./operation-store.js"
 import { parseDiscordManagedComponentLayout } from "./component-layout.js"
 import {
   DiscordApiError,
@@ -184,6 +189,7 @@ export interface NativeInteractionBrokerStatus {
 }
 
 export interface NativeInteractionRequestButtonReadiness {
+  componentMediaProofVersion?: typeof COMPONENT_MEDIA_BUTTON_VERSION
   commandId: string | null
   commandVersion: string | null
   gatewayDelivery: "verified" | null
@@ -260,7 +266,9 @@ export interface NativeInteractionBrokerClient extends Pick<
   | "getMessage"
   | "getInteractionFollowup"
   | "listGuildApplicationCommands"
-> {}
+> {
+  getComponentMediaMessage?: DiscordClient["getComponentMediaMessage"]
+}
 
 export interface NativeInteractionScheduler {
   clearTimeout(handle: unknown): void
@@ -286,6 +294,7 @@ export interface NativeInteractionBrokerOptions {
   randomContinuationReference?: () => string
   randomReference?: () => string
   requestButtonKey: Uint8Array
+  componentMediaVerifier?: ComponentMediaButtonVerifier
   scheduler?: NativeInteractionScheduler
 }
 
@@ -307,13 +316,17 @@ interface ParsedInteraction {
 
 interface ParsedInteractionResult {
   interaction: ParsedInteraction
+  mediaSource?: ComponentMediaResponseSnapshot
   rejection: {
     category: "payload-invalid" | "scope-rejected"
     content: string
   } | null
 }
 
+type SourceValidationSlot = Readonly<{ userId: string }>
+
 interface StoredInteraction extends PendingNativeInteraction {
+  freshSourceSlot?: SourceValidationSlot
   ready: boolean
   requestButtonCustomId: string | null
   timer: unknown
@@ -606,15 +619,14 @@ interface ParsedRequestButtonSource {
   style: RequestButtonStyle
 }
 
-function parseRequestButtonSourceMessage(
+function requestButtonSourceEnvelope(
   input: unknown,
   applicationId: string,
   botId: string,
   guildId: string,
   channelId: string,
-  customId: string,
-  key: Uint8Array,
-): ParsedRequestButtonSource | undefined {
+  media: boolean,
+): Record<string, unknown> | undefined {
   const message = recordValue(input)
   const author = recordValue(message?.author)
   const messageId = snowflake(message?.id)
@@ -630,7 +642,7 @@ function parseRequestButtonSourceMessage(
     || message.webhook_id !== undefined
     || message.content !== ""
     || !Array.isArray(message.attachments)
-    || message.attachments.length !== 0
+    || !media && message.attachments.length !== 0
     || !Array.isArray(message.embeds)
     || message.embeds.length !== 0
     || !Array.isArray(message.components)
@@ -640,6 +652,14 @@ function parseRequestButtonSourceMessage(
     || message.poll !== undefined
     || message.tts !== false
   ) return undefined
+  return message
+}
+
+function parseRequestButtonSourceMessage(
+  input: unknown, applicationId: string, botId: string, guildId: string, channelId: string, customId: string, key: Uint8Array,
+): ParsedRequestButtonSource | undefined {
+  const message = requestButtonSourceEnvelope(input, applicationId, botId, guildId, channelId, false)
+  if (!message) return undefined
   try {
     const parsed = parseDiscordManagedComponentLayout(message.components, {
       key,
@@ -655,13 +675,42 @@ function parseRequestButtonSourceMessage(
       ? {
           index: button.index,
           label: button.label,
-          messageId,
+          messageId: message.id as string,
           style: button.style,
         }
       : undefined
   } catch {
     return undefined
   }
+}
+
+function parseComponentMediaButtonSourceMessage(
+  input: unknown, applicationId: string, botId: string, guildId: string, channelId: string, customId: string,
+): (ParsedRequestButtonSource & { snapshot: ComponentMediaResponseSnapshot }) | undefined {
+  try {
+    const message = requestButtonSourceEnvelope(captureComponentMediaValue(input), applicationId, botId, guildId, channelId, true)
+    if (!message || !eligibleComponentMediaFlags(message.flags) || !ordinaryComponentMediaProvenance(message, channelId, guildId)) return undefined
+    const snapshot = snapshotComponentMediaResponse(message.components, message.attachments, channelId)
+    const button = componentMediaResponseView(snapshot).requestButtons.find(value => value.customId === customId)
+    if (!button || button.disabled) return undefined
+    return { index: button.index, label: button.label, messageId: message.id as string, style: button.style, snapshot }
+  } catch { return undefined }
+}
+function isComponentMediaButton(value: unknown): value is string {
+  return typeof value === "string" && value.startsWith(`${COMPONENT_MEDIA_BUTTON_VERSION}.`)
+}
+function assertComponentMediaButtonOrigins(policy: ScopePolicy, snapshot: ComponentMediaResponseSnapshot): void {
+  const view = componentMediaResponseView(snapshot), origins = new Set<string>()
+  const visit = (nodes: readonly ComponentMediaResolvedNode[]): void => {
+    for (const node of nodes) {
+      if (node.kind === "container") visit(node.components)
+      else if (node.kind === "link-row") for (const button of node.buttons) origins.add(new NativeURL(button.url).origin)
+      else if (node.kind === "section" && node.accessory.kind === "link-button") origins.add(new NativeURL(node.accessory.url).origin)
+    }
+  }
+  visit(view.display.components)
+  policy.assertComponentLinkOrigins([...origins])
+  policy.assertComponentMediaOrigins(view.occurrences.flatMap(({ source }) => source.kind === "remote" ? [source.url] : []))
 }
 
 function parseInteraction(
@@ -672,12 +721,15 @@ function parseInteraction(
   commandByGuild: ReadonlyMap<string, DiscordApplicationCommand | undefined>,
   contract: NativeInteractionCommandContract,
 ): ParsedInteractionResult | undefined {
-  const interaction = recordValue(payload)
+  let captured: unknown
+  try { captured = captureComponentMediaValue(payload) } catch { return undefined }
+  const interaction = recordValue(captured)
   const data = recordValue(interaction?.data)
   const interactionType = interaction?.type
   if (
     interactionType === INTERACTION_TYPE_MESSAGE_COMPONENT
     && !isManagedRequestButtonCustomId(data?.custom_id)
+    && !isComponentMediaButton(data?.custom_id)
   ) return undefined
   const interactionId = snowflake(interaction?.id)
   const guildId = snowflake(interaction?.guild_id)
@@ -707,8 +759,11 @@ function parseInteraction(
   const managed = commandByGuild.get(guildId)
   if (interactionType === INTERACTION_TYPE_MESSAGE_COMPONENT) {
     const customId = typeof data?.custom_id === "string" ? data.custom_id : ""
+    const mediaSource = data?.component_type === COMPONENT_TYPE_BUTTON && isComponentMediaButton(customId)
+      ? parseComponentMediaButtonSourceMessage(interaction?.message, applicationId, botId, guildId, channelId, customId)
+      : undefined
     const source = data?.component_type === COMPONENT_TYPE_BUTTON
-      ? parseRequestButtonSourceMessage(
+      ? isComponentMediaButton(customId) ? mediaSource : parseRequestButtonSourceMessage(
           interaction?.message,
           applicationId,
           botId,
@@ -734,7 +789,7 @@ function parseInteraction(
       userId,
     }
     return source
-      ? { interaction: parsed, rejection: null }
+      ? { interaction: parsed, rejection: null, ...(mediaSource ? { mediaSource: mediaSource.snapshot } : {}) }
       : {
           interaction: parsed,
           rejection: {
@@ -900,6 +955,7 @@ export class NativeInteractionBroker implements NativeInteractionRuntime {
   readonly #listeners = new Set<NativeInteractionChangeListener>()
   readonly #maximumPending: number
   readonly #maximumSeen: number
+  readonly #validatingSources = new Set<SourceValidationSlot>()
   readonly #pending = new Map<string, StoredInteraction>()
   #phase: NativeInteractionBrokerPhase
   readonly #policy: ScopePolicy
@@ -907,6 +963,7 @@ export class NativeInteractionBroker implements NativeInteractionRuntime {
   readonly #randomContinuationReference: () => string
   readonly #randomReference: () => string
   readonly #requestButtonKey: Uint8Array
+  readonly #componentMediaVerifier: ComponentMediaButtonVerifier | undefined
   #rejected = 0
   #responded = 0
   readonly #scheduler: NativeInteractionScheduler
@@ -942,6 +999,7 @@ export class NativeInteractionBroker implements NativeInteractionRuntime {
     this.#randomReference = options.randomReference
       || (() => `iref_${randomBytes(16).toString("hex")}`)
     this.#requestButtonKey = new Uint8Array(options.requestButtonKey)
+    this.#componentMediaVerifier = options.componentMediaVerifier
     this.#scheduler = options.scheduler || defaultScheduler()
     this.#ttlMs = options.config.nativeInteractionTtlSeconds * 1_000
     for (const guildId of options.config.nativeInteractionGuildIds) {
@@ -1045,7 +1103,7 @@ export class NativeInteractionBroker implements NativeInteractionRuntime {
   }
 
   getStatus(): NativeInteractionBrokerStatus {
-    let validating = 0
+    let validating = this.#validatingSources.size
     for (const entry of this.#pending.values()) {
       if (!entry.ready) validating += 1
     }
@@ -1070,7 +1128,7 @@ export class NativeInteractionBroker implements NativeInteractionRuntime {
         ttlSeconds: this.#ttlMs / 1_000,
       },
       pending: {
-        count: this.#pending.size,
+        count: this.#pending.size + this.#validatingSources.size,
         validating,
       },
       continuations: {
@@ -1178,6 +1236,8 @@ export class NativeInteractionBroker implements NativeInteractionRuntime {
       && gatewayDeliveryVerified
       && command !== undefined
     return {
+      ...(this.#componentMediaVerifier?.version === COMPONENT_MEDIA_BUTTON_VERSION && typeof this.#client.getComponentMediaMessage === "function"
+        ? { componentMediaProofVersion: COMPONENT_MEDIA_BUTTON_VERSION } : {}),
       commandId: command?.id ?? null,
       commandVersion: command?.version ?? null,
       gatewayDelivery: ready ? "verified" : null,
@@ -1202,11 +1262,12 @@ export class NativeInteractionBroker implements NativeInteractionRuntime {
   }
 
   #activeCount(): number {
-    return this.#pending.size + this.#continuations.size + this.#inFlight.size
+    return this.#validatingSources.size + this.#pending.size + this.#continuations.size + this.#inFlight.size
   }
 
   #userActive(userId: string): number {
     let count = 0
+    for (const slot of this.#validatingSources) if (slot.userId === userId) count++
     for (const entry of this.#pending.values()) {
       if (entry.userId === userId) count += 1
     }
@@ -1352,13 +1413,37 @@ export class NativeInteractionBroker implements NativeInteractionRuntime {
       await this.#initialReject(interaction, STATIC_BUSY_RESPONSE, "capacity-rejected")
       return
     }
+    const createdAt = new Date(now)
+    const expiresAt = new Date(now + this.#ttlMs)
+    let mediaIngressReceipt: Readonly<CompletedComponentMediaMessageReceipt> | undefined
+    if (parsed.mediaSource) {
+      const slot = { userId: interaction.userId }
+      this.#validatingSources.add(slot)
+      try {
+        assertComponentMediaButtonOrigins(this.#policy, parsed.mediaSource)
+        if (this.#componentMediaVerifier?.version !== COMPONENT_MEDIA_BUTTON_VERSION || typeof this.#client.getComponentMediaMessage !== "function"
+          || interaction.sourceMessageId === null || interaction.requestButtonCustomId === null) throw new RangeError()
+        const receipt = await this.#componentMediaVerifier.verify({ applicationId: this.#applicationId, botId: this.#botId, guildId: interaction.guildId, channelId: interaction.channelId }, interaction.sourceMessageId, parsed.mediaSource, interaction.requestButtonCustomId)
+        if (!receipt || receipt.status !== "completed" || receipt.sourceProofDigest === null) throw new RangeError()
+        mediaIngressReceipt = receipt as Readonly<CompletedComponentMediaMessageReceipt>
+        this.#policy.assertNativeInteractionAllowed(interaction.guildId, interaction.channelId, interaction.userId)
+        assertComponentMediaButtonOrigins(this.#policy, parsed.mediaSource)
+      } catch {
+        mediaIngressReceipt = undefined
+      } finally {
+        this.#validatingSources.delete(slot)
+      }
+      if (this.#closed) return
+      if (!mediaIngressReceipt || this.#now().getTime() >= expiresAt.getTime()) {
+        await this.#initialReject(interaction, STATIC_REQUEST_BUTTON_VALIDATION_RESPONSE, "request-button-evidence-invalid")
+        return
+      }
+    }
     const reference = this.#randomReference()
     if (!INTERACTION_REFERENCE_PATTERN.test(reference) || this.#pending.has(reference)) {
       await this.#initialReject(interaction, STATIC_BUSY_RESPONSE, "reference-unavailable")
       return
     }
-    const createdAt = this.#now()
-    const expiresAt = new Date(createdAt.getTime() + this.#ttlMs)
     const entry: StoredInteraction = {
       ...interaction,
       createdAt: createdAt.toISOString(),
@@ -1421,7 +1506,11 @@ export class NativeInteractionBroker implements NativeInteractionRuntime {
         ),
         interaction.source === "request-button"
           && interaction.sourceMessageId !== null
-          ? this.#client.getMessage(
+          ? parsed.mediaSource ? this.#client.getComponentMediaMessage!(
+              interaction.channelId,
+              interaction.sourceMessageId,
+              { signal: this.#lifecycleAbortController.signal },
+            ) : this.#client.getMessage(
               interaction.channelId,
               interaction.sourceMessageId,
               { signal: this.#lifecycleAbortController.signal },
@@ -1477,9 +1566,12 @@ export class NativeInteractionBroker implements NativeInteractionRuntime {
       }
     }
     if (!category && interaction.source === "request-button") {
+      const mediaSource = parsed.mediaSource && interaction.requestButtonCustomId !== null
+        ? parseComponentMediaButtonSourceMessage(sourceMessage, this.#applicationId, this.#botId, interaction.guildId, interaction.channelId, interaction.requestButtonCustomId)
+        : undefined
       const source = interaction.requestButtonCustomId === null
         ? undefined
-        : parseRequestButtonSourceMessage(
+        : parsed.mediaSource ? mediaSource : parseRequestButtonSourceMessage(
             sourceMessage,
             this.#applicationId,
             this.#botId,
@@ -1497,14 +1589,41 @@ export class NativeInteractionBroker implements NativeInteractionRuntime {
       ) {
         category = "request-button-evidence-invalid"
       }
+      if (!category && parsed.mediaSource) {
+        const slot: SourceValidationSlot = { userId: interaction.userId }
+        entry.freshSourceSlot = slot
+        try {
+          if (!mediaSource || !mediaIngressReceipt || !this.#componentMediaVerifier || interaction.requestButtonCustomId === null) throw new RangeError()
+          assertComponentMediaButtonOrigins(this.#policy, mediaSource.snapshot)
+          const receipt = await this.#componentMediaVerifier.verify({ applicationId: this.#applicationId, botId: this.#botId, guildId: interaction.guildId, channelId: interaction.channelId }, mediaSource.messageId, mediaSource.snapshot, interaction.requestButtonCustomId)
+          if (!receipt || receipt.operationKeyHash !== mediaIngressReceipt.operationKeyHash || receipt.sourceProofDigest !== mediaIngressReceipt.sourceProofDigest) throw new RangeError()
+          this.#policy.assertNativeInteractionAllowed(interaction.guildId, interaction.channelId, interaction.userId)
+          assertComponentMediaButtonOrigins(this.#policy, mediaSource.snapshot)
+        } catch {
+          category = "request-button-evidence-invalid"
+        } finally {
+          delete entry.freshSourceSlot
+          if (this.#validatingSources.delete(slot)) this.#emit("status")
+        }
+      }
     }
+    if (this.#closed || this.#pending.get(reference) !== entry) return
+    if (parsed.mediaSource && this.#now().getTime() >= expiresAt.getTime()) { await this.#expire(reference); return }
     if (!category) {
       try {
         await this.#appendActivity(entry, "accepted")
-        this.#accepted += 1
       } catch {
         category = "activity-unavailable"
       }
+      if (this.#closed || this.#pending.get(reference) !== entry) return
+      if (!category && parsed.mediaSource) {
+        try {
+          this.#policy.assertNativeInteractionAllowed(interaction.guildId, interaction.channelId, interaction.userId)
+          assertComponentMediaButtonOrigins(this.#policy, parsed.mediaSource)
+        } catch { category = "scope-rejected" }
+      }
+      if (parsed.mediaSource && this.#now().getTime() >= expiresAt.getTime()) { await this.#expire(reference); return }
+      if (!category) this.#accepted += 1
     }
     if (this.#closed || this.#pending.get(reference) !== entry) return
     if (category) {
@@ -1560,6 +1679,8 @@ export class NativeInteractionBroker implements NativeInteractionRuntime {
     const entry = this.#pending.get(reference)
     if (!entry) return
     this.#pending.delete(reference)
+    // An expired entry can still own a source lookup until its verifier settles
+    if (entry.freshSourceSlot && !this.#closed) this.#validatingSources.add(entry.freshSourceSlot)
     if (entry.timer !== undefined) this.#scheduler.clearTimeout(entry.timer)
     this.#expired += 1
     this.#emit("pending")
@@ -2235,6 +2356,7 @@ export class NativeInteractionBroker implements NativeInteractionRuntime {
     if (this.#phase === "disabled" || this.#closed) return
     this.#closed = true
     this.#phase = "stopped"
+    this.#validatingSources.clear()
     this.#lifecycleAbortController.abort()
     for (const entry of this.#pending.values()) {
       entry.ready = false

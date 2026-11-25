@@ -247,6 +247,7 @@ export interface ConnectorConfig {
   channelMetadataIds: ReadonlySet<string>
   channelOrderingGuildIds: ReadonlySet<string>
   componentLinkOrigins: ReadonlySet<string>
+  componentMediaOrigins: ReadonlySet<string>
   deleteChannelIds: ReadonlySet<string>
   directMessageUserIds: ReadonlySet<string>
   embedMessageChannelIds: ReadonlySet<string>
@@ -654,6 +655,7 @@ export function loadConnectorConfigDocument(
     CONNECTOR_LIMITS.channelOrderingGuildAllowlist,
   )
   const componentLinkOrigins = configScope(document, "componentLinkOrigins")
+  const componentMediaOrigins = configScope(document, "componentMediaOrigins")
   const embedMessageOrigins = configScope(document, "embedMessageOrigins")
   const attachmentChannelIds = configScope(document, "attachmentChannelIds")
   const messageAttachmentEditChannelIds = configScope(document, "messageAttachmentEditChannelIds")
@@ -1855,6 +1857,7 @@ export function loadConnectorConfigDocument(
     channelMetadataIds,
     channelOrderingGuildIds,
     componentLinkOrigins,
+    componentMediaOrigins,
     deleteChannelIds,
     directMessageUserIds,
     embedMessageChannelIds,

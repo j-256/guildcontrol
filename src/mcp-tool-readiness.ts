@@ -975,12 +975,21 @@ function exactRequirement(
     return channel([
       "$.capabilities.interactions",
       "$.scopes.componentLinkOrigins",
+      "$.scopes.componentMediaOrigins",
       "$.scopes.interactionChannelIds",
       "$.scopes.mentionUserIds",
+      "$.capabilities.attachments",
+      "$.capabilities.messageAttachmentEditing",
+      "$.scopes.attachmentChannelIds",
+      "$.scopes.messageAttachmentEditChannelIds",
+      "$.storage.attachmentRoots",
+      "$.limits.attachmentMaxBytes",
     ], ["VIEW_CHANNEL", "READ_MESSAGE_HISTORY"], {
       conditions: [
         condition("direct-channel", ["SEND_MESSAGES"]),
         condition("thread-channel", ["SEND_MESSAGES_IN_THREADS"]),
+        condition("component-media-layout", ["EMBED_LINKS"]),
+        condition("component-media-upload", ["ATTACH_FILES"]),
       ],
       intents: [intent("MESSAGE_CONTENT", "required")],
       permissionMode: "conditional",
@@ -990,6 +999,7 @@ function exactRequirement(
     return channel([
       "$.capabilities.interactions",
       "$.scopes.componentLinkOrigins",
+      "$.scopes.componentMediaOrigins",
       "$.scopes.interactionChannelIds",
       "$.scopes.mentionUserIds",
     ], ["VIEW_CHANNEL", "READ_MESSAGE_HISTORY"], {

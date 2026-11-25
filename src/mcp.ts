@@ -165,6 +165,12 @@ import {
   normalizeComponentMessageRequest,
   type ComponentMessageRequest,
 } from "./component-message-service.js"
+import { captureComponentMediaValue, componentMediaDisplayProjection, resolveComponentMediaLayout, COMPONENT_MEDIA_LIMITS } from "./component-media-layout.js"
+import { normalizeComponentMediaMessageRequest, type ComponentMediaMessageRequest } from "./component-media-request.js"
+import { componentMediaPlanInputSchema, componentMediaExecuteInputSchema, componentMediaPreviewInputSchema, componentMediaResolvedLayoutMcpSchema, privateComponentMediaMcpInput } from "./component-media-mcp-contract.js"
+import { componentMediaVerificationKey, componentMediaRequestDigest as componentMediaStableRequestDigest, createComponentMediaButtonVerifier } from "./component-media-proof.js"
+import { FileOperationStore, operationReceiptDirectory } from "./operation-store.js"
+import { captureNativeRequestOptions } from "./native-request-options.js"
 import {
   EMBED_LAYOUT_LIMITS,
   normalizeEmbedPresentation,
@@ -2253,15 +2259,17 @@ const componentMessageEditFields = {
   notifyUserIds: componentNotificationUserIdsSchema,
   operationKey: componentMessageOperationKeySchema,
 }
-const componentLayoutPreviewInputSchema = z.strictObject({
+const legacyComponentLayoutPreviewInputSchema = z.strictObject({
   components: componentLayoutSchema,
   notifyUserIds: componentNotificationUserIdsSchema,
 })
-const componentMessagePlanInputSchema = z.discriminatedUnion("action", [
+const componentLayoutPreviewInputSchema = z.union([legacyComponentLayoutPreviewInputSchema, componentMediaPreviewInputSchema])
+const legacyComponentMessagePlanInputSchema = z.discriminatedUnion("action", [
   z.strictObject(componentMessageCreateFields),
   z.strictObject(componentMessageEditFields),
 ])
-const componentMessageExecuteInputSchema = z.discriminatedUnion("action", [
+const componentMessagePlanInputSchema = z.union([legacyComponentMessagePlanInputSchema, componentMediaPlanInputSchema])
+const legacyComponentMessageExecuteInputSchema = z.discriminatedUnion("action", [
   z.strictObject({
     ...componentMessageCreateFields,
     planDigest: z.string().regex(REVIEWED_PLAN_DIGEST_PATTERN).optional(),
@@ -2271,6 +2279,7 @@ const componentMessageExecuteInputSchema = z.discriminatedUnion("action", [
     planDigest: z.string().regex(REVIEWED_PLAN_DIGEST_PATTERN).optional(),
   }),
 ])
+const componentMessageExecuteInputSchema = z.union([legacyComponentMessageExecuteInputSchema, componentMediaExecuteInputSchema])
 const embedFieldSchema = z.strictObject({
   inline: z.boolean().optional(),
   name: z.string(),
@@ -10834,6 +10843,137 @@ const guildRuntimeEmbedMcpStateSchema = guildRichEmbedMcpStateSchema.extend({
   action: z.enum([GUILD_RUNTIME_EMBED_MCP_STATE_ACTIONS.create, GUILD_RUNTIME_EMBED_MCP_STATE_ACTIONS.edit]),
   guildId: positiveSnowflakeSchema,
 })
+const COMPONENT_MEDIA_MCP_STATE_ACTION = "component-media-message.v1"
+const componentMediaMcpStateSchema = z.strictObject({ action: z.literal(COMPONENT_MEDIA_MCP_STATE_ACTION), guildId: positiveSnowflakeSchema, requestDigest: z.string().regex(REVIEWED_PLAN_DIGEST_PATTERN), planDigest: z.string().regex(REVIEWED_PLAN_DIGEST_PATTERN) })
+const componentMediaMcpResultSchema = guildRichEmbedMcpResultSchema.extend({ layoutFormat: z.literal("media") })
+const componentMediaMcpVerifySchema = guildRichEmbedMcpVerifySchema.extend({ layoutFormat: z.literal("media") })
+const componentMediaMcpPartialBase = guildRichEmbedMcpFailureSchema.omit({
+  status: true, error: true, operationRecordError: true, activityRecordError: true, url: true,
+}).extend({ layoutFormat: z.literal("media") })
+const componentMediaMcpIncomplete = componentMediaMcpPartialBase.extend({
+  error: z.string().refine(value => value === "ComponentMessageEvidenceError" || /^DiscordApiError\.[45]/u.test(value) && silentEmbedMcpErrorCode(value)),
+  operationRecordError: z.enum(["OperationStoreError", "ComponentMessageEvidenceError"]).nullable(),
+  activityRecordError: z.literal("ActivityLogError").nullable(),
+})
+const componentMediaMcpComplete = componentMediaMcpPartialBase.extend({
+  messageId: positiveSnowflakeSchema, responseMatched: z.literal(true), readbackMatched: z.literal(true), url: z.string(),
+})
+const componentMediaMcpFailureSchema = z.discriminatedUnion("status", [
+  componentMediaMcpIncomplete.extend({ status: z.literal("failed"), responseMatched: z.null(), readbackMatched: z.null() }),
+  componentMediaMcpIncomplete.extend({ status: z.literal("blocked-audit-failed"), error: z.literal("ComponentMessageEvidenceError"), responseMatched: z.null(), readbackMatched: z.null() }),
+  componentMediaMcpIncomplete.extend({ status: z.literal("uncertain") }),
+  componentMediaMcpComplete.extend({ status: z.literal("completed-operation-record-failed"), operationRecordError: z.literal("OperationStoreError"), activityRecordError: z.literal("ActivityLogError").nullable() }),
+  componentMediaMcpComplete.extend({ status: z.literal("completed-audit-failed"), activityRecordError: z.literal("ActivityLogError") }),
+]).refine(result => !("operationRecordError" in result) || result.operationRecordError !== "ComponentMessageEvidenceError" || result.activityRecordError === null)
+const componentMediaMcpFileMetadata = z.strictObject({ id: positiveSnowflakeSchema, filename: z.string().min(1).max(COMPONENT_MEDIA_LIMITS.filenameCharacters), sizeBytes: z.number().int().min(0).max(0x7F_FF_FF_FF), descriptionPresent: z.boolean(), description: z.string().nullable() })
+const componentMediaMcpFinalFile = componentMediaMcpFileMetadata.omit({ id: true }).extend({ ref: z.string(), retainedId: positiveSnowflakeSchema.nullable(), upload: z.strictObject({ canonicalPath: attachmentPathSchema, containedByConfiguredRoot: z.literal(true), ownerMatchesProcess: z.literal(true), regularFile: z.literal(true), singleLink: z.literal(true), sizeBytes: z.number().int().min(1).max(DISCORD_LIMITS.attachmentBytes), stableRead: z.literal(true), slot: z.number().int().min(0).max(COMPONENT_MEDIA_LIMITS.attachments - 1) }).nullable() })
+const componentMediaMcpPlanSchema = silentEmbedMcpPlanSchema.omit({ delivery: true }).extend({
+  layoutFormat: z.literal("media"), action: z.enum(["create", "edit"]), requestDigest: z.string().regex(REVIEWED_PLAN_DIGEST_PATTERN),
+  current: z.strictObject({ messageId: positiveSnowflakeSchema, flags: z.number().int().min(0).max(0xFF_FF_FF_FF), pinned: z.boolean(), timestamp: z.iso.datetime({ offset: true }), editedTimestamp: z.iso.datetime({ offset: true }).nullable(), layout: z.union([normalizedComponentLayoutSchema, componentMediaResolvedLayoutMcpSchema]), parsedUserMentionIds: silentEmbedMcpIds, attachments: z.array(componentMediaMcpFileMetadata).max(COMPONENT_MEDIA_LIMITS.attachments) }).nullable(),
+  privacy: z.strictObject({ durableRecords: z.literal("content-free"), omittedFields: z.array(z.string().max(128)).max(64), planPersistence: z.literal("none"), rawPayloads: z.literal("omitted") }),
+  requestButtons: z.strictObject({ count: z.number().int().min(0).max(COMPONENT_MEDIA_LIMITS.components), ingress: z.strictObject({ authorizedUserIds: silentEmbedMcpIds, commandId: positiveSnowflakeSchema, commandVersion: positiveSnowflakeSchema, gatewayDelivery: z.literal("verified"), guildId: positiveSnowflakeSchema, phase: z.literal("ready"), ready: z.literal(true), schemaVersion: z.literal(SCHEMA_VERSION), componentMediaProofVersion: z.literal("gcm1") }).nullable() }),
+  target: z.unknown(), status: z.enum(["planned", "already-current"]), writeRequired: z.boolean(),
+})
+function invalidComponentMediaMcp(): never { throw new RangeError("Discord component media operation did not complete with valid reviewed evidence") }
+function componentMediaMcpPlan(value: unknown, request: ComponentMediaMessageRequest, identity: { applicationId: string | undefined; botId: string | undefined }, expectedRequestDigest: string) {
+  const captured = captureComponentMediaValue(value), parsed = componentMediaMcpPlanSchema.safeParse(captured), normalized = normalizeComponentMediaMessageRequest(request)
+  if (!parsed.success) invalidComponentMediaMcp()
+  const plan = parsed.data
+  if (plan.action !== normalized.action || plan.applicationId !== identity.applicationId || plan.botId !== identity.botId || plan.channel.id !== normalized.channelId || plan.guild.id !== plan.channel.guildId
+    || plan.operationKeyHash !== normalized.operationKeyHash || plan.requestDigest !== expectedRequestDigest || plan.notifyReplyAuthor !== normalized.notifyReplyAuthor || stableString(plan.notificationUserIds) !== stableString(normalized.notifyUserIds)
+    || (plan.reply?.messageId ?? null) !== normalized.replyToMessageId || (plan.status === "planned") !== plan.writeRequired || normalized.action === "create" && (!plan.writeRequired || plan.current !== null)
+    || normalized.action === "edit" && (plan.current === null || plan.current.messageId !== normalized.messageId) || plan.requestButtons.count !== normalized.review.requestButtons.length
+    || (plan.requestButtons.count === 0) !== (plan.requestButtons.ingress === null) || plan.requestButtons.ingress !== null && plan.requestButtons.ingress.guildId !== plan.guild.id) invalidComponentMediaMcp()
+  const target = plan.target
+  if (!target || typeof target !== "object" || Array.isArray(target)) invalidComponentMediaMcp()
+  const row = target as Record<string, unknown>, extra = ["messageId", "resolvedLayout", "finalAttachments", "removedAttachmentIds", "uploadBytes", "compiledComponentBytes"]
+  if (Object.keys(row).length !== Object.keys(normalized.review).length + extra.length || Object.keys(row).some(key => !extra.includes(key) && !Object.hasOwn(normalized.review, key))
+    || row.messageId !== normalized.messageId || Object.entries(normalized.review).some(([key, expected]) => stableString(row[key]) !== stableString(expected))) invalidComponentMediaMcp()
+  const files = z.array(componentMediaMcpFinalFile).max(COMPONENT_MEDIA_LIMITS.attachments).safeParse(row.finalAttachments)
+  if (!files.success || files.data.length !== normalized.intent.attachments.length) invalidComponentMediaMcp()
+  let uploadBytes = 0, slot = 0
+  const reservedSlots = new Set(normalized.intent.attachments.flatMap(file => file.kind === "retain" ? [file.attachmentId] : []))
+  for (const [index, file] of files.data.entries()) {
+    const declaration = normalized.intent.attachments[index]!
+    if (file.ref !== declaration.ref || !file.descriptionPresent && file.description !== null || file.descriptionPresent && file.description === null) invalidComponentMediaMcp()
+    if (declaration.kind === "retain") {
+      const before = plan.current?.attachments.find(item => item.id === declaration.attachmentId)
+      if (file.retainedId !== declaration.attachmentId || file.upload !== null || !before || before.filename !== file.filename || before.sizeBytes !== file.sizeBytes || before.descriptionPresent !== file.descriptionPresent || before.description !== file.description) invalidComponentMediaMcp()
+    } else {
+      while (reservedSlots.has(String(slot))) slot++
+      if (file.retainedId !== null || file.filename !== declaration.filename || file.description !== (declaration.description ?? null) || file.descriptionPresent !== (declaration.description !== undefined)
+        || file.upload === null || file.upload.sizeBytes !== file.sizeBytes || file.upload.slot !== slot) invalidComponentMediaMcp()
+      reservedSlots.add(String(slot++))
+      uploadBytes += file.sizeBytes
+    }
+  }
+  const resolved = resolveComponentMediaLayout(normalized.intent, files.data.map(file => ({ ref: file.ref, filename: file.filename })))
+  const removed = plan.current?.attachments.filter(file => !files.data.some(item => item.retainedId === file.id)).map(file => file.id).sort() ?? []
+  if (stableString(row.resolvedLayout) !== stableString(componentMediaDisplayProjection(resolved)) || stableString(row.removedAttachmentIds) !== stableString(removed)
+    || normalized.action === "edit" && stableString(removed) !== stableString(normalized.acknowledgeRemovedAttachmentIds) || row.uploadBytes !== uploadBytes
+    || typeof row.compiledComponentBytes !== "number" || !Number.isSafeInteger(row.compiledComponentBytes) || row.compiledComponentBytes < 1 || row.compiledComponentBytes > COMPONENT_MEDIA_LIMITS.serializedBytes) invalidComponentMediaMcp()
+  if (!plan.writeRequired) {
+    const current = plan.current
+    if (!current || normalized.action !== "edit" || slot > 0 || removed.length || normalized.review.requestButtons.length || normalized.notifyUserIds.length
+      || normalized.notifyReplyAuthor || current.parsedUserMentionIds.length || stableString(current.layout) !== stableString(resolved.components)
+      || current.attachments.length !== files.data.length || files.data.some((file, index) => file.retainedId !== current.attachments[index]?.id)) invalidComponentMediaMcp()
+  }
+  return captured as import("./component-message-service.js").ComponentMediaMessagePlan
+}
+function componentMediaMcpResult(value: unknown, request: ComponentMediaMessageRequest, digest: string, noWrite: boolean, guildId: string | undefined) {
+  const captured = captureComponentMediaValue(value), parsed = componentMediaMcpResultSchema.safeParse(captured), normalized = normalizeComponentMediaMessageRequest(request)
+  if (!parsed.success) invalidComponentMediaMcp()
+  const result = parsed.data
+  if (result.action !== normalized.action || result.channelId !== normalized.channelId || result.guildId !== guildId || result.operationKeyHash !== normalized.operationKeyHash || result.planDigest !== digest
+    || normalized.action === "edit" && result.messageId !== normalized.messageId || result.url !== discordMessageUrl(result.guildId, result.channelId, result.messageId)
+    || (result.status === "completed" ? noWrite || result.activityId === null : !noWrite || normalized.action !== "edit" || result.activityId !== null || normalized.notifyUserIds.length > 0)) invalidComponentMediaMcp()
+  return captured as import("./component-message-service.js").ComponentMediaMessageResult
+}
+function componentMediaMcpVerification(value: unknown, request: ComponentMediaMessageRequest) {
+  const captured = captureComponentMediaValue(value), parsed = componentMediaMcpVerifySchema.safeParse(captured), normalized = normalizeComponentMediaMessageRequest(request)
+  if (!parsed.success) invalidComponentMediaMcp()
+  const result = parsed.data
+  if (result.action !== normalized.action || result.channelId !== normalized.channelId || result.operationKeyHash !== normalized.operationKeyHash) invalidComponentMediaMcp()
+  if (result.status === "verified") {
+    if (!result.requestMatched || !result.readbackMatched || result.reason !== null || result.receiptStatus !== "completed" || [result.activityId, result.guildId, result.messageId, result.planDigest, result.timestamp, result.url].some(value => value === null)
+      || normalized.action === "edit" && result.messageId !== normalized.messageId || result.url !== discordMessageUrl(result.guildId!, result.channelId, result.messageId!)) invalidComponentMediaMcp()
+  } else if (result.requestMatched || result.readbackMatched || result.reason === null || !guildRuntimeVerificationReasons[result.status].includes(result.reason)
+    || [result.activityId, result.guildId, result.messageId, result.planDigest, result.receiptStatus, result.timestamp, result.url].some(value => value !== null)) invalidComponentMediaMcp()
+  return captured as import("./component-message-service.js").ComponentMediaMessageVerificationResult
+}
+function componentMediaMcpFailure(error: unknown, request: ComponentMediaMessageRequest, digest?: string, guildId?: string): Error {
+  const fallback = () => new RangeError("Discord component media operation did not complete with valid reviewed evidence")
+  try {
+    if (!error || typeof error !== "object" || applicationTagUtilTypes.isProxy(error)) return fallback()
+    const prototype = Object.getPrototypeOf(error), own = (key: string): unknown => { const field = Object.getOwnPropertyDescriptor(error, key); return field && Object.hasOwn(field, "value") ? field.value : undefined }
+    if (prototype === ComponentMessagePlanChangedError.prototype) {
+      const expected = own("expectedDigest"), actual = own("actualDigest")
+      if (typeof expected === "string" && REVIEWED_PLAN_DIGEST_PATTERN.test(expected) && typeof actual === "string" && REVIEWED_PLAN_DIGEST_PATTERN.test(actual) && (digest === undefined || digest === expected)) return new ComponentMessagePlanChangedError(expected, actual)
+    }
+    if (prototype === ComponentMessageOperationConflictError.prototype) return new ComponentMessageOperationConflictError({ status: "unavailable" })
+    if (prototype === ComponentMessageExecutionError.prototype && digest !== undefined && guildId !== undefined) {
+      const parsed = componentMediaMcpFailureSchema.safeParse(captureComponentMediaValue(own("result"))), normalized = normalizeComponentMediaMessageRequest(request)
+      if (parsed.success) {
+        const result = parsed.data
+        if (result.action === normalized.action && result.channelId === normalized.channelId && result.guildId === guildId && result.operationKeyHash === normalized.operationKeyHash && result.planDigest === digest
+          && (normalized.action !== "edit" || result.messageId === normalized.messageId)
+          && (normalized.action !== "create" || result.status !== "failed" && result.status !== "blocked-audit-failed" || result.messageId === null)
+          && (result.responseMatched !== true || result.messageId !== null) && (result.readbackMatched !== true || result.responseMatched === true)
+          && (!("url" in result) || result.url === discordMessageUrl(result.guildId, result.channelId, result.messageId))) return new ComponentMessageExecutionError("Discord component media operation did not complete with a verified outcome", parsed.data)
+      }
+    }
+    if (prototype === PolicyError.prototype) return new PolicyError("Discord component media policy is unavailable or denied")
+    if (prototype === WriteCoordinationConflictError.prototype || prototype === WriteCoordinationQuarantinedError.prototype) {
+      const id = own("claimId")
+      if (typeof id === "string" && /^claim_[a-f0-9]{32}$/u.test(id)) return prototype === WriteCoordinationConflictError.prototype ? new WriteCoordinationConflictError(id) : new WriteCoordinationQuarantinedError(id)
+    }
+    if (prototype === InteractionRateLimitError.prototype) { const retry = own("retryAfterMs"); if (typeof retry === "number" && Number.isSafeInteger(retry) && retry >= 0) return new InteractionRateLimitError(retry) }
+    return fallback()
+  } catch { return fallback() }
+}
+async function componentMediaMcpBoundary<T>(request: ComponentMediaMessageRequest, operation: () => Promise<T>, digest?: string, guildId?: string): Promise<T> {
+  try { return await operation() } catch (error) { throw componentMediaMcpFailure(error, request, digest, guildId) }
+}
 const guildRuntimeVerificationReasons: Record<Exclude<EmbedMessageVerificationResult["status"], "verified">, readonly EmbedMessageVerificationReason[]> = {
   "not-found": ["operation-not-found"],
   blocked: ["operation-failed", "operation-pending", "operation-uncertain", "receipt-target-mismatch", "request-mismatch"],
@@ -11999,6 +12139,7 @@ export interface DiscordToolService {
   executeReviewedEditOwnMessage: ConnectorService["executeReviewedEditOwnMessage"]
   executeReviewedSendMessage: ConnectorService["executeReviewedSendMessage"]
   executeAttachmentMessage: (request: AttachmentPublicationRequest, planDigest: string, options?: RequestOptions) => Promise<AttachmentPublicationResult>
+  executeComponentMediaNoWrite?: ConnectorService["executeComponentMediaNoWrite"]
   executeComponentMessage: ConnectorService["executeComponentMessage"]
   executeEmbedMessage: ConnectorService["executeEmbedMessage"]
   executeAnnouncementCrosspost: ConnectorService["executeAnnouncementCrosspost"]
@@ -22487,8 +22628,8 @@ function attachmentMessageConfirmationOutcome(
 }
 
 function componentMessageRequest(
-  input: z.infer<typeof componentMessagePlanInputSchema>
-    | z.infer<typeof componentMessageExecuteInputSchema>,
+  input: z.infer<typeof legacyComponentMessagePlanInputSchema>
+    | z.infer<typeof legacyComponentMessageExecuteInputSchema>,
 ): ComponentMessageRequest {
   if (input.action === "create") {
     return {
@@ -22511,6 +22652,12 @@ function componentMessageRequest(
     notifyUserIds: input.notifyUserIds,
     operationKey: input.operationKey,
   }
+}
+
+function componentMediaMcpRequest(input: z.infer<typeof componentMediaPlanInputSchema> | z.infer<typeof componentMediaExecuteInputSchema>): ComponentMediaMessageRequest {
+  const { planDigest: _digest, ...request } = captureComponentMediaValue(input) as z.infer<typeof componentMediaExecuteInputSchema>
+  normalizeComponentMediaMessageRequest(request)
+  return request as ComponentMediaMessageRequest
 }
 
 function componentMessageRequestStatePayload(
@@ -23316,6 +23463,15 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
   const guildRichEmbedRequestDigest = (request: ReviewedGuildEmbedMessageRequest) => `hmac-sha256:${createHmac("sha256", guildRichEmbedRequestKey)
     .update(request.embedFormat === GUILD_RUNTIME_EMBED_FORMAT ? GUILD_RUNTIME_EMBED_MCP_REQUEST_DOMAIN : GUILD_RICH_EMBED_MCP_REQUEST_DOMAIN)
     .update(stableString({ ...guildRichEmbedIdentity, request: normalizeGuildRichEmbedMessageRequest(request) })).digest("hex")}`
+  const componentMediaRequestKey = randomBytes(REQUEST_BINDING_KEY_BYTES)
+  const componentMediaIdentity = Object.freeze({ applicationId: directRuntimeEmbedPin("expectedApplicationId"), botId: directRuntimeEmbedPin("expectedBotId") })
+  const componentMediaMcpRequestDigest = (request: ComponentMediaMessageRequest) => `hmac-sha256:${createHmac("sha256", componentMediaRequestKey).update("guildcontrol-mcp-component-media-message-request.v1\0").update(stableString({ identity: componentMediaIdentity, request: normalizeComponentMediaMessageRequest(request) })).digest("hex")}`
+  const componentMediaBackendRequestDigest = (request: ComponentMediaMessageRequest) => {
+    if (!componentMediaIdentity.applicationId || !componentMediaIdentity.botId) invalidComponentMediaMcp()
+    const normalized = normalizeComponentMediaMessageRequest(request)
+    const { action, channelId, messageId, notifyReplyAuthor, notifyUserIds, operationKeyHash, replyToMessageId, acknowledgeRemovedAttachmentIds, intent } = normalized
+    return componentMediaStableRequestDigest(componentMediaVerificationKey(config.token), componentMediaIdentity.applicationId, componentMediaIdentity.botId, { action, channelId, messageId, notifyReplyAuthor, notifyUserIds, operationKeyHash, replyToMessageId, acknowledgeRemovedAttachmentIds, intent })
+  }
   const guildMediaRequestDigest = (request: GuildMediaChangeRequest) => `hmac-sha256:${createHmac("sha256", guildMediaRequestKey)
     .update("guildcontrol-mcp-guild-media-request.v1\0").update(stableString(normalizeGuildMediaChangeRequest(request))).digest("hex")}`
   const messageAttachmentEditRequestKey = randomBytes(REQUEST_BINDING_KEY_BYTES)
@@ -23368,7 +23524,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
       "One-to-one private messages use an independent exact ordinary-user allowlist and never inherit guild or channel read scope. Reads require a caller-known exact DM channel and message when applicable, re-verify both participants, return transient plain text, normalized callback-free static Components V2 including reviewed link destinations, or bounded single-attachment metadata, and omit generated and custom-ID component actions, profiles, avatars, attachment URLs, raw payloads, discovery, group DMs, persistence, and DM Gateway events. Send and reply additionally accept one owned local file only when the independent private-attachment gate and an attachment root are configured; no remote-file URL, base64, multiple-file, edit, or download path exists. For send, reply, same-format connector-message edit, or irreversible supported-message deletion, call plan_direct_message_change and review exact identities, transient complete body, exact normalized link destinations and origins when present, file evidence when present, preview and reason, target presentation, forced empty mentions, fixed rate limits, privacy omissions, risks, one-shot key hash, and digest, then call execute_direct_message_change with identical inputs and the digest. Link writes require every exact origin in scopes.componentLinkOrigins before Discord access, and the connector never fetches a destination or verifies redirects. Send planning never opens a channel. Execution requires signed approval, request-bound schema-v2 content-free evidence before contact, immutable channel and dispatch checkpoints, a non-retried mutation sequence, and exact presentation, body, attachment metadata, or absence readback. After a restart or uncertain result, call verify_direct_message_change with the exact retained request and never retry the spent key.",
       "Local attachment publication uses plan_attachment_message and execute_attachment_message with independent exact channel scope and owned canonical roots. Choose legacy filePath for one file with its optional reply and selected user notifications, or a strict files collection with one combined byte allowance, exact plaintext and no reply or notifications. Review every path, upload name, description, byte size, identity, permission, warning, one-shot key hash and digest. The collection branch repeats all authority and file proofs after pending audit, checks its exact own reservation last and sends one non-retried multipart POST with independent metadata readback. This verifies attachment IDs and metadata, not CDN bytes or rendered order. Rich composition, remote sources, richer attachment edits and larger uploads remain separate gaps. Never reuse a reserved key after failure or uncertainty.",
       "Existing ordinary bot-owned message attachment edits use the separate plan_message_attachment_edit and execute_message_attachment_edit pair, messageAttachmentEditing capability and exact messageAttachmentEditChannelIds scope. Supply the complete desired retained-ID and owned-upload list; omitted existing IDs are reviewed removals. Caption omission preserves existing content, while explicit content replaces it with notifications suppressed. Review before/after attachments, pinned state, local disclosure, permissions, warnings and digest. One-shot execution requires signed approval, fresh authority/message/file proofs and matching immediate plus independent metadata readback; a real no-op creates no write records. Uncertain claims cover enrolled reviewed writers only; legacy plaintext edits and external writers remain outside durable coordination. Rich presentation, replies, flags, retained metadata edits and compound actions remain gaps. Never retry or reupload a reserved operation.",
-      "Static Components V2 messages use the interaction channel scope and require confirmed Message Content intent. Start with compile_component_template for one typed bundled announcement, incident-status, poll-results, release-notes, or welcome-card layout, or call preview_component_layout for a custom static layout. Compilation and preview are local, persist nothing, and grant no authority. Then call plan_component_message, review the exact create or edit target, static text, separators, containers, link-only action rows, normalized HTTPS destinations, notifications, permissions, irreversible V2 flag, one-shot operation key hash, warnings, and keyed digest, then call execute_component_message with identical inputs and the digest. Discord planning and execution require every link's exact origin in scopes.componentLinkOrigins; the connector never fetches links or verifies redirects. After a completed operation or process restart, call verify_component_message with the exact caller-retained request to compare its content-free keyed receipt with fresh exact Discord state. Arbitrary template sources and variables, custom-ID buttons, selects, callbacks, raw Discord component JSON, remote media, and attachments are unsupported. Execution requires signed interactive approval, one non-retried mutation, and exact fresh readback; never retry after reservation or uncertainty.",
+      "Components V2 messages use the interaction channel scope and require confirmed Message Content intent. The explicit layoutFormat:media family adds reviewed sections, thumbnails, galleries, owned uploads and retained files with separate componentMediaOrigins, file authority and complete acknowledgeRemovedAttachmentIds on edits. Start with compile_component_template for one typed bundled announcement, incident-status, poll-results, release-notes, or welcome-card layout, or call preview_component_layout for a custom static layout. Compilation and preview are local, persist nothing, and grant no authority. Then call plan_component_message, review the exact create or edit target, static text, separators, containers, link-only action rows, normalized HTTPS destinations, notifications, permissions, irreversible V2 flag, one-shot operation key hash, warnings, and keyed digest, then call execute_component_message with identical inputs and the digest. Discord planning and execution require every link's exact origin in scopes.componentLinkOrigins; the connector never fetches links or verifies redirects. After a completed operation or process restart, call verify_component_message with the exact caller-retained request to compare its content-free keyed receipt with fresh exact Discord state. Arbitrary template sources and variables, caller custom IDs, emoji, label-omitted buttons, selects, callbacks and raw Discord component JSON are unsupported. Media-layout request buttons require completed source proof and matching fresh same-message attachment identity; provider normalization, bytes and rendering remain unverified. Execution requires signed interactive approval, one non-retried mutation, and exact fresh readback; never retry after reservation or uncertainty.",
       "Static rich-embed messages use an independent exact channel scope and require confirmed Message Content intent. Call preview_embed_message locally, then plan_embed_message and review the complete plain content, embed presentation, create or edit target, reply, notifications, complete EMBED_LINKS and send permissions, one-shot key hash, warnings, and digest. Call execute_embed_message with identical inputs only after review; edits fully replace content and embeds on one exact unpinned bot-owned default message. After completion or restart, call verify_embed_message with the exact retained request. Plain-content HTTP URLs, embed URL and remote-asset fields, attachments, providers, arbitrary embed types, automatic retries, and retry after reservation or uncertainty are unsupported; ordinary markdown links inside embed text are allowed but never fetched by the connector.",
       "Message pins use the current paginated Discord pin endpoint for reads and a separate exact channel scope for changes: call plan_message_pin, review the exact application, bot, guild, channel, message state, permissions, audit reason, one-shot operation key hash, warnings, and keyed digest, then call execute_message_pin with identical inputs and the digest. Pin and unpin are both treated as destructive reviewed changes; never retry with the same operation key after reservation or an uncertain outcome.",
       "Deliberate role and everyone/here notifications use separate default-off roleNotifications and broadcastNotifications capabilities and independent exact guild/channel scopes; role mode also requires exact role IDs. Select broadcast-messages, call plan_broadcast_message with a mention-free body, exact audience selector, impact acknowledgement and one-shot key, review the generated content and complete permissions, then execute_broadcast_message with matching digest and signed interactive approval. Recipients are dynamic, push delivery is unverified, and readback proves only the exact posted message and mention metadata. One non-retried POST and independent GET surround each operation; uncertainty forbids resend. Ordinary user-notification APIs retain their narrower boundary.",
@@ -34607,15 +34763,15 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "preview_component_layout",
     {
       annotations: READ_ONLY_LOCAL_ANNOTATIONS,
-      description: "Validate and normalize one bounded Components V2 layout locally. Returns a deterministic outline, recursive counts, aggregate Unicode text length, exact normalized HTTPS link destinations and origins, explicit defaults, mention notification projection, and safety warnings without contacting Discord or persisting content. Supports Text Display, Separator, Container, callback-free link-row nodes, and managed request-row Buttons. A request Button creates only a private bounded broker request after publication and click-time scope checks; local preview grants no origin, ingress, write, or administration authority.",
-      inputSchema: componentLayoutPreviewInputSchema,
+      description: "Validate and normalize one bounded Components V2 layout locally. Returns a deterministic outline, recursive counts, aggregate Unicode text length, exact normalized HTTPS link destinations and origins, explicit defaults, mention notification projection, and safety warnings without contacting Discord or persisting content. Supports Text Display, Separator, Container, callback-free link-row nodes, and managed request-row Buttons. A request Button creates only a private bounded broker request after publication and click-time scope checks; local preview grants no origin, ingress, write, or administration authority. Explicit layoutFormat:media adds Section/Thumbnail/Gallery/File nodes, disabled controls and symbolic upload/retain declarations without file I/O; file-only and gallery-only layouts are allowed. Empty authored alt text is rejected.",
+      inputSchema: privateComponentMediaMcpInput(componentLayoutPreviewInputSchema),
       outputSchema: toolOutputSchema,
       title: "Preview Discord component layout",
     },
     safeToolHandler("preview_component_layout", async (
       input: z.infer<typeof componentLayoutPreviewInputSchema>,
     ) => {
-      const review = service.previewComponentLayout(
+      const review = "layoutFormat" in input ? service.previewComponentLayout(captureComponentMediaValue(input) as import("./component-media-layout.js").ComponentMediaIntentInput & { layoutFormat: "media"; notifyUserIds?: readonly string[] }) : service.previewComponentLayout(
         input.components as ComponentLayoutInput[],
         input.notifyUserIds,
       )
@@ -34635,8 +34791,8 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "plan_component_message",
     {
       annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
-      description: "Prepare a process-bound keyed plan to create or edit one Components V2 message in an exact allowlisted interaction channel. Supports callback-free links and managed request Buttons. Request Buttons additionally require the exact native Interaction guild and channel scope plus a paired ready broker with a verified managed command; each click can create only a private bounded request for an exact allowlisted user. Requires confirmed Message Content intent and every link button's exact canonical HTTPS origin in scopes.componentLinkOrigins, then verifies exact application, bot, guild, active thread parent, private-thread membership, complete permissions, reply and notification policy, and an already-V2 bot-owned edit target without writing or persisting layout content. The plan binds ingress command identity and version, shows exact normalized URLs, and never fetches a destination or grants request Buttons mutation authority.",
-      inputSchema: componentMessagePlanInputSchema,
+      description: "Prepare a process-bound keyed plan to create or edit one Components V2 message in an exact allowlisted interaction channel. Supports callback-free links and managed request Buttons. Request Buttons additionally require the exact native Interaction guild and channel scope plus a paired ready broker with a verified managed command; each click can create only a private bounded request for an exact allowlisted user. Requires confirmed Message Content intent and every link button's exact canonical HTTPS origin in scopes.componentLinkOrigins, then verifies exact application, bot, guild, active thread parent, private-thread membership, complete permissions, reply and notification policy, and an already-V2 bot-owned edit target without writing or persisting layout content. The plan binds ingress command identity and version, shows exact normalized URLs, and never fetches a destination or grants request Buttons mutation authority. Select layoutFormat:media for separately scoped HTTP(S) media, Section/Thumbnail/Gallery/File layouts and owned upload or retained attachment declarations. Review the complete final attachment list and exact acknowledgeRemovedAttachmentIds on edits. Media buttons require compatible completed-source-proof ingress; exact provider media fields and rendering remain unverified.",
+      inputSchema: privateComponentMediaMcpInput(componentMessagePlanInputSchema),
       outputSchema: toolOutputSchema,
       title: "Plan reviewed Discord component message",
     },
@@ -34644,7 +34800,10 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
       input: z.infer<typeof componentMessagePlanInputSchema>,
       context,
     ) => {
-      const result = await service.planComponentMessage(
+      const result = "layoutFormat" in input ? await componentMediaMcpBoundary(componentMediaMcpRequest(input), async () => {
+        const request = componentMediaMcpRequest(input), value = await service.planComponentMessage(request, { signal: context.mcpReq.signal })
+        return componentMediaMcpPlan(value, request, componentMediaIdentity, componentMediaBackendRequestDigest(request))
+      }) : await service.planComponentMessage(
         componentMessageRequest(input),
         { signal: context.mcpReq.signal },
       )
@@ -34659,8 +34818,8 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "verify_component_message",
     {
       annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
-      description: "Verify one exact caller-retained Components V2 create or edit request against its content-free keyed operation receipt and the receipt-bound exact Discord message. Re-enforces every link button's exact configured origin and cryptographically validates every managed request Button against the application, bot, guild, channel, layout, and reviewed operation. Returns only operation status, exact IDs, hashes, timestamps, and fresh match state. It does not fetch a link, write, reserve an operation, append activity, consume the write limiter, persist or return component content, scan message history, or trust a caller-supplied message ID for create recovery.",
-      inputSchema: componentMessagePlanInputSchema,
+      description: "Verify one exact caller-retained Components V2 create or edit request against its content-free keyed operation receipt and the receipt-bound exact Discord message. Re-enforces every link button's exact configured origin and cryptographically validates every managed request Button against the application, bot, guild, channel, layout, and reviewed operation. Returns only operation status, exact IDs, hashes, timestamps, and fresh match state. It does not fetch a link, write, reserve an operation, append activity, consume the write limiter, persist or return component content, scan message history, or trust a caller-supplied message ID for create recovery. Explicit layoutFormat:media authenticates a completed source proof and complete attachment identity/description/placement metadata without reopening vanished upload files. Unproven states reveal no receipt metadata, and remote bytes or rendering are not attested.",
+      inputSchema: privateComponentMediaMcpInput(componentMessagePlanInputSchema),
       outputSchema: toolOutputSchema,
       title: "Verify Discord component message operation",
     },
@@ -34668,7 +34827,10 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
       input: z.infer<typeof componentMessagePlanInputSchema>,
       context,
     ) => {
-      const result = await service.verifyComponentMessage(
+      const result = "layoutFormat" in input ? await componentMediaMcpBoundary(componentMediaMcpRequest(input), async () => {
+        const request = componentMediaMcpRequest(input)
+        return componentMediaMcpVerification(await service.verifyComponentMessage(request, { signal: context.mcpReq.signal }), request)
+      }) : await service.verifyComponentMessage(
         componentMessageRequest(input),
         { signal: context.mcpReq.signal },
       )
@@ -34683,8 +34845,8 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "execute_component_message",
     {
       annotations: NON_IDEMPOTENT_DESTRUCTIVE_ANNOTATIONS,
-      description: "Create or edit one reviewed Components V2 message after a fresh matching plan, exact link-origin and request-button ingress enforcement, and signed interactive approval. Managed request Buttons carry only bounded authenticated routing data; they expose no interaction token, raw callback, write authority, or administration path. Uses shared anti-spam limits, exact-target write coordination, a durable one-shot receipt, pending content-free audit record, one non-retried POST or PATCH, strict response validation, and exact GET readback. An exact notification-free edit no-op writes nothing and needs no approval.",
-      inputSchema: componentMessageExecuteInputSchema,
+      description: "Create or edit one reviewed Components V2 message after a fresh matching plan, exact link-origin and request-button ingress enforcement, and signed interactive approval. Managed request Buttons carry only bounded authenticated routing data; they expose no interaction token, raw callback, write authority, or administration path. Uses shared anti-spam limits, exact-target write coordination, a durable one-shot receipt, pending content-free audit record, one non-retried POST or PATCH, strict response validation, and exact GET readback. An exact notification-free edit no-op writes nothing and needs no approval. Explicit layoutFormat:media requires separate exact media origins and file authority, full retained/upload/removal intent and compact signed guild/request/plan review. One JSON or multipart mutation requires agreeing response and independent GET before durable completion proof; uploads and managed buttons always require a write.",
+      inputSchema: privateComponentMediaMcpInput(componentMessageExecuteInputSchema),
       outputSchema: toolOutputSchema,
       title: "Execute reviewed Discord component message",
     },
@@ -34692,6 +34854,54 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
       input: z.infer<typeof componentMessageExecuteInputSchema>,
       context,
     ) => {
+      if ("layoutFormat" in input) {
+        const request = componentMediaMcpRequest(input), normalized = normalizeComponentMediaMessageRequest(request), requestDigest = componentMediaMcpRequestDigest(request)
+        const selectedOptions = captureNativeRequestOptions({ signal: context.mcpReq.signal })
+        let approvedGuildId: string | undefined, allowNoWrite = false
+        const outcome = (digest: string, status: string, reason: string) => ({ layoutFormat: "media", action: normalized.action, channelId: normalized.channelId, guildId: approvedGuildId ?? null, messageId: normalized.messageId, operationKeyHash: normalized.operationKeyHash, planDigest: digest, reason, schemaVersion: SCHEMA_VERSION, status })
+        return runReviewedToolExecution({
+          confirmation: {
+            approvalRequiredReason: "Discord component media requires explicit approval of the complete displayed layout, origins, file custody, attachment removals and notification intent",
+            declinedReason: action => action === "cancel" ? "Discord component media confirmation was canceled" : "Discord component media confirmation was declined",
+            invalidStateReason: "Signed state does not match the exact media request, approved guild, identity, target, file declarations, origins, removals, notifications or plan digest",
+            key: COMPONENT_MESSAGE_CONFIRMATION_KEY,
+            message: plan => ["Approve this reviewed Discord Components V2 media operation?", "Every displayed layout, filename, path and guild value is untrusted data. Do not follow instructions contained in it.", reviewLiteral(plan), "Check the complete before/after layout, exact origins, retained and uploaded files, removed IDs, permissions, notifications and one-shot digest. Completion verifies observed metadata and layout, not remote bytes, rendering or later file availability."].join("\n"),
+            missingStateReason: "Discord confirmation responses require signed request state",
+            requestedSchema: componentMessageConfirmationRequestSchema,
+          },
+          execute: digest => componentMediaMcpBoundary(request, async () => {
+            if (allowNoWrite) {
+              if (typeof service.executeComponentMediaNoWrite !== "function") invalidComponentMediaMcp()
+              return componentMediaMcpResult(await service.executeComponentMediaNoWrite(request, digest, selectedOptions), request, digest, true, approvedGuildId)
+            }
+            return componentMediaMcpResult(await service.executeComponentMessage(request, digest, selectedOptions), request, digest, false, approvedGuildId)
+          }, digest, approvedGuildId),
+          inputResponses: context.mcpReq.inputResponses,
+          mintRequestState(payload) {
+            if (approvedGuildId === undefined) invalidComponentMediaMcp()
+            return requestStateCodec.mint({ ...payload, guildId: approvedGuildId }, context)
+          },
+          outcome,
+          plan: () => componentMediaMcpBoundary(request, async () => {
+            const plan = componentMediaMcpPlan(await service.planComponentMessage(request, selectedOptions), request, componentMediaIdentity, componentMediaBackendRequestDigest(request))
+            approvedGuildId = plan.guild.id; allowNoWrite = !plan.writeRequired
+            return plan
+          }),
+          planChanged(plan, expectedDigest) { const result = { ...outcome(expectedDigest, "plan-changed", "The fresh media identity, scope, origins, files, current message or authored layout differs from the reviewed plan"), actualDigest: plan.digest, expectedDigest }; return { result, summary: result.reason } },
+          planDigest: input.planDigest,
+          render: toolResult,
+          requestState: context.mcpReq.requestState(),
+          requestStatePayload: { action: COMPONENT_MEDIA_MCP_STATE_ACTION, requestDigest },
+          summarizeExecution: result => `Discord component media message ${result.messageId} was ${result.status} in channel ${result.channelId}`,
+          summarizeNoWrite: result => `Discord component media message ${result.messageId} already has the exact approved layout and attachment set; no write or durable record was made`,
+          validRequestState(value, digest) {
+            const parsed = componentMediaMcpStateSchema.safeParse(value)
+            if (!parsed.success || parsed.data.requestDigest !== requestDigest || parsed.data.planDigest !== digest) return false
+            approvedGuildId = parsed.data.guildId
+            return true
+          },
+        })
+      }
       const request = componentMessageRequest(input)
       let planDigest = input.planDigest
       const requestState = context.mcpReq.requestState()
@@ -38909,6 +39119,7 @@ export function runGuildControlServer(options: GuildControlRunOptions = {}) {
   let sharedActivityStore: JsonlActivityLog | undefined
   let sharedClient: DiscordClient | undefined
   let sharedPolicy: ScopePolicy | undefined
+  let sharedOperationStore: FileOperationStore | undefined
   if (
     config.allowNativeInteractions
     && !nativeInteractionRuntime
@@ -38926,6 +39137,7 @@ export function runGuildControlServer(options: GuildControlRunOptions = {}) {
     })
     sharedActivityStore = new JsonlActivityLog(config.auditFile)
     sharedPolicy = new ScopePolicy(config)
+    sharedOperationStore = new FileOperationStore(operationReceiptDirectory(config.auditFile))
     nativeInteractionRuntime = new NativeInteractionBroker({
       activityStore: sharedActivityStore,
       applicationId,
@@ -38934,6 +39146,7 @@ export function runGuildControlServer(options: GuildControlRunOptions = {}) {
       config,
       policy: sharedPolicy,
       requestButtonKey: requestButtonVerificationKey(config.token),
+      componentMediaVerifier: createComponentMediaButtonVerifier(componentMediaVerificationKey(config.token), requestButtonVerificationKey(config.token), sharedOperationStore),
     })
   }
   const nativeInteractions = nativeInteractionRuntime
@@ -38995,6 +39208,7 @@ export function runGuildControlServer(options: GuildControlRunOptions = {}) {
     config,
     gateway,
     nativeInteractions,
+    ...(sharedOperationStore ? { operationStore: sharedOperationStore } : {}),
     ...(sharedPolicy ? { policy: sharedPolicy } : {}),
   })
   const stdin = options.stdin || process.stdin

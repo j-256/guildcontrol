@@ -1783,6 +1783,16 @@
           },
           "description": "Exact canonical HTTPS origin allowlist for Components V2 link buttons"
         },
+        "componentMediaOrigins": {
+          "maxItems": 64,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "maxLength": 2048,
+            "pattern": "^https?:\\/\\/[^/?#@\\s]+$"
+          },
+          "description": "Exact canonical HTTP(S) origin allowlist for reviewed Components V2 media; independent of link-button, embed and local-file authority"
+        },
         "deleteChannelIds": {
           "minItems": 0,
           "maxItems": 1000,
