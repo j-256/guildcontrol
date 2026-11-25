@@ -95,10 +95,12 @@ test("configuration recipes expose frozen catalog-derived requirements", () => {
   assert.deepEqual(guildStarter.toolNames, [
     "capture_guild_blueprint",
     "compile_guild_blueprint_starter",
+    "compile_guild_template_projection",
     "discover_discord_tools",
     "execute_guild_blueprint",
     "plan_guild_blueprint",
     "preview_guild_blueprint",
+    "preview_guild_layout",
     "search_guildcontrol_docs",
     "verify_guild_blueprint",
   ])
@@ -145,10 +147,12 @@ test("configuration recipes expose frozen catalog-derived requirements", () => {
   assert.deepEqual(guildBuilder.toolNames, [
     "capture_guild_blueprint",
     "compile_guild_blueprint_starter",
+    "compile_guild_template_projection",
     "discover_discord_tools",
     "execute_guild_blueprint",
     "plan_guild_blueprint",
     "preview_guild_blueprint",
+    "preview_guild_layout",
     "search_guildcontrol_docs",
     "verify_guild_blueprint",
   ])
