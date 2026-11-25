@@ -491,7 +491,7 @@ export const MCP_TOOL_CATALOG = Object.freeze({
     workflow: "component-message",
   },
   execute_embed_message: {
-    keywords: ["author link", "footer icon", "image", "media", "thumbnail", "url", "create", "edit", "embed", "execute", "field", "message", "rich", "silent"],
+    keywords: ["execution-now", "timestamp", "author link", "footer icon", "image", "media", "thumbnail", "url", "create", "edit", "embed", "execute", "field", "message", "rich", "silent"],
     toolset: "embed-messages",
     workflow: "embed-message",
   },
@@ -1289,7 +1289,7 @@ export const MCP_TOOL_CATALOG = Object.freeze({
     workflow: "component-message",
   },
   plan_embed_message: {
-    keywords: ["author link", "footer icon", "image", "media", "thumbnail", "url", "create", "edit", "embed", "field", "message", "plan", "review", "rich", "silent"],
+    keywords: ["execution-now", "timestamp", "author link", "footer icon", "image", "media", "thumbnail", "url", "create", "edit", "embed", "field", "message", "plan", "review", "rich", "silent"],
     toolset: "embed-messages",
     workflow: "embed-message",
   },
@@ -1631,7 +1631,7 @@ export const MCP_TOOL_CATALOG = Object.freeze({
     workflow: "component-message",
   },
   verify_embed_message: {
-    keywords: ["author link", "footer icon", "image", "media", "thumbnail", "url", "drift", "embed", "message", "receipt", "recover", "rich", "silent", "verify"],
+    keywords: ["execution-now", "timestamp", "author link", "footer icon", "image", "media", "thumbnail", "url", "drift", "embed", "message", "receipt", "recover", "rich", "silent", "verify"],
     toolset: "embed-messages",
     workflow: "embed-message",
   },
