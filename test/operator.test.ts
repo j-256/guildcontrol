@@ -320,6 +320,7 @@ function status(
       directMessageEditingEnabled: false,
       directMessageUserIds: [],
       embedMessageOrigins: [],
+      componentMediaOrigins: [],
       richEmbedMessagesReady: false,
       embedMessageChannelIds: [],
       embedMessagesEnabled: false,

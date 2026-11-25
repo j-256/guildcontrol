@@ -1,7 +1,7 @@
 import type { ConfigRecipeName } from "./config-recipes.js"
 import type { McpToolName } from "./observability-catalog.js"
 import type { SetupPresetName } from "./setup-presets.js"
-import { AUDITED_MIGRATION_SOURCE_DEFINITIONS, FORUM_MEDIA_STARTER_MIGRATION_INSTRUCTION } from "./migration-audited-releases.js"
+import { AUDITED_MIGRATION_SOURCE_DEFINITIONS, COMPONENT_MEDIA_MIGRATION_INSTRUCTION, FORUM_MEDIA_STARTER_MIGRATION_INSTRUCTION } from "./migration-audited-releases.js"
 
 export const MIGRATION_SOURCE_IDS = Object.freeze([
   "cappyeo@0.25.0",
@@ -819,7 +819,7 @@ const CAPPYEO_GROUPS = Object.freeze([
   {
     disposition: "review-required",
     id: "components",
-    instruction: "Compile a typed bundled template when it fits or rebuild the bounded layout locally, inspect every link destination, configure each exact canonical HTTPS origin, then review, execute, and verify the exact message operation.",
+    instruction: "Compile a typed bundled template when it fits or rebuild the bounded layout locally, inspect every link destination, configure each exact canonical HTTPS origin, then review, execute, and verify the exact message operation." + COMPONENT_MEDIA_MIGRATION_INSTRUCTION,
     outcome: "Components v2 composition and delivery",
     recipes: ["channel-publisher"],
     sourcePrefixes: ["components_v2_"],

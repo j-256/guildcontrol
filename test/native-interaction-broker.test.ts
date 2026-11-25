@@ -1,5 +1,11 @@
 import assert from "node:assert/strict"
 import test from "node:test"
+import { mkdtemp, rm } from "node:fs/promises"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { compileComponentMediaLayout, normalizeComponentMediaIntent, snapshotComponentMediaResponse } from "../src/component-media-layout.js"
+import { componentMediaSourceProofDigest, componentMediaVerificationKey, createComponentMediaButtonVerifier, signComponentMediaButtons, type ComponentMediaButtonVerifier } from "../src/component-media-proof.js"
+import { FileOperationStore, type ComponentMediaMessageOperationReceipt } from "../src/operation-store.js"
 
 import type { ActivityEntry, ActivityStore } from "../src/activity-log.js"
 import {
@@ -225,6 +231,7 @@ function policy(options: {
   enabled?: boolean
   guilds?: readonly string[]
   users?: readonly string[]
+  mediaOrigins?: Set<string>
 } = {}): ScopePolicy {
   return new ScopePolicy({
     adminGuildIds: new Set(),
@@ -232,10 +239,11 @@ function policy(options: {
     allowedGuildIds: new Set([GUILD_ID]),
     allowAdministration: false,
     allowDeletions: false,
-    allowInteractions: false,
+    allowInteractions: options.mediaOrigins !== undefined,
     allowNativeInteractions: options.enabled ?? true,
     deleteChannelIds: new Set(),
     interactionChannelIds: new Set(),
+    componentMediaOrigins: options.mediaOrigins ?? new Set(),
     interactionMaxWritesPerMinute: 10,
     interactionMinWriteIntervalMs: 0,
     mentionUserIds: new Set(),
@@ -299,6 +307,7 @@ function fixture(options: {
   maximumPending?: number
   policy?: ScopePolicy
   requestButtonKey?: Uint8Array
+  componentMediaVerifier?: ComponentMediaButtonVerifier
   state?: Partial<FixtureState>
 } = {}) {
   let nowMs = NOW_MS
@@ -432,6 +441,12 @@ function fixture(options: {
       }
       return state.sourceMessage
     },
+    async getComponentMediaMessage() {
+      events.push("read:media-source-message")
+      if (state.sourceMessageError) throw state.sourceMessageError
+      if (!state.sourceMessage) throw new Error("unexpected media source-message read")
+      return state.sourceMessage
+    },
     async listGuildApplicationCommands() {
       events.push("read:commands")
       if (state.inventoryError) throw state.inventoryError
@@ -463,6 +478,7 @@ function fixture(options: {
       return `iref_${referenceNumber.toString(16).padStart(32, "0")}`
     },
     requestButtonKey: options.requestButtonKey ?? REQUEST_BUTTON_KEY,
+    ...(options.componentMediaVerifier ? { componentMediaVerifier: options.componentMediaVerifier } : {}),
     scheduler,
   })
   return {
@@ -669,6 +685,104 @@ test("managed Interaction defers first and exposes only freshly validated token-
   assert.ok(setup.events.indexOf("callback:defer") < setup.events.indexOf("read:commands"))
   assert.ok(setup.events.indexOf("activity:accepted") > setup.events.indexOf("read:commands"))
   assert.equal(setup.broker.getStatus().totals.accepted, 1)
+})
+
+async function mediaButtonSource(context: test.TestContext, finish = true, onLookup?: (lookupNumber: number) => Promise<void>) {
+  const directory = await mkdtemp(join(tmpdir(), "guildcontrol-media-broker-"))
+  context.after(() => rm(directory, { recursive: true, force: true }))
+  const store = new FileOperationStore(directory), mediaKey = componentMediaVerificationKey("synthetic-media-broker-token")
+  const scope = { applicationId: APPLICATION_ID, botId: BOT_ID, guildId: GUILD_ID, channelId: CHANNEL_ID }
+  const intent = normalizeComponentMediaIntent({ components: [
+    { kind: "media-gallery", items: [{ media: { kind: "attachment", ref: "image" }, description: "Reviewed local image" }, { media: { kind: "remote", url: "https://approved.example/image.png" } }] },
+    { kind: "request-row", buttons: [{ label: REQUEST_BUTTON_LABEL, style: "primary" }] },
+  ], attachments: [{ kind: "upload", ref: "image", filePath: "/private/owned/image.png", filename: "image.png" }] })
+  const signed = signComponentMediaButtons(REQUEST_BUTTON_KEY, scope, OPERATION_KEY_HASH, intent, [{ ref: "image", filename: "image.png" }])
+  const components = structuredClone(withDiscordComponentIds(compileComponentMediaLayout(signed.layout, signed.customIds))) as Record<string, unknown>[]
+  const gallery = components[0]!.items as { media: Record<string, unknown>; description: string | null; spoiler: boolean }[]
+  gallery[0]!.media = { id: "901", attachment_id: "902", url: "attachment://image.png" }
+  gallery[1]!.media = { id: "903", url: "https://approved.example/image.png" }
+  const source = requestButtonSourceMessage({ components, attachments: [{ id: "902", filename: "image.png", size: 2, url: `https://cdn.discordapp.com/attachments/${CHANNEL_ID}/902/image.png`, proxy_url: "https://media.discordapp.net/image.png" }] })
+  const pending: ComponentMediaMessageOperationReceipt = { ...scope, kind: "component-message", schemaVersion: 3, action: "create", activityId: "media-broker-source", error: null, operationKeyHash: OPERATION_KEY_HASH, planDigest: "hmac-sha256:" + "b".repeat(64), requestDigest: "hmac-sha256:" + "c".repeat(64), routeHash: signed.routeHash, effectProofDigest: null, sourceProofDigest: null, status: "pending", verification: null, resourceId: null, timestamp: new Date(NOW_MS).toISOString() }
+  await store.reserve(pending); await store.ensureComponentMediaButtonRoute(pending)
+  const sourceProofDigest = componentMediaSourceProofDigest(mediaKey, REQUEST_BUTTON_KEY, pending, SOURCE_MESSAGE_ID, signed.layout, snapshotComponentMediaResponse(source.components, source.attachments, CHANNEL_ID))
+  if (finish) await store.finish({ ...pending, status: "completed", resourceId: SOURCE_MESSAGE_ID, verification: "match", sourceProofDigest, effectProofDigest: "hmac-sha256:" + "d".repeat(64) })
+  let reads = 0, readGate: Promise<void> | null = null
+  const verifier = createComponentMediaButtonVerifier(mediaKey, REQUEST_BUTTON_KEY, { async getComponentMediaButtonSource(routeHash) { reads++; if (onLookup) await onLookup(reads); if (readGate) await readGate; return store.getComponentMediaButtonSource(routeHash) } })
+  return { source, verifier, reads: () => reads, blockReads(gate: Promise<void>) { readGate = gate } }
+}
+
+test("media request Button requires the same completed source proof at ingress and fresh read", async context => {
+  const media = await mediaButtonSource(context), origins = new Set(["https://approved.example"])
+  const setup = fixture({ componentMediaVerifier: media.verifier, policy: policy({ mediaOrigins: origins }), state: { sourceMessage: media.source } })
+  context.after(() => setup.broker.stop())
+  await setup.broker.start()
+  assert.equal((await setup.broker.getRequestButtonReadiness(GUILD_ID)).componentMediaProofVersion, "gcm1")
+  await setup.broker.ingestInteraction(requestButtonInteraction(media.source))
+  const pending = await setup.broker.listPending()
+  assert.equal(pending.interactions.length, 1); assert.equal(pending.interactions[0]?.request, REQUEST_BUTTON_LABEL)
+  assert.equal(media.reads(), 2); assert.ok(setup.events.includes("read:media-source-message")); assert.equal(setup.events.includes("read:source-message"), false)
+  assert.doesNotMatch(JSON.stringify(pending), /gcm1\.|image\.png|approved\.example|owned/u)
+  assert.doesNotMatch(JSON.stringify(setup.activities), /gcm1\.|image\.png|approved\.example|owned/u)
+})
+
+test("media request Button denies missing verifier and incomplete canonical publication", async context => {
+  for (const finish of [false, true]) {
+    const media = await mediaButtonSource(context, finish)
+    const setup = fixture({ ...(finish ? {} : { componentMediaVerifier: media.verifier }), policy: policy({ mediaOrigins: new Set(["https://approved.example"]) }), state: { sourceMessage: media.source } })
+    context.after(() => setup.broker.stop())
+    await setup.broker.start(); await setup.broker.ingestInteraction(requestButtonInteraction(media.source))
+    assert.equal((await setup.broker.listPending()).interactions.length, 0); assert.equal(setup.deferred.length, 0); assert.equal(setup.immediate.length, 1)
+  }
+})
+
+test("media request Button rejects fresh same-name attachment substitution", async context => {
+  const media = await mediaButtonSource(context), fresh = structuredClone(media.source)
+  fresh.attachments![0]!.id = "904"; fresh.attachments![0]!.url = `https://cdn.discordapp.com/attachments/${CHANNEL_ID}/904/image.png`
+  const item = (fresh.components![0] as { items: { media: Record<string, unknown> }[] }).items[0]!
+  item.media.attachment_id = "904"
+  const setup = fixture({ componentMediaVerifier: media.verifier, policy: policy({ mediaOrigins: new Set(["https://approved.example"]) }), state: { sourceMessage: fresh } })
+  context.after(() => setup.broker.stop())
+  await setup.broker.start(); await setup.broker.ingestInteraction(requestButtonInteraction(media.source))
+  assert.equal(setup.deferred.length, 1); assert.equal((await setup.broker.listPending()).interactions.length, 0)
+  assert.match(setup.edits.at(-1)?.content ?? "", /source message/u)
+})
+
+test("media request Button rechecks configured media origins before releasing a request", async context => {
+  const media = await mediaButtonSource(context), origins = new Set(["https://approved.example"])
+  const setup = fixture({ componentMediaVerifier: media.verifier, policy: policy({ mediaOrigins: origins }), state: { sourceMessage: media.source } })
+  context.after(() => setup.broker.stop())
+  await setup.broker.start(); origins.clear(); await setup.broker.ingestInteraction(requestButtonInteraction(media.source))
+  assert.equal(setup.deferred.length, 0); assert.equal((await setup.broker.listPending()).interactions.length, 0); assert.equal(setup.immediate.length, 1)
+})
+
+test("media request Button captures ingress evidence before the first source lookup await", async context => {
+  const media = await mediaButtonSource(context)
+  let release!: () => void
+  media.blockReads(new Promise<void>(resolve => { release = resolve }))
+  const setup = fixture({ componentMediaVerifier: media.verifier, policy: policy({ mediaOrigins: new Set(["https://approved.example"]) }), state: { sourceMessage: structuredClone(media.source) } })
+  context.after(() => setup.broker.stop())
+  await setup.broker.start()
+  const input = requestButtonInteraction(media.source), pending = setup.broker.ingestInteraction(input)
+  assert.equal(media.reads(), 1)
+  input.token = "mutated-interaction-token"
+  const row = media.source.components![1] as { components: { label: string }[] }
+  row.components[0]!.label = "Mutated private request"
+  release(); await pending
+  assert.equal((await setup.broker.listPending()).interactions[0]?.request, REQUEST_BUTTON_LABEL)
+  assert.equal(setup.deferred[0]?.token, TOKEN)
+})
+
+test("media request Button rejects malformed tags disabled controls and unsupported flags before source lookup", async context => {
+  for (const mode of ["disabled", "tag", "flags"] as const) {
+    const media = await mediaButtonSource(context), row = media.source.components![1] as { components: { custom_id: string; disabled: boolean }[] }
+    if (mode === "disabled") row.components[0]!.disabled = true
+    else if (mode === "tag") row.components[0]!.custom_id = row.components[0]!.custom_id.slice(0, -1) + (row.components[0]!.custom_id.endsWith("A") ? "B" : "A")
+    else media.source.flags = 32768 | 64
+    const setup = fixture({ componentMediaVerifier: media.verifier, policy: policy({ mediaOrigins: new Set(["https://approved.example"]) }), state: { sourceMessage: media.source } })
+    context.after(() => setup.broker.stop())
+    await setup.broker.start(); await setup.broker.ingestInteraction(requestButtonInteraction(media.source))
+    assert.equal(media.reads(), 0); assert.equal(setup.deferred.length, 0); assert.equal(setup.immediate.length, 1)
+  }
 })
 
 test("managed request Button accepts a non-administrator only after fresh source validation", async () => {
@@ -1532,4 +1646,124 @@ test("expiry and shutdown remove requests, answer best-effort, and retain no con
   assert.deepEqual((await stopped.broker.listPending()).interactions, [])
   assert.equal(JSON.stringify(stopped.activities).includes(REQUEST), false)
   assert.equal(JSON.stringify(stopped.activities).includes(TOKEN), false)
+})
+
+for (const maximumPending of [1, 10]) test("media validation reserves global and per-user capacity from admission " + maximumPending, async context => {
+  const media = await mediaButtonSource(context)
+  let release!: () => void
+  media.blockReads(new Promise<void>(resolve => { release = resolve }))
+  const setup = fixture({ maximumPending, componentMediaVerifier: media.verifier, policy: policy({ mediaOrigins: new Set(["https://approved.example"]) }), state: { sourceMessage: media.source } })
+  context.after(() => setup.broker.stop())
+  await setup.broker.start()
+  const allowed = Math.min(3, maximumPending)
+  const clicks = Array.from({ length: allowed + 1 }, (_, i) => setup.broker.ingestInteraction(requestButtonInteraction(media.source, { id: String(BigInt(INTERACTION_ID) + BigInt(i)) })))
+  const lookupCount = media.reads()
+  setup.advance(60_000)
+  release(); await Promise.all(clicks)
+  assert.equal(lookupCount, allowed); assert.equal(setup.deferred.length, 0)
+  assert.equal((await setup.broker.listPending()).interactions.length, 0)
+  await setup.broker.ingestInteraction(requestButtonInteraction(media.source, { id: "999999999999999999" }))
+  assert.equal((await setup.broker.listPending()).interactions.length, 1)
+})
+
+for (const observation of ["ingress", "fresh"]) test("media source rejects contradictory " + observation + " provenance", async context => {
+  const media = await mediaButtonSource(context)
+  for (const fields of [{ application_id: APPLICATION_ID }, { application: {} }, { interaction: {} }, { interaction_metadata: {} }, { message_snapshots: [{}] }, { message_reference: { type: 1, message_id: SOURCE_MESSAGE_ID } }]) {
+    const changed = { ...media.source, ...fields } as DiscordMessage
+    const setup = fixture({ componentMediaVerifier: media.verifier, policy: policy({ mediaOrigins: new Set(["https://approved.example"]) }), state: { sourceMessage: observation === "fresh" ? changed : media.source } })
+    context.after(() => setup.broker.stop())
+    await setup.broker.start(); await setup.broker.ingestInteraction(requestButtonInteraction(observation === "fresh" ? media.source : changed))
+    assert.equal((await setup.broker.listPending()).interactions.length, 0, JSON.stringify(fields))
+    assert.equal(setup.deferred.length, observation === "fresh" ? 1 : 0)
+  }
+})
+
+test("media source accepts an ordinary reply despite independent pin and eligible flag changes", async context => {
+  const media = await mediaButtonSource(context)
+  const reply = { ...media.source, type: 19, message_reference: { channel_id: CHANNEL_ID, guild_id: GUILD_ID, message_id: "901", type: 0 } }
+  const fresh = { ...reply, pinned: true, flags: 32772 }
+  const setup = fixture({ componentMediaVerifier: media.verifier, policy: policy({ mediaOrigins: new Set(["https://approved.example"]) }), state: { sourceMessage: fresh } })
+  context.after(() => setup.broker.stop())
+  await setup.broker.start(); await setup.broker.ingestInteraction(requestButtonInteraction(reply))
+  assert.equal((await setup.broker.listPending()).interactions.length, 1); assert.equal(media.reads(), 2)
+})
+
+for (const boundary of ["ingress", "fresh"] as const) test("shutdown releases validation capacity before the delayed " + boundary + " receipt read returns", async context => {
+  let release!: () => void, started!: () => void
+  const gate = new Promise<void>(resolve => { release = resolve })
+  const entered = new Promise<void>(resolve => { started = resolve })
+  const media = await mediaButtonSource(context, true, async lookupNumber => {
+    if (lookupNumber === (boundary === "ingress" ? 1 : 2)) { started(); await gate }
+  })
+  const setup = fixture({ componentMediaVerifier: media.verifier, policy: policy({ mediaOrigins: new Set(["https://approved.example"]) }), state: { sourceMessage: media.source } })
+  await setup.broker.start()
+  const pending = setup.broker.ingestInteraction(requestButtonInteraction(media.source))
+  await entered
+  if (boundary === "fresh") {
+    setup.advance(60_000)
+    await setup.broker.listPending()
+  }
+  const before = setup.broker.getStatus().pending
+  const stop = setup.broker.stop(), stopped = setup.broker.getStatus().pending
+  release(); await Promise.all([pending, stop])
+  assert.deepEqual(before, { count: 1, validating: 1 }); assert.deepEqual(stopped, { count: 0, validating: 0 })
+  assert.equal(setup.deferred.length, boundary === "ingress" ? 0 : 1)
+  assert.equal((await setup.broker.listPending()).interactions.length, 0)
+})
+
+test("media lookup failure releases admission and a late fresh lookup cannot release private content", async context => {
+  const media = await mediaButtonSource(context)
+  let calls = 0
+  const setup = fixture({ maximumPending: 1, policy: policy({ mediaOrigins: new Set(["https://approved.example"]) }), state: { sourceMessage: media.source },
+    componentMediaVerifier: { ...media.verifier, async verify(...args) {
+      calls++
+      if (calls === 1) throw Error("Synthetic lookup failed")
+      const receipt = await media.verifier.verify(...args)
+      if (calls === 3) setup.advance(60_000)
+      return receipt
+    } },
+  })
+  context.after(() => setup.broker.stop())
+  await setup.broker.start()
+  const click = (id: string) => setup.broker.ingestInteraction(requestButtonInteraction(media.source, { id }))
+  await click("101"); await click("102")
+  assert.equal(calls, 3); assert.equal((await setup.broker.listPending()).interactions.length, 0)
+  assert.equal(setup.broker.getStatus().totals.accepted, 0)
+  await click("103")
+  assert.equal((await setup.broker.listPending()).interactions.length, 1)
+})
+
+for (const maximumPending of [1, 10]) test("listing expired media interactions preserves fresh receipt lookup capacity " + maximumPending, async context => {
+  const capacity = Math.min(maximumPending, 3)
+  let release!: () => void, started!: () => void
+  const gate = new Promise<void>(resolve => { release = resolve })
+  const allFresh = new Promise<void>(resolve => { started = resolve })
+  const media = await mediaButtonSource(context, true, async number => {
+    if (number === 2 * capacity) started()
+    if (number > capacity && number <= 2 * capacity) {
+      await gate
+      if (maximumPending > capacity) throw Error("Synthetic receipt read failed")
+    }
+  })
+  const setup = fixture({ maximumPending, componentMediaVerifier: media.verifier, policy: policy({ mediaOrigins: new Set(["https://approved.example"]) }), state: { sourceMessage: media.source } })
+  context.after(() => setup.broker.stop())
+  await setup.broker.start()
+  const click = (n: number) => setup.broker.ingestInteraction(requestButtonInteraction(media.source, { id: String(BigInt(INTERACTION_ID) + BigInt(n)) }))
+  const inFlight = Array.from({ length: capacity }, (_, i) => click(i))
+  try {
+    await allFresh
+    assert.deepEqual(setup.broker.getStatus().pending, { count: capacity, validating: capacity })
+    setup.advance(60_000)
+    assert.equal((await setup.broker.listPending()).interactions.length, 0)
+    await click(capacity)
+    assert.equal(media.reads(), 2 * capacity)
+    assert.deepEqual(setup.broker.getStatus().pending, { count: capacity, validating: capacity })
+    assert.equal(setup.broker.getStatus().totals.accepted, 0)
+  } finally {
+    release()
+    await Promise.all(inFlight)
+  }
+  assert.deepEqual(setup.broker.getStatus().pending, { count: 0, validating: 0 })
+  await click(capacity + 1)
+  assert.equal((await setup.broker.listPending()).interactions.length, 1)
 })

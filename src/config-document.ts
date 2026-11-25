@@ -366,6 +366,7 @@ export const CONFIG_SCOPE_NAMES = Object.freeze([
   "channelTypeConversionGuildIds",
   "threadDiscoveryGuildIds",
   "componentLinkOrigins",
+  "componentMediaOrigins",
   "deleteChannelIds",
   "directMessageUserIds",
   "embedMessageChannelIds",
@@ -964,6 +965,7 @@ function capabilityDescription(documentKey: string): string {
 }
 
 function scopeDescription(documentKey: string): string {
+  if (documentKey === "componentMediaOrigins") return "Exact canonical HTTP(S) origin allowlist for reviewed Components V2 media; independent of link-button, embed and local-file authority"
   if (documentKey === "embedMessageOrigins") return "Exact canonical HTTP(S) origin allowlist for reviewed guild rich embed links and media; independent of component links and DM authority"
   if (documentKey === "guildSecurityGuildIds") return "Exact guild allowlist for combined read-only security audits inside the outer guild read boundary; channel analysis retains channel read scope"
   if (documentKey === "messageAttachmentEditChannelIds") return "Exact channel or thread ID allowlist for reviewed bot-owned message attachment edits"
@@ -1127,7 +1129,7 @@ const guildRichEmbedOriginSchema = z.string()
   }, "must be an exact canonical HTTP(S) origin without a path, query, fragment, credentials, wildcard, or trailing slash")
 
 function scopeEntryMaximum(name: ConnectorConfigScopeName): number {
-  if (name === "embedMessageOrigins") return GUILD_RICH_EMBED_LIMITS.origins
+  if (name === "embedMessageOrigins" || name === "componentMediaOrigins") return GUILD_RICH_EMBED_LIMITS.origins
   if (name === "guildSecurityGuildIds") return CONNECTOR_LIMITS.guildSecurityGuildAllowlist
   if (name === "messageAttachmentEditChannelIds") return CONNECTOR_LIMITS.messageAttachmentEditChannelAllowlist
   if (name === "inviteTargetChangeGuildIds") return CONNECTOR_LIMITS.inviteTargetChangeGuildAllowlist
@@ -1166,7 +1168,7 @@ function scopeEntryMaximum(name: ConnectorConfigScopeName): number {
 const scopeShape = Object.fromEntries(
   CONFIG_SCOPE_NAMES.map((name) => [
     name,
-    (name === "embedMessageOrigins"
+    (name === "embedMessageOrigins" || name === "componentMediaOrigins"
       ? z.array(guildRichEmbedOriginSchema)
         .max(GUILD_RICH_EMBED_LIMITS.origins)
         .refine((values) => canonicalArray(values), "must contain unique origins in canonical order")
@@ -2300,7 +2302,7 @@ export function connectorConfigFields(): readonly ConfigDocumentField[] {
     ...CONFIG_SCOPE_NAMES.map((name) => ({
       defaultValue: [],
       description: authoredScopeDescription(name),
-      kind: name === "componentLinkOrigins" || name === "embedMessageOrigins"
+      kind: name === "componentLinkOrigins" || name === "componentMediaOrigins" || name === "embedMessageOrigins"
         ? "strings" as const
         : CONFIG_SCOPE_RESOURCE_TYPES[name] === undefined
           ? "snowflakes" as const

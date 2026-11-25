@@ -28,9 +28,9 @@ function guildRichPolicyOriginValues(value: unknown): string[] {
   if (values.some(origin => typeof origin !== "string" || normalizeGuildRichEmbedOrigin(origin) !== origin)) throw new PolicyError("Guild rich embed origin scope is unavailable or invalid")
   return values as string[]
 }
-function guildRichPolicyOriginScope(config: object): ReadonlySet<string> | null {
+function guildRichPolicyOriginScope(config: object, key: "embedMessageOrigins" | "componentMediaOrigins" = "embedMessageOrigins"): ReadonlySet<string> | null {
   if (guildRichPolicyTypes.isProxy(config)) return null
-  const descriptor = Object.getOwnPropertyDescriptor(config, "embedMessageOrigins")
+  const descriptor = Object.getOwnPropertyDescriptor(config, key)
   if (!descriptor) return new Set()
   if (!Object.hasOwn(descriptor, "value")) return null
   try { guildRichPolicyOriginValues(descriptor.value); return descriptor.value as ReadonlySet<string> } catch { return null }
@@ -138,6 +138,7 @@ export interface PolicyDescription {
   channelOrderingChangesEnabled: boolean
   channelOrderingGuildIds: string[]
   componentLinkOrigins: string[]
+  componentMediaOrigins: string[]
   deleteChannelIds: string[]
   deletionsEnabled: boolean
   directMessageAuditEnabled: boolean
@@ -574,6 +575,7 @@ export class ScopePolicy {
   readonly #deleteChannelIds: ReadonlySet<string>
   readonly #directMessageUserIds: ReadonlySet<string>
   readonly #embedMessageOrigins: ReadonlySet<string> | null
+  readonly #componentMediaOrigins: ReadonlySet<string> | null
   readonly #embedMessageChannelIds: ReadonlySet<string>
   readonly #announcementCrosspostChannelIds: ReadonlySet<string>
   readonly #announcementSubscriptionSourceChannelIds: ReadonlySet<string>
@@ -883,6 +885,7 @@ export class ScopePolicy {
     | "channelMetadataIds"
     | "channelOrderingGuildIds"
     | "componentLinkOrigins"
+    | "componentMediaOrigins"
     | "attachmentChannelIds"
     | "messageAttachmentEditChannelIds"
     | "attachmentMaxBytes"
@@ -1197,6 +1200,7 @@ export class ScopePolicy {
     this.#directMessageUserIds = config.directMessageUserIds ?? new Set()
     this.#embedMessageChannelIds = config.embedMessageChannelIds ?? new Set()
     this.#embedMessageOrigins = guildRichPolicyOriginScope(config)
+    this.#componentMediaOrigins = guildRichPolicyOriginScope(config, "componentMediaOrigins")
     this.#announcementCrosspostChannelIds = config.announcementCrosspostChannelIds ?? new Set()
     this.#announcementSubscriptionSourceChannelIds = config
       .announcementSubscriptionSourceChannelIds ?? new Set()
@@ -1469,6 +1473,7 @@ export class ScopePolicy {
         && this.#channelOrderingGuildIds.size > 0,
       channelOrderingGuildIds: [...this.#channelOrderingGuildIds].sort(),
       componentLinkOrigins: [...this.#componentLinkOrigins].sort(),
+      componentMediaOrigins: this.#componentMediaOriginValues().sort(),
       deleteChannelIds: [...this.#deleteChannelIds].sort(),
       deletionsEnabled: this.#allowDeletions && this.#deleteChannelIds.size > 0,
       directMessageAuditEnabled: this.#allowDirectMessageAudit
@@ -4013,6 +4018,23 @@ export class ScopePolicy {
         if (!GUILD_RICH_POLICY_SET_HAS.call(this.#embedMessageOrigins, new GuildRichPolicyURL(canonical).origin)) throw new PolicyError("Guild rich embed destination is outside the exact configured origin scope")
       }
     } catch { throw new PolicyError("Guild rich embed destinations are outside the exact configured origin scope or unavailable") }
+  }
+
+  #componentMediaOriginValues(): string[] {
+    try { return guildRichPolicyOriginValues(this.#componentMediaOrigins) } catch { return [] }
+  }
+
+  assertComponentMediaOrigins(urls: readonly string[]): void {
+    try {
+      if (this.#allowInteractions !== true || this.#componentMediaOrigins === null) throw new PolicyError("Component media origin scope is unavailable or denied")
+      guildRichPolicyOriginValues(this.#componentMediaOrigins)
+      const captured = captureGuildRichEmbedValue(urls)
+      if (!Array.isArray(captured)) throw new PolicyError("Component media destinations are unavailable or invalid")
+      for (const url of captured) {
+        const canonical = normalizeDirectRichEmbedUrl(url)
+        if (!GUILD_RICH_POLICY_SET_HAS.call(this.#componentMediaOrigins, new GuildRichPolicyURL(canonical).origin)) throw new PolicyError("Component media destination is outside the exact configured origin scope")
+      }
+    } catch { throw new PolicyError("Component media destinations are outside the exact configured origin scope or unavailable") }
   }
 
   assertComponentLinkOrigins(origins: readonly string[]): void {

@@ -728,6 +728,8 @@ test("tool readiness distinguishes static setup, credentials, and live proof", (
   assert.deepEqual(
     byName.get("plan_component_message")?.requirements.discord.conditions,
     [
+      { case: "component-media-layout", permissions: ["EMBED_LINKS"] },
+      { case: "component-media-upload", permissions: ["ATTACH_FILES"] },
       { case: "direct-channel", permissions: ["SEND_MESSAGES"] },
       { case: "thread-channel", permissions: ["SEND_MESSAGES_IN_THREADS"] },
     ],

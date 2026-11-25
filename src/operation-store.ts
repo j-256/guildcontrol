@@ -166,6 +166,44 @@ export interface ComponentMessageOperationReceipt extends OperationReceiptFields
   schemaVersion: 2
 }
 
+export interface ComponentMediaMessageOperationReceipt extends OperationReceiptFields {
+  readonly kind: "component-message"
+  readonly schemaVersion: 3
+  readonly action: "create" | "edit"
+  readonly applicationId: string
+  readonly botId: string
+  readonly channelId: string
+  readonly requestDigest: string
+  readonly routeHash: string | null
+  readonly effectProofDigest: string | null
+  readonly sourceProofDigest: string | null
+  readonly verification: "match" | null
+}
+
+export type CompletedComponentMediaMessageReceipt = Readonly<ComponentMediaMessageOperationReceipt> & {
+  readonly status: "completed"
+  readonly error: null
+  readonly verification: "match"
+  readonly resourceId: string
+  readonly effectProofDigest: string
+  readonly sourceProofDigest: string
+}
+
+export interface ComponentMediaButtonPointer {
+  readonly schemaVersion: 1
+  readonly routeHash: string
+  readonly operationKeyHash: string
+}
+
+export interface ComponentMediaButtonSource {
+  readonly pointer: ComponentMediaButtonPointer
+  readonly receipt: CompletedComponentMediaMessageReceipt
+}
+
+export interface ComponentMediaButtonSourceReader {
+  getComponentMediaButtonSource(routeHash: string): Promise<ComponentMediaButtonSource | undefined>
+}
+
 export interface EmbedMessageOperationReceipt extends OperationReceiptFields {
   kind: "embed-message"
   requestDigest: string
@@ -181,6 +219,7 @@ export interface AutoModerationOperationReceipt extends OperationReceiptFields {
 export type OperationReceipt =
   | AutoModerationOperationReceipt
   | ComponentMessageOperationReceipt
+  | ComponentMediaMessageOperationReceipt
   | EmbedMessageOperationReceipt
   | GuildBotProfileOperationReceipt
   | GuildMediaOperationReceipt
@@ -293,7 +332,16 @@ export interface OperationReservation {
   receipt: OperationReceipt
 }
 
+export interface ComponentMediaOperationStore extends ComponentMediaButtonSourceReader {
+  get(kind: "component-message", operationKeyHash: string): Promise<OperationReceipt | undefined>
+  reserve(receipt: ComponentMediaMessageOperationReceipt): Promise<OperationReservation>
+  finish(receipt: ComponentMediaMessageOperationReceipt): Promise<void>
+  ensureComponentMediaButtonRoute(expectedPending: ComponentMediaMessageOperationReceipt): Promise<void>
+}
+
 export interface OperationStore {
+  ensureComponentMediaButtonRoute?: ComponentMediaOperationStore["ensureComponentMediaButtonRoute"]
+  getComponentMediaButtonSource?: ComponentMediaButtonSourceReader["getComponentMediaButtonSource"]
   finish(receipt: OperationReceipt): Promise<void>
   finishApplication?(receipt: ApplicationOperationReceipt): Promise<void>
   checkpointApplicationEntitlement?(
@@ -473,24 +521,88 @@ function validTimestamp(value: unknown): value is string {
   return typeof value === "string" && !Number.isNaN(Date.parse(value))
 }
 
+const MEDIA_RECEIPT_KEYS = [
+  ...REQUEST_BOUND_RECEIPT_KEYS, "action", "applicationId", "botId", "channelId", "routeHash", "sourceProofDigest", "effectProofDigest",
+] as const
+const MEDIA_POINTER_KEYS = ["schemaVersion", "routeHash", "operationKeyHash"] as const
+const MEDIA_POINTER_FILE = "pointer.json"
+const MEDIA_POINTER_PREFIX = "component-media-route-v1-"
+
+function ownedScalarRecord(value: unknown, keys: readonly string[]): Record<string, unknown> {
+  if (!value || typeof value !== "object" || utilTypes.isProxy(value) || Array.isArray(value)
+    || ![null, Object.prototype].includes(Object.getPrototypeOf(value))
+    || Reflect.ownKeys(value).length !== keys.length) throw new OperationStoreError("Discord operation receipt has an invalid shape")
+  const result = Object.create(null) as Record<string, unknown>
+  for (const key of keys) {
+    const field = Object.getOwnPropertyDescriptor(value, key)
+    if (!field?.enumerable || !Object.hasOwn(field, "value") || !(field.value === null
+      || typeof field.value === "string" || typeof field.value === "number")) throw new OperationStoreError("Discord operation receipt has an invalid shape")
+    result[key] = field.value
+  }
+  return result
+}
+
+function positiveCanonicalId(value: unknown): value is string {
+  return validSnowflake(value) && value[0] !== "0"
+}
+
+function validMediaHash(value: unknown): value is string {
+  return typeof value === "string" && OPERATION_KEY_HASH_PATTERN.test(value)
+}
+
+function validMediaDigest(value: unknown): value is string {
+  return typeof value === "string" && REVIEWED_PLAN_DIGEST_PATTERN.test(value)
+}
+
+export function captureComponentMediaMessageReceipt(value: unknown): Readonly<ComponentMediaMessageOperationReceipt> {
+  const row = ownedScalarRecord(value, MEDIA_RECEIPT_KEYS)
+  if (row.kind !== "component-message" || row.schemaVersion !== 3
+    || (row.action !== "create" && row.action !== "edit")
+    || ![row.applicationId, row.botId, row.guildId, row.channelId].every(positiveCanonicalId)
+    || !validMediaHash(row.operationKeyHash) || !validMediaDigest(row.planDigest) || !validMediaDigest(row.requestDigest)
+    || !(row.routeHash === null || validMediaHash(row.routeHash))
+    || typeof row.activityId !== "string" || !CONTENT_FREE_IDENTIFIER_PATTERN.test(row.activityId)
+    || typeof row.timestamp !== "string" || row.timestamp.length !== 24
+    || !validTimestamp(row.timestamp) || new Date(row.timestamp).toISOString() !== row.timestamp
+    || !(row.resourceId === null || positiveCanonicalId(row.resourceId))
+    || row.action === "edit" && row.resourceId === null
+    || row.action === "create" && (row.status === "pending" || row.status === "failed") && row.resourceId !== null
+    || !(row.status === "pending" || row.status === "failed" || row.status === "uncertain" || row.status === "completed")
+    || (row.status === "completed"
+      ? row.resourceId === null || row.verification !== "match" || !validMediaDigest(row.sourceProofDigest) || !validMediaDigest(row.effectProofDigest)
+      : row.verification !== null || row.sourceProofDigest !== null || row.effectProofDigest !== null)
+    || (row.status === "failed" || row.status === "uncertain"
+      ? typeof row.error !== "string" || !CONTENT_FREE_ERROR_PATTERN.test(row.error)
+      : row.error !== null)) throw new OperationStoreError("Discord component media receipt has an invalid shape")
+  return Object.freeze(row) as unknown as Readonly<ComponentMediaMessageOperationReceipt>
+}
+
+function parseMediaPointer(value: unknown): ComponentMediaButtonPointer {
+  const record = ownedScalarRecord(value, MEDIA_POINTER_KEYS)
+  if (record.schemaVersion !== 1 || !validMediaHash(record.routeHash) || !validMediaHash(record.operationKeyHash)) {
+    throw new OperationStoreError("Discord component media route pointer is invalid")
+  }
+  return Object.freeze(record) as unknown as ComponentMediaButtonPointer
+}
+
 function parseReceipt(value: unknown): OperationReceipt {
-  if (!value || typeof value !== "object" || Array.isArray(value)) {
+  if (!value || typeof value !== "object" || utilTypes.isProxy(value) || Array.isArray(value)) {
     throw new OperationStoreError("Discord operation receipt is not an object")
   }
-  const record = value as Record<string, unknown>
+  const kind = Object.getOwnPropertyDescriptor(value, "kind")
+  const version = Object.getOwnPropertyDescriptor(value, "schemaVersion")
+  if (!kind?.enumerable || !Object.hasOwn(kind, "value") || typeof kind.value !== "string"
+    || !version?.enumerable || !Object.hasOwn(version, "value") || typeof version.value !== "number") {
+    throw new OperationStoreError("Discord operation receipt has an invalid shape")
+  }
+  if (version.value === 3) return captureComponentMediaMessageReceipt(value)
+  const requestBound = ["automod-change", "component-message", "embed-message"].includes(kind.value)
+  const record = ownedScalarRecord(value, requestBound ? REQUEST_BOUND_RECEIPT_KEYS : RECEIPT_KEYS)
   const guildBotProfile = record.kind === "guild-bot-profile-change"
   const guildMedia = record.kind === "guild-media-change"
   const knownResource = guildBotProfile || guildMedia || record.kind === "message-attachment-edit"
-  const requestBound = ["automod-change", "component-message", "embed-message"].includes(
-    String(record.kind),
-  )
-  const expectedKeys = requestBound
-    ? REQUEST_BOUND_RECEIPT_KEYS
-    : RECEIPT_KEYS
   if (
-    guildMedia && Reflect.ownKeys(record).length !== Object.keys(record).length
-    || Object.keys(record).sort().join("\0") !== [...expectedKeys].sort().join("\0")
-    || (requestBound
+    (requestBound
       ? record.schemaVersion !== REQUEST_BOUND_RECEIPT_SCHEMA_VERSION
         || typeof record.requestDigest !== "string"
         || !REVIEWED_PLAN_DIGEST_PATTERN.test(record.requestDigest)
@@ -1051,13 +1163,18 @@ function assertIdentity(
   terminal: OperationReceipt,
 ): void {
   if (
-    pending.activityId !== terminal.activityId
+    pending.status !== "pending"
+    || pending.activityId !== terminal.activityId
     || pending.guildId !== terminal.guildId
     || pending.kind !== terminal.kind
     || pending.operationKeyHash !== terminal.operationKeyHash
     || pending.planDigest !== terminal.planDigest
     || pending.schemaVersion !== terminal.schemaVersion
     || (pending.kind === "guild-bot-profile-change" || pending.kind === "guild-media-change") && pending.resourceId !== terminal.resourceId
+    || pending.schemaVersion === 3 && (terminal.schemaVersion !== 3
+      || pending.action !== terminal.action || pending.applicationId !== terminal.applicationId
+      || pending.botId !== terminal.botId || pending.channelId !== terminal.channelId || pending.routeHash !== terminal.routeHash
+      || pending.action === "edit" && pending.resourceId !== terminal.resourceId)
     || ("requestDigest" in pending && (
       !("requestDigest" in terminal)
       || pending.requestDigest !== terminal.requestDigest
@@ -1081,6 +1198,9 @@ function sameTerminal(left: OperationReceipt, right: OperationReceipt): boolean 
     && left.schemaVersion === right.schemaVersion
     && left.status === right.status
     && left.verification === right.verification
+    && (left.schemaVersion !== 3 || right.schemaVersion === 3 && left.action === right.action
+      && left.applicationId === right.applicationId && left.botId === right.botId && left.channelId === right.channelId
+      && left.routeHash === right.routeHash && left.sourceProofDigest === right.sourceProofDigest && left.effectProofDigest === right.effectProofDigest && left.timestamp === right.timestamp)
     && (!("requestDigest" in left) || (
       "requestDigest" in right
       && left.requestDigest === right.requestDigest
@@ -1355,10 +1475,17 @@ async function readReceiptFile<T = OperationReceipt>(
       throw new OperationStoreError("Discord operation receipt is not one complete record")
     }
     try {
-      return parser(JSON.parse(lines[0]) as unknown)
+      const data: unknown = JSON.parse(lines[0])
+      const parsed = parser(data)
+      // A second scalar key can disappear during JSON parsing
+      if ((parser === parseMediaPointer || parser === parseReceipt && (parsed as OperationReceipt).schemaVersion === 3)
+        && JSON.stringify(Object.assign(Object.create(null), data)) !== lines[0]) {
+        throw new OperationStoreError("Discord component media receipt is not a canonical record")
+      }
+      return parsed
     } catch (error) {
       if (error instanceof OperationStoreError) throw error
-      throw new OperationStoreError("Discord operation receipt is not valid JSON", { cause: error })
+      throw new OperationStoreError("Discord operation receipt is not valid JSON")
     }
   } catch (error) {
     if (error instanceof OperationStoreError) throw error
@@ -1396,6 +1523,7 @@ async function writeExclusive(
   file: string,
   receipt:
     | ApplicationOperationReceipt
+    | ComponentMediaButtonPointer
     | DirectMessageOperationReceipt
     | OperationReceipt,
 ): Promise<boolean> {
@@ -1430,6 +1558,7 @@ async function publishReceiptDirectory(
   receiptFile: string,
   receipt:
     | ApplicationOperationReceipt
+    | ComponentMediaButtonPointer
     | DirectMessageOperationReceipt
     | OperationReceipt,
 ): Promise<boolean> {
@@ -1496,6 +1625,7 @@ async function readTerminalReceipt<T = OperationReceipt>(
 }
 
 export class FileOperationStore implements
+  ComponentMediaOperationStore,
   ApplicationOperationStore,
   ApplicationEntitlementOperationStore,
   DirectMessageOperationStore {
@@ -1531,6 +1661,10 @@ export class FileOperationStore implements
     kind: GuildOperationKind,
     hash: string,
   ): Promise<OperationReceipt | undefined> {
+    return this.#getGuildReceipt(kind, hash)
+  }
+
+  async #getGuildReceipt(kind: GuildOperationKind, hash: string): Promise<OperationReceipt | undefined> {
     if (!await this.#assertDirectory(false)) return undefined
     const paths = this.#paths(kind, hash)
     if (!await assertPrivateDirectory(paths.operation, true)) return undefined
@@ -1541,12 +1675,48 @@ export class FileOperationStore implements
     if (!pending) {
       throw new OperationStoreError("Discord operation directory has no reservation")
     }
-    if (pending.status !== "pending") {
-      throw new OperationStoreError("Discord operation reservation is not pending")
+    if (pending.status !== "pending" || pending.kind !== kind || pending.operationKeyHash !== hash) {
+      throw new OperationStoreError("Discord operation reservation does not match its pending identity")
     }
     if (!terminal) return pending
     assertIdentity(pending, terminal)
     return terminal
+  }
+
+  #mediaPointerDirectory(routeHash: string): string {
+    if (!validMediaHash(routeHash)) throw new OperationStoreError("Discord component media route reference is invalid")
+    return join(this.#directory, MEDIA_POINTER_PREFIX + routeHash.slice("sha256:".length))
+  }
+
+  async ensureComponentMediaButtonRoute(expectedPending: ComponentMediaMessageOperationReceipt): Promise<void> {
+    const expected = captureComponentMediaMessageReceipt(expectedPending)
+    if (expected.status !== "pending" || expected.routeHash === null) throw new OperationStoreError("Discord component media route requires a pending reservation")
+    const target = this.#mediaPointerDirectory(expected.routeHash)
+    const assertPending = async () => {
+      const actual = await this.#getGuildReceipt("component-message", expected.operationKeyHash)
+      if (!actual || !sameTerminal(expected, actual)) throw new OperationStoreError("Discord component media route reservation does not match")
+    }
+    await assertPending()
+    const pointer = parseMediaPointer({ schemaVersion: 1, routeHash: expected.routeHash, operationKeyHash: expected.operationKeyHash })
+    if (!await assertPrivateDirectory(target, true)) {
+      await publishReceiptDirectory(this.#directory, target, MEDIA_POINTER_FILE, pointer)
+    }
+    const stored = await readTerminalReceipt(target, MEDIA_POINTER_FILE, parseMediaPointer)
+    if (!stored || stored.routeHash !== pointer.routeHash || stored.operationKeyHash !== pointer.operationKeyHash) {
+      throw new OperationStoreError("Discord component media route pointer does not match")
+    }
+    await assertPending()
+  }
+
+  async getComponentMediaButtonSource(routeHash: string): Promise<ComponentMediaButtonSource | undefined> {
+    const target = this.#mediaPointerDirectory(routeHash)
+    if (!await this.#assertDirectory(false)) return undefined
+    const pointer = await readTerminalReceipt(target, MEDIA_POINTER_FILE, parseMediaPointer)
+    if (!pointer || pointer.routeHash !== routeHash) return undefined
+    const receipt = await this.#getGuildReceipt("component-message", pointer.operationKeyHash)
+    if (receipt?.schemaVersion !== 3 || receipt.status !== "completed" || receipt.routeHash !== routeHash
+      || receipt.operationKeyHash !== pointer.operationKeyHash) return undefined
+    return Object.freeze({ pointer, receipt: receipt as CompletedComponentMediaMessageReceipt })
   }
 
   async reserve(receipt: OperationReceipt): Promise<OperationReservation> {

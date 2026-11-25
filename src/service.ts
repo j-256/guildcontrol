@@ -7,6 +7,9 @@ import { captureMessageAttachmentEditRequestOptions } from "./message-attachment
 import { types as nodeUtilTypes } from "node:util"
 import { captureDirectRichEmbedValue } from "./direct-rich-embed.js"
 import { captureNativeRequestOptions } from "./native-request-options.js"
+import { captureComponentMediaValue, hasComponentMediaSelection, canonicalComponentMediaId, normalizeComponentMediaIntent, reviewComponentMediaIntent, type ComponentMediaIntentInput, type ComponentMediaReview } from "./component-media-layout.js"
+import { normalizeComponentMediaMessageRequest, type ComponentMediaMessageRequest } from "./component-media-request.js"
+import { componentMediaVerificationKey } from "./component-media-proof.js"
 import { MessageAttachmentEditPlanChangedError } from "./errors.js"
 import { ThreadDiscoveryService, type ListThreadDiscoveryRequest, type SearchThreadDiscoveryRequest, type ThreadDiscoveryListResult, type ThreadDiscoverySearchResult } from "./thread-discovery-service.js"
 import { captureThreadDiscoveryValue, captureThreadDiscoveryRequestOptions, normalizeListThreadsRequest, normalizeSearchThreadsRequest } from "./thread-discovery.js"
@@ -264,6 +267,9 @@ import type {
   ComponentMessageResult,
   ComponentMessageServiceOptions,
   ComponentMessageVerificationResult,
+  ComponentMediaMessagePlan,
+  ComponentMediaMessageResult,
+  ComponentMediaMessageVerificationResult,
 } from "./component-message-service.js"
 import {
   componentMessageVerificationKey,
@@ -2497,6 +2503,10 @@ export class ConnectorService {
           }
         : {}),
       verificationKey: componentMessageVerificationKey(options.config.token),
+      mediaVerificationKey: componentMediaVerificationKey(options.config.token),
+      attachmentRoots: options.config.attachmentRoots,
+      attachmentMaxBytes: options.config.attachmentMaxBytes,
+      writeCoordinator: this.#writeCoordinator,
     })
     const embedMessageOptions = { ...options.embedMessageOptions }
     this.#embedMessageService = new EmbedMessageService({
@@ -5925,37 +5935,67 @@ export class ConnectorService {
     return this.#attachmentMessageService.plan(identity.bot.id, capturedRequest, capturedOptions)
   }
 
+  previewComponentLayout(input: ComponentMediaIntentInput & { layoutFormat: "media"; notifyUserIds?: readonly string[] }): ComponentMediaReview
+  previewComponentLayout(components: readonly ComponentLayoutInput[], notifyUserIds?: readonly string[]): ComponentLayoutReview
   previewComponentLayout(
-    components: readonly ComponentLayoutInput[],
+    components: readonly ComponentLayoutInput[] | (ComponentMediaIntentInput & { layoutFormat: "media"; notifyUserIds?: readonly string[] }),
     notifyUserIds?: readonly string[],
-  ): ComponentLayoutReview {
-    return reviewComponentLayout(components, notifyUserIds)
+  ): ComponentLayoutReview | ComponentMediaReview {
+    if (!Array.isArray(components) && hasComponentMediaSelection(components)) {
+      const input = captureComponentMediaValue(components) as ComponentMediaIntentInput & { layoutFormat: "media"; notifyUserIds?: readonly string[] }
+      if (input.layoutFormat !== "media" || Object.keys(input).some(key => !["layoutFormat", "components", "attachments", "notifyUserIds"].includes(key))) throw new RangeError("Discord component media preview is invalid or unavailable")
+      return reviewComponentMediaIntent(normalizeComponentMediaIntent({ components: input.components, ...(input.attachments === undefined ? {} : { attachments: input.attachments }) }), input.notifyUserIds)
+    }
+    return reviewComponentLayout(components as readonly ComponentLayoutInput[], notifyUserIds)
   }
 
+  #componentMediaPins(): Readonly<{ applicationId: string; botId: string }> {
+    if (!this.#configuredWriteIdentity) throw new RangeError("Discord component media requires configured application and bot identity pins")
+    canonicalComponentMediaId(this.#configuredWriteIdentity.applicationId)
+    canonicalComponentMediaId(this.#configuredWriteIdentity.botId)
+    return this.#configuredWriteIdentity
+  }
+
+  planComponentMessage(request: ComponentMediaMessageRequest, options?: RequestOptions): Promise<ComponentMediaMessagePlan>
+  planComponentMessage(request: ComponentMessageRequest, options?: RequestOptions): Promise<ComponentMessagePlan>
   async planComponentMessage(
-    request: ComponentMessageRequest,
+    request: ComponentMessageRequest | ComponentMediaMessageRequest,
     options: RequestOptions = {},
-  ): Promise<ComponentMessagePlan> {
+  ): Promise<ComponentMessagePlan | ComponentMediaMessagePlan> {
+    if (hasComponentMediaSelection(request)) {
+      const captured = captureComponentMediaValue(request) as ComponentMediaMessageRequest
+      normalizeComponentMediaMessageRequest(captured)
+      const capturedOptions = Object.freeze(Object.assign(Object.create(null) as RequestOptions, captureNativeRequestOptions(options))), pins = this.#componentMediaPins()
+      return this.#componentMessageService.plan(pins.applicationId, pins.botId, "unknown", captured, capturedOptions)
+    }
     const identity = await this.#verifyIdentity(options)
     return this.#componentMessageService.plan(
       identity.application.id,
       identity.bot.id,
       applicationMessageContentIntent(identity.application),
-      request,
+      request as ComponentMessageRequest,
       options,
     )
   }
 
+  verifyComponentMessage(request: ComponentMediaMessageRequest, options?: RequestOptions): Promise<ComponentMediaMessageVerificationResult>
+  verifyComponentMessage(request: ComponentMessageRequest, options?: RequestOptions): Promise<ComponentMessageVerificationResult>
   async verifyComponentMessage(
-    request: ComponentMessageRequest,
+    request: ComponentMessageRequest | ComponentMediaMessageRequest,
     options: RequestOptions = {},
-  ): Promise<ComponentMessageVerificationResult> {
+  ): Promise<ComponentMessageVerificationResult | ComponentMediaMessageVerificationResult> {
+    if (hasComponentMediaSelection(request)) {
+      const captured = captureComponentMediaValue(request) as ComponentMediaMessageRequest
+      normalizeComponentMediaMessageRequest(captured)
+      const capturedOptions = Object.freeze(Object.assign(Object.create(null) as RequestOptions, captureNativeRequestOptions(options))), pins = this.#componentMediaPins()
+      return this.#componentMessageService.verify(pins.applicationId, pins.botId, "unknown", captured, capturedOptions)
+    }
     const identity = await this.#verifyIdentity(options)
     return this.#componentMessageService.verify(
       identity.application.id,
       identity.bot.id,
       applicationMessageContentIntent(identity.application),
-      request,
+      request as ComponentMessageRequest,
       options,
     )
   }
@@ -6977,11 +7017,29 @@ export class ConnectorService {
     )
   }
 
+  async executeComponentMediaNoWrite(request: ComponentMediaMessageRequest, expectedDigest: string, options: RequestOptions = {}): Promise<ComponentMediaMessageResult> {
+    const captured = captureComponentMediaValue(request)
+    normalizeComponentMediaMessageRequest(captured)
+    const capturedOptions = Object.freeze(Object.assign(Object.create(null) as RequestOptions, captureNativeRequestOptions(options)))
+    const pins = this.#componentMediaPins()
+    return this.#componentMessageService.executeMediaNoWrite(pins.applicationId, pins.botId, "unknown", captured, expectedDigest, capturedOptions)
+  }
+
+  executeComponentMessage(request: ComponentMediaMessageRequest, planDigest: string, options?: RequestOptions): Promise<ComponentMediaMessageResult>
+  executeComponentMessage(request: ComponentMessageRequest, planDigest: string, options?: RequestOptions): Promise<ComponentMessageResult>
   async executeComponentMessage(
-    request: ComponentMessageRequest,
+    request: ComponentMessageRequest | ComponentMediaMessageRequest,
     planDigest: string,
     options: RequestOptions = {},
-  ): Promise<ComponentMessageResult> {
+  ): Promise<ComponentMessageResult | ComponentMediaMessageResult> {
+    if (hasComponentMediaSelection(request)) {
+      const captured = captureComponentMediaValue(request) as ComponentMediaMessageRequest
+      normalizeComponentMediaMessageRequest(captured)
+      if (typeof planDigest !== "string" || !REVIEWED_PLAN_DIGEST_PATTERN.test(planDigest)) throw new RangeError("Discord component media plan digest is invalid or unavailable")
+      const capturedOptions = Object.freeze(Object.assign(Object.create(null) as RequestOptions, captureNativeRequestOptions(options))), pins = this.#componentMediaPins()
+      return this.#componentMessageService.execute(pins.applicationId, pins.botId, "unknown", captured, planDigest, capturedOptions)
+    }
+    const legacyRequest = request as ComponentMessageRequest
     if (!REVIEWED_PLAN_DIGEST_PATTERN.test(planDigest)) {
       throw new RangeError("Discord component-message plan digest is invalid")
     }
@@ -6991,7 +7049,7 @@ export class ConnectorService {
       identity.application.id,
       identity.bot.id,
       intent,
-      request,
+      legacyRequest,
       options,
     )
     if (coordinationPlan.digest !== planDigest) {
@@ -7004,7 +7062,7 @@ export class ConnectorService {
       identity.application.id,
       identity.bot.id,
       intent,
-      request,
+      legacyRequest,
       planDigest,
       options,
     )
