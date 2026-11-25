@@ -1,3 +1,4 @@
+import { projectWebhookThreadExistingMessage, webhookThreadEditBody, type WebhookThreadMessageEditInput } from "./webhook-thread-message-change.js"
 import { webhookThreadId, webhookThreadPublicationBody, projectWebhookPublicationMessage, projectWebhookPublicationThread, invalidWebhookThreadEvidence, type ExecuteWebhookThreadPublicationInput } from "./webhook-thread-publication.js"
 import { assertGuildFeatureId, guildFeatureBody, projectGuildFeatureEvidence, GUILD_FEATURE_LIMITS, type GuildFeatureGuildEvidence, type ModifyGuildFeaturesInput } from "./guild-features.js"
 import { SILENT_EMBED_PUBLICATION_LIMITS, captureSilentEmbedPublicationValue, captureSilentEmbedPublicationRequestOptions, canonicalSilentEmbedPublicationId } from "./silent-embed-publication.js"
@@ -1908,6 +1909,7 @@ export interface ThreadSearchDiscoveryResponse {
 }
 
 interface RequestParameters extends RequestOptions {
+  webhookMessageRead?: WebhookMessageReadInvocation
   accept?: string
   authentication?: "bot" | "none"
   auditReason?: string
@@ -2106,6 +2108,9 @@ const PRIVATE_OWN_DATA_RESPONSE_OPERATIONS: ReadonlySet<DiscordRestOperation> = 
 const NUMERIC_PROVIDER_CODE_OPERATIONS: ReadonlySet<DiscordRestOperation> = new Set([
   "execute_webhook_thread_publication",
   "get_webhook_thread_publication_message",
+  "get_webhook_thread_existing_message",
+  "edit_webhook_thread_message",
+  "delete_webhook_thread_message",
   "get_webhook_thread_publication_thread",
   "get_guild_feature_evidence",
   "modify_guild_features",
@@ -2185,6 +2190,9 @@ const NUMERIC_PROVIDER_CODE_OPERATIONS: ReadonlySet<DiscordRestOperation> = new 
 const CONTENT_SENSITIVE_REST_OPERATIONS: ReadonlySet<DiscordRestOperation> = new Set([
   "execute_webhook_thread_publication",
   "get_webhook_thread_publication_message",
+  "get_webhook_thread_existing_message",
+  "edit_webhook_thread_message",
+  "delete_webhook_thread_message",
   "get_webhook_thread_publication_thread",
   "get_guild_feature_evidence",
   "modify_guild_features",
@@ -4486,6 +4494,45 @@ function projectCreatedWebhook(
     token: record.token as string,
     webhook: projected,
   }
+}
+
+const WEBHOOK_THREAD_MESSAGE_OPERATIONS: ReadonlySet<DiscordRestOperation> = new Set(["get_webhook_thread_existing_message", "edit_webhook_thread_message", "delete_webhook_thread_message"])
+
+async function boundedWebhookMessageText(response: Response, maxBytes: number): Promise<string> {
+  if (!response.body) return ""
+  const reader = response.body.getReader()
+  const decoder = new TextDecoder("utf-8", { fatal: true })
+  let text = "", bytes = 0
+  try {
+    for (;;) {
+      const { done, value } = await reader.read()
+      if (done) return text + decoder.decode()
+      bytes += value.byteLength
+      if (bytes > maxBytes) return invalidWebhookThreadEvidence()
+      text += decoder.decode(value, { stream: true })
+    }
+  } catch {
+    void reader.cancel().catch(() => {})
+    return invalidWebhookThreadEvidence()
+  } finally { reader.releaseLock() }
+}
+
+interface WebhookMessageReadInvocation { webhookId: string; token: string; threadId: string; messageId: string; absence: DiscordApiError | undefined }
+const WEBHOOK_THREAD_READS = new WeakMap<RequestOptions, WebhookMessageReadInvocation>()
+const WEBHOOK_THREAD_MESSAGE_DIAGNOSTIC_ROUTE = "/webhooks/{webhook.id}/{webhook.token}/messages/{message.id}"
+
+export async function readWebhookThreadMessageEvidence(read: DiscordClient["getWebhookThreadExistingMessage"], webhookId: string, token: string, threadId: string, messageId: string, options: RequestOptions) {
+  const selected = captureNativeRequestOptions(options)
+  const invocation: WebhookMessageReadInvocation = { webhookId, token, threadId, messageId, absence: undefined }
+  WEBHOOK_THREAD_READS.set(selected, invocation)
+  try {
+    const message = await read(webhookId, token, threadId, messageId, selected)
+    if (!message) return invalidWebhookThreadEvidence()
+    return message
+  } catch (error) {
+    if (invocation.absence && error === invocation.absence) return null
+    throw error
+  } finally { WEBHOOK_THREAD_READS.delete(selected) }
 }
 
 function webhookPublicationJson(value: unknown, options: RequestOptions): unknown {
@@ -11236,7 +11283,9 @@ export class DiscordClient {
 
         let responseText: string
         try {
-          responseText = await response.text()
+          responseText = WEBHOOK_THREAD_MESSAGE_OPERATIONS.has(operation)
+            ? await boundedWebhookMessageText(response, DISCORD_LIMITS.forumChannelResponseBytes)
+            : await response.text()
         } catch (error) {
           timeout.clear()
           const failure = transportFailure(error)
@@ -11264,8 +11313,12 @@ export class DiscordClient {
             "discord-client-error",
           )
         }
-        const parsedBody = parseJson(responseText)
-        const discordError = PRIVATE_OWN_DATA_RESPONSE_OPERATIONS.has(operation)
+        const strictMessageError = WEBHOOK_THREAD_MESSAGE_OPERATIONS.has(operation) && !response.ok
+        let parsedBody: unknown
+        if (strictMessageError) {
+          try { parsedBody = webhookPublicationJson(responseText, parameters) } catch { parsedBody = undefined }
+        } else parsedBody = parseJson(responseText)
+        const discordError = strictMessageError || PRIVATE_OWN_DATA_RESPONSE_OPERATIONS.has(operation)
           ? privateOwnDataErrorBody(parsedBody)
           : errorBody(parsedBody)
         const retryAfterMs = response.status === 429
@@ -11319,7 +11372,11 @@ export class DiscordClient {
             status: response.status,
           }
           if (PRIVATE_OWN_DATA_RESPONSE_OPERATIONS.has(operation)) Object.setPrototypeOf(errorOptions, null)
-          throw new DiscordApiError(errorOptions)
+          const error = new DiscordApiError(errorOptions)
+          if (operation === "get_webhook_thread_existing_message" && parameters.webhookMessageRead && response.status === 404 && code === 10008) {
+            parameters.webhookMessageRead.absence = error
+          }
+          throw error
         }
 
         if (
@@ -16746,6 +16803,41 @@ export class DiscordClient {
     const message = projectWebhookPublicationMessage(webhookPublicationJson(response, captured))
     if (message.webhookId !== webhookId || message.threadId !== threadId || message.messageId !== messageId) return invalidWebhookThreadEvidence()
     return message
+  }
+
+  async getWebhookThreadExistingMessage(webhookId: string, token: string, threadId: string, messageId: string, options: RequestOptions = {}) {
+    return this.#existingThreadMessage("get_webhook_thread_existing_message", webhookId, token, threadId, messageId, options)
+  }
+
+  async editWebhookThreadMessage(webhookId: string, token: string, threadId: string, messageId: string, input: WebhookThreadMessageEditInput, options: RequestOptions = {}) {
+    return this.#existingThreadMessage("edit_webhook_thread_message", webhookId, token, threadId, messageId, options, webhookThreadEditBody(input))
+  }
+
+  async #existingThreadMessage(operation: "get_webhook_thread_existing_message" | "edit_webhook_thread_message", webhookId: string, token: string, threadId: string, messageId: string, options: RequestOptions, body?: ReturnType<typeof webhookThreadEditBody>) {
+    const captured = captureNativeRequestOptions(options)
+    const route = webhookTokenRoute(webhookThreadId(webhookId), token)
+    const invocation = WEBHOOK_THREAD_READS.get(options)
+    const selected = invocation && operation === "get_webhook_thread_existing_message" && invocation.webhookId === webhookId
+      && invocation.token === token && invocation.threadId === threadId && invocation.messageId === messageId
+    if (selected) WEBHOOK_THREAD_READS.delete(options)
+    const response = await this.#request<unknown>(operation, `${route}/messages/${webhookThreadId(messageId)}?thread_id=${webhookThreadId(threadId)}`, {
+      ...captured, authentication: "none", automaticRateLimitRetry: false, ...(body === undefined ? {} : { body }),
+      ...(selected ? { webhookMessageRead: invocation } : {}),
+      diagnosticRoute: WEBHOOK_THREAD_MESSAGE_DIAGNOSTIC_ROUTE, expectedSuccessStatus: 200,
+      maxResponseBytes: DISCORD_LIMITS.forumChannelResponseBytes, responseFormat: "text", suppressFailureCause: true,
+    })
+    const message = projectWebhookThreadExistingMessage(webhookPublicationJson(response, captured), token)
+    if (message.webhookId !== webhookId || message.threadId !== threadId || message.messageId !== messageId) return invalidWebhookThreadEvidence()
+    return message
+  }
+
+  async deleteWebhookThreadMessage(webhookId: string, token: string, threadId: string, messageId: string, options: RequestOptions = {}): Promise<void> {
+    const captured = captureNativeRequestOptions(options)
+    const route = webhookTokenRoute(webhookThreadId(webhookId), token)
+    await this.#request<void>("delete_webhook_thread_message", `${route}/messages/${webhookThreadId(messageId)}?thread_id=${webhookThreadId(threadId)}`, {
+      ...captured, authentication: "none", automaticRateLimitRetry: false, expectedSuccessStatus: 204, requireEmptySuccessBody: true,
+      diagnosticRoute: "/webhooks/{webhook.id}/{webhook.token}/messages/{message.id}", maxResponseBytes: DISCORD_LIMITS.forumChannelResponseBytes, suppressFailureCause: true,
+    })
   }
 
   async getWebhookThreadPublicationThread(threadId: string, options: RequestOptions = {}) {

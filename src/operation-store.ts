@@ -1,3 +1,4 @@
+import { assertWebhookThreadChangeAdvance, captureWebhookThreadChangeReceipt, sameWebhookThreadChangeReceipt, WEBHOOK_THREAD_CHANGE_KIND, type WebhookThreadChangeReceipt } from "./webhook-thread-message-change-proof.js"
 import { assertWebhookThreadAdvance, captureWebhookThreadReceipt, sameWebhookThreadReceipt, WEBHOOK_THREAD_KIND, type WebhookThreadPublicationReceipt } from "./webhook-thread-publication-proof.js"
 import { captureGuildFeatureReceipt, type GuildFeatureOperationReceipt } from "./guild-feature-proof.js"
 export { operationKeyHash } from "./write-input.js"
@@ -104,6 +105,7 @@ export const OPERATION_KINDS = [
   "thread-governance-change",
   "voice-channel-status-change",
   "welcome-screen-change",
+  "webhook-thread-message-change",
   "webhook-thread-publication",
   "webhook-change",
   "webhook-creation",
@@ -130,7 +132,7 @@ export type GuildOperationKind = Exclude<
 >
 export type StandardGuildOperationKind = Exclude<
   GuildOperationKind,
-  "webhook-thread-publication" | "guild-feature-change" | "automod-change" | "component-message" | "embed-message" | "guild-bot-profile-change" | "guild-media-change"
+  "webhook-thread-message-change" | "webhook-thread-publication" | "guild-feature-change" | "automod-change" | "component-message" | "embed-message" | "guild-bot-profile-change" | "guild-media-change"
 >
 export type OperationReceiptStatus = "completed" | "failed" | "pending" | "uncertain"
 export type OperationVerification = "drift" | "match" | null
@@ -227,6 +229,7 @@ export type OperationReceipt =
   | EmbedMessageOperationReceipt
   | GuildBotProfileOperationReceipt
   | GuildMediaOperationReceipt
+  | WebhookThreadChangeReceipt
   | WebhookThreadPublicationReceipt
   | GuildFeatureOperationReceipt
   | StandardOperationReceipt
@@ -602,6 +605,7 @@ function parseReceipt(value: unknown): OperationReceipt {
     || !version?.enumerable || !Object.hasOwn(version, "value") || typeof version.value !== "number") {
     throw new OperationStoreError("Discord operation receipt has an invalid shape")
   }
+  if (kind.value === WEBHOOK_THREAD_CHANGE_KIND) return captureWebhookThreadChangeReceipt(value)
   if (kind.value === WEBHOOK_THREAD_KIND) return captureWebhookThreadReceipt(value)
   if (kind.value === "guild-feature-change") return captureGuildFeatureReceipt(value)
   if (version.value === 3) return captureComponentMediaMessageReceipt(value)
@@ -1171,6 +1175,10 @@ function assertIdentity(
   pending: OperationReceipt,
   terminal: OperationReceipt,
 ): void {
+  if (pending.kind === WEBHOOK_THREAD_CHANGE_KIND) {
+    assertWebhookThreadChangeAdvance(pending, captureWebhookThreadChangeReceipt(terminal))
+    return
+  }
   if (
     pending.status !== "pending"
     || pending.kind === "guild-feature-change" && (terminal.kind !== pending.kind || pending.applicationId !== terminal.applicationId || pending.botId !== terminal.botId
@@ -1199,6 +1207,7 @@ function assertIdentity(
 }
 
 function sameTerminal(left: OperationReceipt, right: OperationReceipt): boolean {
+  if (left.kind === WEBHOOK_THREAD_CHANGE_KIND) return right.kind === left.kind && sameWebhookThreadChangeReceipt(left, right)
   return (left.kind !== "guild-feature-change" || right.kind === left.kind && left.receiptProof === right.receiptProof && left.effectDigest === right.effectDigest
     && left.selectionMask === right.selectionMask && left.applicationId === right.applicationId && left.botId === right.botId && left.timestamp === right.timestamp)
     && left.activityId === right.activityId
@@ -1491,7 +1500,7 @@ async function readReceiptFile<T = OperationReceipt>(
       const data: unknown = JSON.parse(lines[0])
       const parsed = parser(data)
       // A second scalar key can disappear during JSON parsing
-      if ((parser === parseMediaPointer || parser === parseReceipt && ((parsed as OperationReceipt).schemaVersion === 3 || (parsed as OperationReceipt).kind === WEBHOOK_THREAD_KIND) || parser === captureWebhookThreadReceipt)
+      if ((parser === parseMediaPointer || parser === parseReceipt && ((parsed as OperationReceipt).schemaVersion === 3 || (parsed as OperationReceipt).kind === WEBHOOK_THREAD_KIND || (parsed as OperationReceipt).kind === WEBHOOK_THREAD_CHANGE_KIND) || parser === captureWebhookThreadReceipt)
         && JSON.stringify(Object.assign(Object.create(null), data)) !== lines[0]) {
         throw new OperationStoreError("Discord operation receipt is not a canonical record")
       }

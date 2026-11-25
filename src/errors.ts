@@ -2756,3 +2756,10 @@ export class WebhookThreadPublicationExecutionError extends Error {
     super("Discord webhook thread publication did not complete")
   }
 }
+
+export class WebhookThreadMessageChangeExecutionError extends Error {
+  override name = "WebhookThreadMessageChangeExecutionError"
+  constructor(readonly result: import("./webhook-thread-message-change-service.js").WebhookThreadMessageChangeFailureResult) {
+    super("Discord webhook thread message change did not complete")
+  }
+}

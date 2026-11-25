@@ -599,6 +599,14 @@
           "type": "boolean",
           "description": "Enable separately reviewed plaintext webhook publication to exact existing threads or new tagged forum/media posts"
         },
+        "webhookThreadEdits": {
+          "type": "boolean",
+          "description": "Enable separately reviewed exact-thread webhook message edits with explicit embed suppression"
+        },
+        "webhookThreadDeletions": {
+          "type": "boolean",
+          "description": "Enable reviewed exact-thread webhook message deletion within the independent global deletion policy"
+        },
         "widgetPublicExposure": {
           "type": "boolean",
           "description": "Enable widget public exposure policy"
@@ -3272,6 +3280,42 @@
             ]
           },
           "description": "Exact private write scope for new webhook-authored forum/media posts within readable parent channels; exact channels groups may be referenced as @name"
+        },
+        "webhookThreadEditIds": {
+          "minItems": 0,
+          "maxItems": 100,
+          "type": "array",
+          "items": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[0-9]{1,20}$"
+              },
+              {
+                "type": "string",
+                "pattern": "^@[a-z0-9](?:[a-z0-9._-]{0,62}[a-z0-9])?$"
+              }
+            ]
+          },
+          "description": "Exact readable thread IDs for separately reviewed webhook message editing; exact channels groups may be referenced as @name"
+        },
+        "webhookThreadDeleteIds": {
+          "minItems": 0,
+          "maxItems": 100,
+          "type": "array",
+          "items": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[0-9]{1,20}$"
+              },
+              {
+                "type": "string",
+                "pattern": "^@[a-z0-9](?:[a-z0-9._-]{0,62}[a-z0-9])?$"
+              }
+            ]
+          },
+          "description": "Exact readable thread IDs for webhook message deletion, also bounded by the global deletion-channel allowlist; exact channels groups may be referenced as @name"
         },
         "widgetImageGuildIds": {
           "minItems": 0,

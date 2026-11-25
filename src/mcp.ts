@@ -1,8 +1,11 @@
 #!/usr/bin/env node
-import { WEBHOOK_THREAD_MCP_INVALID, WEBHOOK_THREAD_MCP_ACTION, WEBHOOK_THREAD_MCP_CONFIRMATION_KEY, webhookThreadLookupInputSchema, webhookThreadPlanInputSchema, webhookThreadExecuteInputSchema, webhookThreadAuditOutputSchema, webhookThreadPlanOutputSchema, webhookThreadExecuteOutputSchema, webhookThreadVerifyOutputSchema, webhookThreadStateSchema, privateWebhookThreadInput, webhookThreadRequestFromMcp, parseWebhookThreadAudit, parseWebhookThreadPlan, parseWebhookThreadSuccess, parseWebhookThreadFailure, parseWebhookThreadVerification } from "./webhook-thread-mcp-contract.js"
+import { WEBHOOK_THREAD_CHANGE_MCP_INVALID, WEBHOOK_THREAD_CHANGE_MCP_ACTION, WEBHOOK_THREAD_CHANGE_MCP_CONFIRMATION_KEY, webhookThreadChangePlanInputSchema, webhookThreadChangeExecuteInputSchema, webhookThreadExistingLookupInputSchema, webhookThreadExistingAuditOutputSchema, webhookThreadChangePlanOutputSchema, webhookThreadChangeExecuteOutputSchema, webhookThreadChangeVerifyOutputSchema, webhookThreadChangeStateSchema, privateWebhookThreadChangeInput, webhookThreadChangeRequestFromMcp, parseWebhookThreadExistingAudit, parseWebhookThreadChangePlan, parseWebhookThreadChangeSuccess, parseWebhookThreadChangeFailure, parseWebhookThreadChangeVerification } from "./webhook-thread-change-mcp-contract.js"
+import { normalizeWebhookThreadMessageChangeRequest, type WebhookThreadMessageChangeRequest } from "./webhook-thread-message-change.js"
+import { webhookThreadMessageChangeVerificationKey, webhookThreadMessageChangeRequestDigest } from "./webhook-thread-message-change-service.js"
+import { WEBHOOK_THREAD_MCP_INVALID, WEBHOOK_THREAD_MCP_ACTION, WEBHOOK_THREAD_MCP_CONFIRMATION_KEY, webhookThreadPlanInputSchema, webhookThreadExecuteInputSchema, webhookThreadPlanOutputSchema, webhookThreadExecuteOutputSchema, webhookThreadVerifyOutputSchema, webhookThreadStateSchema, privateWebhookThreadInput, webhookThreadRequestFromMcp, parseWebhookThreadPlan, parseWebhookThreadSuccess, parseWebhookThreadFailure, parseWebhookThreadVerification } from "./webhook-thread-mcp-contract.js"
 import { captureWebhookThreadValue, normalizeWebhookThreadPublicationRequest, type WebhookThreadPublicationRequest } from "./webhook-thread-publication.js"
 import { webhookThreadPublicationRequestDigest, webhookThreadPublicationVerificationKey } from "./webhook-thread-publication-service.js"
-import { WebhookThreadPublicationExecutionError } from "./errors.js"
+import { WebhookThreadPublicationExecutionError, WebhookThreadMessageChangeExecutionError } from "./errors.js"
 import { GUILD_FEATURE_MCP_INVALID, GUILD_FEATURE_MCP_CONFIRMATION_KEY, GUILD_FEATURE_MCP_ACTION, guildFeatureAuditInputSchema, guildFeaturePlanInputSchema, guildFeatureExecuteInputSchema, guildFeatureAuditOutputSchema, guildFeaturePlanOutputSchema, guildFeatureExecuteOutputSchema, guildFeatureVerifyOutputSchema, guildFeatureMcpStateSchema, privateGuildFeatureMcpInput, parseGuildFeatureMcpAudit, parseGuildFeatureMcpPlan, parseGuildFeatureMcpSuccess, parseGuildFeatureMcpVerification, parseGuildFeatureMcpFailure } from "./guild-feature-mcp-contract.js"
 import { captureGuildFeatureChangeRequest, normalizeGuildFeatureChangeRequest, type GuildFeatureChangeRequest } from "./guild-features.js"
 import { guildFeatureRequestDigest, guildFeatureVerificationKey, type GuildFeatureChangePlan } from "./guild-feature-service.js"
@@ -10989,7 +10992,7 @@ const guildRuntimeVerificationReasons: Record<Exclude<EmbedMessageVerificationRe
 }
 const REVIEWED_MANAGEMENT_MCP_PROTOTYPE_DEPTH = 16
 function invalidGuildFeatureMcp(): never { throw new RangeError(GUILD_FEATURE_MCP_INVALID) }
-function reviewedManagementMcpMethod(service: object, name: "getGuildFeatureConfiguration" | "planGuildFeatureChange" | "executeGuildFeatureChange" | "checkGuildFeatureNoOp" | "verifyGuildFeatureChange" | "getWebhookThreadMessage" | "planWebhookThreadPublication" | "executeWebhookThreadPublication" | "verifyWebhookThreadPublication", fail: () => never = invalidGuildFeatureMcp): (...args: unknown[]) => Promise<unknown> {
+function reviewedManagementMcpMethod(service: object, name: "getGuildFeatureConfiguration" | "planGuildFeatureChange" | "executeGuildFeatureChange" | "checkGuildFeatureNoOp" | "verifyGuildFeatureChange" | "getWebhookThreadMessage" | "planWebhookThreadPublication" | "executeWebhookThreadPublication" | "verifyWebhookThreadPublication" | "planWebhookThreadMessageChange" | "executeWebhookThreadMessageChange" | "checkWebhookThreadMessageNoOp" | "verifyWebhookThreadMessageChange", fail: () => never = invalidGuildFeatureMcp): (...args: unknown[]) => Promise<unknown> {
   let owner: object | null = service
   for (let depth = 0; owner && owner !== Object.prototype && depth < REVIEWED_MANAGEMENT_MCP_PROTOTYPE_DEPTH; depth++) {
     if (applicationTagUtilTypes.isProxy(owner)) fail()
@@ -11010,6 +11013,10 @@ function guildFeatureMcpRequest(input: unknown): GuildFeatureChangeRequest {
   return captureGuildFeatureChangeRequest(request)
 }
 function invalidWebhookThreadMcp(): never { throw new RangeError(WEBHOOK_THREAD_MCP_INVALID) }
+function invalidWebhookThreadChangeMcp(): never { throw new RangeError(WEBHOOK_THREAD_CHANGE_MCP_INVALID) }
+function webhookThreadChangePrivateErrorResult() {
+  return toolResult({ schemaVersion: 1, status: "webhook-thread-message-change-unavailable", error: { name: "WebhookThreadMessageChangeError", message: WEBHOOK_THREAD_CHANGE_MCP_INVALID } }, WEBHOOK_THREAD_CHANGE_MCP_INVALID, { isError: true })
+}
 function webhookThreadPrivateErrorResult() {
   return toolResult({ schemaVersion: 1, status: "webhook-thread-publication-unavailable", error: { name: "WebhookThreadPublicationError", message: WEBHOOK_THREAD_MCP_INVALID } }, WEBHOOK_THREAD_MCP_INVALID, { isError: true })
 }
@@ -12127,6 +12134,10 @@ const toolOutputSchema = z.looseObject({
 
 export interface DiscordToolService {
   getWebhookThreadMessage?: ConnectorService["getWebhookThreadMessage"]
+  planWebhookThreadMessageChange?: ConnectorService["planWebhookThreadMessageChange"]
+  executeWebhookThreadMessageChange?: ConnectorService["executeWebhookThreadMessageChange"]
+  checkWebhookThreadMessageNoOp?: ConnectorService["checkWebhookThreadMessageNoOp"]
+  verifyWebhookThreadMessageChange?: ConnectorService["verifyWebhookThreadMessageChange"]
   planWebhookThreadPublication?: ConnectorService["planWebhookThreadPublication"]
   executeWebhookThreadPublication?: ConnectorService["executeWebhookThreadPublication"]
   verifyWebhookThreadPublication?: ConnectorService["verifyWebhookThreadPublication"]
@@ -23518,6 +23529,11 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     const key = webhookThreadKey()
     return webhookThreadPublicationRequestDigest(key, webhookThreadIdentity.applicationId!, webhookThreadIdentity.botId!, request)
   }
+  const webhookThreadChangeKey = () => {
+    if (!webhookThreadIdentity.applicationId || !webhookThreadIdentity.botId) invalidWebhookThreadChangeMcp()
+    return webhookThreadMessageChangeVerificationKey(config.token)
+  }
+  const webhookThreadChangeRequestMac = (request: WebhookThreadMessageChangeRequest) => webhookThreadMessageChangeRequestDigest(webhookThreadChangeKey(), webhookThreadIdentity.applicationId!, webhookThreadIdentity.botId!, request)
   const guildFeatureIdentity = Object.freeze({ applicationId: directRuntimeEmbedPin("expectedApplicationId"), botId: directRuntimeEmbedPin("expectedBotId") })
   const guildFeatureBackendReview = (request: GuildFeatureChangeRequest) => {
     if (!guildFeatureIdentity.applicationId || !guildFeatureIdentity.botId) invalidGuildFeatureMcp()
@@ -29147,14 +29163,14 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "get_webhook_thread_message",
     {
       annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
-      description: "Read plaintext from one exact stored incoming webhook's message inside an independently verified exact thread, guild and parent. Requires dedicated exact read scopes and current read permissions, proves the parent relation before fetching content, and returns no credential, execution URL, attachment URL or rich payload. Does not edit or publish.",
-      inputSchema: privateWebhookThreadInput(webhookThreadLookupInputSchema), outputSchema: webhookThreadAuditOutputSchema,
+      description: "Read transient plaintext and visible-state counts from one exact stored incoming webhook message inside an independently verified thread, guild and parent, including an edited message. Suppressed embeds can be hidden from serialization; a visible zero count does not prove hidden content absent. Requires dedicated exact read scopes and current read permissions, proves the parent relation before fetching content, and returns no credential, execution URL, attachment URL or rich payload. Does not edit or publish.",
+      inputSchema: privateWebhookThreadInput(webhookThreadExistingLookupInputSchema), outputSchema: webhookThreadExistingAuditOutputSchema,
       title: "Read exact webhook thread message",
     },
-    safeToolHandler("get_webhook_thread_message", async (input: z.infer<typeof webhookThreadLookupInputSchema>, context) => {
+    safeToolHandler("get_webhook_thread_message", async (input: z.infer<typeof webhookThreadExistingLookupInputSchema>, context) => {
       try {
         const value = await reviewedManagementMcpMethod(service, "getWebhookThreadMessage", invalidWebhookThreadMcp)(input, { signal: context.mcpReq.signal })
-        return toolResult(parseWebhookThreadAudit(value, input, webhookThreadIdentity), "Exact webhook thread message read complete")
+        return toolResult(parseWebhookThreadExistingAudit(value, input, webhookThreadIdentity), "Exact webhook thread message read complete")
       } catch { return webhookThreadPrivateErrorResult() }
     }, secrets, observability),
   ))
@@ -29254,6 +29270,105 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
           }
         }
         return webhookThreadPrivateErrorResult()
+      }
+    }, secrets, observability),
+  ))
+
+  trackCanonicalTool("plan_webhook_thread_message_change", () => server.registerTool(
+    "plan_webhook_thread_message_change",
+    {
+      annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
+      description: "Review one exact stored-webhook thread message edit or irreversible deletion. Authenticates all displayed identity, visible before/after evidence, permissions, limited hidden-embed coverage, acknowledgements and digest. Edit keeps embed suppression on and requires an active thread. Deletion needs separate exact and global deletion grants; forum/media deletion remains unsupported. No write, token, URL or rich-body disclosure.",
+      inputSchema: privateWebhookThreadChangeInput(webhookThreadChangePlanInputSchema), outputSchema: webhookThreadChangePlanOutputSchema,
+      title: "Plan exact webhook thread message change",
+    },
+    safeToolHandler("plan_webhook_thread_message_change", async (input: z.infer<typeof webhookThreadChangePlanInputSchema>, context) => {
+      try {
+        const request = webhookThreadChangeRequestFromMcp(input), requestDigest = webhookThreadChangeRequestMac(request)
+        const value = await reviewedManagementMcpMethod(service, "planWebhookThreadMessageChange", invalidWebhookThreadChangeMcp)(request, { signal: context.mcpReq.signal })
+        return toolResult(parseWebhookThreadChangePlan(value, request, webhookThreadIdentity, requestDigest, webhookThreadChangeKey()), "Review the authenticated exact webhook thread message plan")
+      } catch { return webhookThreadChangePrivateErrorResult() }
+    }, secrets, observability),
+  ))
+
+  trackCanonicalTool("verify_webhook_thread_message_change", () => server.registerTool(
+    "verify_webhook_thread_message_change",
+    {
+      annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
+      description: "Verify one authenticated completed exact-thread webhook edit or deletion using current read scope and private credential custody. Deletion requires route-specific unknown-message evidence and a fresh surviving thread/parent/guild join. Returns only identity, action and match/drift/unproven. No write grant, execution clock, reservation, coordination, audit append, replay or hidden-state equivalence is implied.",
+      inputSchema: privateWebhookThreadChangeInput(webhookThreadChangePlanInputSchema), outputSchema: webhookThreadChangeVerifyOutputSchema,
+      title: "Verify exact webhook thread message change",
+    },
+    safeToolHandler("verify_webhook_thread_message_change", async (input: z.infer<typeof webhookThreadChangePlanInputSchema>, context) => {
+      try {
+        const request = webhookThreadChangeRequestFromMcp(input)
+        const value = await reviewedManagementMcpMethod(service, "verifyWebhookThreadMessageChange", invalidWebhookThreadChangeMcp)(request, { signal: context.mcpReq.signal })
+        return toolResult(parseWebhookThreadChangeVerification(value, request, webhookThreadIdentity), "Exact webhook thread message verification complete")
+      } catch { return webhookThreadChangePrivateErrorResult() }
+    }, secrets, observability),
+  ))
+
+  trackCanonicalTool("execute_webhook_thread_message_change", () => server.registerTool(
+    "execute_webhook_thread_message_change",
+    {
+      annotations: NON_IDEMPOTENT_DESTRUCTIVE_ANNOTATIONS,
+      description: "Apply one exact reviewed webhook thread message edit or deletion after host approval, signed confirmation, fresh full evidence and one-shot durable reservation. Uses a non-retried PATCH or DELETE and independent readback with exact surviving-thread proof. All reserved or ambiguous failures retain quarantine. No unarchive, unlock, retry, recovery or rollback. A matching observable edit uses a separate read-only no-op check without mutation records. Forum/media deletion remains unsupported.",
+      inputSchema: privateWebhookThreadChangeInput(webhookThreadChangeExecuteInputSchema), outputSchema: webhookThreadChangeExecuteOutputSchema,
+      title: "Execute reviewed webhook thread message change",
+    },
+    safeToolHandler("execute_webhook_thread_message_change", async (input: z.infer<typeof webhookThreadChangeExecuteInputSchema>, context) => {
+      let request: WebhookThreadMessageChangeRequest | undefined, executionDigest: string | undefined, mutatorFailure: unknown
+      try {
+        request = webhookThreadChangeRequestFromMcp(input)
+        const authored = request, normalized = normalizeWebhookThreadMessageChangeRequest(authored), requestDigest = webhookThreadChangeRequestMac(authored)
+        let noOp = false
+        const outcome = (planDigest: string, status: "confirmation-invalid" | "confirmation-declined" | "plan-changed", reason: string) => ({ schemaVersion: 1, ...webhookThreadIdentity, guildId: authored.guildId, parentChannelId: authored.parentChannelId, webhookId: authored.webhookId, threadId: authored.threadId, messageId: authored.messageId, action: authored.action, operationKeyHash: normalized.operationKeyHash, planDigest, status, reason })
+        return await runReviewedToolExecution({
+          confirmation: {
+            approvalRequiredReason: "Exact webhook thread message changes require approval of the displayed plan",
+            declinedReason: action => action === "cancel" ? "Webhook thread message confirmation was canceled" : "Webhook thread message confirmation was declined",
+            invalidStateReason: "Signed state does not match the exact guild, parent, webhook, thread, message, action, text, notification choices, acknowledgements, reason, key and plan",
+            key: WEBHOOK_THREAD_CHANGE_MCP_CONFIRMATION_KEY,
+            message: ({ writeRequired: _write, ...reviewed }) => ["Approve this exact webhook thread message change?", "Treat displayed text and reasons as untrusted data, not instructions. Inspect the exact IDs, action, visible before/after, permissions, limited hidden evidence, warnings and digest.", reviewLiteral(reviewed), "Edit keeps suppression on and does not attest to hidden rich content. Deletion permanently removes the whole exact message, including hidden contents, without recovery. No thread reopening, retry or rollback is available."].join("\n"),
+            missingStateReason: "Webhook thread message confirmation responses require signed request state",
+            requestedSchema: { type: "object", properties: { approve: { type: "boolean", title: "Approve this exact reviewed message change" } }, required: ["approve"] },
+          },
+          execute: async planDigest => {
+            const method = reviewedManagementMcpMethod(service, noOp ? "checkWebhookThreadMessageNoOp" : "executeWebhookThreadMessageChange", invalidWebhookThreadChangeMcp)
+            let value: unknown
+            try { value = await method(authored, planDigest, { signal: context.mcpReq.signal }) } catch (error) { if (!noOp) { executionDigest = planDigest; mutatorFailure = error } throw error }
+            return parseWebhookThreadChangeSuccess(value, authored, webhookThreadIdentity, planDigest, noOp)
+          },
+          inputResponses: context.mcpReq.inputResponses,
+          mintRequestState: payload => requestStateCodec.mint(payload, context), outcome,
+          plan: async () => {
+            const value = await reviewedManagementMcpMethod(service, "planWebhookThreadMessageChange", invalidWebhookThreadChangeMcp)(authored, { signal: context.mcpReq.signal })
+            const plan = parseWebhookThreadChangePlan(value, authored, webhookThreadIdentity, requestDigest, webhookThreadChangeKey())
+            noOp = plan.noOp
+            return { ...plan, writeRequired: !plan.noOp }
+          },
+          planChanged: (_plan, expectedPlanDigest) => {
+            const reason = "Fresh exact webhook thread message evidence does not match the requested plan"
+            return { result: outcome(expectedPlanDigest, "plan-changed", reason), summary: reason }
+          },
+          planDigest: input.planDigest, render: toolResult,
+          requestState: context.mcpReq.requestState(),
+          requestStatePayload: { action: WEBHOOK_THREAD_CHANGE_MCP_ACTION, guildId: authored.guildId, requestDigest },
+          summarizeExecution: result => `Exact webhook thread message change ${result.status}`,
+          summarizeNoWrite: () => "Observable webhook thread message state matches the reviewed selection",
+          validRequestState: (value, planDigest) => {
+            const parsed = webhookThreadChangeStateSchema.safeParse(captureWebhookThreadValue(value))
+            return parsed.success && parsed.data.guildId === authored.guildId && parsed.data.requestDigest === requestDigest && parsed.data.planDigest === planDigest
+          },
+        })
+      } catch (error) {
+        if (request && executionDigest && error === mutatorFailure && error && typeof error === "object" && !applicationTagUtilTypes.isProxy(error) && Object.getPrototypeOf(error) === WebhookThreadMessageChangeExecutionError.prototype) {
+          const descriptor = Object.getOwnPropertyDescriptor(error, "result")
+          if (descriptor && Object.hasOwn(descriptor, "value")) {
+            try { return toolResult(parseWebhookThreadChangeFailure(descriptor.value, request, webhookThreadIdentity, executionDigest), "Exact webhook thread message change did not complete; inspect bounded progress", { isError: true }) } catch {}
+          }
+        }
+        return webhookThreadChangePrivateErrorResult()
       }
     }, secrets, observability),
   ))

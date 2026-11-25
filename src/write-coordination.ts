@@ -1,3 +1,5 @@
+import { captureWebhookThreadChangeReceipt, sameWebhookThreadChangeReceipt, webhookThreadChangeTargets, WEBHOOK_THREAD_CHANGE_KIND } from "./webhook-thread-message-change-proof.js"
+import { captureWebhookThreadValue } from "./webhook-thread-publication.js"
 import { captureWebhookThreadReceipt, sameWebhookThreadReceipt, webhookThreadTargets, WEBHOOK_THREAD_KIND } from "./webhook-thread-publication-proof.js"
 import { captureGuildFeatureReceipt, sameGuildFeatureReceipt, guildFeatureTargets, FEATURE_MASK } from "./guild-feature-proof.js"
 import { createHash, randomBytes } from "node:crypto"
@@ -130,13 +132,20 @@ interface WebhookThreadAdmission { intent: WriteCoordinationIntent; taken: boole
 const WEBHOOK_ADMISSIONS = new WeakMap<WebhookThreadReservationGate, WebhookThreadAdmission>()
 
 export function takeWebhookThreadReservation(gate: WebhookThreadReservationGate, expected: WriteCoordinationIntent): WebhookThreadReserve {
+  return takeBoundWebhookReservation(gate, expected, WEBHOOK_THREAD_KIND)
+}
+export function takeWebhookThreadChangeReservation(gate: WebhookThreadReservationGate, expected: WriteCoordinationIntent): WebhookThreadReserve {
+  return takeBoundWebhookReservation(gate, expected, WEBHOOK_THREAD_CHANGE_KIND)
+}
+type WebhookGuardKind = typeof WEBHOOK_THREAD_KIND | typeof WEBHOOK_THREAD_CHANGE_KIND
+function takeBoundWebhookReservation(gate: WebhookThreadReservationGate, expected: WriteCoordinationIntent, kind: WebhookGuardKind): WebhookThreadReserve {
   const admission = WEBHOOK_ADMISSIONS.get(gate)
   const actual = admission?.intent
-  const intent = normalizeIntent(expected)
-  if (!admission || admission.taken || !actual || actual.kind !== WEBHOOK_THREAD_KIND || intent.kind !== actual.kind
+  const intent = normalizeIntent(captureWebhookThreadValue(expected))
+  if (!admission || admission.taken || !actual || actual.kind !== kind || intent.kind !== actual.kind
     || actual.operationKeyHash !== intent.operationKeyHash || actual.planDigest !== intent.planDigest || actual.targets.length !== intent.targets.length
     || actual.targets.some((target, i) => targetDescriptor(target) !== targetDescriptor(intent.targets[i]!))) {
-    throw new WriteCoordinationStateError("Webhook publication lacks its active reservation gate")
+    throw new WriteCoordinationStateError("Webhook thread write lacks its active reservation gate")
   }
   admission.taken = true
   return admission.reserve
@@ -144,6 +153,7 @@ export function takeWebhookThreadReservation(gate: WebhookThreadReservationGate,
 
 export interface WriteCoordinator {
   // Injected webhook coordinators delegate to FileWriteCoordinator for an active, exact reservation gate
+  runWebhookThreadMessageChange?<T>(intent: WriteCoordinationIntent, operation: (gate: WebhookThreadReservationGate) => Promise<T>): Promise<T>
   runWebhookThreadPublication?<T>(intent: WriteCoordinationIntent, operation: (gate: WebhookThreadReservationGate) => Promise<T>): Promise<T>
   run<T>(
     intent: WriteCoordinationIntent,
@@ -261,7 +271,7 @@ const DIRECT_MESSAGE_RECEIPT_FIELDS = [
 ] as const
 
 function requiresOutcomeGuard(kind: OperationKind): boolean {
-  return kind === WEBHOOK_THREAD_KIND || kind === "guild-feature-change" || kind === "guild-bot-profile-change" || kind === "guild-media-change"
+  return kind === WEBHOOK_THREAD_CHANGE_KIND || kind === WEBHOOK_THREAD_KIND || kind === "guild-feature-change" || kind === "guild-bot-profile-change" || kind === "guild-media-change"
 }
 
 function canonicalPositiveId(value: unknown): value is string {
@@ -674,6 +684,9 @@ function normalizeTargets(
     maximum = CHANNEL_CREATION_MAX_TARGETS
   } else if (kind === "message-deletion") {
     maximum = MAX_DELETION_TARGETS
+  } else if (kind === WEBHOOK_THREAD_CHANGE_KIND) {
+    minimum = 8
+    maximum = 8
   } else if (kind === WEBHOOK_THREAD_KIND) {
     minimum = 6
     maximum = 7
@@ -716,12 +729,13 @@ function normalizeTargets(
     }
     byDescriptor.set(targetDescriptor(target), target)
   }
-  if (kind === WEBHOOK_THREAD_KIND) {
+  if (kind === WEBHOOK_THREAD_KIND || kind === WEBHOOK_THREAD_CHANGE_KIND) {
     const targets = [...byDescriptor.values()]
     const guilds = targets.filter(t => t.kind === "guild-collection")
     if (byDescriptor.size !== values.length || guilds.length !== 3 || new Set(guilds.map(t => t.guildId)).size !== 1
       || !guilds.every(t => canonicalPositiveId(t.guildId) && ["webhooks", "channels", "roles"].includes(t.collection))
-      || targets.filter(t => t.kind === "channel").length !== values.length - 5
+      || targets.filter(t => t.kind === "channel").length !== (kind === WEBHOOK_THREAD_KIND ? values.length - 5 : 2)
+      || kind === WEBHOOK_THREAD_CHANGE_KIND && targets.filter(t => t.kind === "message").length !== 1
       || targets.filter(t => t.kind === "webhook").length !== 1 || targets.filter(t => t.kind === "member").length !== 1
       || targets.some(t => "id" in t && !canonicalPositiveId(t.id))) throw new WriteCoordinationStateError("Invalid webhook thread publication targets")
   }
@@ -1845,6 +1859,14 @@ export class FileWriteCoordinator implements WriteCoordinator {
       if (record.kind === "webhook-creation" || record.kind === "webhook-change") {
         return receipt === undefined ? "missing" : webhookAdministrationReceiptEvidence(receipt, record)
       }
+      if (record.kind === WEBHOOK_THREAD_CHANGE_KIND) {
+        if (receipt === undefined) return "missing"
+        const row = captureWebhookThreadChangeReceipt(receipt)
+        const targets = webhookThreadChangeTargets(row)
+        if (row.operationKeyHash !== record.operationKeyHash || targets.length !== record.targets.length
+          || !targets.every(t => record.targets.some(actual => targetDescriptor(actual) === targetDescriptor(t)))) return "unreadable"
+        return row.planDigest === record.planDigest ? row.status : "different-plan"
+      }
       if (record.kind === WEBHOOK_THREAD_KIND) {
         if (receipt === undefined) return "missing"
         const row = captureWebhookThreadReceipt(receipt)
@@ -1889,6 +1911,16 @@ export class FileWriteCoordinator implements WriteCoordinator {
     if (!guard || !sameClaim(guard, record)) return false
     if (!value || typeof value !== "object" || Array.isArray(value)) return false
     const result = value as Record<string, unknown>
+    if (record.kind === WEBHOOK_THREAD_CHANGE_KIND) {
+      if (failed) return false
+      try {
+        const expected = captureWebhookThreadChangeReceipt(value)
+        const targets = webhookThreadChangeTargets(expected)
+        if (expected.status !== "completed" || expected.operationKeyHash !== record.operationKeyHash || expected.planDigest !== record.planDigest
+          || targets.length !== record.targets.length || !targets.every(t => record.targets.some(actual => targetDescriptor(actual) === targetDescriptor(t)))) return false
+        return sameWebhookThreadChangeReceipt(expected, captureWebhookThreadChangeReceipt(await this.#operationStore.get(record.kind, record.operationKeyHash)))
+      } catch { return false }
+    }
     if (record.kind === WEBHOOK_THREAD_KIND) {
       if (failed) return false
       try {
@@ -2210,28 +2242,36 @@ export class FileWriteCoordinator implements WriteCoordinator {
   }
 
   run<T>(intent: WriteCoordinationIntent, operation: () => Promise<T>, options?: WriteCoordinationRunOptions): Promise<T> {
-    return this.#run(intent, operation, false, options)
+    return this.#run(intent, operation, undefined, options)
+  }
+
+  runWebhookThreadMessageChange<T>(intent: WriteCoordinationIntent, operation: (gate: WebhookThreadReservationGate) => Promise<T>): Promise<T> {
+    if (typeof operation !== "function") return Promise.reject(new TypeError("Discord write coordination operation must be a function"))
+    return this.#run(intent, gate => {
+      if (!gate) throw new WriteCoordinationStateError("Webhook thread write reservation gate was unavailable")
+      return operation(gate)
+    }, WEBHOOK_THREAD_CHANGE_KIND)
   }
 
   runWebhookThreadPublication<T>(intent: WriteCoordinationIntent, operation: (gate: WebhookThreadReservationGate) => Promise<T>): Promise<T> {
     if (typeof operation !== "function") return Promise.reject(new TypeError("Discord write coordination operation must be a function"))
     return this.#run(intent, gate => {
-      if (!gate) throw new WriteCoordinationStateError("Webhook publication reservation gate was unavailable")
+      if (!gate) throw new WriteCoordinationStateError("Webhook thread write reservation gate was unavailable")
       return operation(gate)
-    }, true)
+    }, WEBHOOK_THREAD_KIND)
   }
 
   async #run<T>(
     intentValue: WriteCoordinationIntent,
     operation: (gate?: WebhookThreadReservationGate) => Promise<T>,
-    webhookPublication: boolean,
+    selectedWebhookKind: WebhookGuardKind | undefined,
     options?: WriteCoordinationRunOptions,
   ): Promise<T> {
     if (typeof operation !== "function") {
       throw new TypeError("Discord write coordination operation must be a function")
     }
-    const intent = normalizeIntent(intentValue)
-    if (webhookPublication !== (intent.kind === WEBHOOK_THREAD_KIND)) throw new WriteCoordinationStateError("Webhook publication requires dedicated coordinated admission")
+    const intent = normalizeIntent(selectedWebhookKind ? captureWebhookThreadValue(intentValue) : intentValue)
+    if (selectedWebhookKind !== (intent.kind === WEBHOOK_THREAD_KIND || intent.kind === WEBHOOK_THREAD_CHANGE_KIND ? intent.kind : undefined)) throw new WriteCoordinationStateError("Webhook thread write requires dedicated coordinated admission")
     const releasePending = releasePendingOnVerifiedPause(
       intent,
       options,
@@ -2268,15 +2308,15 @@ export class FileWriteCoordinator implements WriteCoordinator {
       await this.#acquire(record)
       if (requiresOutcomeGuard(record.kind)) await this.#armOutcomeGuard(record)
       let cancellation: WriteCoordinationStateError | undefined
-      const gate: WebhookThreadReservationGate | undefined = webhookPublication ? Object.freeze({ [WEBHOOK_GATE]: true as const }) : undefined
+      const gate: WebhookThreadReservationGate | undefined = selectedWebhookKind ? Object.freeze({ [WEBHOOK_GATE]: true as const }) : undefined
       if (gate) {
         let begun = false
         WEBHOOK_ADMISSIONS.set(gate, { intent, taken: false, reserve: (check, reserve) => {
-          if (begun || !WEBHOOK_ADMISSIONS.has(gate)) throw new WriteCoordinationStateError("Webhook publication reservation gate is spent")
+          if (begun || !WEBHOOK_ADMISSIONS.has(gate)) throw new WriteCoordinationStateError("Webhook thread write reservation gate is spent")
           begun = true
           // This private cancellation identity can exist only before handing control to the reserve call
           try { check() } catch {
-            cancellation = new WriteCoordinationStateError("Webhook publication cancelled before reservation")
+            cancellation = new WriteCoordinationStateError("Webhook thread write cancelled before reservation")
             throw cancellation
           }
           return reserve()
@@ -2288,9 +2328,9 @@ export class FileWriteCoordinator implements WriteCoordinator {
         finally { if (gate) WEBHOOK_ADMISSIONS.delete(gate) }
       } catch (error) {
         if (requiresOutcomeGuard(record.kind)) {
-          if (cancellation !== undefined && error === cancellation) {
+          if (selectedWebhookKind && cancellation !== undefined && error === cancellation) {
             let missing = false
-            try { missing = await this.#operationStore.get(WEBHOOK_THREAD_KIND, record.operationKeyHash) === undefined } catch {}
+            try { missing = await this.#operationStore.get(selectedWebhookKind, record.operationKeyHash) === undefined } catch {}
             if (missing) {
               await this.#retireOwnedClaim(record, true)
               throw cancellation

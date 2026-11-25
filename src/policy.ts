@@ -50,7 +50,7 @@ function canonicalPolicyId(value: unknown): value is string {
 }
 
 
-function exactPolicyScope(config: object, key: string, maximum = CONNECTOR_LIMITS.guildCommunityGuildAllowlist): ReadonlySet<string> | null {
+function exactPolicyScope(config: object, key: string, maximum: number = CONNECTOR_LIMITS.guildCommunityGuildAllowlist): ReadonlySet<string> | null {
   if (guildRichPolicyTypes.isProxy(config)) return null
   const descriptor = Object.getOwnPropertyDescriptor(config, key)
   if (!descriptor) return new Set()
@@ -62,7 +62,7 @@ function exactPolicyScope(config: object, key: string, maximum = CONNECTOR_LIMIT
   } catch { return null }
 }
 
-function exactPolicyValues(value: unknown, maximum = CONNECTOR_LIMITS.guildCommunityGuildAllowlist): string[] {
+function exactPolicyValues(value: unknown, maximum: number = CONNECTOR_LIMITS.guildCommunityGuildAllowlist): string[] {
   if (!value || typeof value !== "object" || guildRichPolicyTypes.isProxy(value)
     || Object.getPrototypeOf(value) !== Set.prototype
     || POLICY_SET_SIZE.call(value) > maximum) throw new PolicyError("Discord exact scope is invalid or unavailable")
@@ -371,12 +371,16 @@ export interface PolicyDescription {
   webhookDeletionsEnabled: boolean
   webhookThreadAuditEnabled: boolean
   webhookThreadPublicationsEnabled: boolean
+  webhookThreadEditsEnabled: boolean
+  webhookThreadDeletionsEnabled: boolean
   webhookThreadGuildIds: string[]
   webhookThreadParentChannelIds: string[]
   webhookThreadWebhookIds: string[]
   webhookThreadIds: string[]
   webhookPublicationThreadIds: string[]
   webhookPostParentChannelIds: string[]
+  webhookThreadEditIds: string[]
+  webhookThreadDeleteIds: string[]
   webhookMessageAuditEnabled: boolean
   webhookMessageChannelIds: string[]
   webhookMessageChangesEnabled: boolean
@@ -727,6 +731,9 @@ export class ScopePolicy {
   readonly #webhookGuildIds: ReadonlySet<string>
   readonly #webhookThreadAudit: boolean
   readonly #webhookThreadPublications: boolean
+  readonly #webhookThreadEdits: boolean
+  readonly #webhookThreadDeletions: boolean
+  readonly #webhookThreadDeletionChannels: ReadonlySet<string> | null
   readonly #webhookThreadScopes: Readonly<Record<WebhookThreadPolicyScope, ReadonlySet<string> | null>>
   readonly #webhookMessageChannelIds: ReadonlySet<string>
   readonly #widgetSettingsGuildIds: ReadonlySet<string>
@@ -915,6 +922,8 @@ export class ScopePolicy {
     | "allowWebhookMessageDelivery"
     | "allowWebhookThreadAudit"
     | "allowWebhookThreadPublications"
+    | "allowWebhookThreadEdits"
+    | "allowWebhookThreadDeletions"
     | "allowWidgetPublicExposure"
     | "allowWidgetSettingsAudit"
     | "allowWidgetSettingsChanges"
@@ -1044,6 +1053,8 @@ export class ScopePolicy {
     | "webhookThreadIds"
     | "webhookPublicationThreadIds"
     | "webhookPostParentChannelIds"
+    | "webhookThreadEditIds"
+    | "webhookThreadDeleteIds"
     | "widgetSettingsGuildIds"
   >>) {
     this.#adminGuildIds = config.adminGuildIds
@@ -1389,6 +1400,9 @@ export class ScopePolicy {
     this.#webhookGuildIds = config.webhookGuildIds ?? new Set()
     this.#webhookThreadAudit = ownConfigValue(config, "allowWebhookThreadAudit") === true
     this.#webhookThreadPublications = ownConfigValue(config, "allowWebhookThreadPublications") === true
+    this.#webhookThreadEdits = ownConfigValue(config, "allowWebhookThreadEdits") === true
+    this.#webhookThreadDeletions = ownConfigValue(config, "allowWebhookThreadDeletions") === true
+    this.#webhookThreadDeletionChannels = exactPolicyScope(config, "deleteChannelIds", CONNECTOR_LIMITS.configScopeEntries)
     this.#webhookThreadScopes = Object.freeze(Object.fromEntries(WEBHOOK_THREAD_SCOPE_NAMES.map(name => [name, exactPolicyScope(config, name, CONNECTOR_LIMITS.webhookThreadScopeIds)])) as Record<WebhookThreadPolicyScope, ReadonlySet<string> | null>)
     this.#webhookMessageChannelIds = config.webhookMessageChannelIds ?? new Set()
     this.#widgetSettingsGuildIds = config.widgetSettingsGuildIds ?? new Set()
@@ -1889,12 +1903,16 @@ export class ScopePolicy {
         && this.#webhookChannelIds.size > 0,
       webhookThreadAuditEnabled: this.#webhookThreadReadReady(),
       webhookThreadPublicationsEnabled: this.#webhookThreadWriteReady(),
+      webhookThreadEditsEnabled: this.#webhookThreadChangeReady("edit"),
+      webhookThreadDeletionsEnabled: this.#webhookThreadChangeReady("delete"),
       webhookThreadGuildIds: this.#webhookThreadDescribe("webhookThreadGuildIds"),
       webhookThreadParentChannelIds: this.#webhookThreadDescribe("webhookThreadParentChannelIds"),
       webhookThreadWebhookIds: this.#webhookThreadDescribe("webhookThreadWebhookIds"),
       webhookThreadIds: this.#webhookThreadDescribe("webhookThreadIds"),
       webhookPublicationThreadIds: this.#webhookThreadDescribe("webhookPublicationThreadIds"),
       webhookPostParentChannelIds: this.#webhookThreadDescribe("webhookPostParentChannelIds"),
+      webhookThreadEditIds: this.#webhookThreadDescribe("webhookThreadEditIds"),
+      webhookThreadDeleteIds: this.#webhookThreadDescribe("webhookThreadDeleteIds"),
       webhookMessageAuditEnabled: this.#allowWebhookMessageAudit
         && this.#webhookMessageChannelIds.size > 0,
       webhookMessageChannelIds: [...this.#webhookMessageChannelIds].sort(),
@@ -3866,6 +3884,32 @@ export class ScopePolicy {
         && threads.every(id => this.#webhookThreadValues("webhookThreadIds").includes(id))
         && parents.every(id => this.#webhookThreadValues("webhookThreadParentChannelIds").includes(id))
     } catch { return false }
+  }
+
+  #webhookThreadChangeReady(action: "edit" | "delete"): boolean {
+    if (!this.#webhookThreadReadReady() || !(action === "edit" ? this.#webhookThreadEdits : this.#webhookThreadDeletions)) return false
+    try {
+      const selected = this.#webhookThreadValues(action === "edit" ? "webhookThreadEditIds" : "webhookThreadDeleteIds")
+      if (!selected.length || !selected.every(id => this.#webhookThreadValues("webhookThreadIds").includes(id))) return false
+      if (action === "delete") {
+        if (this.#allowDeletions !== true) return false
+        const deletionChannels = exactPolicyValues(this.#webhookThreadDeletionChannels, CONNECTOR_LIMITS.configScopeEntries)
+        return selected.every(id => deletionChannels.includes(id))
+      }
+      return true
+    } catch { return false }
+  }
+
+  assertWebhookThreadEditAllowed(guildId: string, parentChannelId: string, webhookId: string, threadId: string): void {
+    this.assertWebhookThreadMessageReadable(guildId, parentChannelId, webhookId, threadId)
+    if (!this.#webhookThreadChangeReady("edit")) throw new PolicyError("Discord webhook thread editing is disabled or has invalid scope")
+    if (!this.#webhookThreadValues("webhookThreadEditIds").includes(threadId)) throw new PolicyError("Discord webhook message thread is outside the exact edit scope")
+  }
+
+  assertWebhookThreadDeleteAllowed(guildId: string, parentChannelId: string, webhookId: string, threadId: string): void {
+    this.assertWebhookThreadMessageReadable(guildId, parentChannelId, webhookId, threadId)
+    if (!this.#webhookThreadChangeReady("delete")) throw new PolicyError("Discord webhook thread deletion is disabled or has invalid deletion scope")
+    if (!this.#webhookThreadValues("webhookThreadDeleteIds").includes(threadId)) throw new PolicyError("Discord webhook message thread is outside the exact deletion scope")
   }
 
   assertWebhookThreadParentReadable(guildId: string, parentChannelId: string, webhookId: string): void {

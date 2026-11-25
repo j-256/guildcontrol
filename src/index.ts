@@ -222,3 +222,5 @@ if (isMainModule(import.meta.url)) {
 
 export * from "./webhook-thread-publication.js"
 export * from "./webhook-thread-publication-service.js"
+export * from "./webhook-thread-message-change.js"
+export * from "./webhook-thread-message-change-service.js"

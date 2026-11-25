@@ -1,46 +1,17 @@
 import assert from "node:assert/strict"
 import test from "node:test"
-import { PassThrough } from "node:stream"
 import { readFile } from "node:fs/promises"
 import { join } from "node:path"
-import { Client, ReadBuffer, serializeMessage, specTypeSchemas, withInputRequired, type Transport } from "@modelcontextprotocol/client"
-import { runGuildControlServer } from "../src/mcp.js"
-import type { ConnectorService } from "../src/service.js"
-import { reviewedWebhookThreadFixture } from "./reviewed-webhook-thread-fixture.js"
+import type { Client } from "@modelcontextprotocol/client"
+import { reviewedWebhookThreadProtocolFixture as fixture, structured, signedState, APPROVAL, callReviewedThreadTool } from "./reviewed-webhook-thread-protocol.js"
 import { fixturePublication, existingPublication } from "./webhook-thread-publication-fixture.js"
 
 const originalFetch = globalThis.fetch
 let globalCalls = 0
 test.before(() => { globalThis.fetch = async () => { globalCalls++; throw Error("Unexpected global provider request") } })
 test.after(() => { globalThis.fetch = originalFetch; assert.equal(globalCalls, 0) })
-function transport(input: PassThrough, output: PassThrough): Transport {
-  const reader = new ReadBuffer()
-  const value: Transport = {
-    async start() { output.on("data", chunk => { reader.append(chunk); for (;;) { const message = reader.readMessage(); if (message === null) break; value.onmessage?.(message) } }) },
-    async send(message) { input.write(serializeMessage(message)) },
-    async close() { input.end(); reader.clear(); value.onclose?.() },
-  }
-  return value
-}
-async function fixture(context: test.TestContext, wrap?: (service: ConnectorService) => ConnectorService) {
-  const f = await reviewedWebhookThreadFixture(context), input = new PassThrough(), output = new PassThrough()
-  const server = runGuildControlServer({ config: f.config, service: wrap ? wrap(f.service) : f.service, stdin: input, stdout: output, stderr: { write: () => true }, requestStateKey: new Uint8Array(32).fill(83) })
-  const client = new Client({ name: "webhook-thread-real-protocol", version: "1.0.0" }, { capabilities: { elicitation: {} }, versionNegotiation: { mode: { pin: "2026-07-28" } } })
-  context.after(async () => { await client.close(); await server.close() })
-  await client.connect(transport(input, output))
-  return { ...f, client }
-}
-function structured(result: unknown): Record<string, unknown> {
-  assert.ok(result && typeof result === "object" && "structuredContent" in result, JSON.stringify(result))
-  return result.structuredContent as Record<string, unknown>
-}
-function signedState(result: unknown): string {
-  assert.ok(result && typeof result === "object" && "requestState" in result && typeof result.requestState === "string", JSON.stringify(result))
-  return result.requestState
-}
-const APPROVAL = { action: "accept", content: { approve: true } }
 function execute(client: Client, args: unknown, state?: string, response?: unknown) {
-  return client.request({ method: "tools/call", params: { name: "execute_webhook_thread_publication", arguments: args as Record<string, unknown>, ...(state === undefined ? {} : { requestState: state }), ...(response === undefined ? {} : { inputResponses: { confirm_webhook_thread_publication: response } }) } }, withInputRequired(specTypeSchemas.CallToolResult), { allowInputRequired: true })
+  return callReviewedThreadTool(client, "execute_webhook_thread_publication", "confirm_webhook_thread_publication", args, state, response)
 }
 
 test("webhook thread actual SDK advertises closed lifecycle and exact plaintext read", async context => {

@@ -114,13 +114,17 @@ function dataMethod(owner: object, name: PropertyKey): (...args: unknown[]) => u
   }
   return fail()
 }
-function capturePorts(deps: WebhookThreadPublicationServiceOptions, write: boolean) {
+export function webhookThreadPortCapture() {
   const checks: Array<() => void> = []
   function method<T extends object, K extends keyof T>(owner: T, name: K): NonNullable<T[K]> {
     const callable = dataMethod(owner, name)
     checks.push(() => { if (dataMethod(owner, name) !== callable) fail() })
     return ((...args: unknown[]) => APPLY_METHOD(callable, owner, args)) as NonNullable<T[K]>
   }
+  return { method, assertCurrent() { for (const check of checks) check() } }
+}
+function capturePorts(deps: WebhookThreadPublicationServiceOptions, write: boolean) {
+  const { method, assertCurrent } = webhookThreadPortCapture()
   const client = deps.client
   const store = deps.operationStore
   return {
@@ -131,7 +135,7 @@ function capturePorts(deps: WebhookThreadPublicationServiceOptions, write: boole
     getThread: method(client, "getWebhookThreadPublicationThread"), getMessage: method(client, "getWebhookThreadPublicationMessage"),
     write: write ? { publish: method(client, "executeWebhookThreadPublication"), checkpoint: method(store, "checkpointWebhookThreadPublication"),
       reserve: method(store, "reserve"), finish: method(store, "finish"), coordinate: method(deps.writeCoordinator, "runWebhookThreadPublication") } : null,
-    assertCurrent() { for (const check of checks) check() },
+    assertCurrent,
   }
 }
 interface Context {
@@ -156,7 +160,7 @@ function defaults(channel: DiscordChannel) {
   return { ...(duration === undefined ? {} : { archiveDuration: webhookThreadDuration(duration) }),
     ...(slowmode === undefined ? {} : { slowmode: webhookThreadSlowmode(slowmode) }) }
 }
-function sameThreadJoin(thread: WebhookPublicationThread, context: Context, parentType: number, threadId: string) {
+function sameThreadJoin(thread: WebhookPublicationThread, context: Pick<Context, "ids">, parentType: number, threadId: string) {
   const { ids } = context
   if (thread.threadId !== threadId || threadId === ids.parentChannelId || thread.guildId !== ids.guildId || thread.parentChannelId !== ids.parentChannelId) throw new ChangedResource()
   if (thread.type === TYPES.privateThread ? parentType !== TYPES.text : thread.type === TYPES.announcementThread ? parentType !== TYPES.announcement
@@ -242,45 +246,9 @@ export class WebhookThreadPublicationService {
     await check()
     return value
   }
-  async #authority(ctx: Context, check: Check) {
-    const { ids, options } = ctx
-    const client = ctx.ports
-    const token = await this.#read(check, () => client.getCredential(ids.webhookId))
-    const hook = await this.#read(check, () => client.getWebhookWithToken(ids.webhookId, token, options), "webhook")
-    if (hook.id !== ids.webhookId || hook.type !== 1 || hook.guildId !== ids.guildId || hook.channelId !== ids.parentChannelId) throw new ChangedResource()
-    const guild = evidence.guild(await this.#read(check, () => client.getGuild(ids.guildId, options)), ids.guildId)
-    const member = evidence.member(await this.#read(check, () => client.getGuildMember(ids.guildId, ids.botId, options)), ids.botId, true)
-    const roles = evidence.roles(await this.#read(check, () => client.getGuildRoles(ids.guildId, options)), ids.guildId, [member])
-    webhookThreadId(guild.owner_id)
-    for (const role of roles) webhookThreadId(role.id)
-    const channel = await this.#read(check, () => client.getChannel(ids.parentChannelId, options), "channel")
-    if (channel.id !== ids.parentChannelId || channel.guild_id !== ids.guildId || typeof channel.name !== "string" || !channel.name.length) throw new ChangedResource()
-    const overwrites = evidence.overwrites(channel.permission_overwrites, new Set(roles.map(role => role.id)))
-    for (const overwrite of overwrites) webhookThreadId(overwrite.id)
-    const parent = { ...channel, guild_id: ids.guildId, name: channel.name, permission_overwrites: overwrites }
-    let availableTags: Array<{ id: string; moderated: boolean }> = []
-    if (forum(parent.type)) {
-      if (typeof parent.flags !== "number" || !Number.isSafeInteger(parent.flags) || parent.flags < 0) fail()
-      assertForumTags(parent.available_tags)
-      availableTags = parent.available_tags.map(tag => ({ id: webhookThreadId(tag.id), moderated: tag.moderated })).sort((a,b) => a.id.localeCompare(b.id))
-    }
-    const parentDefaults = defaults(parent)
-    const principal = { guildId: ids.guildId, guildOwnerId: guild.owner_id, member, parent, roles, subjectId: ids.botId }
-    evidence.permissions(principal, READ_PERMISSIONS, true, "webhook thread reader")
-    const authorityDigest = keyed(this.#key, "authority", { ids, credential: keyed(this.#key, "credential", token), hook: { type: hook.type, applicationId: hook.applicationId },
-      ownerId: guild.owner_id, memberRoles: [...member.roles].sort(), roles: roles.map(({ id, permissions, position, managed }) => ({ id, permissions, position, managed })).sort((a,b) => a.id.localeCompare(b.id)),
-      parentType: parent.type, overwrites, availableTags, parentDefaults, ...(parent.flags === undefined ? {} : { flags: parent.flags }) })
-    return { token, parent, parentDefaults, principal, availableTags, authorityDigest }
-  }
-  async #thread(ctx: Context, check: Check, authority: Authority, threadId: string, requireArchivedMembership: boolean) {
-    const client = ctx.ports
-    const thread = captureWebhookPublicationThread(await this.#read(check, () => client.getThread(threadId, ctx.options), "channel"))
-    sameThreadJoin(thread, ctx, authority.parent.type, threadId)
-    if (thread.appliedTagIds?.some(id => forum(authority.parent.type) && !authority.availableTags.some(tag => tag.id === id))) fail()
-    if (thread.type === TYPES.privateThread || requireArchivedMembership && thread.archived) {
-      evidence.threadMember(await this.#read(check, () => client.getThreadMember(threadId, ctx.ids.botId, ctx.options)), threadId, ctx.ids.botId)
-    }
-    return thread
+  #authority(ctx: Context, check: Check) { return readWebhookThreadAuthority(ctx, check, this.#read.bind(this), this.#key) }
+  #thread(ctx: Context, check: Check, authority: Authority, threadId: string, requireArchivedMembership: boolean) {
+    return readJoinedWebhookThread(ctx, check, this.#read.bind(this), authority, threadId, requireArchivedMembership)
   }
   async #build(ctx: Authored, check: Check) {
     const { ids, request } = ctx
@@ -551,3 +519,50 @@ interface Authority {
 }
 interface Observation { message: WebhookPublicationMessage; thread: WebhookPublicationThread; authorityDigest: string }
 interface BuiltPlan { plan: WebhookThreadPublicationPlan; before: WebhookPublicationThread | null; authority: Authority }
+
+interface JoinedContext {
+  ids: Identity
+  options: Readonly<RequestOptions>
+  ports: Pick<Context["ports"], "getCredential" | "getWebhookWithToken" | "getGuild" | "getGuildMember" | "getGuildRoles" | "getChannel" | "getThreadMember" | "getThread">
+}
+type JoinedRead = <T>(check: Check, run: () => Promise<T>, resource?: keyof typeof UNKNOWN_RESOURCE_CODES) => Promise<T>
+export async function readWebhookThreadAuthority(ctx: JoinedContext, check: Check, read: JoinedRead, key: Uint8Array): Promise<Authority> {
+  const { ids, options } = ctx
+  const client = ctx.ports
+  const token = await read(check, () => client.getCredential(ids.webhookId))
+  const hook = await read(check, () => client.getWebhookWithToken(ids.webhookId, token, options), "webhook")
+  if (hook.id !== ids.webhookId || hook.type !== 1 || hook.guildId !== ids.guildId || hook.channelId !== ids.parentChannelId) throw new ChangedResource()
+  const guild = evidence.guild(await read(check, () => client.getGuild(ids.guildId, options)), ids.guildId)
+  const member = evidence.member(await read(check, () => client.getGuildMember(ids.guildId, ids.botId, options)), ids.botId, true)
+  const roles = evidence.roles(await read(check, () => client.getGuildRoles(ids.guildId, options)), ids.guildId, [member])
+  webhookThreadId(guild.owner_id)
+  for (const role of roles) webhookThreadId(role.id)
+  const channel = await read(check, () => client.getChannel(ids.parentChannelId, options), "channel")
+  if (channel.id !== ids.parentChannelId || channel.guild_id !== ids.guildId || typeof channel.name !== "string" || !channel.name.length) throw new ChangedResource()
+  const overwrites = evidence.overwrites(channel.permission_overwrites, new Set(roles.map(role => role.id)))
+  for (const overwrite of overwrites) webhookThreadId(overwrite.id)
+  const parent = { ...channel, guild_id: ids.guildId, name: channel.name, permission_overwrites: overwrites }
+  let availableTags: Array<{ id: string; moderated: boolean }> = []
+  if (forum(parent.type)) {
+    if (typeof parent.flags !== "number" || !Number.isSafeInteger(parent.flags) || parent.flags < 0) fail()
+    assertForumTags(parent.available_tags)
+    availableTags = parent.available_tags.map(tag => ({ id: webhookThreadId(tag.id), moderated: tag.moderated })).sort((a,b) => a.id.localeCompare(b.id))
+  }
+  const parentDefaults = defaults(parent)
+  const principal = { guildId: ids.guildId, guildOwnerId: guild.owner_id, member, parent, roles, subjectId: ids.botId }
+  evidence.permissions(principal, READ_PERMISSIONS, true, "webhook thread reader")
+  const authorityDigest = keyed(key, "authority", { ids, credential: keyed(key, "credential", token), hook: { type: hook.type, applicationId: hook.applicationId },
+    ownerId: guild.owner_id, memberRoles: [...member.roles].sort(), roles: roles.map(({ id, permissions, position, managed }) => ({ id, permissions, position, managed })).sort((a,b) => a.id.localeCompare(b.id)),
+    parentType: parent.type, overwrites, availableTags, parentDefaults, ...(parent.flags === undefined ? {} : { flags: parent.flags }) })
+  return { token, parent, parentDefaults, principal, availableTags, authorityDigest }
+}
+export async function readJoinedWebhookThread(ctx: JoinedContext, check: Check, read: JoinedRead, authority: Authority, threadId: string, requireArchivedMembership: boolean) {
+  const client = ctx.ports
+  const thread = captureWebhookPublicationThread(await read(check, () => client.getThread(threadId, ctx.options), "channel"))
+  sameThreadJoin(thread, ctx, authority.parent.type, threadId)
+  if (thread.appliedTagIds?.some(id => forum(authority.parent.type) && !authority.availableTags.some(tag => tag.id === id))) fail()
+  if (thread.type === TYPES.privateThread || requireArchivedMembership && thread.archived) {
+    evidence.threadMember(await read(check, () => client.getThreadMember(threadId, ctx.ids.botId, ctx.options)), threadId, ctx.ids.botId)
+  }
+  return thread
+}

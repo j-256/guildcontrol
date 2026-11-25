@@ -195,3 +195,5 @@ export function captureWebhookPublicationMessage(value: WebhookPublicationMessag
     ...(Object.hasOwn(r, "guildId") ? { guildId: webhookThreadId(r.guildId) } : {}),
     ...(Object.hasOwn(r, "thread") ? { thread: captureWebhookPublicationThread(r.thread as WebhookPublicationThread) } : {}) }
 }
+
+export const webhookThreadEvidenceFields = Object.freeze({ record, ids, text, notifications, integer, bool, timestamp, returnedUserId })
