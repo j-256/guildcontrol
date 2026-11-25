@@ -68,10 +68,16 @@ export interface McpToolPermissionCondition {
   permissions: readonly DiscordPermissionName[]
 }
 
+interface McpToolPolicyCondition {
+  case: string
+  policyPaths: readonly string[]
+}
+
 export interface McpToolStaticRequirements {
   authentication: McpToolAuthClass
   configuration: {
     evaluation: "operation-runtime"
+    conditionalPolicyPaths?: readonly McpToolPolicyCondition[]
     policyPaths: readonly string[]
     recipeNames: readonly (
       | "application-tag-auditor"
@@ -99,6 +105,7 @@ export interface McpToolStaticRequirements {
 }
 
 interface RequirementSource {
+  conditionalPolicyPaths?: readonly McpToolPolicyCondition[]
   authentication?: McpToolAuthClass
   conditions?: readonly McpToolPermissionCondition[]
   hierarchy?: McpToolHierarchyMode
@@ -932,6 +939,13 @@ function exactRequirement(
   }
   if (name === "inspect_public_guild_template") return { ...local(["$.capabilities.publicTemplateAudit", "$.storage.publicTemplateCodeFiles"]), targetScope: "catalog" }
   if (name === "audit_guild_security") return guild(["$.capabilities.guildSecurityAudit", "$.scopes.guildSecurityGuildIds"], [], { conditions: [condition("onboarding-invite-metadata-and-AutoMod-sections-otherwise-unavailable", ["MANAGE_GUILD"]), condition("webhook-section-otherwise-unavailable", ["MANAGE_WEBHOOKS"])], intents: [intent("GUILDS", "recommended")], permissionMode: "conditional" })
+  if (name === "get_server_overview") return guild([CHANNEL_READ_SCOPE], [], {
+    conditionalPolicyPaths: [{
+      case: "includeMemberTypes is true",
+      policyPaths: ["$.capabilities.memberDirectory", "$.scopes.memberDirectoryGuildIds"],
+    }],
+    intents: [intent("GUILD_MEMBERS", "conditional")],
+  })
   if (name === "get_guild_preview") return guild(["$.capabilities.guildProfileAudit", "$.scopes.guildProfileGuildIds"])
   if (name === "plan_webhook_thread_message_change" || name === "execute_webhook_thread_message_change" || name === "verify_webhook_thread_message_change") {
     const write = name !== "verify_webhook_thread_message_change"
@@ -1301,7 +1315,11 @@ function normalizeSource(
   origin: McpToolStaticRequirements["source"],
 ): McpToolStaticRequirements {
   const policyPaths = [...new Set(source.policyPaths || [])].sort()
-  for (const path of policyPaths) {
+  const conditionalPolicyPaths = source.conditionalPolicyPaths?.map(condition => Object.freeze({
+    case: condition.case,
+    policyPaths: Object.freeze([...new Set(condition.policyPaths)].sort()),
+  }))
+  for (const path of [...policyPaths, ...conditionalPolicyPaths?.flatMap(condition => condition.policyPaths) ?? []]) {
     if (!CONFIG_FIELD_PATHS.has(path)) {
       throw new Error(`Unknown MCP tool readiness policy path ${path}`)
     }
@@ -1331,6 +1349,7 @@ function normalizeSource(
     configuration: Object.freeze({
       evaluation: "operation-runtime" as const,
       policyPaths: Object.freeze(policyPaths),
+      ...(conditionalPolicyPaths ? { conditionalPolicyPaths: Object.freeze(conditionalPolicyPaths) } : {}),
       presetNames: Object.freeze(setup.presetNames),
       recipeNames: Object.freeze(setup.recipeNames),
     }),

@@ -11,6 +11,15 @@ import { captureMessageAttachmentEditRequestOptions } from "./message-attachment
 import { types as nodeUtilTypes } from "node:util"
 import { captureDirectRichEmbedValue } from "./direct-rich-embed.js"
 import { captureNativeRequestOptions } from "./native-request-options.js"
+import {
+  assertGuildOverviewNotAborted,
+  canonicalGuildOverviewId,
+  normalizeGuildOverviewRequest,
+  projectGuildOverviewChannelInventory,
+  type GuildOverviewRequest,
+  type GuildOverviewResult,
+} from "./guild-overview.js"
+import { GuildOverviewService } from "./guild-overview-service.js"
 import { captureComponentMediaValue, hasComponentMediaSelection, canonicalComponentMediaId, normalizeComponentMediaIntent, reviewComponentMediaIntent, type ComponentMediaIntentInput, type ComponentMediaReview } from "./component-media-layout.js"
 import { normalizeComponentMediaMessageRequest, type ComponentMediaMessageRequest } from "./component-media-request.js"
 import { componentMediaVerificationKey } from "./component-media-proof.js"
@@ -1227,6 +1236,10 @@ export interface DiscordServiceClient {
   getGuildWidgetSettings: DiscordClient["getGuildWidgetSettings"]
   getInvite: DiscordClient["getInvite"]
   listGuildInvitesForTargetChange?: DiscordClient["listGuildInvitesForTargetChange"]
+  getGuildOverviewMetrics?: DiscordClient["getGuildOverviewMetrics"]
+  listGuildOverviewMembers?: DiscordClient["listGuildOverviewMembers"]
+  listGuildOverviewChannels?: DiscordClient["listGuildOverviewChannels"]
+  listGuildOverviewRoles?: DiscordClient["listGuildOverviewRoles"]
   getGuildSecurityEvidence?: DiscordClient["getGuildSecurityEvidence"]
   listGuildSecurityInvites?: DiscordClient["listGuildSecurityInvites"]
   changeInviteTargetUsersForManagement?: DiscordClient["changeInviteTargetUsersForManagement"]
@@ -1673,6 +1686,24 @@ export interface ConnectorServiceOptions {
 interface VerifiedIdentity {
   application: DiscordApplication
   bot: DiscordUser
+}
+
+const GUILD_OVERVIEW_CLIENT_PROTOTYPE_LIMIT = 16
+type GuildOverviewClientPort = "getGuildOverviewMetrics" | "listGuildOverviewRoles" | "listGuildOverviewChannels" | "listGuildOverviewMembers"
+
+function captureGuildOverviewPort<K extends GuildOverviewClientPort>(client: DiscordServiceClient, key: K): DiscordClient[K] {
+  let source: object | null = client
+  for (let depth = 0; source && depth < GUILD_OVERVIEW_CLIENT_PROTOTYPE_LIMIT; depth++) {
+    if (nodeUtilTypes.isProxy(source)) break
+    const descriptor = Object.getOwnPropertyDescriptor(source, key)
+    if (descriptor) {
+      const operation: unknown = descriptor.value
+      if (typeof operation !== "function" || nodeUtilTypes.isProxy(operation)) break
+      return Function.prototype.bind.call(operation, client) as DiscordClient[K]
+    }
+    source = Object.getPrototypeOf(source) as object | null
+  }
+  throw new ConfigurationError("Discord guild overview requires complete selected client support")
 }
 
 function applicationMessageContentIntent(application: DiscordApplication) {
@@ -3497,6 +3528,49 @@ export class ConnectorService {
       schemaVersion: SCHEMA_VERSION,
       status: "ok",
     }
+  }
+
+  async getServerOverview(request: GuildOverviewRequest, options: RequestOptions = {}): Promise<GuildOverviewResult> {
+    const selected = normalizeGuildOverviewRequest(request)
+    const { guildId } = selected
+    const captured = captureNativeRequestOptions(options)
+    const assertCurrent = () => {
+      assertGuildOverviewNotAborted(captured)
+      this.#policy.assertGuildAllowed(guildId)
+      if (selected.includeMemberTypes) this.#policy.assertMemberDirectoryAllowed(guildId)
+    }
+    assertCurrent()
+
+    const getGuildOverviewMetrics = captureGuildOverviewPort(this.#client, "getGuildOverviewMetrics")
+    const getGuildRoles = captureGuildOverviewPort(this.#client, "listGuildOverviewRoles")
+    const getGuildChannels = captureGuildOverviewPort(this.#client, "listGuildOverviewChannels")
+    const listGuildOverviewMembers = selected.includeMemberTypes
+      ? captureGuildOverviewPort(this.#client, "listGuildOverviewMembers")
+      : undefined
+    const overview = new GuildOverviewService({
+      getGuildOverviewMetrics, getGuildRoles, policy: this.#policy,
+      ...(listGuildOverviewMembers ? { listGuildOverviewMembers } : {}),
+      channels: new ChannelInventoryService({
+        policy: this.#policy,
+        client: {
+          getGuildChannels: async (id, readOptions) => projectGuildOverviewChannelInventory(
+            await getGuildChannels(id, readOptions), id,
+          ),
+        },
+      }),
+    })
+    let applicationId: string
+    let botUserId: string
+    try {
+      applicationId = canonicalGuildOverviewId(this.#config.expectedApplicationId)
+      botUserId = canonicalGuildOverviewId(this.#config.expectedBotId)
+      await readGuildSecurityAuditIdentity(this.#client, { applicationId, botId: botUserId }, captured)
+    } catch {
+      throw new ConfigurationError("Discord guild overview pinned identity could not be verified")
+    } finally {
+      assertCurrent()
+    }
+    return overview.get(applicationId, botUserId, selected, captured)
   }
 
   async listChannels(

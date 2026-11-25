@@ -224,3 +224,25 @@ export * from "./webhook-thread-publication.js"
 export * from "./webhook-thread-publication-service.js"
 export * from "./webhook-thread-message-change.js"
 export * from "./webhook-thread-message-change-service.js"
+
+export { GuildOverviewService, type GuildOverviewServiceOptions } from "./guild-overview-service.js"
+export {
+  GUILD_OVERVIEW_FAILURE_CODES,
+  GUILD_OVERVIEW_LIMITS,
+  GUILD_OVERVIEW_WARNINGS,
+  GuildOverviewEvidenceError,
+  normalizeGuildOverviewRequest,
+  type GuildOverviewChannelsSection,
+  type GuildOverviewFailureCode,
+  type GuildOverviewMemberCounts,
+  type GuildOverviewMemberEvidence,
+  type GuildOverviewMemberTypesSection,
+  type GuildOverviewMetricsEvidence,
+  type GuildOverviewMetricsSection,
+  type GuildOverviewPremiumTier,
+  type GuildOverviewRequest,
+  type GuildOverviewResult,
+  type GuildOverviewRolesSection,
+  type GuildOverviewUnavailableSection,
+  type NormalizedGuildOverviewRequest,
+} from "./guild-overview.js"

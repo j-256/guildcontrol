@@ -16538,6 +16538,7 @@ test("MCP server advertises bounded tools with accurate write annotations", asyn
       "respond_to_discord_interaction",
       "send_discord_interaction_followup",
       "list_guilds",
+      "get_server_overview",
       "list_channels",
       "get_channel",
       "get_voice_channel_status",
