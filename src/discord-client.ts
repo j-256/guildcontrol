@@ -40,6 +40,9 @@ import {
 } from "./invite-target-change.js"
 import { encodeInviteTargetReplacementCsv } from "./invite-target-replacement.js"
 import { captureNativeRequestOptions } from "./native-request-options.js"
+import type { ActiveMetadataReadClient } from "./thread-discovery.js"
+import { CANDIDATE_LIMITS, projectCandidateChannels, projectCandidateMember, projectCandidateMembers, type CandidateMember } from "./guild-resource-candidates.js"
+import { normalizeMemberDirectoryQuery } from "./member-directory-service.js"
 import {
   assertGuildOverviewNotAborted,
   canonicalGuildOverviewId,
@@ -1922,6 +1925,7 @@ export interface ThreadSearchDiscoveryResponse {
 }
 
 interface RequestParameters extends RequestOptions {
+  candidateMemberRead?: { absence?: DiscordApiError }
   webhookMessageRead?: WebhookMessageReadInvocation
   accept?: string
   authentication?: "bot" | "none"
@@ -1936,7 +1940,7 @@ interface RequestParameters extends RequestOptions {
   maxResponseBytes?: number
   multipartBody?: FormData | Blob
   requireEmptySuccessBody?: boolean
-  projectGuildOverviewSuccess?: (body: string) => unknown
+  projectStrictGuildRead?: (body: string) => unknown
   responseFormat?: "json" | "text"
   suppressFailureCause?: boolean
 }
@@ -2106,6 +2110,9 @@ const PRIVATE_OWN_DATA_RESPONSE_OPERATIONS: ReadonlySet<DiscordRestOperation> = 
   "get_guild_overview_metrics",
   "list_guild_overview_members",
   "list_guild_overview_channels",
+  "list_guild_candidate_channels",
+  "get_guild_candidate_member",
+  "search_guild_candidate_members",
   "list_guild_overview_roles",
   "get_guild_feature_evidence",
   "modify_guild_features",
@@ -2128,6 +2135,9 @@ const NUMERIC_PROVIDER_CODE_OPERATIONS: ReadonlySet<DiscordRestOperation> = new 
   "get_guild_overview_metrics",
   "list_guild_overview_members",
   "list_guild_overview_channels",
+  "list_guild_candidate_channels",
+  "get_guild_candidate_member",
+  "search_guild_candidate_members",
   "list_guild_overview_roles",
   "execute_webhook_thread_publication",
   "get_webhook_thread_publication_message",
@@ -2214,6 +2224,9 @@ const CONTENT_SENSITIVE_REST_OPERATIONS: ReadonlySet<DiscordRestOperation> = new
   "get_guild_overview_metrics",
   "list_guild_overview_members",
   "list_guild_overview_channels",
+  "list_guild_candidate_channels",
+  "get_guild_candidate_member",
+  "search_guild_candidate_members",
   "list_guild_overview_roles",
   "execute_webhook_thread_publication",
   "get_webhook_thread_publication_message",
@@ -11172,6 +11185,30 @@ function projectGuildApplicationCommandPermissions(
   }).sort((left, right) => compareDiscordSnowflakes(left.commandId, right.commandId))
 }
 
+const STRICT_RESOURCE_SINGLE_READS: ReadonlySet<DiscordRestOperation> = new Set([
+  "list_guild_candidate_channels",
+  "get_guild_candidate_member",
+  "search_guild_candidate_members",
+  "get_current_application",
+  "get_current_user",
+  "get_guild",
+  "get_guild_member",
+  "get_guild_roles",
+  "get_channel_for_thread_discovery",
+  "get_active_threads_for_discovery",
+  "get_thread_membership_for_discovery",
+])
+
+function activeMetadataFields(body: unknown, keys: readonly string[]): Record<string, unknown> {
+  if (!body || typeof body !== "object" || Array.isArray(body)) throw new GuildOverviewEvidenceError()
+  const fields: Record<string, unknown> = Object.create(null)
+  for (const key of keys) {
+    const descriptor = Object.getOwnPropertyDescriptor(body, key)
+    if (descriptor) fields[key] = descriptor.value
+  }
+  return fields
+}
+
 export class DiscordClient {
   readonly #guildMediaPreservationKey = randomBytes(GUILD_MEDIA_PRESERVATION_KEY_BYTES)
   readonly #guildBotProfilePreservationKey = randomBytes(GUILD_BOT_PROFILE_PRESERVATION_KEY_BYTES)
@@ -11218,7 +11255,7 @@ export class DiscordClient {
       ?? (queryIndex === -1 ? route : route.slice(0, queryIndex))
     const guildLocalePrivateDiagnostics = operation === "modify_guild_settings"
       && parameters.privateDiagnostics === GUILD_LOCALE_PRIVATE_DIAGNOSTICS
-    const contentSensitive = CONTENT_SENSITIVE_REST_OPERATIONS.has(operation)
+    const contentSensitive = parameters.projectStrictGuildRead !== undefined || CONTENT_SENSITIVE_REST_OPERATIONS.has(operation)
       || guildLocalePrivateDiagnostics
     const headers = new Headers({
       Accept: parameters.accept ?? "application/json",
@@ -11324,7 +11361,7 @@ export class DiscordClient {
 
         let responseText: string
         try {
-          if (parameters.projectGuildOverviewSuccess) {
+          if (parameters.projectStrictGuildRead) {
             if (response.status === 401) {
               // Authentication failure remains authoritative even without a readable body
               void response.body?.cancel().catch(() => {})
@@ -11332,6 +11369,10 @@ export class DiscordClient {
             } else {
               responseText = await boundedDiscordResponseText(response, parameters.maxResponseBytes!, () => {
                 throw new GuildOverviewEvidenceError()
+              }).catch((error: unknown) => {
+                // The HTTP denial still proves lost access on a final active-authority refresh
+                if (response.status === 403 && STRICT_RESOURCE_SINGLE_READS.has(operation)) return ""
+                throw error
               })
             }
           } else {
@@ -11371,8 +11412,10 @@ export class DiscordClient {
         let parsedBody: unknown
         if (strictMessageError) {
           try { parsedBody = webhookPublicationJson(responseText, parameters) } catch { parsedBody = undefined }
-        } else if (!parameters.projectGuildOverviewSuccess || !response.ok) parsedBody = parseJson(responseText)
-        const discordError = strictMessageError || PRIVATE_OWN_DATA_RESPONSE_OPERATIONS.has(operation)
+        } else if (operation === "get_guild_candidate_member" && response.status === 404) {
+          try { parsedBody = parseGuildOverviewJson(responseText) } catch { parsedBody = undefined }
+        } else if (!parameters.projectStrictGuildRead || !response.ok) parsedBody = parseJson(responseText)
+        const discordError = strictMessageError || parameters.projectStrictGuildRead !== undefined || PRIVATE_OWN_DATA_RESPONSE_OPERATIONS.has(operation)
           ? privateOwnDataErrorBody(parsedBody)
           : errorBody(parsedBody)
         const retryAfterMs = response.status === 429
@@ -11411,7 +11454,7 @@ export class DiscordClient {
             ? "request failed"
             : discordError?.message || response.statusText || "request failed"
           const rawCode: unknown = discordError?.code
-          const code = NUMERIC_PROVIDER_CODE_OPERATIONS.has(operation) || guildLocalePrivateDiagnostics
+          const code = parameters.projectStrictGuildRead !== undefined || NUMERIC_PROVIDER_CODE_OPERATIONS.has(operation) || guildLocalePrivateDiagnostics
             ? typeof rawCode === "number" && Number.isSafeInteger(rawCode) && rawCode >= 0 ? rawCode : undefined
             : discordError?.code
           const errorOptions = {
@@ -11427,6 +11470,9 @@ export class DiscordClient {
           }
           if (PRIVATE_OWN_DATA_RESPONSE_OPERATIONS.has(operation)) Object.setPrototypeOf(errorOptions, null)
           const error = new DiscordApiError(errorOptions)
+          if (operation === "get_guild_candidate_member" && parameters.candidateMemberRead && response.status === 404 && code === 10007) {
+            parameters.candidateMemberRead.absence = error
+          }
           if (operation === "get_webhook_thread_existing_message" && parameters.webhookMessageRead && response.status === 404 && code === 10008) {
             parameters.webhookMessageRead.absence = error
           }
@@ -11440,7 +11486,7 @@ export class DiscordClient {
             : parameters.expectedSuccessStatus !== undefined
               && response.status !== parameters.expectedSuccessStatus
         ) {
-          if (parameters.projectGuildOverviewSuccess) throw new GuildOverviewEvidenceError()
+          if (parameters.projectStrictGuildRead) throw new GuildOverviewEvidenceError()
           throw new DiscordTransportError(
             `Discord API ${method} ${diagnosticRoute} returned an unexpected success status`,
             "discord-client-error",
@@ -11453,7 +11499,7 @@ export class DiscordClient {
           )
         }
 
-        if (parameters.projectGuildOverviewSuccess) return parameters.projectGuildOverviewSuccess(responseText) as T
+        if (parameters.projectStrictGuildRead) return parameters.projectStrictGuildRead(responseText) as T
         const value = parameters.responseFormat === "text" ? responseText : parsedBody
         return (successEnvelope ? { status: response.status, body: value } : value) as T
       }
@@ -13336,20 +13382,23 @@ export class DiscordClient {
     return this.#request("get_guild", `/guilds/${guildId}`, options)
   }
 
-  async #readGuildOverview<T>(
-    operation: "get_guild_overview_metrics" | "list_guild_overview_members" | "list_guild_overview_channels" | "list_guild_overview_roles",
+  async #readStrictGuildResource<T>(
+    operation: "get_current_application" | "get_current_user" | "get_guild" | "get_guild_member" | "get_guild_roles" | "get_channel_for_thread_discovery" | "get_active_threads_for_discovery" | "get_thread_membership_for_discovery" | "list_guild_candidate_channels" | "get_guild_candidate_member" | "search_guild_candidate_members" | "get_guild_overview_metrics" | "list_guild_overview_members" | "list_guild_overview_channels" | "list_guild_overview_roles",
     route: string,
     diagnosticRoute: string,
     maxResponseBytes: number,
     options: RequestOptions,
     project: (body: unknown) => T,
+    candidateMemberRead?: { absence?: DiscordApiError },
   ): Promise<T> {
     const captured = captureNativeRequestOptions(options)
     assertGuildOverviewNotAborted(captured)
     const result = await this.#request<T>(operation, route, {
       ...captured, diagnosticRoute, maxResponseBytes, expectedSuccessStatus: 200,
+      ...(STRICT_RESOURCE_SINGLE_READS.has(operation) ? { automaticRateLimitRetry: false } : {}),
+      ...(candidateMemberRead ? { candidateMemberRead } : {}),
       suppressFailureCause: true,
-      projectGuildOverviewSuccess: (body) => {
+      projectStrictGuildRead: (body) => {
         assertGuildOverviewNotAborted(captured)
         return project(parseGuildOverviewJson(body))
       },
@@ -13358,9 +13407,194 @@ export class DiscordClient {
     return result
   }
 
+  #resourceIdentityClient(): Pick<ActiveMetadataReadClient, "getCurrentApplication" | "getCurrentUser"> {
+    return Object.freeze({
+      getCurrentApplication: (options: RequestOptions = {}) =>
+        this.#readStrictGuildResource(
+          "get_current_application",
+          "/applications/@me",
+          "/applications/@me",
+          GUILD_OVERVIEW_LIMITS.guildResponseBytes,
+          options,
+          (body) => {
+            const app = activeMetadataFields(body, ["id", "flags", "flags_new", "bot"])
+            app.bot = activeMetadataFields(app.bot, ["id", "bot", "system"])
+            return app
+          },
+        ),
+      getCurrentUser: (options: RequestOptions = {}) =>
+        this.#readStrictGuildResource(
+          "get_current_user",
+          "/users/@me",
+          "/users/@me",
+          GUILD_OVERVIEW_LIMITS.guildResponseBytes,
+          options,
+          (body) => activeMetadataFields(body, ["id", "bot", "system"]),
+        ),
+    })
+  }
+
+  prepareResourceIdentityClient(): Pick<ActiveMetadataReadClient, "getCurrentApplication" | "getCurrentUser"> {
+    return this.#resourceIdentityClient()
+  }
+
+  prepareActiveMetadataClient(): ActiveMetadataReadClient {
+    const id = canonicalGuildOverviewId
+    const authorityBytes = GUILD_OVERVIEW_LIMITS.guildResponseBytes
+    return Object.freeze<ActiveMetadataReadClient>({
+      ...this.#resourceIdentityClient(),
+      getGuild: (guild, options = {}) =>
+        this.#readStrictGuildResource(
+          "get_guild",
+          `/guilds/${id(guild)}`,
+          "/guilds/{guild.id}",
+          authorityBytes,
+          options,
+          (body) => activeMetadataFields(body, ["id", "owner_id"]),
+        ),
+      getGuildMember: (guild, bot, options = {}) =>
+        this.#readStrictGuildResource(
+          "get_guild_member",
+          `/guilds/${id(guild)}/members/${id(bot)}`,
+          "/guilds/{guild.id}/members/{user.id}",
+          authorityBytes,
+          options,
+          (body) => {
+            const member = activeMetadataFields(body, [
+              "user",
+              "roles",
+              "guild_id",
+              "pending",
+              "communication_disabled_until",
+            ])
+            member.user = activeMetadataFields(member.user, ["id", "bot", "system"])
+            return member
+          },
+        ),
+      getGuildRoles: (guild, options = {}) =>
+        this.#readStrictGuildResource(
+          "get_guild_roles",
+          `/guilds/${id(guild)}/roles`,
+          "/guilds/{guild.id}/roles",
+          GUILD_OVERVIEW_LIMITS.roleResponseBytes,
+          options,
+          (body) => {
+            if (
+              !Array.isArray(body) || body.length > DISCORD_LIMITS.guildRoles
+            ) throw new GuildOverviewEvidenceError()
+            return body.map((row) => {
+              const role = activeMetadataFields(row, [
+                "id",
+                "position",
+                "permissions",
+                "guild_id",
+                "guildId",
+                "guild",
+              ])
+              if (
+                Object.hasOwn(role, "guild_id") && role.guild_id !== guild ||
+                Object.hasOwn(role, "guildId") && role.guildId !== guild ||
+                Object.hasOwn(role, "guild") && activeMetadataFields(role.guild, ["id"]).id !== guild
+              ) throw new GuildOverviewEvidenceError()
+              return { id: role.id, position: role.position, permissions: role.permissions }
+            })
+          },
+        ),
+      getChannelForThreadDiscovery: (parent, options = {}) =>
+        this.#readStrictGuildResource(
+          "get_channel_for_thread_discovery",
+          `/channels/${id(parent)}`,
+          "/channels/{channel.id}",
+          THREAD_DISCOVERY_LIMITS.parentResponseBytes,
+          options,
+          (body) =>
+            activeMetadataFields(body, ["id", "guild_id", "name", "type", "flags", "permission_overwrites"]),
+        ),
+      getActiveThreadsForDiscovery: (guild, options = {}) =>
+        this.#readStrictGuildResource(
+          "get_active_threads_for_discovery",
+          `/guilds/${id(guild)}/threads/active`,
+          "/guilds/{guild.id}/threads/active",
+          THREAD_DISCOVERY_LIMITS.responseBytes,
+          options,
+          (body) => {
+            const snapshot = activeMetadataFields(body, ["threads", "has_more", "members", "first_messages"])
+            for (const key of ["members", "first_messages"]) {
+              if (Object.hasOwn(snapshot, key) && !Array.isArray(snapshot[key])) throw new GuildOverviewEvidenceError()
+              delete snapshot[key]
+            }
+            return snapshot
+          },
+        ),
+      getThreadMembershipForDiscovery: (thread, bot, options = {}) =>
+        this.#readStrictGuildResource(
+          "get_thread_membership_for_discovery",
+          `/channels/${id(thread)}/thread-members/${id(bot)}?with_member=false`,
+          "/channels/{thread.id}/thread-members/{bot.id}",
+          THREAD_DISCOVERY_LIMITS.parentResponseBytes,
+          options,
+          (body) => activeMetadataFields(body, ["id", "user_id", "flags", "join_timestamp"]),
+        ),
+    })
+  }
+
+  async listGuildCandidateChannels(guildId: string, options: RequestOptions = {}): Promise<DiscordChannel[]> {
+    const id = canonicalGuildOverviewId(guildId)
+    return this.#readStrictGuildResource(
+      "list_guild_candidate_channels",
+      `/guilds/${id}/channels`,
+      "/guilds/{guild.id}/channels",
+      GUILD_OVERVIEW_LIMITS.channelResponseBytes,
+      options,
+      (body) => projectCandidateChannels(body, id),
+    )
+  }
+  async getGuildCandidateMember(
+    guildId: string,
+    userId: string,
+    options: RequestOptions = {},
+  ): Promise<CandidateMember | null> {
+    const id = canonicalGuildOverviewId(guildId), user = canonicalGuildOverviewId(userId)
+    const invocation: { absence?: DiscordApiError } = Object.create(null)
+    try {
+      return await this.#readStrictGuildResource(
+        "get_guild_candidate_member",
+        `/guilds/${id}/members/${user}`,
+        "/guilds/{guild.id}/members/{user.id}",
+        GUILD_OVERVIEW_LIMITS.memberResponseBytes,
+        options,
+        (body) => projectCandidateMember(body, id, user),
+        invocation,
+      )
+    } catch (error) {
+      if (invocation.absence && error === invocation.absence) return null
+      throw error
+    }
+  }
+  async searchGuildCandidateMembers(
+    guildId: string,
+    query: string,
+    limit: number,
+    options: RequestOptions = {},
+  ): Promise<CandidateMember[]> {
+    const id = canonicalGuildOverviewId(guildId), prefix = normalizeMemberDirectoryQuery(query)
+    if (!Number.isInteger(limit) || limit < 1 || limit > CANDIDATE_LIMITS.members) {
+      throw new RangeError("Discord member prefix limit is invalid")
+    }
+    const suffix = queryString({ query: prefix, limit })
+    return this.#readStrictGuildResource(
+      "search_guild_candidate_members",
+      `/guilds/${id}/members/search${suffix}`,
+      "/guilds/{guild.id}/members/search",
+      GUILD_OVERVIEW_LIMITS.memberResponseBytes,
+      options,
+      (body) => projectCandidateMembers(body, id, limit),
+    )
+  }
+
   async getGuildOverviewMetrics(guildId: string, options: RequestOptions = {}): Promise<Readonly<GuildOverviewMetricsEvidence>> {
     const id = canonicalGuildOverviewId(guildId)
-    return this.#readGuildOverview(
+    return this.#readStrictGuildResource(
       "get_guild_overview_metrics", `/guilds/${id}?with_counts=true`, "/guilds/{guild.id}",
       GUILD_OVERVIEW_LIMITS.guildResponseBytes, options, body => projectGuildOverviewMetrics(body, id),
     )
@@ -13370,7 +13604,7 @@ export class DiscordClient {
     const id = canonicalGuildOverviewId(guildId)
     const after = afterUserId === undefined ? undefined : canonicalGuildOverviewId(afterUserId)
     const query = queryString({ after, limit: GUILD_OVERVIEW_LIMITS.memberPageSize })
-    return this.#readGuildOverview(
+    return this.#readStrictGuildResource(
       "list_guild_overview_members", `/guilds/${id}/members${query}`, "/guilds/{guild.id}/members",
       GUILD_OVERVIEW_LIMITS.memberResponseBytes, options, body => projectGuildOverviewMemberPage(body, after),
     )
@@ -13378,7 +13612,7 @@ export class DiscordClient {
 
   async listGuildOverviewChannels(guildId: string, options: RequestOptions = {}): Promise<DiscordChannel[]> {
     const id = canonicalGuildOverviewId(guildId)
-    return this.#readGuildOverview(
+    return this.#readStrictGuildResource(
       "list_guild_overview_channels", `/guilds/${id}/channels`, "/guilds/{guild.id}/channels",
       GUILD_OVERVIEW_LIMITS.channelResponseBytes, options, body => projectGuildOverviewChannelInventory(body, id),
     )
@@ -13386,7 +13620,7 @@ export class DiscordClient {
 
   async listGuildOverviewRoles(guildId: string, options: RequestOptions = {}): Promise<DiscordRole[]> {
     const id = canonicalGuildOverviewId(guildId)
-    return this.#readGuildOverview(
+    return this.#readStrictGuildResource(
       "list_guild_overview_roles", `/guilds/${id}/roles`, "/guilds/{guild.id}/roles",
       GUILD_OVERVIEW_LIMITS.roleResponseBytes, options, body => projectGuildOverviewRoleInventory(body, id),
     )

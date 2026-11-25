@@ -1,6 +1,6 @@
 import { types as utilTypes } from "node:util"
 import { parseStrictConfigJson } from "./config-document.js"
-import { DISCORD_LIMITS, DISCORD_SNOWFLAKE_MAX, SCHEMA_VERSION } from "./constants.js"
+import { DISCORD_CHANNEL_TYPES, DISCORD_LIMITS, DISCORD_SNOWFLAKE_MAX, SCHEMA_VERSION } from "./constants.js"
 import type { DiscordChannel, DiscordRole, RequestOptions } from "./types.js"
 
 export const GUILD_OVERVIEW_LIMITS = Object.freeze({
@@ -279,11 +279,12 @@ function assertGuildOverviewRoleGuild(row: object, guildId: string): void {
   if (guild !== MISSING && canonicalGuildOverviewId(selected(evidenceRecord(guild), "id")) !== guildId) invalidEvidence()
 }
 
-const THREAD_CHANNEL_TYPES = new Set([10, 11, 12])
+const NON_GUILD_DIRECT_TYPES = new Set<number>([DISCORD_CHANNEL_TYPES.dm, DISCORD_CHANNEL_TYPES.groupDm,
+  DISCORD_CHANNEL_TYPES.announcementThread, DISCORD_CHANNEL_TYPES.publicThread, DISCORD_CHANNEL_TYPES.privateThread])
 
 export function guildOverviewDirectChannelType(value: unknown): number {
   const type = requiredCount(value)
-  if (THREAD_CHANNEL_TYPES.has(type)) invalidEvidence()
+  if (NON_GUILD_DIRECT_TYPES.has(type)) invalidEvidence()
   return type
 }
 

@@ -939,6 +939,14 @@ function exactRequirement(
   }
   if (name === "inspect_public_guild_template") return { ...local(["$.capabilities.publicTemplateAudit", "$.storage.publicTemplateCodeFiles"]), targetScope: "catalog" }
   if (name === "audit_guild_security") return guild(["$.capabilities.guildSecurityAudit", "$.scopes.guildSecurityGuildIds"], [], { conditions: [condition("onboarding-invite-metadata-and-AutoMod-sections-otherwise-unavailable", ["MANAGE_GUILD"]), condition("webhook-section-otherwise-unavailable", ["MANAGE_WEBHOOKS"])], intents: [intent("GUILDS", "recommended")], permissionMode: "conditional" })
+  if (name === "find_guild_resources") return guild([CHANNEL_READ_SCOPE], [], {
+    conditionalPolicyPaths: [
+      { case: "kinds includes members", policyPaths: ["$.capabilities.memberDirectory", "$.scopes.memberDirectoryGuildIds"] },
+      { case: "kinds includes activeThreads", policyPaths: ["$.capabilities.threadDiscovery", "$.scopes.threadDiscoveryGuildIds", "$.scopes.threadDiscoveryChannelIds", "$.threads.reads"] },
+    ],
+    conditions: [condition("active-thread-metadata", ["VIEW_CHANNEL", "READ_MESSAGE_HISTORY"])],
+    intents: [intent("GUILD_MEMBERS","conditional")], permissionMode: "conditional",
+  })
   if (name === "get_server_overview") return guild([CHANNEL_READ_SCOPE], [], {
     conditionalPolicyPaths: [{
       case: "includeMemberTypes is true",

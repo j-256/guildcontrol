@@ -19,6 +19,9 @@ import {
   type GuildOverviewRequest,
   type GuildOverviewResult,
 } from "./guild-overview.js"
+import { assertCandidateApplicationBinding, assertCandidateBotBinding, normalizeFindGuildResourcesRequest, projectCandidateChannels, type FindGuildResourcesRequest, type FindGuildResourcesResult } from "./guild-resource-candidates.js"
+import { GUILD_OVERVIEW_ID_PATTERN } from "./guild-overview.js"
+import { GuildResourceCandidateService, assertCandidateScope } from "./guild-resource-candidate-service.js"
 import { GuildOverviewService } from "./guild-overview-service.js"
 import { captureComponentMediaValue, hasComponentMediaSelection, canonicalComponentMediaId, normalizeComponentMediaIntent, reviewComponentMediaIntent, type ComponentMediaIntentInput, type ComponentMediaReview } from "./component-media-layout.js"
 import { normalizeComponentMediaMessageRequest, type ComponentMediaMessageRequest } from "./component-media-request.js"
@@ -26,7 +29,7 @@ import { componentMediaVerificationKey } from "./component-media-proof.js"
 import { assertGuildFeatureId, captureGuildFeatureChangeRequest, type GuildFeatureChangeRequest } from "./guild-features.js"
 import { GuildFeatureService, guildFeatureVerificationKey, type GuildFeatureServiceOptions, type GuildFeatureAuditResult, type GuildFeatureChangePlan, type GuildFeatureChangeResult, type GuildFeatureVerificationResult } from "./guild-feature-service.js"
 import { MessageAttachmentEditPlanChangedError } from "./errors.js"
-import { ThreadDiscoveryService, type ListThreadDiscoveryRequest, type SearchThreadDiscoveryRequest, type ThreadDiscoveryListResult, type ThreadDiscoverySearchResult } from "./thread-discovery-service.js"
+import { ThreadDiscoveryService, throwGlobalResourceReadError, type ListThreadDiscoveryRequest, type SearchThreadDiscoveryRequest, type ThreadDiscoveryListResult, type ThreadDiscoverySearchResult } from "./thread-discovery-service.js"
 import { captureThreadDiscoveryValue, captureThreadDiscoveryRequestOptions, normalizeListThreadsRequest, normalizeSearchThreadsRequest } from "./thread-discovery.js"
 import { ChannelTypeConversionService, normalizeChannelTypeConversionRequest, type ChannelTypeConversionRequest, type ChannelTypeConversionPlan, type ChannelTypeConversionResult, type ChannelTypeConversionServiceOptions } from "./channel-type-conversion-service.js"
 import { captureChannelTypeConversionValue, captureChannelTypeConversionRequestOptions } from "./channel-type-conversion.js"
@@ -1236,6 +1239,9 @@ export interface DiscordServiceClient {
   getGuildWidgetSettings: DiscordClient["getGuildWidgetSettings"]
   getInvite: DiscordClient["getInvite"]
   listGuildInvitesForTargetChange?: DiscordClient["listGuildInvitesForTargetChange"]
+  listGuildCandidateChannels?: DiscordClient["listGuildCandidateChannels"]
+  getGuildCandidateMember?: DiscordClient["getGuildCandidateMember"]
+  searchGuildCandidateMembers?: DiscordClient["searchGuildCandidateMembers"]
   getGuildOverviewMetrics?: DiscordClient["getGuildOverviewMetrics"]
   listGuildOverviewMembers?: DiscordClient["listGuildOverviewMembers"]
   listGuildOverviewChannels?: DiscordClient["listGuildOverviewChannels"]
@@ -1689,9 +1695,9 @@ interface VerifiedIdentity {
 }
 
 const GUILD_OVERVIEW_CLIENT_PROTOTYPE_LIMIT = 16
-type GuildOverviewClientPort = "getGuildOverviewMetrics" | "listGuildOverviewRoles" | "listGuildOverviewChannels" | "listGuildOverviewMembers"
+type GuildOverviewClientPort = "getCurrentApplication" | "getCurrentUser" | "prepareResourceIdentityClient" | "listGuildCandidateChannels" | "getGuildCandidateMember" | "searchGuildCandidateMembers" | "getGuildOverviewMetrics" | "listGuildOverviewRoles" | "listGuildOverviewChannels" | "listGuildOverviewMembers"
 
-function captureGuildOverviewPort<K extends GuildOverviewClientPort>(client: DiscordServiceClient, key: K): DiscordClient[K] {
+function captureGuildOverviewPort<K extends GuildOverviewClientPort>(client: object, key: K): DiscordClient[K] {
   let source: object | null = client
   for (let depth = 0; source && depth < GUILD_OVERVIEW_CLIENT_PROTOTYPE_LIMIT; depth++) {
     if (nodeUtilTypes.isProxy(source)) break
@@ -3528,6 +3534,67 @@ export class ConnectorService {
       schemaVersion: SCHEMA_VERSION,
       status: "ok",
     }
+  }
+
+  async findGuildResources(
+    input: FindGuildResourcesRequest,
+    options: RequestOptions = {},
+  ): Promise<FindGuildResourcesResult> {
+    const request = normalizeFindGuildResourcesRequest(input), captured = captureNativeRequestOptions(options)
+    const assertCurrent = () => assertCandidateScope(this.#policy, request, captured)
+    assertCurrent()
+    const channels = request.kinds.includes("channels")
+      ? captureGuildOverviewPort(this.#client, "listGuildCandidateChannels")
+      : undefined
+    const roles = request.kinds.includes("roles")
+      ? captureGuildOverviewPort(this.#client, "listGuildOverviewRoles")
+      : undefined
+    const members = request.kinds.includes("members")
+    const exact = GUILD_OVERVIEW_ID_PATTERN.test(request.query)
+    const member = members && exact ? captureGuildOverviewPort(this.#client, "getGuildCandidateMember") : undefined
+    const prefix = members && !exact
+      ? captureGuildOverviewPort(this.#client, "searchGuildCandidateMembers")
+      : undefined
+    const activeThreads = request.kinds.includes("activeThreads")
+      ? this.#threadDiscoveryService.prepareActiveMetadata()
+      : undefined
+    const identity = !nodeUtilTypes.isProxy(this.#client) && this.#client instanceof DiscordClient
+      ? captureGuildOverviewPort(this.#client, "prepareResourceIdentityClient")()
+      : this.#client
+    const readApplication = captureGuildOverviewPort(identity, "getCurrentApplication")
+    const readBot = captureGuildOverviewPort(identity, "getCurrentUser")
+    const finder = new GuildResourceCandidateService({
+      policy: this.#policy,
+      ...(channels
+        ? {
+          channels: new ChannelInventoryService({
+            policy: this.#policy,
+            client: {
+              getGuildChannels: async (id, readOptions) =>
+                projectCandidateChannels(await channels(id, readOptions), id),
+            },
+          }),
+        }
+        : {}),
+      ...(roles ? { getGuildRoles: roles } : {}),
+      ...(member ? { getGuildCandidateMember: member } : {}),
+      ...(prefix ? { searchGuildCandidateMembers: prefix } : {}),
+      ...(activeThreads ? { activeThreads } : {}),
+    })
+    let applicationId: string, botUserId: string
+    try {
+      applicationId = canonicalGuildOverviewId(this.#config.expectedApplicationId)
+      botUserId = canonicalGuildOverviewId(this.#config.expectedBotId)
+      assertCandidateApplicationBinding(await readApplication(captured), applicationId, botUserId)
+      assertCurrent()
+      assertCandidateBotBinding(await readBot(captured), botUserId)
+    } catch (error) {
+      throwGlobalResourceReadError(error, captured)
+      throw new ConfigurationError("Discord resource discovery pinned identity could not be verified")
+    } finally {
+      assertCurrent()
+    }
+    return finder.find(applicationId, botUserId, request, captured)
   }
 
   async getServerOverview(request: GuildOverviewRequest, options: RequestOptions = {}): Promise<GuildOverviewResult> {

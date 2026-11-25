@@ -1,7 +1,11 @@
+import { DiscordApiError, PolicyError } from "./errors.js"
+import { assertGuildOverviewNotAborted, canonicalGuildOverviewId, GuildOverviewEvidenceError } from "./guild-overview.js"
+import { validCandidateLabel, CANDIDATE_LIMITS } from "./guild-resource-candidates.js"
+import { throwGlobalResourceReadError, groupActiveMetadata, snapshotThreadDiscoveryRow, type ActiveMetadataReadClient, type ActiveThreadMetadataObservation, type ActiveThreadMetadataParent, type ActiveThreadMetadataReason, type ActiveThreadMetadataRequest, type ActiveThreadMetadataRow } from "./thread-discovery.js"
 import { isDeepStrictEqual, types as utilTypes } from "node:util"
 import { DISCORD_CHANNEL_FLAGS, DISCORD_CHANNEL_TYPES, DISCORD_LIMITS, DISCORD_SNOWFLAKE_MAX, SCHEMA_VERSION } from "./constants.js"
 import { projectApplicationPrivilegedIntents } from "./application-posture.js"
-import type { DiscordClient } from "./discord-client.js"
+import { DiscordClient } from "./discord-client.js"
 import { evaluatePrincipalPermissions, type DiscordPermissionName } from "./permissions.js"
 import { exactIsoTimestampInstant } from "./exact-iso-timestamp.js"
 import type { ScopePolicy } from "./policy.js"
@@ -41,13 +45,29 @@ function abort(options: RequestOptions): void { if (options.signal) ABORT.call(o
 type Request = NormalizedListThreadsRequest | NormalizedSearchThreadsRequest
 interface Anchor { parent: DiscordChannel & { name: string; type: 0 | 5 | 15 | 16 }; messageContentIntent: Common["messageContentIntent"]; manageThreads: boolean }
 interface Filter { candidateIds: Set<string>; memberIds: Set<string>; membershipProofReads: number; membershipProofBoundReached: boolean }
+export { throwGlobalResourceReadError } from "./thread-discovery.js"
+function activePort<T extends object, K extends keyof T>(owner: T, key: K): NonNullable<T[K]> {
+  let proto: object | null = owner
+  for (let depth = 0; proto && depth < 16; depth++) {
+    if (utilTypes.isProxy(proto)) break
+    const descriptor = Object.getOwnPropertyDescriptor(proto, key)
+    if (descriptor) {
+      if (typeof descriptor.value !== "function" || utilTypes.isProxy(descriptor.value)) break
+      return Function.prototype.bind.call(descriptor.value, owner)
+    }
+    proto = Object.getPrototypeOf(proto) as object | null
+  }
+  throw new Error("Discord active thread metadata requires complete selected client support")
+}
+
 export class ThreadDiscoveryService {
+  #activeClient?: ActiveMetadataReadClient
   readonly #client: ThreadDiscoveryServiceClient; readonly #policy: ThreadDiscoveryServiceOptions["policy"]; readonly #applicationId: string | undefined; readonly #botId: string | undefined
   constructor(options: ThreadDiscoveryServiceOptions) { this.#client = options.client; this.#policy = options.policy; this.#applicationId = options.expectedApplicationId; this.#botId = options.expectedBotId }
   #pins(applicationId: string, botId: string): void { if (canonicalThreadDiscoveryId(applicationId) !== canonicalThreadDiscoveryId(this.#applicationId) || canonicalThreadDiscoveryId(botId) !== canonicalThreadDiscoveryId(this.#botId)) fail("authority") }
   #local(request: Request): void { if (this.#policy.assertThreadDiscoveryAllowed({ id: request.channelId, guild_id: request.guildId, type: DISCORD_CHANNEL_TYPES.text }, request.mode) !== request.guildId) fail("authority") }
   async #read<T>(fn: () => Promise<T>, options: RequestOptions): Promise<T> { abort(options); const value = captureThreadDiscoveryValue(await fn()); abort(options); return value }
-  async #parentRead(channelId: string, options: RequestOptions): Promise<unknown> { const value = await this.#read(() => this.#client.getChannelForThreadDiscovery!(channelId, options), options); if (Buffer.byteLength(JSON.stringify(value), "utf8") > THREAD_DISCOVERY_LIMITS.parentResponseBytes) fail(); return value }
+  async #parentRead(channelId: string, options: RequestOptions, client: ThreadDiscoveryServiceClient | ActiveMetadataReadClient = this.#client): Promise<unknown> { const value = await this.#read(() => client.getChannelForThreadDiscovery!(channelId, options), options); if (Buffer.byteLength(JSON.stringify(value), "utf8") > THREAD_DISCOVERY_LIMITS.parentResponseBytes) fail(); return value }
   async #searchRead(fn: () => Promise<{ status: 200 | 202; body: unknown }>, options: RequestOptions): Promise<{ status: 200 | 202; body: unknown }> {
     abort(options); const raw = await fn()
     if (!raw || typeof raw !== "object" || utilTypes.isProxy(raw) || Array.isArray(raw) || Object.getPrototypeOf(raw) !== Object.prototype && Object.getPrototypeOf(raw) !== null) fail()
@@ -55,15 +75,34 @@ export class ThreadDiscoveryService {
     if (keys.length !== 2 || keys.some(key => key !== "status" && key !== "body") || !status || !("value" in status) || !status.enumerable || status.value !== 200 && status.value !== 202 || !body || !("value" in body) || !body.enumerable) fail()
     const captured = captureThreadDiscoveryValue(body.value); abort(options); return Object.freeze({ status: status.value, body: captured })
   }
-  async #anchor(applicationId: string, botId: string, request: Request, options: RequestOptions): Promise<Anchor> {
-    this.#pins(applicationId, botId); abort(options); this.#local(request)
-    if (!this.#client.getChannelForThreadDiscovery) fail()
-    const application = data(await this.#read(() => this.#client.getCurrentApplication(options), options)), user = data(await this.#read(() => this.#client.getCurrentUser(options), options)), applicationBot = data(own(application, "bot"))
+  async #anchorIdentity(applicationId: string, botId: string, options: RequestOptions, client: ThreadDiscoveryServiceClient | ActiveMetadataReadClient) {
+    if (!client.getChannelForThreadDiscovery) fail()
+    const application = data(await this.#read(() => client.getCurrentApplication(options), options)), user = data(await this.#read(() => client.getCurrentUser(options), options)), applicationBot = data(own(application, "bot"))
     for (const u of [user, applicationBot]) if (canonicalThreadDiscoveryId(own(u, "id")) !== botId || own(u, "bot") !== true || Object.hasOwn(u, "system") && u.system !== false) fail("authority")
     if (canonicalThreadDiscoveryId(own(application, "id")) !== applicationId) fail("authority")
     const messageContentIntent = projectApplicationPrivilegedIntents(application as unknown as DiscordApplication).messageContent
+    return messageContentIntent
+  }
+  async #anchor(applicationId: string, botId: string, request: Request, options: RequestOptions, active = false): Promise<Anchor> {
+    this.#pins(applicationId, botId); abort(options); this.#local(request)
+    let messageContentIntent: Anchor["messageContentIntent"]
+    const client = active ? this.#activeClient! : this.#client
+    try { messageContentIntent = await this.#anchorIdentity(applicationId, botId, options, client) }
+    catch (error) {
+      if (!active) throw error
+      throwGlobalResourceReadError(error, options)
+      throw new PolicyError("Discord active thread pinned identity could not be verified")
+    }
     if (request.mode === "search" && request.includeStarterMessages && messageContentIntent !== "enabled") fail("content-intent")
-    const [rawGuild, rawMember, rawRoles, rawParent] = await Promise.all([this.#read(() => this.#client.getGuild(request.guildId, options), options), this.#read(() => this.#client.getGuildMember(request.guildId, botId, options), options), this.#read(() => this.#client.getGuildRoles(request.guildId, options), options), this.#parentRead(request.channelId, options)])
+    const reads = [
+      () => this.#read(() => client.getGuild(request.guildId, options), options),
+      () => this.#read(() => client.getGuildMember(request.guildId, botId, options), options),
+      () => this.#read(() => client.getGuildRoles(request.guildId, options), options),
+      () => this.#parentRead(request.channelId, options, client),
+    ] as const
+    const [rawGuild, rawMember, rawRoles, rawParent] = active
+      ? [await reads[0](), await reads[1](), await reads[2](), await reads[3]()]
+      : await Promise.all(reads.map(read => read()))
     const guild = data(rawGuild), ownerId = canonicalThreadDiscoveryId(own(guild, "owner_id")); if (canonicalThreadDiscoveryId(own(guild, "id")) !== request.guildId) fail("authority")
     if (!Array.isArray(rawRoles) || rawRoles.length < 1 || rawRoles.length > DISCORD_LIMITS.guildRoles) fail()
     const roleIds = new Set<string>(), roles = rawRoles.map(value => { const role = data(value), id = canonicalThreadDiscoveryId(own(role, "id")); if (roleIds.has(id)) fail(); roleIds.add(id); unsigned(own(role, "position")); bits(own(role, "permissions")); return role as unknown as DiscordRole })
@@ -105,6 +144,266 @@ export class ThreadDiscoveryService {
   }
   #common(applicationId: string, botId: string, request: Request, anchor: Anchor, authorization: Common["authorization"]): Common { return { mode: request.mode, application: { id: applicationId, botId }, guildId: request.guildId, channel: { id: request.channelId, name: anchor.parent.name, type: anchor.parent.type }, messageContentIntent: anchor.messageContentIntent, authorization, schemaVersion: SCHEMA_VERSION } }
   #output<T>(value: T, options: RequestOptions): T { try { assertThreadDiscoveryOutputSize(value) } catch { fail("output-limit") }; abort(options); return value }
+  prepareActiveMetadata(): ThreadDiscoveryService {
+    if (this.#activeClient) return this
+    const client = !utilTypes.isProxy(this.#client) && this.#client instanceof DiscordClient
+      ? activePort(this.#client, "prepareActiveMetadataClient")()
+      : this.#client
+    const policy = this.#policy
+    const captured: ActiveMetadataReadClient = {
+      getCurrentApplication: activePort(client, "getCurrentApplication"),
+      getCurrentUser: activePort(client, "getCurrentUser"),
+      getGuild: activePort(client, "getGuild"),
+      getGuildMember: activePort(client, "getGuildMember"),
+      getGuildRoles: activePort(client, "getGuildRoles"),
+      getChannelForThreadDiscovery: activePort(client, "getChannelForThreadDiscovery"),
+      getActiveThreadsForDiscovery: activePort(client, "getActiveThreadsForDiscovery"),
+      getThreadMembershipForDiscovery: activePort(client, "getThreadMembershipForDiscovery"),
+    }
+    const prepared = new ThreadDiscoveryService({
+      client: this.#client,
+      policy: {
+        assertThreadDiscoveryAllowed: activePort(policy, "assertThreadDiscoveryAllowed"),
+        channelIdReadable: activePort(policy, "channelIdReadable"),
+        assertChannelReadable: activePort(policy, "assertChannelReadable"),
+      },
+      ...(this.#applicationId ? { expectedApplicationId: this.#applicationId } : {}),
+      ...(this.#botId ? { expectedBotId: this.#botId } : {}),
+    })
+    prepared.#activeClient = captured
+    return prepared
+  }
+
+  async observeActiveMetadata(
+    applicationId: string,
+    botUserId: string,
+    raw: ActiveThreadMetadataRequest,
+    supplied: RequestOptions = {},
+  ): Promise<ActiveThreadMetadataObservation> {
+    return this.prepareActiveMetadata().#observeActive(applicationId, botUserId, raw, supplied)
+  }
+
+  async #observeActive(
+    applicationId: string,
+    botUserId: string,
+    raw: ActiveThreadMetadataRequest,
+    supplied: RequestOptions,
+  ): Promise<ActiveThreadMetadataObservation> {
+    const options = captureThreadDiscoveryRequestOptions(supplied)
+    const input = data(captureThreadDiscoveryValue(raw))
+    const guildId = canonicalGuildOverviewId(own(input, "guildId"))
+    const ids = own(input, "parentChannelIds")
+    if (
+      Object.keys(input).length !== 2 || !Array.isArray(ids) || !ids.length ||
+      ids.length > CANDIDATE_LIMITS.parents || new Set(ids).size !== ids.length
+    ) fail()
+    const requests = ids.map((id) =>
+      normalizeListThreadsRequest({ guildId, channelId: canonicalGuildOverviewId(id) })
+    )
+    this.#pins(applicationId, botUserId)
+    const witnesses: ThreadDiscoveryRow["raw"][] = []
+    const parentTypes = new Map<string, number>()
+    const readable = (row: ThreadDiscoveryRow["raw"]) =>
+      this.#policy.channelIdReadable(row.id, THREADS.has(row.type) ? row.parent_id : undefined) &&
+      this.#policy.assertChannelReadable(row as DiscordChannel) === guildId
+    const assertCurrent = () => {
+      assertGuildOverviewNotAborted(options)
+      try {
+        for (const request of requests) {
+          const type = parentTypes.get(request.channelId) ?? DISCORD_CHANNEL_TYPES.text
+          if (
+            this.#policy.assertThreadDiscoveryAllowed(
+              { id: request.channelId, guild_id: guildId, type },
+              "list",
+            ) !== guildId
+          ) fail("authority")
+        }
+        if (witnesses.every(readable)) return
+      } catch { /* Local policy errors can contain private fields */ }
+      throw new PolicyError("Discord active thread read scope could not be verified")
+    }
+    const parents = requests.map(({ channelId }): ActiveThreadMetadataParent => ({
+      parentChannelId: channelId,
+      status: "observed",
+      rows: [],
+      observedCount: 0,
+      withheldCount: 0,
+      membershipProofReads: 0,
+      reasons: [],
+    }))
+    const sections = new Map(parents.map((p) => [p.parentChannelId, p]))
+    const unavailable = (p: ActiveThreadMetadataParent, reason: ActiveThreadMetadataReason) => {
+      Object.assign(p, {
+        status: "unavailable",
+        rows: [],
+        observedCount: null,
+        withheldCount: null,
+        reasons: [reason],
+      })
+    }
+    const failure = (error: unknown) => {
+      throwGlobalResourceReadError(error, options)
+      assertCurrent()
+      return error && typeof error === "object" && !utilTypes.isProxy(error) &&
+          [
+            ThreadDiscoveryReadEvidenceError.prototype,
+            ThreadDiscoveryEvidenceError.prototype,
+            GuildOverviewEvidenceError.prototype,
+          ].includes(Object.getPrototypeOf(error))
+        ? "invalid-evidence"
+        : "provider-unavailable"
+    }
+    const partial = (p: ActiveThreadMetadataParent, reason: ActiveThreadMetadataReason, count = true) => {
+      p.status = "partial"
+      if (!p.reasons.includes(reason)) p.reasons.push(reason)
+      if (count) p.withheldCount!++
+    }
+    assertCurrent()
+    const before = new Map<string, Anchor>()
+    for (const request of requests) {
+      try {
+        const anchor = await this.#anchor(applicationId, botUserId, request, options, true)
+        before.set(request.channelId, anchor)
+        parentTypes.set(request.channelId, anchor.parent.type)
+      } catch (error) {
+        unavailable(sections.get(request.channelId)!, failure(error))
+      }
+      assertCurrent()
+    }
+    let groups: ReturnType<typeof groupActiveMetadata> = []
+    if (before.size) {
+      try {
+        groups = groupActiveMetadata(
+          await this.#activeClient!.getActiveThreadsForDiscovery(guildId, options),
+          guildId,
+        )
+      } catch (error) {
+        const reason = failure(error)
+        for (const id of before.keys()) unavailable(sections.get(id)!, reason)
+      }
+      assertCurrent()
+    }
+    let proofReads = 0
+    const managedOnly = new Set<string>()
+    for (const group of groups) {
+      const first = group[0]!
+      const parentIds = new Set(group.map((r) => r.identity.parent_id))
+      const groupReadable = group.every(({ identity }) => {
+        if (!before.has(identity.parent_id)) return false
+        try {
+          return readable(identity)
+        } catch {
+          return false
+        }
+      })
+      for (const parentId of parentIds) {
+        const section = sections.get(parentId), anchor = before.get(parentId)
+        if (!anchor || !section || section.status === "unavailable") continue
+        const local = group.filter((row) => row.identity.parent_id === parentId)
+        try {
+          const rows = local.map((row) => snapshotThreadDiscoveryRow(row.data, { guildId, channelId: parentId }))
+          if (
+            rows.some(({ view }) =>
+              view.metadata.state === "reported" && view.metadata.value.archived.state === "reported" &&
+              view.metadata.value.archived.value
+            )
+          ) {
+            unavailable(section, "invalid-evidence")
+            continue
+          }
+          if (!groupReadable) {
+            partial(section, "scope-filtered", false)
+            if (parentIds.size > 1) partial(section, "conflicting-observations", false)
+            continue
+          }
+          witnesses.push(...rows.map((row) => row.raw))
+          if (parentIds.size > 1 || rows.some((row) => !isDeepStrictEqual(row, rows[0]))) {
+            partial(section, "conflicting-observations")
+            continue
+          }
+          const { raw, view } = rows[0]!
+          const type = view.type
+          const supported = type === 10
+            ? anchor.parent.type === 5
+            : type === 12
+            ? anchor.parent.type === 0
+            : type === 11 && anchor.parent.type !== 5
+          if (
+            !type || !supported || view.unknownEnumCount !== 0 || view.flags.state !== "reported" || view.metadata.state !== "reported" ||
+            view.metadata.value.archived.state !== "reported" || view.name.state !== "reported" ||
+            !validCandidateLabel(view.name.value)
+          ) {
+            partial(section, "unsupported-metadata")
+            continue
+          }
+          if (type === DISCORD_CHANNEL_TYPES.privateThread) {
+            if (anchor.manageThreads) managedOnly.add(raw.id)
+            else {
+              if (proofReads >= THREAD_DISCOVERY_LIMITS.membershipProofs) {
+                partial(section, "membership-proof-bound")
+                continue
+              }
+              proofReads++
+              section.membershipProofReads++
+              try {
+                assertCurrent()
+                const member = data(
+                  await this.#read(() =>
+                    this.#activeClient!.getThreadMembershipForDiscovery(raw.id, botUserId, options), options),
+                )
+                if (own(member, "id") !== raw.id || own(member, "user_id") !== botUserId) fail()
+                exactIsoTimestampInstant(own(member, "join_timestamp"))
+                unsigned(own(member, "flags"))
+              } catch (error) {
+                throwGlobalResourceReadError(error, options)
+                partial(section, "private-membership-unverified")
+                continue
+              } finally {
+                assertCurrent()
+              }
+            }
+          }
+          const row: ActiveThreadMetadataRow = {
+            id: first.identity.id,
+            parentChannelId: parentId,
+            type,
+            name: view.name.value,
+          }
+          section.rows.push(row)
+        } catch (error) {
+          unavailable(section, failure(error))
+        }
+      }
+    }
+    for (const request of requests) {
+      const parentId = request.channelId, section = sections.get(parentId)!
+      if (section.status === "unavailable") continue
+      assertCurrent()
+      try {
+        const after = await this.#anchor(applicationId, botUserId, request, options, true)
+        if (after.parent.type !== before.get(parentId)!.parent.type) {
+          throw new PolicyError("Discord thread parent changed")
+        }
+        if (!after.manageThreads && section.rows.some((row) => managedOnly.has(row.id))) {
+          throw new PolicyError("Discord private thread management authority changed")
+        }
+        section.observedCount = section.rows.length
+      } catch (error) {
+        if (
+          error && typeof error === "object" && !utilTypes.isProxy(error) &&
+          ((Object.getPrototypeOf(error) === ThreadDiscoveryReadEvidenceError.prototype &&
+            Object.getOwnPropertyDescriptor(error, "reasonCode")?.value === "authority")
+            || (Object.getPrototypeOf(error) === DiscordApiError.prototype &&
+              Object.getOwnPropertyDescriptor(error, "status")?.value === 403))
+        ) throw new PolicyError("Discord active thread parent authority changed")
+        unavailable(section, failure(error))
+      }
+      assertCurrent()
+    }
+    assertCurrent()
+    return { applicationId, botUserId, guildId, parents, assertCurrent }
+  }
+
   async list(applicationId: string, botId: string, value: ListThreadDiscoveryRequest, supplied: RequestOptions = {}): Promise<ThreadDiscoveryListResult> {
     try { const request = normalizeListThreadsRequest(value), options = captureThreadDiscoveryRequestOptions(supplied); this.#pins(applicationId, botId); this.#local(request); abort(options)
       if (!this.#client.getArchivedThreadsForDiscovery || request.includeActive && !this.#client.getActiveThreadsForDiscovery) fail()

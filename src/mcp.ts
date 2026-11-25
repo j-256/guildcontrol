@@ -22,6 +22,8 @@ import { APPLICATION_TAG_LIMITS, normalizeApplicationTags } from "./application-
 import { captureApplicationTagChangeRequest, normalizeApplicationTagChangeRequest, type ApplicationTagChangeRequest, type ApplicationTagPlan } from "./application-tag-service.js"
 import { ApplicationTagEvidenceError, ApplicationTagExecutionError, ApplicationTagOperationConflictError, ApplicationTagPlanChangedError } from "./errors.js"
 import { captureGuildSecurityAuditMcpResult, guildSecurityAuditMcpInputSchema, guildSecurityAuditMcpOutputSchema } from "./guild-security-audit-mcp-contract.js"
+import { normalizeFindGuildResourcesRequest } from "./guild-resource-candidates.js"
+import { guildResourceCandidateInputSchema, guildResourceCandidateOutputSchema, validateGuildResourceCandidateResult } from "./guild-resource-candidate-mcp-contract.js"
 import { normalizeGuildOverviewRequest } from "./guild-overview.js"
 import { guildOverviewMcpInputSchema, guildOverviewMcpOutputSchema, validateGuildOverviewMcpResult } from "./guild-overview-mcp-contract.js"
 import { captureMessageAttachmentEditMcpPlan, captureMessageAttachmentEditMcpResult, captureMessageAttachmentEditMcpFailure, messageAttachmentEditMcpPlanOutputSchema, messageAttachmentEditMcpExecuteOutputSchema, type MessageAttachmentEditMcpFailure } from "./message-attachment-edit-mcp-contract.js"
@@ -12135,6 +12137,7 @@ const toolOutputSchema = z.looseObject({
 })
 
 export interface DiscordToolService {
+  findGuildResources?: ConnectorService["findGuildResources"]
   getServerOverview?: ConnectorService["getServerOverview"]
   getWebhookThreadMessage?: ConnectorService["getWebhookThreadMessage"]
   planWebhookThreadMessageChange?: ConnectorService["planWebhookThreadMessageChange"]
@@ -24287,6 +24290,21 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     }, secrets, observability),
   ))
 
+  trackCanonicalTool("find_guild_resources", () => server.registerTool(
+    "find_guild_resources", {
+      annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
+      description: "Find exact IDs by names or aliases in one readable guild. Defaults to direct channels and roles. Members use a bounded remote prefix window or exact ID lookup. Active threads require explicit readable parents and thread discovery. Inspect pre-limit match counts and coverage before choosing an ID for a separately reviewed operation.",
+      inputSchema: guildResourceCandidateInputSchema, outputSchema: guildResourceCandidateOutputSchema,
+      title: "Find Discord guild resource candidates",
+    },
+    safeToolHandler("find_guild_resources", async (input: z.infer<typeof guildResourceCandidateInputSchema>, context) => {
+      if (!service.findGuildResources) throw new ConfigurationError("Discord resource discovery is unavailable")
+      const request = normalizeFindGuildResourcesRequest(input)
+      const expected = { applicationId:config.expectedApplicationId ?? "",botUserId:config.expectedBotId ?? "",request }
+      const result = validateGuildResourceCandidateResult(await service.findGuildResources(request,{signal:context.mcpReq.signal}),expected)
+      return toolResult(result,"Check the candidate IDs, match counts, and source coverage before choosing a resource.")
+    }, secrets, observability),
+  ))
   trackCanonicalTool("get_server_overview", () => server.registerTool(
     "get_server_overview",
     {
