@@ -358,6 +358,12 @@ Cappyeo provides the strongest released switching idea in the audited field. Its
 
 Cappyeo's clone scanner is useful when an operator has source code containing recognizable literal tool names and wants a quick rename inventory. It recursively reads selected TypeScript trees, applies a static map, and honestly leaves argument conversion to manual work. GuildControl MCP does not claim to import that source, and it deliberately refuses a checkout path. Its [migration guide](migration.md) instead gives every audited source operation a disposition, shows the safer target lifecycle, emits exact staged commands with invalid placeholders, and leaves both the old deployment and new strict policy untouched until the operator takes each reviewed step.
 
+## Reviewed guild embed timing
+
+GuildControl supports [reviewed guild execution-now timestamps](reference.md#guild-embed-execution-now-timestamps) for a mixed array of runtime, canonical literal and untimed embeds. PaSympa 2.4.0 and pr5ias 1.1.1 expose boolean-now guild embed inputs; GuildControl turns that intent into an explicit signed choice, selects one local preparation instant, and authenticates the fixed concrete effect across response, independent readback and completed verification after restart. It does not resample or replay during verification.
+
+One shared preparation time is a deliberate target behavior, not a claim of independent source-handler sampling, exact dispatch time or live provider rendering. Rich origins, recipient scope, edit eligibility and content-free records retain their separate controls. This qualified timing route does not establish complete source constraint/default/output equivalence or change a comparison score by implication.
+
 ## Public-template analysis coverage
 
 GuildControl provides [private-source public-template inspection and retained structural comparison](reference.md#public-template-inspection-and-structural-comparison), followed by [selected projection compilation](reference.md#compile-a-selected-template-projection). A separate local capability and exact private code-file registrations expose opaque process references; the anonymous lookup returns bounded transient structure, explicit field states and structural findings. Comparison accepts retained analyses and supported guild captures, uses explicit mappings or unique exact typed paths, and reports changed field names/states without returning compared values. Retained data is not fresh live evidence or a live access guarantee.

@@ -155,6 +155,7 @@ import type {
   ComponentMessagePlan,
   ComponentMessageRequest,
 } from "../src/component-message-service.js"
+import type { GuildRuntimeEmbedMessageRequest } from "../src/guild-rich-embed-message-service.js"
 import type { CommunityActivityService } from "../src/community-activity-service.js"
 import {
   COORDINATION_ADDRESS_FORMAT,
@@ -11082,6 +11083,17 @@ function serviceFixture(overrides: {
       writeRequired,
     }
   }
+  function planEmbedMessage(request: GuildRuntimeEmbedMessageRequest): Promise<never>
+  function planEmbedMessage(request: EmbedMessageRequest): Promise<EmbedMessagePlan>
+  async function planEmbedMessage(request: EmbedMessageRequest): Promise<EmbedMessagePlan> {
+    if ("embedFormat" in request && request.embedFormat === "timed-rich") throw new Error("Unexpected timed embed plan in static fixture")
+    calls.embedMessagePlan += 1
+    return embedMessagePlan(
+      request,
+      overrides.embedMessagePlanDigest || DIGEST,
+      overrides.embedMessageWriteRequired ?? true,
+    )
+  }
   const service: DiscordToolService = {
     listPublicTemplateSources: async () => { throw new Error("Unexpected public template source listing") },
     inspectPublicGuildTemplate: async () => { throw new Error("Unexpected public template inspection") },
@@ -15356,14 +15368,7 @@ function serviceFixture(overrides: {
         overrides.componentMessageWriteRequired ?? true,
       )
     },
-    async planEmbedMessage(request) {
-      calls.embedMessagePlan += 1
-      return embedMessagePlan(
-        request,
-        overrides.embedMessagePlanDigest || DIGEST,
-        overrides.embedMessageWriteRequired ?? true,
-      )
-    },
+    planEmbedMessage,
     async verifyComponentMessage(request) {
       if (overrides.componentMessageVerificationError) {
         throw overrides.componentMessageVerificationError

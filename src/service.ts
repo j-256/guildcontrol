@@ -161,7 +161,7 @@ import {
   normalizeApplicationIntentEnablementRequest,
 } from "./application-intent-service.js"
 import { hasGuildRichEmbedSelection, captureGuildRichEmbedValue, captureGuildRichEmbedRequestOptions, canonicalGuildRichEmbedId } from "./guild-rich-embed.js"
-import { GuildRichEmbedMessageService, type GuildRichEmbedMessageServiceClient, type GuildRichEmbedMessageRequest, type ReviewedEmbedMessageRequest } from "./guild-rich-embed-message-service.js"
+import { GuildRichEmbedMessageService, type GuildRichEmbedMessageServiceClient, type GuildRichEmbedMessageRequest, type GuildRuntimeEmbedMessageRequest, type GuildRuntimeEmbedMessagePlan, type ReviewedGuildEmbedMessageRequest, type ReviewedEmbedMessageRequest } from "./guild-rich-embed-message-service.js"
 import { hasSilentEmbedDeliverySelection, captureSilentEmbedPublicationValue, captureSilentEmbedPublicationRequestOptions, canonicalSilentEmbedPublicationId } from "./silent-embed-publication.js"
 import {
   ApplicationTagService,
@@ -5978,13 +5978,14 @@ export class ConnectorService {
   }
 
   planEmbedMessage(request: GuildRichEmbedMessageRequest, options?: RequestOptions): Promise<EmbedMessagePlan>
+  planEmbedMessage(request: GuildRuntimeEmbedMessageRequest, options?: RequestOptions): Promise<GuildRuntimeEmbedMessagePlan>
   planEmbedMessage(request: EmbedMessageRequest, options?: RequestOptions): Promise<EmbedMessagePlan>
   async planEmbedMessage(
     request: ReviewedEmbedMessageRequest,
     options: RequestOptions = {},
   ): Promise<EmbedMessagePlan> {
     if (hasGuildRichEmbedSelection(request)) {
-      const capturedRequest = captureGuildRichEmbedValue(request) as GuildRichEmbedMessageRequest
+      const capturedRequest = captureGuildRichEmbedValue(request) as ReviewedGuildEmbedMessageRequest
       const capturedOptions = captureGuildRichEmbedRequestOptions(options)
       if (!this.#guildRichEmbedMessageService || !this.#configuredWriteIdentity) throw new RangeError("Guild rich embed publication requires configured application and bot identity pins")
       return this.#guildRichEmbedMessageService.plan(this.#configuredWriteIdentity.applicationId, this.#configuredWriteIdentity.botId, capturedRequest, capturedOptions)
@@ -6006,13 +6007,14 @@ export class ConnectorService {
   }
 
   verifyEmbedMessage(request: GuildRichEmbedMessageRequest, options?: RequestOptions): Promise<EmbedMessageVerificationResult>
+  verifyEmbedMessage(request: GuildRuntimeEmbedMessageRequest, options?: RequestOptions): Promise<EmbedMessageVerificationResult>
   verifyEmbedMessage(request: EmbedMessageRequest, options?: RequestOptions): Promise<EmbedMessageVerificationResult>
   async verifyEmbedMessage(
     request: ReviewedEmbedMessageRequest,
     options: RequestOptions = {},
   ): Promise<EmbedMessageVerificationResult> {
     if (hasGuildRichEmbedSelection(request)) {
-      const capturedRequest = captureGuildRichEmbedValue(request) as GuildRichEmbedMessageRequest
+      const capturedRequest = captureGuildRichEmbedValue(request) as ReviewedGuildEmbedMessageRequest
       const capturedOptions = captureGuildRichEmbedRequestOptions(options)
       if (!this.#guildRichEmbedMessageService || !this.#configuredWriteIdentity) throw new RangeError("Guild rich embed publication requires configured application and bot identity pins")
       return this.#guildRichEmbedMessageService.verify(this.#configuredWriteIdentity.applicationId, this.#configuredWriteIdentity.botId, capturedRequest, capturedOptions)
@@ -7020,6 +7022,7 @@ export class ConnectorService {
   }
 
   executeEmbedMessage(request: GuildRichEmbedMessageRequest, planDigest: string, options?: RequestOptions): Promise<EmbedMessageResult>
+  executeEmbedMessage(request: GuildRuntimeEmbedMessageRequest, planDigest: string, options?: RequestOptions): Promise<EmbedMessageResult>
   executeEmbedMessage(request: EmbedMessageRequest, planDigest: string, options?: RequestOptions): Promise<EmbedMessageResult>
   async executeEmbedMessage(
     request: ReviewedEmbedMessageRequest,
@@ -7027,7 +7030,7 @@ export class ConnectorService {
     options: RequestOptions = {},
   ): Promise<EmbedMessageResult> {
     if (hasGuildRichEmbedSelection(request)) {
-      const capturedRequest = captureGuildRichEmbedValue(request) as GuildRichEmbedMessageRequest
+      const capturedRequest = captureGuildRichEmbedValue(request) as ReviewedGuildEmbedMessageRequest
       if (typeof planDigest !== "string" || !REVIEWED_PLAN_DIGEST_PATTERN.test(planDigest)) throw new RangeError("Guild rich embed plan digest must be a matching string")
       const capturedOptions = captureGuildRichEmbedRequestOptions(options)
       if (!this.#guildRichEmbedMessageService || !this.#configuredWriteIdentity) throw new RangeError("Guild rich embed publication requires configured application and bot identity pins")

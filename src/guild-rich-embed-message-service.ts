@@ -5,6 +5,11 @@ import {DISCORD_CHANNEL_TYPES,DISCORD_MESSAGE_FLAGS,DISCORD_MESSAGE_REFERENCE_TY
 import {DISCORD_PERMISSIONS,evaluateBotChannelPermissions,type BotChannelPermissionResult,type DiscordPermissionName} from "./permissions.js"
 import {isExplicitOffsetIso8601Timestamp} from "./embed-layout.js"
 import {captureGuildRichEmbedValue,captureGuildRichEmbedRequestOptions,canonicalGuildRichEmbedId,hasGuildRichEmbedSelection,normalizeGuildRichEmbedLayout,compileNormalizedGuildRichEmbedLayout,reviewGuildRichEmbedLayout,reviewGuildRichEmbedPresentation,snapshotGuildRichEmbedResponse,guildRichEmbedResponseView,guildRichEmbedResponseWitness,matchGuildRichEmbedResponse,guildRichEmbedLayoutsEqual,GUILD_RICH_EMBED_LIMITS,type GuildRichEmbedInput,type NormalizedGuildRichEmbedLayout,type GuildRichEmbedResponseSnapshot} from "./guild-rich-embed.js"
+import {
+  candidateGuildRuntimeEmbedLayout, matchGuildRuntimeEmbedResponse, normalizeGuildRuntimeEmbedLayout,
+  resolveGuildRuntimeEmbedLayout, reviewGuildRuntimeEmbedLayout, reviewGuildRuntimeEmbedPresentation,
+  type GuildRuntimeEmbedInput, type NormalizedGuildRuntimeEmbedLayout,
+} from "./guild-runtime-embed.js"
 import {EmbedMessageEvidenceError,EmbedMessageExecutionError,EmbedMessageOperationConflictError,EmbedMessagePlanChangedError,DiscordApiError,PolicyError,InteractionRateLimitError,WriteCoordinationConflictError,WriteCoordinationQuarantinedError} from "./errors.js"
 import {createReviewedPlanKey,reviewedPlanDigest,REVIEWED_PLAN_DIGEST_PATTERN} from "./reviewed-plan.js"
 import {operationKeyHash,type OperationStore,type OperationReceipt} from "./operation-store.js"
@@ -21,9 +26,34 @@ interface RequestBase {embedFormat:"rich";channelId:string;embeds:readonly Guild
 export interface GuildRichEmbedCreateRequest extends RequestBase {action:"create";messageId?:never;delivery?:"silent";notifyReplyAuthor?:boolean;replyToMessageId?:string}
 export interface GuildRichEmbedEditRequest extends RequestBase {action:"edit";messageId:string;delivery?:never;replyToMessageId?:never;notifyReplyAuthor?:never}
 export type GuildRichEmbedMessageRequest=GuildRichEmbedCreateRequest|GuildRichEmbedEditRequest
-export type ReviewedEmbedMessageRequest=EmbedMessageRequest|GuildRichEmbedMessageRequest
+interface RuntimeEmbedSelection { embedFormat: "timed-rich"; embeds: readonly GuildRuntimeEmbedInput[] }
+export interface GuildRuntimeEmbedCreateRequest extends Omit<GuildRichEmbedCreateRequest, keyof RuntimeEmbedSelection>, RuntimeEmbedSelection {}
+export interface GuildRuntimeEmbedEditRequest extends Omit<GuildRichEmbedEditRequest, keyof RuntimeEmbedSelection>, RuntimeEmbedSelection {}
+export type GuildRuntimeEmbedMessageRequest = GuildRuntimeEmbedCreateRequest | GuildRuntimeEmbedEditRequest
+export type ReviewedGuildEmbedMessageRequest = GuildRichEmbedMessageRequest | GuildRuntimeEmbedMessageRequest
+export type ReviewedEmbedMessageRequest = EmbedMessageRequest | ReviewedGuildEmbedMessageRequest
 export interface NormalizedGuildRichEmbedMessageRequest {readonly embedFormat:"rich";readonly action:"create"|"edit";readonly channelId:string;readonly messageId:string|null;readonly content:string|null;readonly contentMode:"preserve"|"replace";readonly layout:NormalizedGuildRichEmbedLayout;readonly notifyReplyAuthor:boolean;readonly notifyUserIds:readonly string[];readonly replyToMessageId:string|null;readonly operationKeyHash:string;readonly delivery?:"silent"}
 export interface GuildRichEmbedMessagePlan extends EmbedMessagePlan {embedFormat:"rich"}
+export interface NormalizedGuildRuntimeEmbedMessageRequest extends Omit<NormalizedGuildRichEmbedMessageRequest, "embedFormat" | "layout"> {
+  readonly embedFormat: "timed-rich"
+  readonly layout: NormalizedGuildRuntimeEmbedLayout
+}
+export type NormalizedReviewedGuildEmbedMessageRequest = NormalizedGuildRichEmbedMessageRequest | NormalizedGuildRuntimeEmbedMessageRequest
+type RuntimePresentation = ReturnType<typeof reviewGuildRuntimeEmbedPresentation>
+type RuntimeReviewRow = RuntimePresentation["presentation"]["embeds"][number]
+export interface GuildRuntimeEmbedMessagePlan extends EmbedMessagePlan {
+  embedFormat: "timed-rich"
+  status: "planned"
+  writeRequired: true
+  target: Omit<EmbedMessagePlan["target"], "presentation"> & Omit<RuntimePresentation, "presentation"> & {
+    presentation: { content: string | null; embeds: RuntimeReviewRow[] }
+  }
+}
+export type ReviewedGuildEmbedMessagePlan = GuildRichEmbedMessagePlan | GuildRuntimeEmbedMessagePlan
+const RUNTIME_DOMAIN = Object.freeze({
+  plan: "guildcontrol-guild-runtime-embed-plan.v1", request: "guildcontrol-guild-runtime-embed-request.v1",
+  stage: "guildcontrol-guild-runtime-embed-stage.v1", nonce: "guildcontrol-guild-runtime-embed-nonce.v1",
+})
 export interface GuildRichEmbedMessageServiceClient extends Pick<DiscordClient,"getCurrentApplication"|"getCurrentUser"|"getChannel"|"getGuild"|"getGuildMember"|"getGuildRoles"|"getThreadMember"|"getGuildRichEmbedMessage"|"createGuildRichEmbedMessage"|"editGuildRichEmbedMessage"> {}
 export interface GuildRichEmbedMessageServiceOptions {activityStore:ActivityStore;client:GuildRichEmbedMessageServiceClient;operationStore:OperationStore;policy:ScopePolicy;limiter:InteractionLimiter;identity:Readonly<{applicationId:string;botId:string}>;writeCoordinator:WriteCoordinator;verificationKey:Uint8Array;planKey?:Uint8Array;clock?:()=>Date;randomId?:()=>string}
 type EmbedMessagePermissionMode="read"|"write"
@@ -83,6 +113,7 @@ function validText(value: unknown, maximum: number): value is string {
 }
 
 function validTimestamp(value: unknown): value is string {
+  assertDateIntrinsics()
   return isExplicitOffsetIso8601Timestamp(value)
 }
 
@@ -345,7 +376,7 @@ function exactParsedUserMentionIds(message: DiscordMessage): string[] {
 }
 
 function expectedCreateParsedUserMentionIds(
-  request: NormalizedGuildRichEmbedMessageRequest,
+  request: NormalizedReviewedGuildEmbedMessageRequest,
   reply: DiscordMessage | null,
 ): string[] {
   return [...new Set([
@@ -380,6 +411,14 @@ function privacyProjection(): EmbedMessagePrivacyProjection {
   }
 }
 const RICH_RUNTIME_LIMITS = Object.freeze({keyBytes:32,prototypeDepth:16})
+const NATIVE_DATE = Date
+const DATE_ISO = NATIVE_DATE.prototype.toISOString
+const DATE_PARSE = NATIVE_DATE.parse
+const DATE_TIME = NATIVE_DATE.prototype.getTime
+function assertDateIntrinsics(): void {
+  if (own(globalThis, "Date") !== NATIVE_DATE || own(NATIVE_DATE, "parse") !== DATE_PARSE
+    || own(NATIVE_DATE.prototype, "toISOString") !== DATE_ISO || own(NATIVE_DATE.prototype, "getTime") !== DATE_TIME) throw fail()
+}
 const RICH_CLAIM = /^claim_[a-f0-9]{32}$/
 const RICH_BYTES_PROTOTYPE = Object.getPrototypeOf(Uint8Array.prototype) as object
 const RICH_BYTE_LENGTH = Object.getOwnPropertyDescriptor(RICH_BYTES_PROTOTYPE,"byteLength")!.get!
@@ -434,27 +473,78 @@ function content(value:unknown):string {
   return value
 }
 function own(value:object,key:string):unknown {return Object.getOwnPropertyDescriptor(value,key)?.value as unknown}
-function selectedDelivery(request:NormalizedGuildRichEmbedMessageRequest):"ordinary"|"silent" {return Object.hasOwn(request,"delivery")?"silent":"ordinary"}
-export function normalizeGuildRichEmbedMessageRequest(value:GuildRichEmbedMessageRequest):NormalizedGuildRichEmbedMessageRequest {
+function selectedDelivery(request:NormalizedReviewedGuildEmbedMessageRequest):"ordinary"|"silent" {return Object.hasOwn(request,"delivery")?"silent":"ordinary"}
+export function normalizeGuildRichEmbedMessageRequest(value: GuildRichEmbedMessageRequest): NormalizedGuildRichEmbedMessageRequest
+export function normalizeGuildRichEmbedMessageRequest(value: GuildRuntimeEmbedMessageRequest): NormalizedGuildRuntimeEmbedMessageRequest
+export function normalizeGuildRichEmbedMessageRequest(value: ReviewedGuildEmbedMessageRequest): NormalizedReviewedGuildEmbedMessageRequest
+export function normalizeGuildRichEmbedMessageRequest(value: ReviewedGuildEmbedMessageRequest): NormalizedReviewedGuildEmbedMessageRequest {
   if(!hasGuildRichEmbedSelection(value))throw fail()
   const raw=captureGuildRichEmbedValue(value) as unknown as Record<string,unknown>
-  if(raw.embedFormat!=="rich" || raw.action!=="create"&&raw.action!=="edit")throw fail()
+  if((raw.embedFormat!=="rich" && raw.embedFormat!=="timed-rich") || raw.action!=="create"&&raw.action!=="edit")throw fail()
   const allowed=raw.action==="create"?["embedFormat","action","channelId","content","embeds","notifyUserIds","operationKey","delivery","notifyReplyAuthor","replyToMessageId"]:["embedFormat","action","channelId","messageId","content","embeds","notifyUserIds","operationKey"]
   if(Object.keys(raw).some(key=>!allowed.includes(key)))throw fail()
   const channelId=canonicalGuildRichEmbedId(raw.channelId),messageId=raw.action==="edit"?canonicalGuildRichEmbedId(raw.messageId):null
-  const caption=Object.hasOwn(raw,"content")?content(raw.content):null,layout=normalizeGuildRichEmbedLayout(raw.embeds)
+  const caption=Object.hasOwn(raw,"content")?content(raw.content):null
   const notifyUserIds=Object.hasOwn(raw,"notifyUserIds")?raw.notifyUserIds:[]
   if(!Array.isArray(notifyUserIds)||notifyUserIds.length>DISCORD_LIMITS.allowedMentionUsers)throw fail()
   const users=notifyUserIds.map(canonicalGuildRichEmbedId);if(new Set(users).size!==users.length)throw fail();users.sort()
   if(Object.hasOwn(raw,"delivery")&&raw.delivery!=="silent" || Object.hasOwn(raw,"notifyReplyAuthor")&&typeof raw.notifyReplyAuthor!=="boolean")throw fail()
   const replyToMessageId=Object.hasOwn(raw,"replyToMessageId")?canonicalGuildRichEmbedId(raw.replyToMessageId):null,notifyReplyAuthor=raw.notifyReplyAuthor===true
   if(notifyReplyAuthor&&replyToMessageId===null)throw fail()
-  return captureGuildRichEmbedValue({embedFormat:"rich" as const,action:raw.action,channelId,messageId,content:caption,contentMode:raw.action==="edit"&&!Object.hasOwn(raw,"content")?"preserve" as const:"replace" as const,layout,notifyReplyAuthor,notifyUserIds:users,replyToMessageId,operationKeyHash:operationKeyHash(raw.operationKey as string),...(Object.hasOwn(raw,"delivery")?{delivery:"silent" as const}:{})})
+  const action = raw.action
+  function selected<F extends "rich" | "timed-rich", L>(embedFormat: F, layout: L) {
+    return captureGuildRichEmbedValue({
+      embedFormat, action, channelId, messageId, content: caption,
+      contentMode: action === "edit" && !Object.hasOwn(raw, "content") ? "preserve" : "replace",
+      layout, notifyReplyAuthor, notifyUserIds: users, replyToMessageId, operationKeyHash: operationKeyHash(raw.operationKey as string),
+      ...(Object.hasOwn(raw, "delivery") ? { delivery: "silent" as const } : {}),
+    } as const)
+  }
+  return raw.embedFormat === "timed-rich"
+    ? selected(raw.embedFormat, normalizeGuildRuntimeEmbedLayout(raw.embeds))
+    : selected(raw.embedFormat, normalizeGuildRichEmbedLayout(raw.embeds))
+}
+function requestedReview(request: NormalizedReviewedGuildEmbedMessageRequest) {
+  return request.embedFormat === "timed-rich" ? reviewGuildRuntimeEmbedLayout(request.layout) : reviewGuildRichEmbedLayout(request.layout)
 }
 function urls(layout:NormalizedGuildRichEmbedLayout|null):string[]{return layout?reviewGuildRichEmbedLayout(layout).destinations.map(row=>row.url):[]}
-function captionFor(request:NormalizedGuildRichEmbedMessageRequest,current:MessageState|null):string {if(request.contentMode==="preserve"){if(!current)throw fail();return current.caption}return request.content??""}
+function captionFor(request:NormalizedReviewedGuildEmbedMessageRequest,current:MessageState|null):string {if(request.contentMode==="preserve"){if(!current)throw fail();return current.caption}return request.content??""}
 function requestDigest(key:Uint8Array,applicationId:string,botId:string,request:NormalizedGuildRichEmbedMessageRequest,caption:string):string{return reviewedPlanDigest(key,{domain:"guildcontrol-guild-rich-embed-request.v1",applicationId,botId,request,effect:{caption,layout:request.layout,replyToMessageId:request.replyToMessageId}})}
-function nonce(request:NormalizedGuildRichEmbedMessageRequest):string{return createHash("sha256").update("guildcontrol-guild-rich-embed-nonce.v1\0").update(request.channelId).update("\0").update(request.operationKeyHash).update("\0").update(selectedDelivery(request)).digest("base64url").slice(0,DISCORD_LIMITS.messageNonceCharacters)}
+function nonce(request:NormalizedReviewedGuildEmbedMessageRequest):string{return createHash("sha256").update(request.embedFormat==="timed-rich"?RUNTIME_DOMAIN.nonce+"\0":"guildcontrol-guild-rich-embed-nonce.v1\0").update(request.channelId).update("\0").update(request.operationKeyHash).update("\0").update(selectedDelivery(request)).digest("base64url").slice(0,DISCORD_LIMITS.messageNonceCharacters)}
+function concreteEffect(request: NormalizedReviewedGuildEmbedMessageRequest, layout: NormalizedGuildRichEmbedLayout, caption: string, guildId: string) {
+  const common = {
+    allowedMentions: discordAllowedMentions(request.notifyUserIds, request.notifyReplyAuthor),
+    content: caption,
+    embeds: compileNormalizedGuildRichEmbedLayout(layout),
+  }
+  const input = request.action === "create"
+    ? { action: "create", body: {
+      ...common, nonce: nonce(request), delivery: selectedDelivery(request),
+      ...(request.replyToMessageId ? { reply: { guildId, messageId: request.replyToMessageId } } : {}),
+    } satisfies CreateGuildRichEmbedMessageInput } as const
+    : { action: "edit", body: common satisfies EditGuildRichEmbedMessageInput } as const
+  const create = input.action === "create" ? input.body : null
+  const reply = create && Object.hasOwn(create, "reply") ? create.reply : null
+  const wire = {
+    allowed_mentions: common.allowedMentions, content: common.content, embeds: common.embeds,
+    flags: create?.delivery === "silent" ? DISCORD_MESSAGE_FLAGS.suppressNotifications : 0,
+    ...(create ? { enforce_nonce: true, nonce: create.nonce, tts: false } : {}),
+    ...(reply ? { message_reference: {
+      channel_id: request.channelId, fail_if_not_exists: true, guild_id: reply.guildId,
+      message_id: reply.messageId, type: DISCORD_MESSAGE_REFERENCE_TYPES.default,
+    } } : {}),
+  }
+  if (Buffer.byteLength(JSON.stringify(wire)) > GUILD_RICH_EMBED_LIMITS.requestBytes) throw fail()
+  return captureGuildRichEmbedValue({ layout, wire, input })
+}
+function runtimeEffectDigest(key: Uint8Array, request: NormalizedGuildRuntimeEmbedMessageRequest, state: State, effect: ReturnType<typeof concreteEffect>): string {
+  return reviewedPlanDigest(key, {
+    domain: RUNTIME_DOMAIN.request, applicationId: state.identity.applicationId, botId: state.identity.botId,
+    guildId: state.guild.id, request, wire: effect.wire, layout: effect.layout, delivery: selectedDelivery(request),
+    audience: { authorization: state.notificationAuthorization, parsedUserMentionIds: expectedCreateParsedUserMentionIds(request, state.reply) },
+    reply: state.reply ? { messageId: state.reply.id, authorId: state.reply.author.id, type: state.reply.type } : null,
+  })
+}
 function parsed(raw:DiscordMessage):string[]{return exactParsedUserMentionIds(raw).map(canonicalGuildRichEmbedId)}
 function projectMessage(raw:DiscordMessage,botId:string,channelId:string,guildId:string,messageId:string,flags:number,before:boolean):MessageState {
   for(const key of ["id","channel_id","author","type","timestamp","edited_timestamp","content","embeds","attachments","components","flags","tts","pinned","mentions","mention_roles","mention_everyone"])if(!Object.hasOwn(raw,key))throw fail()
@@ -466,8 +556,11 @@ function projectMessage(raw:DiscordMessage,botId:string,channelId:string,guildId
   const caption=content(raw.content),snapshot=raw.embeds.length?snapshotGuildRichEmbedResponse(raw.embeds):null,layout=snapshot?guildRichEmbedResponseView(snapshot).layout:null
   return {raw,caption,snapshot,layout,mentions:parsed(raw)}
 }
-function matchMessage(observed:MessageState,request:NormalizedGuildRichEmbedMessageRequest,caption:string,reply:DiscordMessage|null):void {
-  if(observed.caption!==caption||!observed.snapshot||!matchGuildRichEmbedResponse(request.layout,observed.snapshot))throw fail()
+function matchMessage(observed:MessageState,request:NormalizedReviewedGuildEmbedMessageRequest,caption:string,reply:DiscordMessage|null,effective:NormalizedGuildRichEmbedLayout):void {
+  if(observed.caption!==caption||!observed.snapshot)throw fail()
+  if (request.embedFormat === "timed-rich"
+    ? !matchGuildRuntimeEmbedResponse(request.layout, effective, observed.snapshot)
+    : !matchGuildRichEmbedResponse(effective, observed.snapshot)) throw fail()
   if(request.action==="create"&&(observed.raw.edited_timestamp!==null||Object.hasOwn(observed.raw,"nonce")&&observed.raw.nonce!==nonce(request)))throw fail()
   const expected=expectedCreateParsedUserMentionIds(request,reply)
   if(!isDeepStrictEqual(observed.mentions,expected))throw fail()
@@ -475,8 +568,8 @@ function matchMessage(observed:MessageState,request:NormalizedGuildRichEmbedMess
   if(request.replyToMessageId===null){if(reference!==undefined||observed.raw.type!==0)throw fail()}
   else if(!reference||reference.message_id!==request.replyToMessageId||reference.channel_id!==undefined&&reference.channel_id!==request.channelId||reference.guild_id!==undefined&&reference.guild_id!==observed.raw.guild_id||reference.type!==undefined&&reference.type!==DISCORD_MESSAGE_REFERENCE_TYPES.default||observed.raw.type!==19)throw fail()
 }
-function record(plan:GuildRichEmbedMessagePlan,request:NormalizedGuildRichEmbedMessageRequest,digest:string,activityId:string,status:OperationReceipt["status"],timestamp:string,messageId:string|null=null,error:string|null=null):OperationReceipt{return {kind:"embed-message",schemaVersion:2,activityId,guildId:plan.channel.guildId,operationKeyHash:request.operationKeyHash,planDigest:plan.digest,requestDigest:digest,resourceId:status==="failed"?null:messageId,status,timestamp,error,verification:status==="completed"?"match":null}}
-function entry(plan:GuildRichEmbedMessagePlan,request:NormalizedGuildRichEmbedMessageRequest,receipt:OperationReceipt):EmbedMessageActivity{return {kind:request.action==="create"?"embed-message-create":"embed-message-edit",schemaVersion:SCHEMA_VERSION,id:receipt.activityId,guildId:plan.channel.guildId,channelId:request.channelId,messageId:receipt.resourceId,operationKeyHash:request.operationKeyHash,planDigest:plan.digest,replyToMessageId:request.replyToMessageId,status:receipt.status as EmbedMessageActivityStatus,timestamp:receipt.timestamp,error:receipt.error,verification:receipt.verification==="match"?"match":null}}
+function record(plan:ReviewedGuildEmbedMessagePlan,request:NormalizedReviewedGuildEmbedMessageRequest,digest:string,activityId:string,status:OperationReceipt["status"],timestamp:string,messageId:string|null=null,error:string|null=null):OperationReceipt{return {kind:"embed-message",schemaVersion:2,activityId,guildId:plan.channel.guildId,operationKeyHash:request.operationKeyHash,planDigest:plan.digest,requestDigest:digest,resourceId:status==="failed"?null:messageId,status,timestamp,error,verification:status==="completed"?"match":null}}
+function entry(plan:ReviewedGuildEmbedMessagePlan,request:NormalizedReviewedGuildEmbedMessageRequest,receipt:OperationReceipt):EmbedMessageActivity{return {kind:request.action==="create"?"embed-message-create":"embed-message-edit",schemaVersion:SCHEMA_VERSION,id:receipt.activityId,guildId:plan.channel.guildId,channelId:request.channelId,messageId:receipt.resourceId,operationKeyHash:request.operationKeyHash,planDigest:plan.digest,replyToMessageId:request.replyToMessageId,status:receipt.status as EmbedMessageActivityStatus,timestamp:receipt.timestamp,error:receipt.error,verification:receipt.verification==="match"?"match":null}}
 function checkedReceipt(value:unknown):OperationReceipt & {requestDigest:string} {
   const raw=captureGuildRichEmbedValue(value) as OperationReceipt
   if(!raw||raw.kind!=="embed-message"||raw.schemaVersion!==2||!REVIEWED_PLAN_DIGEST_PATTERN.test(raw.requestDigest)||!REVIEWED_PLAN_DIGEST_PATTERN.test(raw.planDigest)||!/^sha256:[a-f0-9]{64}$/.test(raw.operationKeyHash)||!validTimestamp(raw.timestamp)||!positiveSnowflake(raw.guildId)||raw.resourceId!==null&&!positiveSnowflake(raw.resourceId)||!["pending","failed","uncertain","completed"].includes(raw.status))throw fail()
@@ -494,10 +587,20 @@ export class GuildRichEmbedMessageService {
     for(const key of ["activityStore","client","operationStore","policy","limiter","identity","writeCoordinator","verificationKey","planKey","clock","randomId"]){const desc=Object.getOwnPropertyDescriptor(options,key);if(desc&&(!Object.hasOwn(desc,"value")||!desc.enumerable)||!desc&&key in options)throw fail()}
     const identity=captureGuildRichEmbedValue(options.identity);if(!identity||Object.keys(identity).sort().join("\0")!=="applicationId\0botId")throw fail()
     this.#identity=Object.freeze({applicationId:canonicalGuildRichEmbedId(identity.applicationId),botId:canonicalGuildRichEmbedId(identity.botId)})
+    for (const callback of [options.clock, options.randomId]) {
+      if (callback !== undefined && (typeof callback !== "function" || richTypes.isProxy(callback))) throw fail()
+    }
     this.#options=Object.freeze({activityStore:options.activityStore,client:options.client,operationStore:options.operationStore,policy:options.policy,limiter:options.limiter,writeCoordinator:options.writeCoordinator});this.#key=richKey(options.verificationKey);this.#planKey=richKey(options.planKey??createReviewedPlanKey());this.#clock=options.clock??(()=>new Date());this.#random=options.randomId??randomUUID
   }
-  #time():string {const date=this.#clock();if(!date||richTypes.isProxy(date)||!richTypes.isDate(date)||Object.getPrototypeOf(date)!==Date.prototype||Reflect.ownKeys(date).length)throw fail();try{return Date.prototype.toISOString.call(date)}catch{throw fail()}}
-  #context(applicationId:string,botId:string,request:NormalizedGuildRichEmbedMessageRequest,options:RequestOptions,write:boolean):Context {
+  #date(): Date {
+    assertDateIntrinsics()
+    const date = this.#clock()
+    assertDateIntrinsics()
+    if (!date || richTypes.isProxy(date) || !richTypes.isDate(date) || Object.getPrototypeOf(date) !== NATIVE_DATE.prototype || Reflect.ownKeys(date).length) throw fail()
+    return date
+  }
+  #time(): string { try { return DATE_ISO.call(this.#date()) } catch { throw fail() } }
+  #context(applicationId:string,botId:string,request:NormalizedReviewedGuildEmbedMessageRequest,options:RequestOptions,write:boolean):Context {
     if(canonicalGuildRichEmbedId(applicationId)!==this.#identity.applicationId||canonicalGuildRichEmbedId(botId)!==this.#identity.botId)throw fail()
     const captured=captureGuildRichEmbedRequestOptions(options),client=Object.create(null) as Record<string,unknown>,policy=Object.create(null) as Record<string,unknown>,store=Object.create(null) as Record<string,unknown>
     for(const name of ["getCurrentApplication","getCurrentUser","getChannel","getGuild","getGuildMember","getGuildRoles","getThreadMember","getGuildRichEmbedMessage",...(write?[request.action==="create"?"createGuildRichEmbedMessage":"editGuildRichEmbedMessage"]:[])])client[name]=richPort(this.#options.client,name,true)
@@ -508,16 +611,16 @@ export class GuildRichEmbedMessageService {
   async #boundary<T>(ctx:Context,operation:()=>Promise<T>):Promise<T>{try{return await operation()}catch(error){if(error&&typeof error==="object"&&!richTypes.isProxy(error)){const saved=ctx.admitted.get(error);if(saved)throw richRestore(saved)}throw richBoundary(error)}}
   #admit<T extends Error>(ctx:Context,error:T):T {const proto=Object.getPrototypeOf(error);if(proto===EmbedMessageExecutionError.prototype)ctx.admitted.set(error,{kind:"execution",value:captureGuildRichEmbedValue((error as unknown as EmbedMessageExecutionError).result)});else if(proto===EmbedMessagePlanChangedError.prototype){const item=error as unknown as EmbedMessagePlanChangedError;ctx.admitted.set(error,{kind:"plan",expected:item.expectedDigest,actual:item.actualDigest})}else ctx.admitted.set(error,{kind:"conflict"});return error}
   #conflict(ctx:Context):Error{return this.#admit(ctx,new EmbedMessageOperationConflictError({status:"existing-or-unowned-operation"}))}
-  #local(ctx:Context,request:NormalizedGuildRichEmbedMessageRequest,state:State):void {
+  #local(ctx:Context,request:NormalizedReviewedGuildEmbedMessageRequest,state:State):void {
     if(ctx.policy.assertChannelEmbedMessageAllowed(state.channel)!==state.guild.id||ctx.policy.assertChannelReadable(state.channel)!==state.guild.id)throw fail()
     if(state.parent&&ctx.policy.assertChannelReadable(state.parent)!==state.guild.id)throw fail()
-    ctx.policy.assertGuildRichEmbedOrigins([...urls(request.layout),...urls(state.current?.layout??null)])
+    ctx.policy.assertGuildRichEmbedOrigins([...requestedReview(request).destinations.map(row=>row.url),...urls(state.current?.layout??null)])
     if(!isDeepStrictEqual(captureGuildRichEmbedValue(richOwn(ctx.policy.describe(),"embedMessageOrigins")),state.identity.origins))throw fail()
     ctx.policy.assertNotificationUsers([...request.notifyUserIds,...(state.reply&&request.notifyReplyAuthor?[state.reply.author.id]:[])])
     const visible=discordMentionedUserIds(captionFor(request,state.current))
     if(request.notifyUserIds.some(id=>!visible.includes(id)))throw fail()
   }
-  async #state(ctx:Context,request:NormalizedGuildRichEmbedMessageRequest,read=false):Promise<State>{
+  async #state(ctx:Context,request:NormalizedReviewedGuildEmbedMessageRequest,read=false):Promise<State>{
     captureGuildRichEmbedRequestOptions(ctx.options)
     const app=await ctx.client.getCurrentApplication(ctx.options),user=await ctx.client.getCurrentUser(ctx.options)
     if(app.id!==this.#identity.applicationId||!Object.hasOwn(app,"bot")||app.bot?.id!==this.#identity.botId||app.bot.bot!==true||user.id!==this.#identity.botId||user.bot!==true||user.system!==undefined&&user.system!==false||projectApplicationPrivilegedIntents(app).messageContent!=="enabled")throw fail()
@@ -530,23 +633,34 @@ export class GuildRichEmbedMessageService {
     const state={channel,parent,guild,botMember,roles,permission,reply,current,notificationAuthorization:discordReviewedNotificationAuthorization(request.notifyUserIds,ctx.policy,reply&&request.notifyReplyAuthor?reply.author.id:undefined),identity:{applicationId:app.id,botId:user.id,flags:app.flags??null,flagsNew:app.flags_new??null,origins:captureGuildRichEmbedValue(richOwn(ctx.policy.describe(),"embedMessageOrigins")) as readonly string[]}}
     this.#local(ctx,request,state);captureGuildRichEmbedRequestOptions(ctx.options);return state
   }
-  async #build(ctx:Context,request:NormalizedGuildRichEmbedMessageRequest):Promise<{plan:GuildRichEmbedMessagePlan;state:State;caption:string}> {
-    const state=await this.#state(ctx,request),caption=captionFor(request,state.current),review=reviewGuildRichEmbedPresentation(request.layout,caption)
-    const wire={allowed_mentions:discordAllowedMentions(request.notifyUserIds,request.notifyReplyAuthor),content:caption,embeds:compileNormalizedGuildRichEmbedLayout(request.layout),flags:selectedDelivery(request)==="silent"?DISCORD_MESSAGE_FLAGS.suppressNotifications:0,...(request.action==="create"?{enforce_nonce:true,nonce:nonce(request),tts:false,...(request.replyToMessageId?{message_reference:{channel_id:request.channelId,fail_if_not_exists:true,guild_id:state.guild.id,message_id:request.replyToMessageId,type:DISCORD_MESSAGE_REFERENCE_TYPES.default}}:{})}:{})}
-    if(Buffer.byteLength(JSON.stringify(wire))>GUILD_RICH_EMBED_LIMITS.requestBytes)throw fail()
-    const writeRequired=request.action==="create"||!state.current?.layout||!guildRichEmbedLayoutsEqual(request.layout,state.current.layout)||state.current.caption!==caption||state.current.mentions.length!==0||request.notifyUserIds.length!==0
-    const warnings=[...reviewGuildRichEmbedLayout(request.layout).warnings,"Remote embed destinations are disclosed for review and are not fetched locally.","Discord may enrich embed metadata independently in the mutation response and readback.",...(selectedDelivery(request)==="silent"?["Silent delivery suppresses notifications; it does not promise delivery or authorize additional mentions."]:[])]
+  async #build(ctx:Context,request:NormalizedReviewedGuildEmbedMessageRequest):Promise<{plan:ReviewedGuildEmbedMessagePlan;state:State;caption:string}> {
+    const state=await this.#state(ctx,request),caption=captionFor(request,state.current)
+    const requested = requestedReview(request)
+    if (request.embedFormat === "rich") concreteEffect(request, request.layout, caption, state.guild.id)
+    const writeRequired=request.embedFormat==="timed-rich"||request.action==="create"||!state.current?.layout||!guildRichEmbedLayoutsEqual(request.layout,state.current.layout)||state.current.caption!==caption||state.current.mentions.length!==0||request.notifyUserIds.length!==0
+    const warnings=[...requested.warnings,"Remote embed destinations are disclosed for review and are not fetched locally.","Discord may enrich embed metadata independently in the mutation response and readback.",...(selectedDelivery(request)==="silent"?["Silent delivery suppresses notifications; it does not promise delivery or authorize additional mentions."]:[])]
     const permission=permissionEvidence(state.permission,state.channel),privacy=privacyProjection()
-    const digest=reviewedPlanDigest(this.#planKey,{domain:"guildcontrol-guild-rich-embed-plan.v1",request,state:{...state,current:state.current?{raw:state.current.raw,witness:state.current.snapshot?guildRichEmbedResponseWitness(state.current.snapshot):null}:null},caption,permission,privacy,warnings,writeRequired})
+    const digest=reviewedPlanDigest(this.#planKey,{domain:request.embedFormat==="timed-rich"?RUNTIME_DOMAIN.plan:"guildcontrol-guild-rich-embed-plan.v1",request,state:{...state,current:state.current?{raw:state.current.raw,witness:state.current.snapshot?guildRichEmbedResponseWitness(state.current.snapshot):null}:null},caption,permission,privacy,warnings,writeRequired})
     const current=state.current?{flags:state.current.raw.flags!,messageId:state.current.raw.id,parsedUserMentionIds:state.current.mentions,pinned:false,presentation:state.current.layout?reviewGuildRichEmbedPresentation(state.current.layout,state.current.caption).presentation:{content:state.current.caption||null,embeds:[]},preview:state.current.layout?reviewGuildRichEmbedPresentation(state.current.layout,state.current.caption).preview:`Content: ${JSON.stringify(state.current.caption)}\n`,timestamp:state.current.raw.timestamp!}:null
-    const plan:GuildRichEmbedMessagePlan={embedFormat:"rich",...(selectedDelivery(request)==="silent"?{delivery:"silent" as const}:{}),action:request.action,applicationId:this.#identity.applicationId,botId:this.#identity.botId,channel:{guildId:state.guild.id,id:state.channel.id,parentId:state.channel.parent_id??null,type:state.channel.type},createdAt:this.#time(),current,digest,guild:{id:state.guild.id,name:state.guild.name},messageContentIntent:"enabled",notificationAuthorization:state.notificationAuthorization,notificationUserIds:[...request.notifyUserIds],notifyReplyAuthor:request.notifyReplyAuthor,operationKeyHash:request.operationKeyHash,permission,privacy,reply:state.reply?{authorId:state.reply.author.id,messageId:state.reply.id,type:state.reply.type!}:null,schemaVersion:SCHEMA_VERSION,status:writeRequired?"planned":"already-current",target:{...review,messageId:request.messageId,suppressedUserMentionIds:discordMentionedUserIds(caption+"\n"+reviewGuildRichEmbedLayout(request.layout).text).filter(id=>!request.notifyUserIds.includes(id))},warnings,writeRequired}
+    const common={...(selectedDelivery(request)==="silent"?{delivery:"silent" as const}:{}),action:request.action,applicationId:this.#identity.applicationId,botId:this.#identity.botId,channel:{guildId:state.guild.id,id:state.channel.id,parentId:state.channel.parent_id??null,type:state.channel.type},createdAt:this.#time(),current,digest,guild:{id:state.guild.id,name:state.guild.name},messageContentIntent:"enabled" as const,notificationAuthorization:state.notificationAuthorization,notificationUserIds:[...request.notifyUserIds],notifyReplyAuthor:request.notifyReplyAuthor,operationKeyHash:request.operationKeyHash,permission,privacy,reply:state.reply?{authorId:state.reply.author.id,messageId:state.reply.id,type:state.reply.type!}:null,schemaVersion:SCHEMA_VERSION}
+    const target = { messageId: request.messageId, suppressedUserMentionIds: discordMentionedUserIds(caption+"\n"+requested.text).filter(id=>!request.notifyUserIds.includes(id)) }
+    let plan: ReviewedGuildEmbedMessagePlan
+    if (request.embedFormat === "timed-rich") {
+      const review = reviewGuildRuntimeEmbedPresentation(request.layout, caption)
+      plan = { embedFormat: request.embedFormat, ...common, status: "planned", target: { ...review, presentation: { ...review.presentation, embeds: [...review.presentation.embeds] }, ...target }, warnings, writeRequired: true }
+    } else {
+      plan = { embedFormat: request.embedFormat, ...common, status: writeRequired ? "planned" : "already-current", target: { ...reviewGuildRichEmbedPresentation(request.layout, caption), ...target }, warnings, writeRequired }
+    }
     return {plan:captureGuildRichEmbedValue(plan),state,caption}
   }
-  plan(applicationId:string,botId:string,request:GuildRichEmbedMessageRequest,options:RequestOptions={}):Promise<GuildRichEmbedMessagePlan>{
+  plan(applicationId: string, botId: string, request: GuildRichEmbedMessageRequest, options?: RequestOptions): Promise<GuildRichEmbedMessagePlan>
+  plan(applicationId: string, botId: string, request: GuildRuntimeEmbedMessageRequest, options?: RequestOptions): Promise<GuildRuntimeEmbedMessagePlan>
+  plan(applicationId: string, botId: string, request: ReviewedGuildEmbedMessageRequest, options?: RequestOptions): Promise<ReviewedGuildEmbedMessagePlan>
+  plan(applicationId:string,botId:string,request:ReviewedGuildEmbedMessageRequest,options:RequestOptions={}):Promise<ReviewedGuildEmbedMessagePlan>{
     const normalized=normalizeGuildRichEmbedMessageRequest(request),ctx=this.#context(applicationId,botId,normalized,options,false)
     return this.#boundary(ctx,async()=>{if(await ctx.store.get("embed-message",normalized.operationKeyHash)!==undefined)throw this.#conflict(ctx);return (await this.#build(ctx,normalized)).plan})
   }
-  execute(applicationId:string,botId:string,request:GuildRichEmbedMessageRequest,expectedDigest:string,options:RequestOptions={}):Promise<EmbedMessageResult>{
+  execute(applicationId:string,botId:string,request:ReviewedGuildEmbedMessageRequest,expectedDigest:string,options:RequestOptions={}):Promise<EmbedMessageResult>{
     if(typeof expectedDigest!=="string"||!REVIEWED_PLAN_DIGEST_PATTERN.test(expectedDigest))throw fail()
     const normalized=normalizeGuildRichEmbedMessageRequest(request),ctx=this.#context(applicationId,botId,normalized,options,true)
     return this.#boundary(ctx,async()=>{
@@ -555,78 +669,111 @@ export class GuildRichEmbedMessageService {
       if(plan.digest!==expectedDigest)throw this.#admit(ctx,new EmbedMessagePlanChangedError(expectedDigest,plan.digest))
       const base={action:normalized.action,channelId:normalized.channelId,guildId:plan.channel.guildId,operationKeyHash:normalized.operationKeyHash,planDigest:plan.digest,schemaVersion:SCHEMA_VERSION}
       if(!plan.writeRequired)return {...base,activityId:null,messageId:normalized.messageId!,status:"already-current",responseMatched:true,readbackMatched:true,url:discordMessageUrl(plan.channel.guildId,normalized.channelId,normalized.messageId!)}
-      const digest=requestDigest(this.#key,applicationId,botId,normalized,caption)
       return ctx.coordinate!({kind:"embed-message",operationKeyHash:normalized.operationKeyHash,planDigest:plan.digest,targets:[writeResourceTarget(normalized.action==="create"?"channel":"message",normalized.action==="create"?normalized.channelId:normalized.messageId!)]},async()=>{
         if(await ctx.store.get("embed-message",normalized.operationKeyHash)!==undefined)throw this.#conflict(ctx)
         ctx.limit!(normalized.channelId)
         const activityId=this.#random();if(typeof activityId!=="string"||!/^[A-Za-z0-9._:-]{1,128}$/.test(activityId))throw fail()
+        const layout = normalized.embedFormat === "timed-rich" ? resolveGuildRuntimeEmbedLayout(normalized.layout, this.#date()) : normalized.layout
+        const effect = concreteEffect(normalized, layout, caption, plan.channel.guildId)
+        const digest = normalized.embedFormat === "timed-rich" ? runtimeEffectDigest(this.#key, normalized, built.state, effect)
+          : requestDigest(this.#key, applicationId, botId, normalized, caption)
         const pending=captureGuildRichEmbedValue(record(plan,normalized,digest,activityId,"pending",this.#time()))
         const reserved=await ctx.store.reserve(pending)
         if(!reserved||reserved.created!==true||!isDeepStrictEqual(reserved.receipt,pending))throw this.#conflict(ctx)
+        let completedAt: string | null = null
         let dispatched=false,returned=false,ownershipLost=false,messageId:string|null=normalized.messageId,responseMatched:true|null=null,readbackMatched:true|null=null
         const assertOwned=async()=>{try{const receipt=await ctx.store.get("embed-message",normalized.operationKeyHash);if(!isDeepStrictEqual(receipt,pending))throw this.#conflict(ctx);return receipt}catch(error){ownershipLost=true;throw error}}
         try{
+          if (normalized.embedFormat === "timed-rich") await assertOwned()
           await ctx.append!(entry(plan,normalized,pending))
+          if (normalized.embedFormat === "timed-rich") await assertOwned()
           const fresh=await this.#build(ctx,normalized)
           if(fresh.plan.digest!==expectedDigest)throw this.#admit(ctx,new EmbedMessagePlanChangedError(expectedDigest,fresh.plan.digest))
-          const stage=reviewedPlanDigest(this.#planKey,{domain:"guildcontrol-guild-rich-embed-stage.v1",request:normalized,pending,plan:plan.digest,state:{...fresh.state,current:fresh.state.current?.raw??null},caption:fresh.caption})
+          const stage=reviewedPlanDigest(this.#planKey,{domain:normalized.embedFormat==="timed-rich"?RUNTIME_DOMAIN.stage:"guildcontrol-guild-rich-embed-stage.v1",request:normalized,pending,plan:plan.digest,state:{...fresh.state,current:fresh.state.current?.raw??null},caption:fresh.caption})
           const last=await assertOwned()
-          if(stage!==reviewedPlanDigest(this.#planKey,{domain:"guildcontrol-guild-rich-embed-stage.v1",request:normalized,pending:last,plan:plan.digest,state:{...fresh.state,current:fresh.state.current?.raw??null},caption:fresh.caption}))throw fail()
+          if(stage!==reviewedPlanDigest(this.#planKey,{domain:normalized.embedFormat==="timed-rich"?RUNTIME_DOMAIN.stage:"guildcontrol-guild-rich-embed-stage.v1",request:normalized,pending:last,plan:plan.digest,state:{...fresh.state,current:fresh.state.current?.raw??null},caption:fresh.caption}))throw fail()
           this.#local(ctx,normalized,fresh.state);captureGuildRichEmbedRequestOptions(ctx.options)
-          const common={allowedMentions:discordAllowedMentions(normalized.notifyUserIds,normalized.notifyReplyAuthor),content:caption,embeds:compileNormalizedGuildRichEmbedLayout(normalized.layout)}
+          if (normalized.embedFormat === "timed-rich") assertDateIntrinsics()
           dispatched=true
-          const raw=normalized.action==="create"?await ctx.client.createGuildRichEmbedMessage(normalized.channelId,{...common,nonce:nonce(normalized),delivery:selectedDelivery(normalized),...(normalized.replyToMessageId?{reply:{guildId:plan.channel.guildId,messageId:normalized.replyToMessageId}}:{})} satisfies CreateGuildRichEmbedMessageInput,ctx.options):await ctx.client.editGuildRichEmbedMessage(normalized.channelId,normalized.messageId!,common satisfies EditGuildRichEmbedMessageInput,ctx.options)
+          const raw = effect.input.action === "create"
+            ? await ctx.client.createGuildRichEmbedMessage(normalized.channelId, effect.input.body, ctx.options)
+            : await ctx.client.editGuildRichEmbedMessage(normalized.channelId, normalized.messageId!, effect.input.body, ctx.options)
           returned=true
           if(normalized.action==="create"&&Object.hasOwn(raw,"id")){try{messageId=canonicalGuildRichEmbedId(raw.id)}catch{}}
           if(!messageId)throw fail()
           const flags=selectedDelivery(normalized)==="silent"?DISCORD_MESSAGE_FLAGS.suppressNotifications:0,response=projectMessage(raw,botId,normalized.channelId,plan.channel.guildId,messageId,flags,false)
           if(normalized.action==="create"&&(!Object.hasOwn(raw,"nonce")||raw.nonce!==nonce(normalized)))throw fail()
           if(normalized.action==="edit"&&response.raw.timestamp!==fresh.state.current!.raw.timestamp)throw fail()
-          matchMessage(response,normalized,caption,fresh.state.reply);responseMatched=true
+          matchMessage(response,normalized,caption,fresh.state.reply,effect.layout);responseMatched=true
           const readback=projectMessage(await ctx.client.getGuildRichEmbedMessage(normalized.channelId,messageId,ctx.options),botId,normalized.channelId,plan.channel.guildId,messageId,flags,false)
-          matchMessage(readback,normalized,caption,fresh.state.reply)
+          matchMessage(readback,normalized,caption,fresh.state.reply,effect.layout)
           if(response.raw.timestamp!==readback.raw.timestamp||response.raw.edited_timestamp!==readback.raw.edited_timestamp||!isDeepStrictEqual(response.raw.message_reference,readback.raw.message_reference))throw fail()
-          readbackMatched=true;captureGuildRichEmbedRequestOptions(ctx.options);await assertOwned();captureGuildRichEmbedRequestOptions(ctx.options)
+          readbackMatched=true;captureGuildRichEmbedRequestOptions(ctx.options)
+          // The clock is a caller callback, so ownership must be checked after the terminal time is selected
+          if (normalized.embedFormat === "timed-rich") completedAt = this.#time()
+          await assertOwned();captureGuildRichEmbedRequestOptions(ctx.options)
         }catch(error){
+          let failureAt: string | null = null
+          if (!ownershipLost && normalized.embedFormat === "timed-rich") {
+            try { failureAt = this.#time() } catch { /* Preserve the pending record if the clock is unavailable */ }
+          }
           if(!ownershipLost){try{await assertOwned()}catch{ownershipLost=true}}
           const metadata=richMetadata(error),definite=dispatched&&!returned&&metadata.status!==null&&metadata.status>=400&&metadata.status<500&&metadata.status!==408&&metadata.status!==429
           const status=ownershipLost?"uncertain":!dispatched||definite?"failed":"uncertain"
           if(status==="failed"&&normalized.action==="create")messageId=null
           let operationRecordError:string|null=ownershipLost?"EmbedMessageOperationConflictError":null,activityRecordError:string|null=null
-          if(!ownershipLost){const terminal=record(plan,normalized,digest,activityId,status,this.#time(),messageId,richErrorCode(error));try{await ctx.store.finish(terminal)}catch(failure){operationRecordError=richErrorCode(failure)}try{await ctx.append!(entry(plan,normalized,terminal))}catch(failure){activityRecordError=richErrorCode(failure)}}
+          if (!ownershipLost && normalized.embedFormat === "timed-rich" && failureAt === null) operationRecordError = "EmbedMessageEvidenceError"
+          else if(!ownershipLost){const terminal=record(plan,normalized,digest,activityId,status,failureAt??this.#time(),messageId,richErrorCode(error));try{await ctx.store.finish(terminal)}catch(failure){operationRecordError=richErrorCode(failure)}try{await ctx.append!(entry(plan,normalized,terminal))}catch(failure){activityRecordError=richErrorCode(failure)}}
           throw this.#admit(ctx,new EmbedMessageExecutionError("Rich embed publication did not complete with a verified outcome",captureGuildRichEmbedValue({...base,activityId,status,messageId,responseMatched,readbackMatched,operationRecordError,activityRecordError,error:richErrorCode(error)})))
         }
         const result:EmbedMessageResult={...base,activityId,messageId:messageId!,status:"completed",responseMatched:true,readbackMatched:true,url:discordMessageUrl(plan.channel.guildId,normalized.channelId,messageId!)}
-        const completed=record(plan,normalized,digest,activityId,"completed",this.#time(),messageId)
+        const completed=record(plan,normalized,digest,activityId,"completed",completedAt??this.#time(),messageId)
         try{await ctx.store.finish(completed)}catch(error){throw this.#admit(ctx,new EmbedMessageExecutionError("Rich embed receipt failed",captureGuildRichEmbedValue({...result,status:"completed-operation-record-failed",operationRecordError:richErrorCode(error)})))}
         try{await ctx.append!(entry(plan,normalized,completed))}catch(error){throw this.#admit(ctx,new EmbedMessageExecutionError("Rich embed activity failed",captureGuildRichEmbedValue({...result,status:"completed-audit-failed",activityRecordError:richErrorCode(error)})))}
         return result
       })
     })
   }
-  verify(applicationId:string,botId:string,request:GuildRichEmbedMessageRequest,options:RequestOptions={}):Promise<EmbedMessageVerificationResult>{
+  verify(applicationId:string,botId:string,request:ReviewedGuildEmbedMessageRequest,options:RequestOptions={}):Promise<EmbedMessageVerificationResult>{
     const normalized=normalizeGuildRichEmbedMessageRequest(request),ctx=this.#context(applicationId,botId,normalized,options,false)
     return this.#boundary(ctx,async()=>{
       const base={action:normalized.action,channelId:normalized.channelId,operationKeyHash:normalized.operationKeyHash,schemaVersion:SCHEMA_VERSION}
       const raw=await ctx.store.get("embed-message",normalized.operationKeyHash)
       const absent:EmbedMessageVerificationResult={...base,activityId:null,guildId:null,messageId:null,planDigest:null,readbackMatched:false,reason:"operation-not-found",receiptStatus:null,requestMatched:false,status:"not-found",timestamp:null,url:null}
       if(raw===undefined)return absent
-      const receipt=checkedReceipt(raw),result={...absent,activityId:receipt.activityId,guildId:receipt.guildId,messageId:receipt.resourceId,planDigest:receipt.planDigest,receiptStatus:receipt.status,timestamp:receipt.timestamp,status:"blocked" as const}
+      let receipt: ReturnType<typeof checkedReceipt>
+      try { receipt = checkedReceipt(raw) } catch (error) {
+        if (normalized.embedFormat === "timed-rich") return { ...absent, status: "blocked", reason: "receipt-target-mismatch" }
+        throw error
+      }
+      const proof = {activityId:receipt.activityId,guildId:receipt.guildId,messageId:receipt.resourceId,planDigest:receipt.planDigest,receiptStatus:receipt.status,timestamp:receipt.timestamp}
+      const result = {...absent, ...(normalized.embedFormat === "rich" ? proof : {}), status:"blocked" as const}
       if(receipt.operationKeyHash!==normalized.operationKeyHash||normalized.messageId!==null&&receipt.resourceId!==null&&receipt.resourceId!==normalized.messageId)return {...result,reason:"receipt-target-mismatch"}
-      if(normalized.contentMode!=="preserve"&&receipt.requestDigest!==requestDigest(this.#key,applicationId,botId,normalized,normalized.content??""))return {...result,reason:"request-mismatch"}
-      if(receipt.status!=="completed")return {...result,requestMatched:normalized.contentMode!=="preserve",reason:receipt.status==="pending"?"operation-pending":receipt.status==="failed"?"operation-failed":"operation-uncertain"}
+      if(normalized.embedFormat==="rich"&&normalized.contentMode!=="preserve"&&receipt.requestDigest!==requestDigest(this.#key,applicationId,botId,normalized,normalized.content??""))return {...result,reason:"request-mismatch"}
+      if(receipt.status!=="completed")return {...result,requestMatched:normalized.embedFormat==="rich"&&normalized.contentMode!=="preserve",reason:receipt.status==="pending"?"operation-pending":receipt.status==="failed"?"operation-failed":"operation-uncertain"}
       if(receipt.resourceId===null)return {...result,reason:"receipt-target-mismatch"}
       let state:State,observed:MessageState
       try{
         state=await this.#state(ctx,normalized,true)
         if(state.guild.id!==receipt.guildId)return {...result,reason:"receipt-target-mismatch"}
         observed=normalized.action==="edit"?state.current!:projectMessage(await ctx.client.getGuildRichEmbedMessage(normalized.channelId,receipt.resourceId,ctx.options),botId,normalized.channelId,receipt.guildId,receipt.resourceId,selectedDelivery(normalized)==="silent"?DISCORD_MESSAGE_FLAGS.suppressNotifications:0,false)
-        if(normalized.contentMode==="preserve"&&receipt.requestDigest!==requestDigest(this.#key,applicationId,botId,normalized,observed.caption))return {...result,reason:"request-mismatch"}
-        matchMessage(observed,normalized,observed.caption,state.reply)
-        if(normalized.contentMode!=="preserve"&&observed.caption!==(normalized.content??""))throw fail()
+        if (normalized.embedFormat === "timed-rich") {
+          this.#local(ctx, normalized, state)
+          const candidate = observed.snapshot && candidateGuildRuntimeEmbedLayout(normalized.layout, observed.snapshot)
+          if (!candidate) throw fail()
+          const caption = captionFor(normalized, state.current)
+          matchMessage(observed, normalized, caption, state.reply, candidate)
+          const effect = concreteEffect(normalized, candidate, caption, state.guild.id)
+          if (runtimeEffectDigest(this.#key, normalized, state, effect) !== receipt.requestDigest) return { ...result, reason: "request-mismatch" }
+          if (typeof receipt.activityId !== "string" || !/^[A-Za-z0-9._:-]{1,128}$/.test(receipt.activityId) || receipt.verification !== "match" || receipt.error !== null) throw fail()
+        } else {
+          if(normalized.contentMode==="preserve"&&receipt.requestDigest!==requestDigest(this.#key,applicationId,botId,normalized,observed.caption))return {...result,reason:"request-mismatch"}
+          matchMessage(observed,normalized,observed.caption,state.reply,normalized.layout)
+          if(normalized.contentMode!=="preserve"&&observed.caption!==(normalized.content??""))throw fail()
+        }
         captureGuildRichEmbedRequestOptions(ctx.options)
-      }catch(error){return {...result,status:"drifted",requestMatched:normalized.contentMode!=="preserve",reason:richMetadata(error).status===404?"message-missing":"message-state-mismatch"}}
-      return {...result,status:"verified",requestMatched:true,readbackMatched:true,reason:null,url:discordMessageUrl(receipt.guildId,normalized.channelId,receipt.resourceId)}
+      }catch(error){return {...result,status:"drifted",requestMatched:normalized.embedFormat==="rich"&&normalized.contentMode!=="preserve",reason:richMetadata(error).status===404?"message-missing":"message-state-mismatch"}}
+      return {...result,...proof,status:"verified",requestMatched:true,readbackMatched:true,reason:null,url:discordMessageUrl(receipt.guildId,normalized.channelId,receipt.resourceId)}
     })
   }
 }
