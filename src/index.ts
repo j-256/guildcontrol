@@ -225,6 +225,13 @@ export * from "./webhook-thread-publication-service.js"
 export * from "./webhook-thread-message-change.js"
 export * from "./webhook-thread-message-change-service.js"
 
+export { MEMBER_EXPORT_FIELDS, MEMBER_EXPORT_FORMAT, MEMBER_EXPORT_LIMITS, MEMBER_EXPORT_WARNINGS, normalizeMemberExportRequest,
+  type MemberExportArtifact, type MemberExportContext, type MemberExportCoverage, type MemberExportDocument,
+  type MemberExportLimits, type MemberExportRecord, type MemberExportRequest, type MemberExportResult,
+  type MemberExportTimestamp, type NormalizedMemberExportRequest } from "./member-export.js"
+export { buildMemberExportArtifact, serializeMemberExportDocument } from "./member-export-artifact.js"
+export { validateMemberExportResult } from "./member-export-mcp-contract.js"
+export { GuildMemberExportService, type GuildMemberExportServiceOptions } from "./member-export-service.js"
 export { GuildResourceCandidateService, type GuildResourceCandidateServiceOptions } from "./guild-resource-candidate-service.js"
 export { CANDIDATE_LIMITS, normalizeFindGuildResourcesRequest, type CandidateCoverage, type CandidateMember, type FindGuildResourcesRequest, type NormalizedFindGuildResourcesRequest, type GuildResourceCandidate, type FindGuildResourcesResult, type CandidateReason, type ResourceKind } from "./guild-resource-candidates.js"
 export type { ActiveThreadMetadataRequest, ActiveThreadMetadataObservation, ActiveThreadMetadataParent, ActiveThreadMetadataRow, ActiveThreadMetadataReason } from "./thread-discovery.js"

@@ -16563,6 +16563,7 @@ test("MCP server advertises bounded tools with accurate write annotations", asyn
       "list_thread_members",
       "get_thread_state",
       "get_thread_membership",
+      "export_guild_members",
       "list_guild_members",
       "search_guild_members",
       "list_guild_bans",

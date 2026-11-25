@@ -42,6 +42,7 @@ import { encodeInviteTargetReplacementCsv } from "./invite-target-replacement.js
 import { captureNativeRequestOptions } from "./native-request-options.js"
 import type { ActiveMetadataReadClient } from "./thread-discovery.js"
 import { CANDIDATE_LIMITS, projectCandidateChannels, projectCandidateMember, projectCandidateMembers, type CandidateMember } from "./guild-resource-candidates.js"
+import { MEMBER_EXPORT_LIMITS, projectMemberExportPage, type MemberExportRecord } from "./member-export.js"
 import { normalizeMemberDirectoryQuery } from "./member-directory-service.js"
 import {
   assertGuildOverviewNotAborted,
@@ -2110,6 +2111,7 @@ const PRIVATE_OWN_DATA_RESPONSE_OPERATIONS: ReadonlySet<DiscordRestOperation> = 
   "get_guild_overview_metrics",
   "list_guild_overview_members",
   "list_guild_overview_channels",
+  "list_guild_member_export_page",
   "list_guild_candidate_channels",
   "get_guild_candidate_member",
   "search_guild_candidate_members",
@@ -2135,6 +2137,7 @@ const NUMERIC_PROVIDER_CODE_OPERATIONS: ReadonlySet<DiscordRestOperation> = new 
   "get_guild_overview_metrics",
   "list_guild_overview_members",
   "list_guild_overview_channels",
+  "list_guild_member_export_page",
   "list_guild_candidate_channels",
   "get_guild_candidate_member",
   "search_guild_candidate_members",
@@ -2224,6 +2227,7 @@ const CONTENT_SENSITIVE_REST_OPERATIONS: ReadonlySet<DiscordRestOperation> = new
   "get_guild_overview_metrics",
   "list_guild_overview_members",
   "list_guild_overview_channels",
+  "list_guild_member_export_page",
   "list_guild_candidate_channels",
   "get_guild_candidate_member",
   "search_guild_candidate_members",
@@ -11186,6 +11190,7 @@ function projectGuildApplicationCommandPermissions(
 }
 
 const STRICT_RESOURCE_SINGLE_READS: ReadonlySet<DiscordRestOperation> = new Set([
+  "list_guild_member_export_page",
   "list_guild_candidate_channels",
   "get_guild_candidate_member",
   "search_guild_candidate_members",
@@ -13383,7 +13388,7 @@ export class DiscordClient {
   }
 
   async #readStrictGuildResource<T>(
-    operation: "get_current_application" | "get_current_user" | "get_guild" | "get_guild_member" | "get_guild_roles" | "get_channel_for_thread_discovery" | "get_active_threads_for_discovery" | "get_thread_membership_for_discovery" | "list_guild_candidate_channels" | "get_guild_candidate_member" | "search_guild_candidate_members" | "get_guild_overview_metrics" | "list_guild_overview_members" | "list_guild_overview_channels" | "list_guild_overview_roles",
+    operation: "get_current_application" | "get_current_user" | "get_guild" | "get_guild_member" | "get_guild_roles" | "get_channel_for_thread_discovery" | "get_active_threads_for_discovery" | "get_thread_membership_for_discovery" | "list_guild_member_export_page" | "list_guild_candidate_channels" | "get_guild_candidate_member" | "search_guild_candidate_members" | "get_guild_overview_metrics" | "list_guild_overview_members" | "list_guild_overview_channels" | "list_guild_overview_roles",
     route: string,
     diagnosticRoute: string,
     maxResponseBytes: number,
@@ -13597,6 +13602,18 @@ export class DiscordClient {
     return this.#readStrictGuildResource(
       "get_guild_overview_metrics", `/guilds/${id}?with_counts=true`, "/guilds/{guild.id}",
       GUILD_OVERVIEW_LIMITS.guildResponseBytes, options, body => projectGuildOverviewMetrics(body, id),
+    )
+  }
+
+  async listGuildMemberExportPage(guildId: string, afterUserId: string | undefined, limit: number, options: RequestOptions = {}): Promise<readonly MemberExportRecord[]> {
+    const id = canonicalGuildOverviewId(guildId)
+    const after = afterUserId === undefined ? undefined : canonicalGuildOverviewId(afterUserId)
+    if (!Number.isSafeInteger(limit) || limit < 1 || limit > MEMBER_EXPORT_LIMITS.nativePage) throw new RangeError("Discord member export page limit is invalid")
+    const query = new URLSearchParams({ limit: String(limit) })
+    if (after !== undefined) query.set("after", after)
+    return this.#readStrictGuildResource(
+      "list_guild_member_export_page", `/guilds/${id}/members?${query}`, "/guilds/{guild.id}/members",
+      GUILD_OVERVIEW_LIMITS.memberResponseBytes, options, raw => projectMemberExportPage(raw, id, after, limit),
     )
   }
 

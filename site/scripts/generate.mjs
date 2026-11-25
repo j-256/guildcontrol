@@ -76,6 +76,7 @@ const REFERENCE_GROUPS = Object.freeze([
       "Scoped guild resource candidates",
       "Finite scoped server overview",
       "Privacy-safe member directory",
+      "Caller-retained member export",
       "Finite exact voice-member directory",
       "Privacy-safe guild ban audit",
       "Threads and forums",

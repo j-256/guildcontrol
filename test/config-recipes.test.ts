@@ -412,6 +412,7 @@ test("configuration recipes expose frozen catalog-derived requirements", () => {
       scope: ["$.scopes.memberDirectoryGuildIds"],
       tools: [
         "discover_discord_tools",
+        "export_guild_members",
         "get_guild_member",
         "list_guild_members",
         "search_guild_members",

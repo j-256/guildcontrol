@@ -22,9 +22,15 @@ import { APPLICATION_TAG_LIMITS, normalizeApplicationTags } from "./application-
 import { captureApplicationTagChangeRequest, normalizeApplicationTagChangeRequest, type ApplicationTagChangeRequest, type ApplicationTagPlan } from "./application-tag-service.js"
 import { ApplicationTagEvidenceError, ApplicationTagExecutionError, ApplicationTagOperationConflictError, ApplicationTagPlanChangedError } from "./errors.js"
 import { captureGuildSecurityAuditMcpResult, guildSecurityAuditMcpInputSchema, guildSecurityAuditMcpOutputSchema } from "./guild-security-audit-mcp-contract.js"
+import { exportObjectFields, normalizeMemberExportRequest } from "./member-export.js"
+import { captureGuildOverviewPort } from "./guild-overview-service.js"
+import { guildControlServerInfo } from "./mcp-server-info.js"
+import { throwMemberExportAccessError } from "./member-export-service.js"
+import { MEMBER_EXPORT_SUMMARY } from "./member-export-artifact.js"
+import { memberExportInputSchema, memberExportOutputSchema, validateMemberExportResult } from "./member-export-mcp-contract.js"
 import { normalizeFindGuildResourcesRequest } from "./guild-resource-candidates.js"
 import { guildResourceCandidateInputSchema, guildResourceCandidateOutputSchema, validateGuildResourceCandidateResult } from "./guild-resource-candidate-mcp-contract.js"
-import { normalizeGuildOverviewRequest } from "./guild-overview.js"
+import { assertGuildOverviewNotAborted, normalizeGuildOverviewRequest } from "./guild-overview.js"
 import { guildOverviewMcpInputSchema, guildOverviewMcpOutputSchema, validateGuildOverviewMcpResult } from "./guild-overview-mcp-contract.js"
 import { captureMessageAttachmentEditMcpPlan, captureMessageAttachmentEditMcpResult, captureMessageAttachmentEditMcpFailure, messageAttachmentEditMcpPlanOutputSchema, messageAttachmentEditMcpExecuteOutputSchema, type MessageAttachmentEditMcpFailure } from "./message-attachment-edit-mcp-contract.js"
 import { captureMessageAttachmentEditRequest, normalizeMessageAttachmentEditRequest, type MessageAttachmentEditRequest, type MessageAttachmentEditPlan } from "./message-attachment-edit-service.js"
@@ -333,17 +339,9 @@ import {
   CHANNEL_CREATION_KINDS,
   STANDALONE_CHANNEL_CREATION_KINDS,
   CHANNEL_DEFAULT_AUTO_ARCHIVE_DURATIONS,
-  CONNECTOR_DESCRIPTION,
-  CONNECTOR_ICON_MIME_TYPE,
-  CONNECTOR_ICON_SIZES,
-  CONNECTOR_ICON_URL,
   CONNECTOR_LIMITS,
   CONTENT_FREE_ERROR_PATTERN,
   CONTENT_FREE_IDENTIFIER_PATTERN,
-  CONNECTOR_NAME,
-  CONNECTOR_TITLE,
-  CONNECTOR_VERSION,
-  CONNECTOR_WEBSITE_URL,
   DISCORD_LIMITS,
   DISCORD_MESSAGE_FLAGS,
   DISCORD_LOCALES,
@@ -782,6 +780,7 @@ import {
 import {
   classifyOperationalError,
   OperationalTelemetry,
+  type OperationCompletion,
   type OperationObservation,
   type OperationalObserver,
   type ObservabilityRuntime,
@@ -12138,6 +12137,8 @@ const toolOutputSchema = z.looseObject({
 
 export interface DiscordToolService {
   findGuildResources?: ConnectorService["findGuildResources"]
+  exportGuildMembers?: ConnectorService["exportGuildMembers"]
+  prepareGuildMemberExport?: ConnectorService["prepareGuildMemberExport"]
   getServerOverview?: ConnectorService["getServerOverview"]
   getWebhookThreadMessage?: ConnectorService["getWebhookThreadMessage"]
   planWebhookThreadMessageChange?: ConnectorService["planWebhookThreadMessageChange"]
@@ -14727,6 +14728,104 @@ function errorEnvelope(error: unknown, secrets: readonly (string | undefined)[])
   }
 }
 
+type ToolHandlerResult = CallToolResult | ReturnType<typeof inputRequired>
+type RegisterReadGuard = (guard: () => void) => void
+type ReadResultOrigin = "handler" | "connector-error"
+const READ_GUARD_PROMISE_THEN = Promise.prototype.then
+
+function readHandoffDenied(): PolicyError {
+  return new PolicyError("Discord read delivery scope could not be verified")
+}
+
+function capturePreparedReadResult(pair: unknown, register: RegisterReadGuard | undefined): unknown {
+  try {
+    const { result, assertCurrent } = exportObjectFields(pair, ["result", "assertCurrent"])
+    if (!register || typeof assertCurrent !== "function" || applicationTagUtilTypes.isProxy(assertCurrent) ||
+      applicationTagUtilTypes.isAsyncFunction(assertCurrent) || applicationTagUtilTypes.isGeneratorFunction(assertCurrent)) {
+      throw readHandoffDenied()
+    }
+    register(() => Reflect.apply(assertCurrent, pair, []))
+    return result
+  } catch { throw readHandoffDenied() }
+}
+
+function endToolObservation(observation: OperationObservation | undefined, completion: OperationCompletion): void {
+  try { observation?.end(completion) } catch {}
+}
+
+async function runGuardedRead(
+  wrap: (callback: () => Promise<void>) => Promise<void>,
+  invoke: () => Promise<ToolHandlerResult>,
+): Promise<ToolHandlerResult> {
+  let operation: Promise<ToolHandlerResult> | undefined
+  let open = true
+  let repeated = false
+  let wrapperFailed = false
+  try {
+    await wrap(async () => {
+      if (!open || operation) {
+        repeated = true
+        throw readHandoffDenied()
+      }
+      operation = invoke()
+      try { await operation } catch { throw readHandoffDenied() }
+    })
+  } catch {
+    wrapperFailed = true
+  } finally {
+    open = false
+  }
+  if (!operation) throw readHandoffDenied()
+  // Only the private operation can supply a result or a diagnostic
+  const result = await operation
+  if (repeated || wrapperFailed) throw readHandoffDenied()
+  return result
+}
+
+class ReadDelivery {
+  #registered = false
+  #guard: (() => void) | undefined
+  #observation: OperationObservation | undefined
+  settlement: { completion: OperationCompletion; origin: ReadResultOrigin } | undefined
+  constructor(readonly signal: AbortSignal) {}
+
+  readonly register: RegisterReadGuard = guard => {
+    if (this.#registered) {
+      this.#guard = undefined
+      throw readHandoffDenied()
+    }
+    this.#registered = true
+    this.#guard = guard
+  }
+
+  observe(observation: OperationObservation | undefined): void {
+    this.#observation = observation
+  }
+
+  end(completion: OperationCompletion): void {
+    const observation = this.#observation
+    this.#observation = undefined
+    endToolObservation(observation, completion)
+  }
+
+  assertCurrent(): void {
+    assertGuildOverviewNotAborted({ signal: this.signal })
+    try {
+      if (!this.#guard) throw readHandoffDenied()
+      const returned: unknown = this.#guard()
+      if (returned !== undefined) {
+        // Handle an ordinary native rejection without touching thenable accessors
+        if (applicationTagUtilTypes.isPromise(returned)) Reflect.apply(READ_GUARD_PROMISE_THEN, returned, [() => {}, () => {}])
+        throw readHandoffDenied()
+      }
+    } catch {
+      assertGuildOverviewNotAborted({ signal: this.signal })
+      throw readHandoffDenied()
+    }
+    assertGuildOverviewNotAborted({ signal: this.signal })
+  }
+}
+
 function createSafeToolHandler(
   mcpReadResponseMaxBytes: number,
   lifecycle?: Pick<StdioLifecycle, "runTool">,
@@ -14736,17 +14835,26 @@ function createSafeToolHandler(
     handler: (
       input: Input,
       context: McpToolContext,
-    ) => Promise<CallToolResult | ReturnType<typeof inputRequired>>,
+      registerReadGuard?: RegisterReadGuard,
+    ) => Promise<ToolHandlerResult>,
     secrets: readonly (string | undefined)[],
     observability: OperationalObserver,
+    deliveryMode?: "guarded-read",
   ) {
     const mutationCapable = ![
       "discord-read",
       "local-read",
     ].includes(MCP_TOOL_RISK_CLASSES[name])
+    if (deliveryMode && mutationCapable) throw new ConfigurationError("Guarded delivery requires a read tool")
+    const errorResult = (error: unknown) => {
+      const result = errorEnvelope(error, secrets)
+      const redacted = redactMcpValue(toolResult(result, result.error.message, { isError: true }), secrets)
+      return budgetMcpToolResult(withContentFreeToolReceipt(redacted), mcpReadResponseMaxBytes, mutationCapable)
+    }
     const invokeHandler = async (
       input: Input,
       context: McpToolContext,
+      delivery?: ReadDelivery,
     ) => {
       let observation: OperationObservation | undefined
       try {
@@ -14755,10 +14863,17 @@ function createSafeToolHandler(
           extractMcpRemoteSpanContext(context.mcpReq._meta),
         )
       } catch {}
+      delivery?.observe(observation)
+      const finish = (completion: OperationCompletion, origin: ReadResultOrigin) => {
+        if (delivery) delivery.settlement = { completion, origin }
+        else endToolObservation(observation, completion)
+      }
       await notifyMcpToolProgress(context, MCP_TOOL_PROGRESS.started)
       try {
-        const invoke = () => handler(input, context)
-        const result = observation ? await observation.run(invoke) : await invoke()
+        const invoke = () => delivery ? handler(input, context, delivery.register) : handler(input, context)
+        const result = observation && delivery
+          ? await runGuardedRead(callback => observation.run(callback), invoke)
+          : observation ? await observation.run(invoke) : await invoke()
         const redacted = redactMcpValue(result, secrets)
         const compatible = isInputRequiredResult(redacted)
           ? redacted
@@ -14768,38 +14883,45 @@ function createSafeToolHandler(
           mcpReadResponseMaxBytes,
           mutationCapable && !isInputRequiredResult(compatible),
         )
-        try {
-          observation?.end({
-            outcome: "isError" in bounded && bounded.isError === true
-              ? "tool-error"
-              : "ok",
-          })
-        } catch {}
+        finish(
+          { outcome: "isError" in bounded && bounded.isError === true ? "tool-error" : "ok" },
+          bounded === compatible ? "handler" : "connector-error",
+        )
         return bounded
       } catch (error) {
-        try {
-          observation?.end({
-            errorCategory: classifyOperationalError(error),
-            outcome: "error",
-          })
-        } catch {}
-        const result = errorEnvelope(error, secrets)
-        const redacted = redactMcpValue(
-          toolResult(result, result.error.message, { isError: true }),
-          secrets,
-        )
-        return budgetMcpToolResult(
-          withContentFreeToolReceipt(redacted),
-          mcpReadResponseMaxBytes,
-          mutationCapable,
-        )
+        let completion: OperationCompletion = { outcome: "error" }
+        try { completion = { ...completion, errorCategory: classifyOperationalError(error) } } catch {}
+        finish(completion, "connector-error")
+        return errorResult(error)
       } finally {
         await notifyMcpToolProgress(context, MCP_TOOL_PROGRESS.finished)
       }
     }
-    return (input: Input, context: McpToolContext) => lifecycle
+    if (!deliveryMode) return (input: Input, context: McpToolContext) => lifecycle
       ? lifecycle.runTool(() => invokeHandler(input, context))
       : invokeHandler(input, context)
+    return async (input: Input, context: McpToolContext) => {
+      const delivery = new ReadDelivery(context.mcpReq.signal)
+      try {
+        const invoke = () => invokeHandler(input, context, delivery)
+        const result = lifecycle
+          ? await runGuardedRead(callback => lifecycle.runTool(callback), invoke)
+          : await invoke()
+        const settlement = delivery.settlement
+        if (!settlement) throw readHandoffDenied()
+        if (settlement.origin === "handler") delivery.assertCurrent()
+        delivery.end(settlement.completion)
+        if (settlement.origin === "handler") delivery.assertCurrent()
+        return result
+      } catch {
+        let failure: Error = readHandoffDenied()
+        try { assertGuildOverviewNotAborted({ signal: delivery.signal }) } catch (error) {
+          if (error instanceof DOMException && error.name === "AbortError") failure = error
+        }
+        delivery.end({ errorCategory: classifyOperationalError(failure), outcome: "error" })
+        return errorResult(failure)
+      }
+    }
   }
 }
 
@@ -23666,18 +23788,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
       "Never bypass a disabled policy, protected target, changed plan, interaction guard, or interactive confirmation.",
     ]
   const server = new McpServer(
-    {
-      description: CONNECTOR_DESCRIPTION,
-      icons: [{
-        mimeType: CONNECTOR_ICON_MIME_TYPE,
-        sizes: [...CONNECTOR_ICON_SIZES],
-        src: CONNECTOR_ICON_URL,
-      }],
-      name: CONNECTOR_NAME,
-      title: CONNECTOR_TITLE,
-      version: CONNECTOR_VERSION,
-      websiteUrl: CONNECTOR_WEBSITE_URL,
-    },
+    guildControlServerInfo(),
     {
       cacheHints: {
         "prompts/list": { cacheScope: "public", ttlMs: CATALOG_CACHE_TTL_MS },
@@ -24701,6 +24812,32 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     }, secrets, observability),
   ))
 
+  trackCanonicalTool("export_guild_members", () => server.registerTool(
+    "export_guild_members", {
+      annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
+      description: "Export a bounded member-directory observation as caller-retained JSON. Returns user IDs, role IDs, and reported membership state. Inspect coverage and explicitly continue from the last exported ID. Requires the Guild Members intent.",
+      inputSchema: memberExportInputSchema, outputSchema: memberExportOutputSchema, title: "Export Discord guild members",
+    },
+    safeToolHandler("export_guild_members", async (input: z.infer<typeof memberExportInputSchema>, context, register) => {
+      const request = normalizeMemberExportRequest(input)
+      const expected = { applicationId: config.expectedApplicationId ?? "", botUserId: config.expectedBotId ?? "", request, outputMaxBytes: config.mcpReadResponseMaxBytes }
+      const readOptions = { signal: context.mcpReq.signal }
+      let prepared: Awaited<ReturnType<ConnectorService["prepareGuildMemberExport"]>>
+      try {
+        const prepare = captureGuildOverviewPort(service, "prepareGuildMemberExport")
+        prepared = await prepare(request, readOptions)
+      } catch (error) {
+        throwMemberExportAccessError(error, readOptions)
+        throw new ConfigurationError("Discord member export requires a prepared read with verified delivery")
+      }
+      const result = validateMemberExportResult(capturePreparedReadResult(prepared, register), expected)
+      // Redaction of a document value would invalidate its fingerprint and can move a continuation cursor
+      if (secrets.some(secret => secret && JSON.stringify(result).includes(secret))) {
+        throw new ConfigurationError("Discord member export cannot deliver the verified artifact")
+      }
+      return toolResult(result, MEMBER_EXPORT_SUMMARY)
+    }, secrets, observability, "guarded-read"),
+  ))
   trackCanonicalTool("list_guild_members", () => server.registerTool(
     "list_guild_members",
     {
