@@ -16071,6 +16071,25 @@ function serviceFixture(overrides: {
   }
 }
 
+function registerMcpFixtureCleanup(
+  context: TestContext,
+  client: Client,
+  server: { close(): Promise<void> },
+): void {
+  const references: { client: Client | null; server: typeof server | null } = { client, server }
+  context.after(async () => {
+    try {
+      await references.client?.close()
+    } catch {}
+    try {
+      await references.server?.close()
+    } catch {}
+    // Completed tests can retain their after hooks until the test file finishes
+    references.client = null
+    references.server = null
+  })
+}
+
 async function connectedFixture(
   context: TestContext,
   options: {
@@ -16147,14 +16166,7 @@ async function connectedFixture(
     )
   }
   await client.connect(clientTransport)
-  context.after(async () => {
-    try {
-      await client.close()
-    } catch {}
-    try {
-      await server.close()
-    } catch {}
-  })
+  registerMcpFixtureCleanup(context, client, server)
   return {
     client,
     ...serviceData,
@@ -16250,14 +16262,7 @@ async function connectedModernStdioFixture(
       versionNegotiation: { mode: { pin: "2026-07-28" } },
     },
   )
-  context.after(async () => {
-    try {
-      await client.close()
-    } catch {}
-    try {
-      await handle.close()
-    } catch {}
-  })
+  registerMcpFixtureCleanup(context, client, handle)
   await client.connect(inProcessStdioClientTransport(
     serverInput,
     serverOutput,
