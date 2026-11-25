@@ -22,6 +22,8 @@ import { APPLICATION_TAG_LIMITS, normalizeApplicationTags } from "./application-
 import { captureApplicationTagChangeRequest, normalizeApplicationTagChangeRequest, type ApplicationTagChangeRequest, type ApplicationTagPlan } from "./application-tag-service.js"
 import { ApplicationTagEvidenceError, ApplicationTagExecutionError, ApplicationTagOperationConflictError, ApplicationTagPlanChangedError } from "./errors.js"
 import { captureGuildSecurityAuditMcpResult, guildSecurityAuditMcpInputSchema, guildSecurityAuditMcpOutputSchema } from "./guild-security-audit-mcp-contract.js"
+import { normalizeGuildOverviewRequest } from "./guild-overview.js"
+import { guildOverviewMcpInputSchema, guildOverviewMcpOutputSchema, validateGuildOverviewMcpResult } from "./guild-overview-mcp-contract.js"
 import { captureMessageAttachmentEditMcpPlan, captureMessageAttachmentEditMcpResult, captureMessageAttachmentEditMcpFailure, messageAttachmentEditMcpPlanOutputSchema, messageAttachmentEditMcpExecuteOutputSchema, type MessageAttachmentEditMcpFailure } from "./message-attachment-edit-mcp-contract.js"
 import { captureMessageAttachmentEditRequest, normalizeMessageAttachmentEditRequest, type MessageAttachmentEditRequest, type MessageAttachmentEditPlan } from "./message-attachment-edit-service.js"
 import { MessageAttachmentEditExecutionError, MessageAttachmentEditPlanChangedError, MessageAttachmentEditOperationConflictError } from "./errors.js"
@@ -12133,6 +12135,7 @@ const toolOutputSchema = z.looseObject({
 })
 
 export interface DiscordToolService {
+  getServerOverview?: ConnectorService["getServerOverview"]
   getWebhookThreadMessage?: ConnectorService["getWebhookThreadMessage"]
   planWebhookThreadMessageChange?: ConnectorService["planWebhookThreadMessageChange"]
   executeWebhookThreadMessageChange?: ConnectorService["executeWebhookThreadMessageChange"]
@@ -24281,6 +24284,26 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
         signal: context.mcpReq.signal,
       })
       return toolResult(result, `Discord returned ${result.guilds.length} in-scope guilds`)
+    }, secrets, observability),
+  ))
+
+  trackCanonicalTool("get_server_overview", () => server.registerTool(
+    "get_server_overview",
+    {
+      annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
+      description: "Read fresh boost and approximate population metrics, role counts, and policy- and Discord-visibility-bounded direct channel counts for one exact guild. Threads are excluded. Optional member-type counts require separate member-directory grants and the privileged Guild Members intent. Counts reflect finite REST observations and explicit bot markers. Each section reports its coverage. Persists nothing and uses no Gateway or message content.",
+      inputSchema: guildOverviewMcpInputSchema,
+      outputSchema: guildOverviewMcpOutputSchema,
+      title: "Get finite Discord server overview",
+    },
+    safeToolHandler("get_server_overview", async (input: z.infer<typeof guildOverviewMcpInputSchema>, context) => {
+      if (!service.getServerOverview) throw new ConfigurationError("Discord guild overview is unavailable")
+      const request = normalizeGuildOverviewRequest(input)
+      const expected = { applicationId: config.expectedApplicationId ?? "", botUserId: config.expectedBotId ?? "", request }
+      const result = validateGuildOverviewMcpResult(await service.getServerOverview(request, {
+        signal: context.mcpReq.signal,
+      }), expected)
+      return toolResult(result, "Collected finite Discord server observations. Check each section's coverage.")
     }, secrets, observability),
   ))
 

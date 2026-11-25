@@ -63,7 +63,7 @@ const REFERENCE_GROUPS = Object.freeze([
     ],
   },
   {
-    description: "Caller-retained catch-up, bounded community, live recall, search, task coordination, attachment, member, ban, thread, and forum reads",
+    description: "Caller-retained catch-up, bounded community, live recall, search, task coordination, attachment, server overview, member, ban, thread, and forum reads",
     label: "Read and discovery",
     slug: "read-and-discovery",
     titles: [
@@ -73,6 +73,7 @@ const REFERENCE_GROUPS = Object.freeze([
       "Search",
       "Discord-native task coordination",
       "Native exact message-attachment reads",
+      "Finite scoped server overview",
       "Privacy-safe member directory",
       "Finite exact voice-member directory",
       "Privacy-safe guild ban audit",

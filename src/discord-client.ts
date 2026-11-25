@@ -40,6 +40,19 @@ import {
 } from "./invite-target-change.js"
 import { encodeInviteTargetReplacementCsv } from "./invite-target-replacement.js"
 import { captureNativeRequestOptions } from "./native-request-options.js"
+import {
+  assertGuildOverviewNotAborted,
+  canonicalGuildOverviewId,
+  GUILD_OVERVIEW_LIMITS,
+  GuildOverviewEvidenceError,
+  parseGuildOverviewJson,
+  projectGuildOverviewChannelInventory,
+  projectGuildOverviewMemberPage,
+  projectGuildOverviewRoleInventory,
+  projectGuildOverviewMetrics,
+  type GuildOverviewMemberEvidence,
+  type GuildOverviewMetricsEvidence,
+} from "./guild-overview.js"
 import { componentMediaFilename, componentMediaUploadDescription, eligibleComponentMediaFlags } from "./component-media-validation.js"
 import { canonicalDiscordNotificationUserIds } from "./message-safety.js"
 import { assertCompiledComponentMediaLayout, captureComponentMediaValue, canonicalComponentMediaId, COMPONENT_MEDIA_LIMITS, type DiscordComponentMediaNode } from "./component-media-layout.js"
@@ -1923,6 +1936,7 @@ interface RequestParameters extends RequestOptions {
   maxResponseBytes?: number
   multipartBody?: FormData | Blob
   requireEmptySuccessBody?: boolean
+  projectGuildOverviewSuccess?: (body: string) => unknown
   responseFormat?: "json" | "text"
   suppressFailureCause?: boolean
 }
@@ -1952,6 +1966,7 @@ function finishObservation(
 
 function requestErrorCategory(error: unknown): OperationalErrorCategory {
   if (error instanceof DiscordTransportError) return error.operationalCategory
+  if (error instanceof GuildOverviewEvidenceError) return "discord-client-error"
   if (error instanceof DiscordApiError) {
     if (error.status === 429) return "discord-rate-limited"
     if (error.status >= 500) return "discord-server-error"
@@ -2088,6 +2103,10 @@ const DIRECT_STATIC_EMBED_SNAPSHOT_LIMITS = Object.freeze({
 })
 
 const PRIVATE_OWN_DATA_RESPONSE_OPERATIONS: ReadonlySet<DiscordRestOperation> = new Set([
+  "get_guild_overview_metrics",
+  "list_guild_overview_members",
+  "list_guild_overview_channels",
+  "list_guild_overview_roles",
   "get_guild_feature_evidence",
   "modify_guild_features",
   "create_component_media_message",
@@ -2106,6 +2125,10 @@ const PRIVATE_OWN_DATA_RESPONSE_OPERATIONS: ReadonlySet<DiscordRestOperation> = 
 ])
 
 const NUMERIC_PROVIDER_CODE_OPERATIONS: ReadonlySet<DiscordRestOperation> = new Set([
+  "get_guild_overview_metrics",
+  "list_guild_overview_members",
+  "list_guild_overview_channels",
+  "list_guild_overview_roles",
   "execute_webhook_thread_publication",
   "get_webhook_thread_publication_message",
   "get_webhook_thread_existing_message",
@@ -2188,6 +2211,10 @@ const NUMERIC_PROVIDER_CODE_OPERATIONS: ReadonlySet<DiscordRestOperation> = new 
 ])
 
 const CONTENT_SENSITIVE_REST_OPERATIONS: ReadonlySet<DiscordRestOperation> = new Set([
+  "get_guild_overview_metrics",
+  "list_guild_overview_members",
+  "list_guild_overview_channels",
+  "list_guild_overview_roles",
   "execute_webhook_thread_publication",
   "get_webhook_thread_publication_message",
   "get_webhook_thread_existing_message",
@@ -4498,23 +4525,37 @@ function projectCreatedWebhook(
 
 const WEBHOOK_THREAD_MESSAGE_OPERATIONS: ReadonlySet<DiscordRestOperation> = new Set(["get_webhook_thread_existing_message", "edit_webhook_thread_message", "delete_webhook_thread_message"])
 
-async function boundedWebhookMessageText(response: Response, maxBytes: number): Promise<string> {
+async function boundedDiscordResponseText(
+  response: Response,
+  maxBytes: number,
+  invalid: () => never,
+): Promise<string> {
   if (!response.body) return ""
   const reader = response.body.getReader()
   const decoder = new TextDecoder("utf-8", { fatal: true })
-  let text = "", bytes = 0
+  let text = ""
+  let bytes = 0
+  function decode(chunk?: Uint8Array): string {
+    try {
+      return decoder.decode(chunk, { stream: chunk !== undefined })
+    } catch {
+      return invalid()
+    }
+  }
   try {
     for (;;) {
       const { done, value } = await reader.read()
-      if (done) return text + decoder.decode()
+      if (done) return text + decode()
       bytes += value.byteLength
-      if (bytes > maxBytes) return invalidWebhookThreadEvidence()
-      text += decoder.decode(value, { stream: true })
+      if (bytes > maxBytes) return invalid()
+      text += decode(value)
     }
-  } catch {
+  } catch (error) {
     void reader.cancel().catch(() => {})
-    return invalidWebhookThreadEvidence()
-  } finally { reader.releaseLock() }
+    throw error
+  } finally {
+    reader.releaseLock()
+  }
 }
 
 interface WebhookMessageReadInvocation { webhookId: string; token: string; threadId: string; messageId: string; absence: DiscordApiError | undefined }
@@ -11283,11 +11324,24 @@ export class DiscordClient {
 
         let responseText: string
         try {
-          responseText = WEBHOOK_THREAD_MESSAGE_OPERATIONS.has(operation)
-            ? await boundedWebhookMessageText(response, DISCORD_LIMITS.forumChannelResponseBytes)
-            : await response.text()
+          if (parameters.projectGuildOverviewSuccess) {
+            if (response.status === 401) {
+              // Authentication failure remains authoritative even without a readable body
+              void response.body?.cancel().catch(() => {})
+              responseText = ""
+            } else {
+              responseText = await boundedDiscordResponseText(response, parameters.maxResponseBytes!, () => {
+                throw new GuildOverviewEvidenceError()
+              })
+            }
+          } else {
+            responseText = WEBHOOK_THREAD_MESSAGE_OPERATIONS.has(operation)
+              ? await boundedDiscordResponseText(response, DISCORD_LIMITS.forumChannelResponseBytes, invalidWebhookThreadEvidence).catch(invalidWebhookThreadEvidence)
+              : await response.text()
+          }
         } catch (error) {
           timeout.clear()
+          if (error instanceof GuildOverviewEvidenceError && !parameters.signal?.aborted) throw error
           const failure = transportFailure(error)
           if (
             automaticReadRetry
@@ -11317,7 +11371,7 @@ export class DiscordClient {
         let parsedBody: unknown
         if (strictMessageError) {
           try { parsedBody = webhookPublicationJson(responseText, parameters) } catch { parsedBody = undefined }
-        } else parsedBody = parseJson(responseText)
+        } else if (!parameters.projectGuildOverviewSuccess || !response.ok) parsedBody = parseJson(responseText)
         const discordError = strictMessageError || PRIVATE_OWN_DATA_RESPONSE_OPERATIONS.has(operation)
           ? privateOwnDataErrorBody(parsedBody)
           : errorBody(parsedBody)
@@ -11386,6 +11440,7 @@ export class DiscordClient {
             : parameters.expectedSuccessStatus !== undefined
               && response.status !== parameters.expectedSuccessStatus
         ) {
+          if (parameters.projectGuildOverviewSuccess) throw new GuildOverviewEvidenceError()
           throw new DiscordTransportError(
             `Discord API ${method} ${diagnosticRoute} returned an unexpected success status`,
             "discord-client-error",
@@ -11398,6 +11453,7 @@ export class DiscordClient {
           )
         }
 
+        if (parameters.projectGuildOverviewSuccess) return parameters.projectGuildOverviewSuccess(responseText) as T
         const value = parameters.responseFormat === "text" ? responseText : parsedBody
         return (successEnvelope ? { status: response.status, body: value } : value) as T
       }
@@ -13278,6 +13334,62 @@ export class DiscordClient {
   getGuild(guildId: string, options: RequestOptions = {}): Promise<DiscordGuild> {
     assertPositiveSnowflake(guildId, "Discord guild ID")
     return this.#request("get_guild", `/guilds/${guildId}`, options)
+  }
+
+  async #readGuildOverview<T>(
+    operation: "get_guild_overview_metrics" | "list_guild_overview_members" | "list_guild_overview_channels" | "list_guild_overview_roles",
+    route: string,
+    diagnosticRoute: string,
+    maxResponseBytes: number,
+    options: RequestOptions,
+    project: (body: unknown) => T,
+  ): Promise<T> {
+    const captured = captureNativeRequestOptions(options)
+    assertGuildOverviewNotAborted(captured)
+    const result = await this.#request<T>(operation, route, {
+      ...captured, diagnosticRoute, maxResponseBytes, expectedSuccessStatus: 200,
+      suppressFailureCause: true,
+      projectGuildOverviewSuccess: (body) => {
+        assertGuildOverviewNotAborted(captured)
+        return project(parseGuildOverviewJson(body))
+      },
+    })
+    assertGuildOverviewNotAborted(captured)
+    return result
+  }
+
+  async getGuildOverviewMetrics(guildId: string, options: RequestOptions = {}): Promise<Readonly<GuildOverviewMetricsEvidence>> {
+    const id = canonicalGuildOverviewId(guildId)
+    return this.#readGuildOverview(
+      "get_guild_overview_metrics", `/guilds/${id}?with_counts=true`, "/guilds/{guild.id}",
+      GUILD_OVERVIEW_LIMITS.guildResponseBytes, options, body => projectGuildOverviewMetrics(body, id),
+    )
+  }
+
+  async listGuildOverviewMembers(guildId: string, afterUserId: string | undefined, options: RequestOptions = {}): Promise<readonly Readonly<GuildOverviewMemberEvidence>[]> {
+    const id = canonicalGuildOverviewId(guildId)
+    const after = afterUserId === undefined ? undefined : canonicalGuildOverviewId(afterUserId)
+    const query = queryString({ after, limit: GUILD_OVERVIEW_LIMITS.memberPageSize })
+    return this.#readGuildOverview(
+      "list_guild_overview_members", `/guilds/${id}/members${query}`, "/guilds/{guild.id}/members",
+      GUILD_OVERVIEW_LIMITS.memberResponseBytes, options, body => projectGuildOverviewMemberPage(body, after),
+    )
+  }
+
+  async listGuildOverviewChannels(guildId: string, options: RequestOptions = {}): Promise<DiscordChannel[]> {
+    const id = canonicalGuildOverviewId(guildId)
+    return this.#readGuildOverview(
+      "list_guild_overview_channels", `/guilds/${id}/channels`, "/guilds/{guild.id}/channels",
+      GUILD_OVERVIEW_LIMITS.channelResponseBytes, options, body => projectGuildOverviewChannelInventory(body, id),
+    )
+  }
+
+  async listGuildOverviewRoles(guildId: string, options: RequestOptions = {}): Promise<DiscordRole[]> {
+    const id = canonicalGuildOverviewId(guildId)
+    return this.#readGuildOverview(
+      "list_guild_overview_roles", `/guilds/${id}/roles`, "/guilds/{guild.id}/roles",
+      GUILD_OVERVIEW_LIMITS.roleResponseBytes, options, body => projectGuildOverviewRoleInventory(body, id),
+    )
   }
 
   async getGuildSecurityEvidence(guildId: string, options: RequestOptions = {}): Promise<Readonly<GuildSecurityEvidence>> {
