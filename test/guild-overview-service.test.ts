@@ -3,6 +3,7 @@ import test from "node:test"
 import { DiscordApiError, PolicyError } from "../src/errors.js"
 import { ChannelInventoryService } from "../src/channel-inventory-service.js"
 import { GuildOverviewService, type GuildOverviewServiceOptions } from "../src/guild-overview-service.js"
+import type { ActiveThreadMetadataObservation } from "../src/thread-discovery.js"
 import { ScopePolicy } from "../src/policy.js"
 import { loadFixtureConfig } from "./config-fixture.js"
 
@@ -60,6 +61,7 @@ test("guild overview aggregates scope-filtered direct types and roles with no de
   }
   assert.equal(result.atomic, false)
   assert.deepEqual(result.memberTypes, { status: "not-requested" })
+  assert.deepEqual(result.activeThreads, { status: "not-requested" })
   assert.doesNotMatch(JSON.stringify(result), /private-name-and-topic|200000000000000001|300000000000000001/u)
 })
 
@@ -189,4 +191,143 @@ test("guild overview rejects backward and invalid clocks and retains equal valid
   const valid = await fixture({ now: () => start }).get(APP, BOT, { guildId: GUILD })
   assert.equal(valid.startedAt, start.toISOString())
   assert.equal(valid.finishedAt, start.toISOString())
+})
+
+const THREAD = "400000000000000001"
+const selectedThreads = { guildId: GUILD, includeActiveThreads: true, threadParentChannelIds: [FIRST_CHANNEL] }
+
+function activeObservation(assertCurrent = () => {}): ActiveThreadMetadataObservation {
+  return {
+    applicationId: APP,
+    botUserId: BOT,
+    guildId: GUILD,
+    assertCurrent,
+    parents: [{
+      parentChannelId: FIRST_CHANNEL, status: "observed",
+      rows: [{ id: THREAD, parentChannelId: FIRST_CHANNEL, name: PRIVATE, type: 11 }],
+      observedCount: 1, withheldCount: 0, membershipProofReads: 0, reasons: [],
+    }],
+  }
+}
+
+test("overview consumer enforces exact row scope independently of a valid broader observer", async () => {
+  for (const revoke of ["initial", "member", "clock"] as const) {
+    let allowed = revoke !== "initial", clockReads = 0, memberReads = 0, observerReads = 0
+    const result = fixture({
+      policy: {
+        assertGuildAllowed() {},
+        assertMemberDirectoryAllowed() {},
+        assertThreadDiscoveryAllowed: () => GUILD,
+        channelIdReadable: (id, parent) => id === FIRST_CHANNEL || id === THREAD && parent === FIRST_CHANNEL && allowed,
+      },
+      activeThreads: { async observeActiveMetadata() {
+        observerReads++
+        return activeObservation(() => { if (revoke === "clock" && clockReads === 2) allowed = false })
+      } },
+      listGuildOverviewMembers: async () => {
+        memberReads++
+        if (revoke === "member") allowed = false
+        return []
+      },
+      now: () => {
+        clockReads++
+        return new Date("2026-11-25T00:00:00Z")
+      },
+    })
+    await assert.rejects(result.get(APP, BOT, { ...selectedThreads, includeMemberTypes: true }), (error: Error) =>
+      /overview read scope/iu.test(error.message) && !String(error).includes(THREAD) && !String(error).includes(PRIVATE))
+    assert.equal(observerReads, 1)
+    assert.equal(memberReads, revoke === "initial" ? 0 : 1)
+  }
+})
+
+test("overview validates a selected observation before counting and retains its witness through the final clock", async () => {
+  let clockReads = 0
+  const policy = {
+    assertGuildAllowed() {},
+    assertMemberDirectoryAllowed() {},
+    assertThreadDiscoveryAllowed: () => GUILD,
+    channelIdReadable: () => true,
+  }
+  const malformed = activeObservation()
+  malformed.parents[0]!.rows[0]!.parentChannelId = SECOND_CHANNEL
+  const partial = await fixture({ policy, activeThreads: { async observeActiveMetadata() { return malformed } } }).get(APP, BOT, selectedThreads)
+  assert.deepEqual(partial.activeThreads, {
+    status: "unavailable", scope: "selected-parents-and-discord-visibility", archivedThreadsIncluded: false,
+    parents: [{ parentChannelId: FIRST_CHANNEL, status: "unavailable", observedCount: null, byType: [], reasons: ["invalid-evidence"] }],
+    totalObserved: null, byType: [], reasons: ["invalid-evidence"],
+  })
+  let witnesses = 0
+  const sample = activeObservation(function (this: ActiveThreadMetadataObservation) {
+    assert.equal(this, sample)
+    witnesses++
+    if (clockReads === 2) throw new Error(PRIVATE)
+  })
+  const revoked = fixture({
+    policy, activeThreads: { async observeActiveMetadata() { return sample } },
+    now: () => { clockReads++; return new Date("2026-11-25T00:00:00Z") },
+  })
+  await assert.rejects(revoked.get(APP, BOT, selectedThreads), (error: Error) =>
+    /read scope/iu.test(error.message) && !String(error).includes(PRIVATE))
+  assert.ok(witnesses > 1)
+})
+
+test("overview captures the selected observer without invoking accessors or inspecting opaque provider failures", async () => {
+  const policy = {
+    assertGuildAllowed() {},
+    assertMemberDirectoryAllowed() {},
+    assertThreadDiscoveryAllowed: () => GUILD,
+    channelIdReadable: () => true,
+  }
+  let interactions = 0
+  const activeThreads = {
+    get observeActiveMetadata(): never {
+      interactions++
+      throw new Error(PRIVATE)
+    },
+  }
+  const service = fixture({ policy, activeThreads })
+  await assert.rejects(service.get(APP, BOT, selectedThreads), (error: Error) =>
+    /complete selected client support/iu.test(error.message) && !String(error).includes(PRIVATE))
+  const failure = new Proxy(new Error(PRIVATE), {
+    getPrototypeOf() { interactions++; throw new Error(PRIVATE) },
+    get() { interactions++; throw new Error(PRIVATE) },
+  })
+  const result = await fixture({
+    policy, activeThreads: { async observeActiveMetadata() { throw failure } },
+  }).get(APP, BOT, selectedThreads)
+  assert.equal(result.activeThreads.status, "unavailable")
+  assert.equal(interactions, 0)
+  assert.doesNotMatch(JSON.stringify(result), new RegExp(PRIVATE, "u"))
+})
+
+test("overview refuses delivery when its final exact thread lookup aborts", async () => {
+  const controller = new AbortController()
+  const reason = new Error(PRIVATE)
+  let clockReads = 0, finalLookups = 0
+  const service = fixture({
+    policy: {
+      assertGuildAllowed() {},
+      assertMemberDirectoryAllowed() {},
+      assertThreadDiscoveryAllowed: () => GUILD,
+      channelIdReadable(id, parentId) {
+        if (id === FIRST_CHANNEL && parentId === undefined) return true
+        if (id !== THREAD || parentId !== FIRST_CHANNEL) return false
+        if (clockReads === 2) {
+          finalLookups++
+          controller.abort(reason)
+        }
+        return true
+      },
+    },
+    activeThreads: { async observeActiveMetadata() { return activeObservation() } },
+    now: () => {
+      clockReads++
+      return new Date("2026-11-25T00:00:00Z")
+    },
+  })
+  await assert.rejects(service.get(APP, BOT, selectedThreads, { signal: controller.signal }), (error: Error) =>
+    error.name === "AbortError" && error !== reason && error.cause === undefined && !String(error).includes(PRIVATE))
+  assert.equal(finalLookups, 1)
+  assert.equal(controller.signal.aborted, true)
 })

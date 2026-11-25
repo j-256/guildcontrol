@@ -19,6 +19,15 @@ const APP = "900000000000000001"
 const BOT = "900000000000000002"
 const MEMBER = "900000000000000003"
 const CHANNEL = "200000000000000001"
+const ANNOUNCEMENT = "200000000000000003"
+const THREAD = "300000000000000001"
+const SECOND_THREAD = "300000000000000002"
+const THIRD_THREAD = "300000000000000003"
+const snapshotRoute = `/guilds/${GUILD}/threads/active`
+const selectedThreads = { guildId: GUILD, includeActiveThreads: true, threadParentChannelIds: [ANNOUNCEMENT, CHANNEL] }
+function activeThread(id: string, parent: string, type: number, archived = false) {
+  return { id, guild_id: GUILD, parent_id: parent, type, flags: 0, name: PRIVATE, thread_metadata: { archived } }
+}
 const PRIVATE = "private-overview-value"
 const TOKEN = "synthetic-native-discord-token"
 const TOOL = "get_server_overview"
@@ -27,10 +36,17 @@ function fixture(
   context: test.TestContext,
   memberDirectory = false,
   responseOverride?: (route: string) => Response | undefined,
+  threads = false,
 ) {
   const config = loadFixtureConfig({
-    token: TOKEN, capabilities: { memberDirectory }, scopes: { memberDirectoryGuildIds: memberDirectory ? [GUILD] : [] },
-    readScope: { guildIds: [GUILD], channelMode: "allowlist", channelIds: [CHANNEL] },
+    token: TOKEN, capabilities: { memberDirectory, threadDiscovery: threads },
+    scopes: {
+      memberDirectoryGuildIds: memberDirectory ? [GUILD] : [],
+      threadDiscoveryGuildIds: threads ? [GUILD] : [],
+      threadDiscoveryChannelIds: threads ? [CHANNEL, ANNOUNCEMENT] : [],
+    },
+    readScope: { guildIds: [GUILD], channelMode: "allowlist", channelIds: threads ? [CHANNEL, ANNOUNCEMENT] : [CHANNEL] },
+    threads: { reads: "inherit" },
     tools: { surface: "full", toolsets: ["connector", "guilds"] },
   })
   context.mock.method(globalThis, "fetch", async () => assert.fail("Global fetch forbidden"))
@@ -58,14 +74,29 @@ function fixture(
       calls.push(route)
       const override = responseOverride?.(route)
       if (override) return override
-      if (route === "/applications/@me") return Response.json({ id: APP, bot: { id: BOT, username: PRIVATE }, name: PRIVATE })
+      if (route === "/applications/@me") return Response.json({ id: APP, bot: { id: BOT, bot: true, username: PRIVATE }, name: PRIVATE, flags: 0 })
       if (route === "/users/@me") return Response.json({ id: BOT, bot: true, username: PRIVATE })
       if (route === `/guilds/${GUILD}?with_counts=true`) return Response.json({ id: GUILD, premium_tier: 0, premium_subscription_count: 0, name: PRIVATE })
       if (route === `/guilds/${GUILD}/channels`) return Response.json([{ id: CHANNEL, type: 0, name: PRIVATE, topic: PRIVATE }, { id: "200000000000000002", type: 2, name: PRIVATE }])
       if (route === `/guilds/${GUILD}/roles`) return Response.json([{
-        id: GUILD, position: 0, permissions: "0", managed: false, hoist: false, mentionable: false, flags: 0, color: 0, name: "@everyone",
+        id: GUILD, position: 0, permissions: threads ? "66560" : "0", managed: false, hoist: false, mentionable: false, flags: 0, color: 0, name: "@everyone",
       }])
       if (route === `/guilds/${GUILD}/members?limit=1000`) return Response.json([{ user: { id: MEMBER, username: PRIVATE, avatar: PRIVATE }, nick: PRIVATE }])
+      if (threads) {
+        if (route === `/guilds/${GUILD}`) return Response.json({ id: GUILD, owner_id: MEMBER })
+        if (route === `/guilds/${GUILD}/members/${BOT}`) return Response.json({ user: { id: BOT, bot: true }, roles: [], communication_disabled_until: null })
+        for (const [id, type] of [[CHANNEL, 0], [ANNOUNCEMENT, 5]] as const) {
+          if (route === `/channels/${id}`) return Response.json({ id, guild_id: GUILD, name: PRIVATE, type, flags: 0, permission_overwrites: [] })
+        }
+        if (route === snapshotRoute) return Response.json({
+          threads: [activeThread(THREAD, CHANNEL, 12), activeThread(SECOND_THREAD, CHANNEL, 11), activeThread(THIRD_THREAD, ANNOUNCEMENT, 10)],
+        })
+        const proof = /^\/channels\/([0-9]+)\/thread-members\/([0-9]+)\?with_member=false$/u.exec(route)
+        if (proof) {
+          assert.equal(proof[2], BOT)
+          return Response.json({ id: proof[1], user_id: BOT, flags: 0, join_timestamp: "2026-11-25T00:00:00Z", member: { nick: PRIVATE } })
+        }
+      }
       return assert.fail("Unexpected REST request")
     },
   })
@@ -103,6 +134,140 @@ test("server overview denies unauthorized explicit member reads and invalid inpu
   assert.deepEqual(calls, [])
 })
 
+test("server overview denies explicit active-thread grants before identity", async context => {
+  const disabled = fixture(context)
+  await assert.rejects(disabled.service.getServerOverview({ ...selectedThreads, threadParentChannelIds: [CHANNEL] }), /thread discovery.*disabled/iu)
+  const enabled = fixture(context, false, undefined, true)
+  const limited = new ConnectorService({
+    config: { ...enabled.config, threadDiscoveryChannelIds: new Set([CHANNEL]) },
+    client: enabled.discord,
+  })
+  await assert.rejects(limited.getServerOverview(selectedThreads), /exact thread discovery guild\/channel scope/iu)
+  assert.deepEqual(disabled.calls, [])
+  assert.deepEqual(enabled.calls, [])
+})
+
+test("server overview counts a single active snapshot by authored parent and type without member-directory access", async context => {
+  const { service, calls, discord, telemetry } = fixture(context, false, route => {
+    if (route === "/applications/@me") {
+      Object.defineProperty(discord, "prepareActiveMetadataClient", {
+        configurable: true,
+        get() { assert.fail("Read active client port after identity started") },
+      })
+    }
+    return undefined
+  }, true)
+  const result = await service.getServerOverview(selectedThreads)
+  assert.deepEqual(result.memberTypes, { status: "not-requested" })
+  assert.deepEqual(result.activeThreads, {
+    status: "observed", scope: "selected-parents-and-discord-visibility", archivedThreadsIncluded: false,
+    parents: [
+      { parentChannelId: ANNOUNCEMENT, status: "observed", observedCount: 1, byType: [{ type: 10, count: 1 }], reasons: [] },
+      { parentChannelId: CHANNEL, status: "observed", observedCount: 2, byType: [{ type: 11, count: 1 }, { type: 12, count: 1 }], reasons: [] },
+    ],
+    totalObserved: 3, byType: [{ type: 10, count: 1 }, { type: 11, count: 1 }, { type: 12, count: 1 }], reasons: [],
+  })
+  assert.deepEqual(result.channels.status === "observed" && result.channels.byType, [{ type: 0, count: 1 }])
+  assert.equal(calls.filter(route => route === snapshotRoute).length, 1)
+  assert.deepEqual(calls.filter(route => route.includes("thread-members")), [`/channels/${THREAD}/thread-members/${BOT}?with_member=false`])
+  assert.equal(calls.some(route => /archived|search|messages|members\?/u.test(route)), false)
+  assert.doesNotMatch(JSON.stringify({ result, telemetry }), new RegExp([THREAD, SECOND_THREAD, THIRD_THREAD, PRIVATE, TOKEN].join("|"), "u"))
+})
+
+test("server overview reports unavailable selected parents as null with observed-only subtotals", async context => {
+  let allUnavailable = false
+  const { service, calls } = fixture(context, false, route => {
+    if (route !== snapshotRoute) return undefined
+    return allUnavailable ? new Response(PRIVATE, { status: 503 }) : Response.json({
+      threads: [activeThread(THREAD, CHANNEL, 11), activeThread(THIRD_THREAD, ANNOUNCEMENT, 10, true)],
+    })
+  }, true)
+  const mixed = await service.getServerOverview(selectedThreads)
+  assert.deepEqual(mixed.activeThreads, {
+    status: "partial", scope: "selected-parents-and-discord-visibility", archivedThreadsIncluded: false,
+    parents: [
+      { parentChannelId: ANNOUNCEMENT, status: "unavailable", observedCount: null, byType: [], reasons: ["invalid-evidence"] },
+      { parentChannelId: CHANNEL, status: "observed", observedCount: 1, byType: [{ type: 11, count: 1 }], reasons: [] },
+    ],
+    totalObserved: 1, byType: [{ type: 11, count: 1 }], reasons: ["invalid-evidence"],
+  })
+  allUnavailable = true
+  const failed = await service.getServerOverview(selectedThreads)
+  assert.deepEqual(failed.activeThreads, {
+    status: "unavailable", scope: "selected-parents-and-discord-visibility", archivedThreadsIncluded: false,
+    parents: selectedThreads.threadParentChannelIds.map(parentChannelId =>
+      ({ parentChannelId, status: "unavailable", observedCount: null, byType: [], reasons: ["provider-unavailable"] })),
+    totalObserved: null, byType: [], reasons: ["provider-unavailable"],
+  })
+  assert.equal(failed.channels.status, "observed")
+  assert.equal(calls.filter(route => route === snapshotRoute).length, 2)
+  assert.doesNotMatch(JSON.stringify(failed), new RegExp(PRIVATE, "u"))
+})
+
+test("server overview uses a single proof budget across selected parents", async context => {
+  const OTHER_TEXT = "200000000000000004"
+  const firstRows = Array.from({ length: 99 }, (_, i) => activeThread(String(BigInt(THREAD) + BigInt(i)), CHANNEL, 12))
+  const secondRows = [activeThread("400000000000000001", OTHER_TEXT, 12), activeThread("400000000000000002", OTHER_TEXT, 12)]
+  const { config, discord, calls } = fixture(context, false, route => {
+    if (route === snapshotRoute) return Response.json({ threads: [...secondRows, ...firstRows] })
+    if (route === `/channels/${OTHER_TEXT}`) return Response.json({
+      id: OTHER_TEXT, guild_id: GUILD, name: PRIVATE, type: 0, flags: 0, permission_overwrites: [],
+    })
+    return undefined
+  }, true)
+  const service = new ConnectorService({
+    config: { ...config, threadDiscoveryChannelIds: new Set([CHANNEL, OTHER_TEXT]), allowedChannelIds: new Set([CHANNEL, OTHER_TEXT]) },
+    client: discord,
+  })
+  const result = await service.getServerOverview({ ...selectedThreads, threadParentChannelIds: [OTHER_TEXT, CHANNEL] })
+  assert.deepEqual(result.activeThreads, {
+    status: "partial", scope: "selected-parents-and-discord-visibility", archivedThreadsIncluded: false,
+    parents: [
+      { parentChannelId: OTHER_TEXT, status: "partial", observedCount: 1, byType: [{ type: 12, count: 1 }], reasons: ["membership-proof-bound"] },
+      { parentChannelId: CHANNEL, status: "observed", observedCount: 99, byType: [{ type: 12, count: 99 }], reasons: [] },
+    ],
+    totalObserved: 100, byType: [{ type: 12, count: 100 }], reasons: ["membership-proof-bound"],
+  })
+  assert.equal(calls.filter(route => route.includes("thread-members")).length, 100)
+  assert.equal(calls.filter(route => route === snapshotRoute).length, 1)
+})
+
+test("server overview active reads propagate strict identity and private-proof 401 with safe errors", async context => {
+  let status = 206, failIdentity = true
+  const { service, calls } = fixture(context, false, route => {
+    if (route === "/users/@me" && failIdentity) return Response.json({ id: BOT, bot: true }, { status })
+    if (route.includes("thread-members")) return new Response(new ReadableStream({ pull() { throw new Error(PRIVATE) } }), { status: 401 })
+    return undefined
+  }, true)
+  await assert.rejects(service.getServerOverview(selectedThreads), /pinned identity/iu)
+  assert.deepEqual(calls, ["/applications/@me", "/users/@me"])
+  status = 401
+  for (const identity of [true, false]) {
+    failIdentity = identity
+    await assert.rejects(service.getServerOverview(selectedThreads), (error: Error & { status?: number }) =>
+      error.status === 401 && /authentication/iu.test(error.message) && !String(error).includes(PRIVATE))
+  }
+  assert.equal(calls.filter(route => route === snapshotRoute).length, 1)
+})
+
+test("server overview active reads fail on cancellation or late native parent scope revocation", async context => {
+  const controller = new AbortController()
+  let revoke = false
+  const parentScope = new Set([CHANNEL, ANNOUNCEMENT])
+  const { config, discord, calls } = fixture(context, true, route => {
+    if (route === snapshotRoute && !revoke) controller.abort(new Error(PRIVATE))
+    if (route.includes("/members?") && revoke) parentScope.delete(ANNOUNCEMENT)
+    return undefined
+  }, true)
+  const service = new ConnectorService({ config: { ...config, threadDiscoveryChannelIds: parentScope }, client: discord })
+  await assert.rejects(service.getServerOverview(selectedThreads, { signal: controller.signal }),
+    (error: Error) => error.name === "AbortError" && !String(error).includes(PRIVATE))
+  revoke = true
+  await assert.rejects(service.getServerOverview({ ...selectedThreads, includeMemberTypes: true }), /overview read scope/iu)
+  assert.equal(calls.filter(route => route === snapshotRoute).length, 2)
+  assert.equal(calls.filter(route => route.includes("/members?")).length, 1)
+})
+
 test("server overview captures selected client ports before identity and ignores unselected ports", async context => {
   let fixtureClient: DiscordClient
   const { calls, discord, service } = fixture(context, true, route => {
@@ -113,7 +278,7 @@ test("server overview captures selected client ports before identity and ignores
   })
   fixtureClient = discord
   let accessorCalls = 0
-  for (const port of ["listGuildOverviewMembers", "getGuildChannels", "getGuildRoles"]) {
+  for (const port of ["listGuildOverviewMembers", "getGuildChannels", "getGuildRoles", "prepareActiveMetadataClient", "prepareResourceIdentityClient"]) {
     Object.defineProperty(discord, port, { get() { accessorCalls++; return undefined } })
   }
   await assert.rejects(service.getServerOverview({ guildId: GUILD, includeMemberTypes: true }), /complete selected client support/u)
@@ -263,6 +428,31 @@ test("server overview output validation rejects tampered bindings, extra fields,
   }
 })
 
+test("server overview output validation binds aggregate arithmetic and exact authored parent IDs", async context => {
+  const { service } = fixture(context, false, undefined, true)
+  const request = normalizeGuildOverviewRequest(selectedThreads)
+  const expected = { applicationId: APP, botUserId: BOT, request }
+  const result = await service.getServerOverview(selectedThreads)
+  assert.deepEqual(validateGuildOverviewMcpResult(result, expected), result)
+  const active = result.activeThreads
+  if (active.status !== "observed") assert.fail("Missing observed thread counts")
+  const first = active.parents[0]!
+  for (const changed of [
+    { status: "not-requested" },
+    { ...active, totalObserved: 0 }, { ...active, byType: [] }, { ...active, archivedThreadsIncluded: true },
+    { ...active, byType: [...active.byType].reverse() },
+    { ...active, byType: [{ type: 10, count: 3 }] }, { ...active, status: "partial" },
+    { ...active, reasons: ["scope-filtered"] }, { ...active, parents: [...active.parents].reverse() },
+    { ...active, parents: [{ ...first, observedCount: null }, active.parents[1]] },
+    { ...active, parents: [{ ...first, observedCount: 2 }, active.parents[1]] },
+    { ...active, parents: [{ ...first, parentChannelId: CHANNEL }, active.parents[1]] },
+    { ...active, parents: [{ ...first, name: PRIVATE }, active.parents[1]] },
+    { ...active, parents: [{ ...first, status: "partial", reasons: ["provider-unavailable"] }, active.parents[1]] },
+  ]) {
+    assert.throws(() => validateGuildOverviewMcpResult({ ...result, activeThreads: changed }, expected), /overview output is invalid/iu)
+  }
+})
+
 test("server overview migration is qualified for the latest audited PaSympa release", () => {
   const sources = MIGRATION_SOURCE_DEFINITIONS.filter(row => row.product === "PaSympa")
   const latest = sources.find(row => row.id === "pasympa@2.4.0")
@@ -270,12 +460,12 @@ test("server overview migration is qualified for the latest audited PaSympa rele
   assert.deepEqual(mapping?.sourceNames, ["discord_get_server_stats"])
   assert.deepEqual(mapping?.targetTools, [TOOL])
   assert.equal(mapping?.disposition, "review-required")
-  assert.match(mapping?.instruction ?? "", /approximate; optional member types.*intent\..*incomplete.*unknown.*omit all threads/u)
+  assert.match(mapping?.instruction ?? "", /approximate; optional member types.*intent\..*incomplete.*unknown.*active threads.*selected.*archived/iu)
   assert.ok(sources.filter(row => row !== latest).every(row => !row.groups.some(group => group.targetTools.includes(TOOL))))
 })
 for (const protocol of ["2025-11-25", "2026-07-28"] as const) {
   test(`server overview SDK ${protocol} advertises and executes the strict privacy-minimized read`, async context => {
-    const { calls, config, service, telemetry } = fixture(context, true)
+    const { calls, config, service, telemetry } = fixture(context, true, undefined, true)
     const input = new PassThrough(), output = new PassThrough()
     const server = runGuildControlServer({ config, service, stdin: input, stdout: output, stderr: { write: () => true } })
     const client = new Client({ name: "overview-test", version: "1.0.0" }, { versionNegotiation: { mode: protocol === "2025-11-25" ? "legacy" : { pin: protocol } } })
@@ -293,26 +483,40 @@ for (const protocol of ["2025-11-25", "2026-07-28"] as const) {
     for (const value of [
       { guildId: GUILD }, { guildId: "18446744073709551615" }, { guildId: GUILD, includeMemberTypes: false },
       { guildId: GUILD, includeMemberTypes: true, memberPageLimit: 1 }, { guildId: GUILD, includeMemberTypes: true, memberPageLimit: 100 },
+      selectedThreads, { guildId: GUILD, includeActiveThreads: false },
+      { ...selectedThreads, threadParentChannelIds: Array.from({ length: 10 }, (_, i) => String(i + 1)) },
     ]) assert.equal(validateInput(value), true, JSON.stringify(validateInput.errors))
     for (const value of [
       { guildId: GUILD, memberPageLimit: 1 }, { guildId: GUILD, includeMemberTypes: false, memberPageLimit: 1 },
       { guildId: GUILD, includeMemberTypes: true, memberPageLimit: 101 }, { guildId: "0" }, { guildId: "01" },
       { guildId: "18446744073709551616" }, { guildId: GUILD + "\n" }, { guildId: GUILD, raw: true },
+      { guildId: GUILD, includeActiveThreads: true }, { guildId: GUILD, threadParentChannelIds: [CHANNEL] },
+      { ...selectedThreads, includeActiveThreads: false }, { ...selectedThreads, threadParentChannelIds: [] },
+      { ...selectedThreads, threadParentChannelIds: [CHANNEL, CHANNEL] },
+      { ...selectedThreads, threadParentChannelIds: ["01"] },
+      { ...selectedThreads, threadParentChannelIds: Array.from({ length: 11 }, (_, i) => String(i + 1)) },
     ]) assert.equal(validateInput(value), false, JSON.stringify(value))
     const entry = mcpToolAccessEntry(TOOL)
     assert.equal(entry.toolset, "guilds")
     assert.deepEqual(entry.requirements.configuration.conditionalPolicyPaths, [{
       case: "includeMemberTypes is true",
       policyPaths: ["$.capabilities.memberDirectory", "$.scopes.memberDirectoryGuildIds"],
+    }, {
+      case: "includeActiveThreads is true",
+      policyPaths: ["$.capabilities.threadDiscovery", "$.scopes.threadDiscoveryChannelIds", "$.scopes.threadDiscoveryGuildIds", "$.threads.reads"],
     }])
+    assert.ok(!entry.requirements.configuration.policyPaths.includes("$.capabilities.threadDiscovery"))
     assert.ok(!entry.requirements.configuration.policyPaths.includes("$.capabilities.memberDirectory"))
     assert.ok(!("conditionalPolicyPaths" in mcpToolAccessEntry("list_channels").requirements.configuration))
     assert.deepEqual(entry.requirements.discord.intents, [{ name: "GUILD_MEMBERS", privileged: true, status: "conditional" }])
     assert.equal((await client.callTool({ name: TOOL, arguments: { guildId: GUILD, memberPageLimit: 1 } })).isError, true)
+    assert.equal((await client.callTool({ name: TOOL, arguments: { guildId: GUILD, includeActiveThreads: true } })).isError, true)
+    assert.equal((await client.callTool({ name: TOOL, arguments: { ...selectedThreads, threadParentChannelIds: [CHANNEL, CHANNEL] } })).isError, true)
     assert.deepEqual(calls, [])
     const standard = await client.callTool({ name: TOOL, arguments: { guildId: GUILD } })
     assert.notEqual(standard.isError, true, JSON.stringify(standard))
     assert.deepEqual((standard.structuredContent as GuildOverviewResult).memberTypes, { status: "not-requested" })
+    assert.deepEqual((standard.structuredContent as GuildOverviewResult).activeThreads, { status: "not-requested" })
     assert.deepEqual(calls, ["/applications/@me", "/users/@me", `/guilds/${GUILD}?with_counts=true`, `/guilds/${GUILD}/channels`, `/guilds/${GUILD}/roles`])
     const response = await client.callTool({ name: TOOL, arguments: { guildId: GUILD, includeMemberTypes: true, memberPageLimit: 1 } })
     assert.notEqual(response.isError, true, JSON.stringify(response))
@@ -334,5 +538,14 @@ for (const protocol of ["2025-11-25", "2026-07-28"] as const) {
     assert.equal(telemetry.filter(value => value === "list_guild_overview_roles").length, 2)
     assert.equal(telemetry.filter(value => value === "list_guild_overview_members").length, 1)
     assert.doesNotMatch(JSON.stringify(telemetry), new RegExp(`${PRIVATE}|${TOKEN}|${MEMBER}|${CHANNEL}`, "u"))
+    const active = await client.callTool({ name: TOOL, arguments: selectedThreads })
+    assert.notEqual(active.isError, true, JSON.stringify(active))
+    assert.equal(validateOutput(active.structuredContent), true, JSON.stringify(validateOutput.errors))
+    const section = (active.structuredContent as GuildOverviewResult).activeThreads
+    assert.equal(section.status, "observed")
+    if (section.status !== "observed") assert.fail("Missing observed thread counts")
+    assert.equal(section.totalObserved, 3)
+    assert.doesNotMatch(JSON.stringify(active), new RegExp([THREAD, SECOND_THREAD, THIRD_THREAD, PRIVATE, TOKEN].join("|"), "u"))
+    assert.equal(validateOutput({ ...(active.structuredContent as object), activeThreads: { ...section, raw: PRIVATE } }), false)
   })
 }

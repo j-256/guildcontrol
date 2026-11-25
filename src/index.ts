@@ -235,6 +235,9 @@ export {
   GUILD_OVERVIEW_WARNINGS,
   GuildOverviewEvidenceError,
   normalizeGuildOverviewRequest,
+  type GuildOverviewActiveThreadObservation,
+  type GuildOverviewActiveThreadParent,
+  type GuildOverviewActiveThreadsSection,
   type GuildOverviewChannelsSection,
   type GuildOverviewFailureCode,
   type GuildOverviewMemberCounts,
@@ -246,6 +249,7 @@ export {
   type GuildOverviewRequest,
   type GuildOverviewResult,
   type GuildOverviewRolesSection,
+  type GuildOverviewThreadTypeCount,
   type GuildOverviewUnavailableSection,
   type NormalizedGuildOverviewRequest,
 } from "./guild-overview.js"

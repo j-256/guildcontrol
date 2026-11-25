@@ -880,12 +880,12 @@ const PASYMPA_GROUPS = Object.freeze([
   {
     disposition: "review-required",
     id: "server-overview",
-    instruction: "Reauthor discord_get_server_stats for one exact readable guild using get_server_overview. GuildControl uses fresh REST observations: member and presence totals are approximate; optional member types require a separate member-directory capability, exact guild allowlist, and privileged Guild Members intent. The finite page limit may leave enumeration incomplete, and absent bot flags remain unknown. Channel counts cover policy-visible direct channels and omit all threads.",
+    instruction: "Reauthor discord_get_server_stats for one exact readable guild using get_server_overview. GuildControl uses fresh REST observations: member and presence totals are approximate; optional member types require a separate member-directory capability, exact guild allowlist, and privileged Guild Members intent. The finite page limit may leave enumeration incomplete, and absent bot flags remain unknown. Direct channel counts cover policy-visible channels. Optional active threads use a fresh count-only observation for explicitly selected readable parents under thread discovery scope and exclude archived threads.",
     outcome: "Finite server overview statistics",
     recipes: [],
     sourceNames: ["discord_get_server_stats"],
     targetTools: ["get_server_overview"],
-    trustChange: "Explicit non-atomic coverage and privacy-minimized aggregates replace cache-dependent counts. Cached threads, source defaults, and source output are outside this migration.",
+    trustChange: "Explicit non-atomic coverage and privacy-minimized aggregates replace cache-dependent counts. The mapping covers observed active threads under selected parents within Discord visibility. Source cache totals, archived threads, source defaults, and source output are outside this migration.",
   },
   {
     disposition: "review-required",

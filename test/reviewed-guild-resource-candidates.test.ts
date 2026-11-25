@@ -104,6 +104,7 @@ function fixture(
           nick: "operator",
         }])
       }
+      if (route === `/guilds/${GUILD}/members/search?query=%F0%9F%98%80&limit=25`) return Response.json([])
       return assert.fail("Unexpected REST request")
     },
   })
@@ -471,6 +472,21 @@ for (const protocol of ["2025-11-25", "2026-07-28"] as const) {
       ]
     ) {
       assert.equal(check({ guildId: GUILD, query: "dev", ...invalid }), false)
+    }
+    assert.match(JSON.stringify(tool.inputSchema.properties?.query), /NFC.*two UTF-16/u)
+    const decomposed = await client.callTool({
+      name: TOOL,
+      arguments: { guildId: GUILD, query: "  e\u0301  ", kinds: ["members"] },
+    })
+    assert.equal(decomposed.isError, true)
+    assert.equal(calls.length, 0)
+    for (const arguments_ of [
+      { guildId: GUILD, query: "😀", kinds: ["members"] },
+      { guildId: GUILD, query: "x", kinds: ["channels", "roles"] },
+    ]) {
+      assert.equal(check(arguments_), true)
+      const positive = await client.callTool({ name: TOOL, arguments: arguments_ })
+      assert.notEqual(positive.isError, true, JSON.stringify(positive))
     }
     const result = await client.callTool({
       name: TOOL,

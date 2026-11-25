@@ -1123,7 +1123,7 @@ export const MCP_TOOL_CATALOG = Object.freeze({
     toolset: "guilds",
   },
   get_server_overview: {
-    keywords: ["server", "guild", "overview", "statistics", "stats", "population", "boosts", "counts"],
+    keywords: ["server", "guild", "overview", "statistics", "stats", "population", "boosts", "counts", "active threads"],
     toolset: "guilds",
   },
   list_channels: {

@@ -948,11 +948,13 @@ function exactRequirement(
     intents: [intent("GUILD_MEMBERS","conditional")], permissionMode: "conditional",
   })
   if (name === "get_server_overview") return guild([CHANNEL_READ_SCOPE], [], {
-    conditionalPolicyPaths: [{
-      case: "includeMemberTypes is true",
-      policyPaths: ["$.capabilities.memberDirectory", "$.scopes.memberDirectoryGuildIds"],
-    }],
+    conditionalPolicyPaths: [
+      { case: "includeMemberTypes is true", policyPaths: ["$.capabilities.memberDirectory", "$.scopes.memberDirectoryGuildIds"] },
+      { case: "includeActiveThreads is true", policyPaths: ["$.capabilities.threadDiscovery", "$.scopes.threadDiscoveryGuildIds", "$.scopes.threadDiscoveryChannelIds", "$.threads.reads"] },
+    ],
+    conditions: [condition("active-thread-metadata", ["VIEW_CHANNEL", "READ_MESSAGE_HISTORY"])],
     intents: [intent("GUILD_MEMBERS", "conditional")],
+    permissionMode: "conditional",
   })
   if (name === "get_guild_preview") return guild(["$.capabilities.guildProfileAudit", "$.scopes.guildProfileGuildIds"])
   if (name === "plan_webhook_thread_message_change" || name === "execute_webhook_thread_message_change" || name === "verify_webhook_thread_message_change") {
