@@ -97,6 +97,7 @@ const REFERENCE_GROUPS = Object.freeze([
       "Reviewed default webhook avatars",
       "Credential-safe webhook audit, administration, and private messages",
       "Reviewed webhook thread publication",
+      "Reviewed webhook thread message changes",
     ],
   },
   {

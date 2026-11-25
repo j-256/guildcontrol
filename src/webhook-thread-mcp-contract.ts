@@ -47,10 +47,10 @@ export const webhookThreadLookupInputSchema = z.strictObject({ ...route, threadI
 })
 export const webhookThreadPlanInputSchema = z.strictObject(fields).superRefine(requestCheck)
 export const webhookThreadExecuteInputSchema = z.strictObject({ ...fields, planDigest: digest.optional() }).superRefine(requestCheck)
-export function privateWebhookThreadInput<Schema extends ZodType>(schema: Schema): Pick<Schema, "~standard"> {
+export function privateWebhookThreadInput<Schema extends ZodType>(schema: Schema, invalidMessage = WEBHOOK_THREAD_MCP_INVALID): Pick<Schema, "~standard"> {
   return { "~standard": { ...schema["~standard"], validate(input: unknown) {
     try { const result = schema.safeParse(captureWebhookThreadValue(input)); if (result.success) return { value: result.data } } catch {}
-    return { issues: [{ message: WEBHOOK_THREAD_MCP_INVALID }] }
+    return { issues: [{ message: invalidMessage }] }
   } } }
 }
 export const webhookThreadRequestFromMcp = authored
@@ -148,3 +148,5 @@ export function parseWebhookThreadFailure(value: unknown, authored: WebhookThrea
   if (result.operationKeyHash !== request.operationKeyHash || result.planDigest !== planDigest) invalid()
   return result
 }
+
+export const webhookThreadMcpPrimitives = Object.freeze({ id, digest, hash, activity, content, ids, boundedText, timestamp })

@@ -94,6 +94,7 @@ export type McpToolWorkflow =
   | "guild-community-change"
   | "guild-feature-change"
   | "webhook-thread-publication"
+  | "webhook-thread-message-change"
   | "guild-application-command-change"
   | "global-application-command-change"
   | "guild-scaffold"
@@ -1061,6 +1062,21 @@ export const MCP_TOOL_CATALOG = Object.freeze({
     keywords: ["webhook","thread","post","publication","verify","proof"],
     toolset: "webhooks",
     workflow: "webhook-thread-publication",
+  },
+  plan_webhook_thread_message_change: {
+    keywords: ["webhook", "thread", "message", "edit", "delete", "review", "plan"],
+    toolset: "webhooks",
+    workflow: "webhook-thread-message-change",
+  },
+  execute_webhook_thread_message_change: {
+    keywords: ["webhook", "thread", "message", "edit", "delete", "suppress", "confirm"],
+    toolset: "webhooks",
+    workflow: "webhook-thread-message-change",
+  },
+  verify_webhook_thread_message_change: {
+    keywords: ["webhook", "thread", "message", "edit", "delete", "verify", "absence"],
+    toolset: "webhooks",
+    workflow: "webhook-thread-message-change",
   },
   get_webhook_message: {
     keywords: ["audit", "credential", "exact", "incoming", "message", "webhook"],

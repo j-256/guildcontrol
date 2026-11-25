@@ -102,7 +102,7 @@ export function parseConnectorProfile(
     if (profile.readScope.guildMode !== "allowlist") {
       throw new ProfileError("Profiles require an exact guild read allowlist")
     }
-    if (profile.capabilities.webhookThreadAudit || profile.capabilities.webhookThreadPublications || ["webhookPublicationThreadIds", "webhookPostParentChannelIds"].some(name => Object.hasOwn(profile.scopes, name))) throw new ProfileError("Stored-webhook thread authority requires private local configuration; credential custody and write scopes must remain outside portable profiles")
+    if (profile.capabilities.webhookThreadAudit || profile.capabilities.webhookThreadPublications || profile.capabilities.webhookThreadEdits || profile.capabilities.webhookThreadDeletions || ["webhookPublicationThreadIds", "webhookPostParentChannelIds", "webhookThreadEditIds", "webhookThreadDeleteIds"].some(name => Object.hasOwn(profile.scopes, name))) throw new ProfileError("Stored-webhook thread authority requires private local configuration; credential custody and write scopes must remain outside portable profiles")
     if (profile.capabilities.guildFeatureChanges || Object.hasOwn(profile.scopes, "guildFeatureGuildIds")) throw new ProfileError("Guild feature write authority and exact scope must remain outside portable profiles; use a private local configuration")
     if (Object.hasOwn(profile.scopes, "componentMediaOrigins")) throw new ProfileError("Component media origin write scope must remain outside portable profiles; use a private local configuration")
     if (Object.hasOwn(profile.scopes, "embedMessageOrigins")) throw new ProfileError("Guild rich embed origin write scope must remain outside portable profiles; use a private local configuration")

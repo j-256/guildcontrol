@@ -217,6 +217,8 @@ export interface ConnectorConfig {
   allowWebhookMessageDelivery: boolean
   allowWebhookThreadAudit: boolean
   allowWebhookThreadPublications: boolean
+  allowWebhookThreadEdits: boolean
+  allowWebhookThreadDeletions: boolean
   allowWidgetPublicExposure: boolean
   allowWidgetSettingsAudit: boolean
   allowWidgetSettingsChanges: boolean
@@ -364,6 +366,8 @@ export interface ConnectorConfig {
   webhookThreadIds: ReadonlySet<string>
   webhookPublicationThreadIds: ReadonlySet<string>
   webhookPostParentChannelIds: ReadonlySet<string>
+  webhookThreadEditIds: ReadonlySet<string>
+  webhookThreadDeleteIds: ReadonlySet<string>
   widgetSettingsGuildIds: ReadonlySet<string>
 }
 
@@ -875,7 +879,9 @@ export function loadConnectorConfigDocument(
   const webhookThreadIds = configScope(document, "webhookThreadIds", CONNECTOR_LIMITS.webhookThreadScopeIds)
   const webhookPublicationThreadIds = configScope(document, "webhookPublicationThreadIds", CONNECTOR_LIMITS.webhookThreadScopeIds)
   const webhookPostParentChannelIds = configScope(document, "webhookPostParentChannelIds", CONNECTOR_LIMITS.webhookThreadScopeIds)
-  const webhookThreadScopes = { webhookThreadGuildIds, webhookThreadParentChannelIds, webhookThreadWebhookIds, webhookThreadIds, webhookPublicationThreadIds, webhookPostParentChannelIds }
+  const webhookThreadEditIds = configScope(document, "webhookThreadEditIds", CONNECTOR_LIMITS.webhookThreadScopeIds)
+  const webhookThreadDeleteIds = configScope(document, "webhookThreadDeleteIds", CONNECTOR_LIMITS.webhookThreadScopeIds)
+  const webhookThreadScopes = { webhookThreadGuildIds, webhookThreadParentChannelIds, webhookThreadWebhookIds, webhookThreadIds, webhookPublicationThreadIds, webhookPostParentChannelIds, webhookThreadEditIds, webhookThreadDeleteIds }
   for (const name of WEBHOOK_THREAD_SCOPE_NAMES) {
     if ([...webhookThreadScopes[name]].some(id => !/^[1-9][0-9]{0,19}$/u.test(id) || BigInt(id) > DISCORD_SNOWFLAKE_MAX)) throw new ConfigurationError(`${configPolicyPath(name)} requires exact canonical positive Discord IDs`)
   }
@@ -1008,6 +1014,8 @@ export function loadConnectorConfigDocument(
     [configPolicyPath("webhookThreadIds"), webhookThreadIds],
     [configPolicyPath("webhookPublicationThreadIds"), webhookPublicationThreadIds],
     [configPolicyPath("webhookPostParentChannelIds"), webhookPostParentChannelIds],
+    [configPolicyPath("webhookThreadEditIds"), webhookThreadEditIds],
+    [configPolicyPath("webhookThreadDeleteIds"), webhookThreadDeleteIds],
   ] as const) {
     for (const channelId of channelIds) {
       if (
@@ -1247,6 +1255,14 @@ export function loadConnectorConfigDocument(
   }
   const allowWebhookThreadAudit = configCapability(document, "webhookThreadAudit")
   const allowWebhookThreadPublications = configCapability(document, "webhookThreadPublications")
+  const allowWebhookThreadEdits = configCapability(document, "webhookThreadEdits")
+  const allowWebhookThreadDeletions = configCapability(document, "webhookThreadDeletions")
+  for (const [name, enabled, scope, ids] of [["webhookThreadEdits", allowWebhookThreadEdits, "webhookThreadEditIds", webhookThreadEditIds], ["webhookThreadDeletions", allowWebhookThreadDeletions, "webhookThreadDeleteIds", webhookThreadDeleteIds]] as const) {
+    if (enabled && (!allowWebhookThreadAudit || ids.size === 0)) throw new ConfigurationError(`${configPolicyPath(name)} requires dedicated webhook thread audit and nonempty exact targets`)
+    if ([...ids].some(id => !webhookThreadIds.has(id))) throw new ConfigurationError(`${configPolicyPath(scope)} must be a subset of ${configPolicyPath("webhookThreadIds")}`)
+  }
+  if (allowWebhookThreadDeletions && !configCapability(document, "deletions")) throw new ConfigurationError(`${configPolicyPath("webhookThreadDeletions")} requires the independent global deletion toggle`)
+  if (allowWebhookThreadDeletions && [...webhookThreadDeleteIds].some(id => !deleteChannelIds.has(id))) throw new ConfigurationError(`${configPolicyPath("webhookThreadDeleteIds")} must be a subset of the global deletion-channel scope`)
   for (const [name, ids] of [["webhookThreadGuildIds", webhookThreadGuildIds], ["webhookThreadParentChannelIds", webhookThreadParentChannelIds], ["webhookThreadWebhookIds", webhookThreadWebhookIds]] as const) {
     if (allowWebhookThreadAudit && ids.size === 0) throw new ConfigurationError(`${configPolicyPath("allowWebhookThreadAudit")} requires ${configPolicyPath(name)}`)
   }
@@ -1867,6 +1883,8 @@ export function loadConnectorConfigDocument(
     allowWebhookMessageDelivery,
     allowWebhookThreadAudit,
     allowWebhookThreadPublications,
+    allowWebhookThreadEdits,
+    allowWebhookThreadDeletions,
     allowWidgetPublicExposure,
     allowWidgetSettingsAudit,
     allowWidgetSettingsChanges,
@@ -2089,6 +2107,8 @@ export function loadConnectorConfigDocument(
     webhookThreadIds,
     webhookPublicationThreadIds,
     webhookPostParentChannelIds,
+    webhookThreadEditIds,
+    webhookThreadDeleteIds,
     widgetSettingsGuildIds,
   }
 }

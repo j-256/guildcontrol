@@ -57,17 +57,13 @@ test("missing selected reader, writer and checkpoint ports deny before either fr
     const owner = name === "runWebhookThreadPublication" ? f.options.writeCoordinator : name === "checkpointWebhookThreadPublication" ? f.options.operationStore : f.options.client
     Object.defineProperty(owner, name, { value: undefined, configurable: true })
     const fresh = f.create()
-    if (name.startsWith("get")) {
-      await assert.rejects(fresh.getWebhookThreadMessage({ guildId: "100", parentChannelId: "200", webhookId: "300", threadId: "600", messageId: "700" }))
-      await assert.rejects(fresh.verifyWebhookThreadPublication(fixturePublication))
-    }
+    if (name === "getWebhookThreadPublicationThread") await assert.rejects(fresh.getWebhookThreadMessage({ guildId: "100", parentChannelId: "200", webhookId: "300", threadId: "600", messageId: "700" }))
+    if (name.startsWith("get")) await assert.rejects(fresh.verifyWebhookThreadPublication(fixturePublication))
     await assert.rejects(fresh.planWebhookThreadPublication(fixturePublication))
     await assert.rejects(fresh.executeWebhookThreadPublication(fixturePublication, "hmac-sha256:" + "a".repeat(64)))
     assert.equal(f.state.identityCalls, 0, name)
-    if (!name.startsWith("get")) {
-      assert.equal((await fresh.verifyWebhookThreadPublication(fixturePublication)).status, "unproven")
-      assert.equal((await fresh.getWebhookThreadMessage({ guildId: "100", parentChannelId: "200", webhookId: "300", threadId: "600", messageId: "700" })).status, "ok")
-    }
+    if (!name.startsWith("get")) assert.equal((await fresh.verifyWebhookThreadPublication(fixturePublication)).status, "unproven")
+    if (name !== "getWebhookThreadPublicationThread") assert.equal((await fresh.getWebhookThreadMessage({ guildId: "100", parentChannelId: "200", webhookId: "300", threadId: "600", messageId: "700" })).status, "ok")
   }
 })
 

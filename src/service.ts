@@ -1,5 +1,7 @@
+import { normalizeWebhookThreadMessageChangeRequest, type WebhookThreadMessageChangeRequest } from "./webhook-thread-message-change.js"
+import { WebhookThreadMessageChangeService, webhookThreadMessageChangeVerificationKey, type WebhookThreadMessageChangeServiceOptions, type WebhookThreadExistingMessageAuditResult, type WebhookThreadMessageChangePlan, type WebhookThreadMessageChangeResult, type WebhookThreadMessageChangeVerificationResult } from "./webhook-thread-message-change-service.js"
 import { normalizeWebhookThreadPublicationRequest, normalizeWebhookThreadMessageLookupRequest, type WebhookThreadPublicationRequest, type WebhookThreadMessageLookupRequest } from "./webhook-thread-publication.js"
-import { WebhookThreadPublicationService, webhookThreadPublicationVerificationKey, type WebhookThreadPublicationServiceOptions, type WebhookThreadMessageAuditResult, type WebhookThreadPublicationPlan, type WebhookThreadPublicationResult, type WebhookThreadPublicationVerificationResult } from "./webhook-thread-publication-service.js"
+import { WebhookThreadPublicationService, webhookThreadPublicationVerificationKey, type WebhookThreadPublicationServiceOptions, type WebhookThreadPublicationPlan, type WebhookThreadPublicationResult, type WebhookThreadPublicationVerificationResult } from "./webhook-thread-publication-service.js"
 import { normalizePublicTemplateCodeFiles } from "./config-document.js"
 import { PublicGuildTemplateClient, PublicTemplateError } from "./public-template-client.js"
 import { PublicTemplateService, type PublicTemplateSourceInventory } from "./public-template-service.js"
@@ -1163,6 +1165,9 @@ export interface DiscordServiceClient {
   executeWebhookThreadPublication?: DiscordClient["executeWebhookThreadPublication"]
   getWebhookThreadPublicationMessage?: DiscordClient["getWebhookThreadPublicationMessage"]
   getWebhookThreadPublicationThread?: DiscordClient["getWebhookThreadPublicationThread"]
+  getWebhookThreadExistingMessage?: DiscordClient["getWebhookThreadExistingMessage"]
+  editWebhookThreadMessage?: DiscordClient["editWebhookThreadMessage"]
+  deleteWebhookThreadMessage?: DiscordClient["deleteWebhookThreadMessage"]
   executeWebhookMessage: DiscordClient["executeWebhookMessage"]
   getChannel: DiscordClient["getChannel"]
   getApplicationEmoji: DiscordClient["getApplicationEmoji"]
@@ -1649,6 +1654,7 @@ export interface ConnectorServiceOptions {
   webhookAvatarOptions?: Pick<WebhookAvatarServiceOptions, "clock" | "planKey" | "randomId">
   webhookOptions?: Pick<WebhookServiceOptions, "clock" | "planKey" | "randomId">
   webhookThreadPublicationOptions?: Pick<WebhookThreadPublicationServiceOptions, "clock" | "planKey" | "randomId">
+  webhookThreadMessageChangeOptions?: Pick<WebhookThreadMessageChangeServiceOptions, "clock" | "planKey" | "randomId">
   webhookMessageOptions?: Pick<
     WebhookMessageServiceOptions,
     "clock" | "intentKey" | "planKey" | "randomId"
@@ -1956,6 +1962,35 @@ function capturedInviteTargetManagementRequest(value: InviteTargetManagementRequ
     ...(request.acknowledgeReusableInvite === undefined ? {} : { acknowledgeReusableInvite: request.acknowledgeReusableInvite }) })
 }
 
+function captureWebhookThreadChangeOptions(options: ConnectorServiceOptions): NonNullable<ConnectorServiceOptions["webhookThreadMessageChangeOptions"]> {
+  const invalid = (): never => { throw new RangeError("Invalid webhook thread message change options") }
+  if (!options || typeof options !== "object" || nodeUtilTypes.isProxy(options)) return invalid()
+  const outer = Object.getOwnPropertyDescriptor(options, "webhookThreadMessageChangeOptions")
+  if (!outer) {
+    let prototype: object | null = Object.getPrototypeOf(options)
+    while (prototype) {
+      if (nodeUtilTypes.isProxy(prototype) || Object.hasOwn(prototype, "webhookThreadMessageChangeOptions")) return invalid()
+      prototype = Object.getPrototypeOf(prototype)
+    }
+    return {}
+  }
+  if (!Object.hasOwn(outer, "value") || !outer.enumerable) return invalid()
+  const value: unknown = outer.value
+  if (value === undefined) return {}
+  if (!value || typeof value !== "object" || nodeUtilTypes.isProxy(value) || ![Object.prototype, null].includes(Object.getPrototypeOf(value))) return invalid()
+  const captured = Object.create(null) as NonNullable<ConnectorServiceOptions["webhookThreadMessageChangeOptions"]>
+  for (const key of Reflect.ownKeys(value)) {
+    if (key !== "clock" && key !== "randomId" && key !== "planKey") return invalid()
+    const descriptor = Object.getOwnPropertyDescriptor(value, key)!
+    if (!Object.hasOwn(descriptor, "value") || !descriptor.enumerable) return invalid()
+    const leaf: unknown = descriptor.value
+    if (leaf === undefined) continue
+    if (nodeUtilTypes.isProxy(leaf) || (key === "planKey" ? !nodeUtilTypes.isUint8Array(leaf) : typeof leaf !== "function")) return invalid()
+    Object.defineProperty(captured, key, { value: leaf, enumerable: true })
+  }
+  return captured
+}
+
 export class ConnectorService {
   readonly #publicTemplateService: PublicTemplateService
   readonly #publicTemplateForbiddenTexts: readonly string[]
@@ -2073,12 +2108,14 @@ export class ConnectorService {
   readonly #webhookService: WebhookService
   readonly #webhookCredentialStore: WebhookCredentialStore | undefined
   readonly #webhookThreadPublicationService: WebhookThreadPublicationService | undefined
+  readonly #webhookThreadMessageChangeService: WebhookThreadMessageChangeService | undefined
   readonly #webhookMessageService: WebhookMessageService | undefined
   readonly #welcomeScreenService: WelcomeScreenService
   readonly #writeCoordinator: WriteCoordinator
   readonly #widgetSettingsService: WidgetSettingsService
 
   constructor(options: ConnectorServiceOptions) {
+    const webhookThreadChangeOptions = captureWebhookThreadChangeOptions(options)
     this.#config = options.config
     this.#client = options.client || new DiscordClient({
       ...options.clientOptions,
@@ -2759,6 +2796,19 @@ export class ConnectorService {
           ...(options.webhookThreadPublicationOptions?.randomId === undefined ? {} : { randomId: options.webhookThreadPublicationOptions.randomId }),
         })
       : undefined
+    this.#webhookThreadMessageChangeService = this.#webhookCredentialStore
+      ? new WebhookThreadMessageChangeService({
+          activityStore: this.#activityStore,
+          client: this.#client,
+          credentialStore: this.#webhookCredentialStore,
+          limiter: interactionLimiter,
+          operationStore,
+          policy: this.#policy,
+          writeCoordinator: this.#writeCoordinator,
+          verificationKey: webhookThreadMessageChangeVerificationKey(options.config.token),
+          ...webhookThreadChangeOptions,
+        })
+      : undefined
     this.#webhookMessageService = this.#webhookCredentialStore
       ? new WebhookMessageService({
           activityStore: this.#activityStore,
@@ -3027,6 +3077,21 @@ export class ConnectorService {
   #assertWebhookThreadPublicationAllowed(request: WebhookThreadPublicationRequest): void {
     if (request.target.kind === "existing-thread") this.#policy.assertWebhookThreadPublicationAllowed(request.guildId, request.parentChannelId, request.webhookId, request.target.threadId)
     else this.#policy.assertWebhookPostCreationAllowed(request.guildId, request.parentChannelId, request.webhookId)
+  }
+
+  #webhookThreadMessageChanges(): WebhookThreadMessageChangeService {
+    if (!this.#webhookThreadMessageChangeService) throw new ConfigurationError("Discord webhook thread message workflows require a private credential store")
+    return this.#webhookThreadMessageChangeService
+  }
+
+  #webhookThreadChangeAuthored(request: WebhookThreadMessageChangeRequest): WebhookThreadMessageChangeRequest {
+    const { operationKeyHash: _hash, ...captured } = normalizeWebhookThreadMessageChangeRequest(request)
+    return captured
+  }
+
+  #assertWebhookThreadChangeAllowed(request: WebhookThreadMessageChangeRequest): void {
+    if (request.action === "edit") this.#policy.assertWebhookThreadEditAllowed(request.guildId, request.parentChannelId, request.webhookId, request.threadId)
+    else this.#policy.assertWebhookThreadDeleteAllowed(request.guildId, request.parentChannelId, request.webhookId, request.threadId)
   }
 
   #webhookMessages(): WebhookMessageService {
@@ -4925,13 +4990,56 @@ export class ConnectorService {
     )
   }
 
-  async getWebhookThreadMessage(request: WebhookThreadMessageLookupRequest, options: RequestOptions = {}): Promise<WebhookThreadMessageAuditResult> {
+  async getWebhookThreadMessage(request: WebhookThreadMessageLookupRequest, options: RequestOptions = {}): Promise<WebhookThreadExistingMessageAuditResult> {
     const captured = normalizeWebhookThreadMessageLookupRequest(request), capturedOptions = captureNativeRequestOptions(options)
     this.#policy.assertWebhookThreadMessageReadable(captured.guildId, captured.parentChannelId, captured.webhookId, captured.threadId)
-    const service = this.#webhookThreadPublications()
-    service.assertPortsAvailable(false)
+    const service = this.#webhookThreadMessageChanges()
+    const assertPortsCurrent = service.assertPortsAvailable("read")
     const identity = await this.#pinnedManagementIdentity(capturedOptions)
+    assertPortsCurrent()
     return service.get(identity.applicationId, identity.botId, captured, capturedOptions)
+  }
+
+  async planWebhookThreadMessageChange(request: WebhookThreadMessageChangeRequest, options: RequestOptions = {}): Promise<WebhookThreadMessageChangePlan> {
+    const captured = this.#webhookThreadChangeAuthored(request), capturedOptions = captureNativeRequestOptions(options)
+    this.#assertWebhookThreadChangeAllowed(captured)
+    const service = this.#webhookThreadMessageChanges()
+    const assertPortsCurrent = service.assertPortsAvailable(captured.action)
+    const identity = await this.#pinnedManagementIdentity(capturedOptions)
+    assertPortsCurrent()
+    return service.plan(identity.applicationId, identity.botId, captured, capturedOptions)
+  }
+
+  async executeWebhookThreadMessageChange(request: WebhookThreadMessageChangeRequest, planDigest: string, options: RequestOptions = {}): Promise<WebhookThreadMessageChangeResult> {
+    const captured = this.#webhookThreadChangeAuthored(request), capturedOptions = captureNativeRequestOptions(options)
+    if (typeof planDigest !== "string" || !REVIEWED_PLAN_DIGEST_PATTERN.test(planDigest)) throw new RangeError("Webhook thread message change plan digest is invalid")
+    this.#assertWebhookThreadChangeAllowed(captured)
+    const service = this.#webhookThreadMessageChanges()
+    const assertPortsCurrent = service.assertPortsAvailable(captured.action)
+    const identity = await this.#pinnedManagementIdentity(capturedOptions)
+    assertPortsCurrent()
+    return service.execute(identity.applicationId, identity.botId, captured, planDigest, capturedOptions)
+  }
+
+  async checkWebhookThreadMessageNoOp(request: WebhookThreadMessageChangeRequest, planDigest: string, options: RequestOptions = {}): Promise<WebhookThreadMessageChangeResult> {
+    const captured = this.#webhookThreadChangeAuthored(request), capturedOptions = captureNativeRequestOptions(options)
+    if (captured.action !== "edit" || typeof planDigest !== "string" || !REVIEWED_PLAN_DIGEST_PATTERN.test(planDigest)) throw new RangeError("Webhook thread message no-op request is invalid")
+    this.#policy.assertWebhookThreadMessageReadable(captured.guildId, captured.parentChannelId, captured.webhookId, captured.threadId)
+    const service = this.#webhookThreadMessageChanges()
+    const assertPortsCurrent = service.assertPortsAvailable("read")
+    const identity = await this.#pinnedManagementIdentity(capturedOptions)
+    assertPortsCurrent()
+    return service.checkNoOp(identity.applicationId, identity.botId, captured, planDigest, capturedOptions)
+  }
+
+  async verifyWebhookThreadMessageChange(request: WebhookThreadMessageChangeRequest, options: RequestOptions = {}): Promise<WebhookThreadMessageChangeVerificationResult> {
+    const captured = this.#webhookThreadChangeAuthored(request), capturedOptions = captureNativeRequestOptions(options)
+    this.#policy.assertWebhookThreadMessageReadable(captured.guildId, captured.parentChannelId, captured.webhookId, captured.threadId)
+    const service = this.#webhookThreadMessageChanges()
+    const assertPortsCurrent = service.assertPortsAvailable("read")
+    const identity = await this.#pinnedManagementIdentity(capturedOptions)
+    assertPortsCurrent()
+    return service.verify(identity.applicationId, identity.botId, captured, capturedOptions)
   }
 
   async planWebhookThreadPublication(request: WebhookThreadPublicationRequest, options: RequestOptions = {}): Promise<WebhookThreadPublicationPlan> {

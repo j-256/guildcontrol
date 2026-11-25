@@ -43,6 +43,7 @@ export function webhookThreadFixture(root: string) {
       type: 0, flags: 4, tts: false, pinned: false, timestamp: fixtureTimestamp, edited_timestamp: null, mention_everyone: false, mentions: [], mention_roles: [], components: [], embeds: [], attachments: [] } as FixtureRow,
     onPost: () => {}, onThread: () => {}, onGet: () => {}, onParent: () => {}, onMembership: () => {},
     postResponse: (value: FixtureRow) => value,
+    onChange: () => {}, changeResponse: (value: FixtureRow) => value,
   }
   const client = new DiscordClient({ token: "private-bot-fixture", fetchImplementation: async (url, init) => {
     const uri = new URL(String(url))
@@ -80,6 +81,19 @@ export function webhookThreadFixture(root: string) {
       }
       if (path.endsWith("/messages/" + messageId)) {
         if (uri.search !== "?thread_id=" + threadId) throw new Error("Wrong read selector")
+        if (init?.method === "PATCH" || init?.method === "DELETE") {
+          state.writes++
+          state.onChange()
+          if (state.status !== 200) return Response.json({}, { status: state.status })
+          if (init.method === "DELETE") {
+            state.missing = { resource: "message", body: { code: 10008 } }
+            return new Response(null, { status: 204 })
+          }
+          const body = JSON.parse(String(init.body))
+          Object.assign(state.message, { content: body.content, mentions: (body.allowed_mentions.users ?? []).map(fixtureWebhookUser),
+            flags: Number(state.message.flags) | body.flags, edited_timestamp: fixtureTimestamp })
+          return Response.json(state.changeResponse(structuredClone(state.message)))
+        }
         state.contentGets++; state.onGet()
         return Response.json(state.message)
       }

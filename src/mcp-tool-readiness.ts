@@ -933,6 +933,19 @@ function exactRequirement(
   if (name === "inspect_public_guild_template") return { ...local(["$.capabilities.publicTemplateAudit", "$.storage.publicTemplateCodeFiles"]), targetScope: "catalog" }
   if (name === "audit_guild_security") return guild(["$.capabilities.guildSecurityAudit", "$.scopes.guildSecurityGuildIds"], [], { conditions: [condition("onboarding-invite-metadata-and-AutoMod-sections-otherwise-unavailable", ["MANAGE_GUILD"]), condition("webhook-section-otherwise-unavailable", ["MANAGE_WEBHOOKS"])], intents: [intent("GUILDS", "recommended")], permissionMode: "conditional" })
   if (name === "get_guild_preview") return guild(["$.capabilities.guildProfileAudit", "$.scopes.guildProfileGuildIds"])
+  if (name === "plan_webhook_thread_message_change" || name === "execute_webhook_thread_message_change" || name === "verify_webhook_thread_message_change") {
+    const write = name !== "verify_webhook_thread_message_change"
+    return {
+      authentication: "bot-and-stored-webhook-token",
+      targetScope: "webhook",
+      policyPaths: [GUILD_READ_SCOPE, CHANNEL_READ_SCOPE, "$.identity.applicationId", "$.identity.botId", "$.storage.webhookCredentialRoot", "$.capabilities.webhookThreadAudit", "$.scopes.webhookThreadGuildIds", "$.scopes.webhookThreadParentChannelIds", "$.scopes.webhookThreadWebhookIds", "$.scopes.webhookThreadIds",
+        ...(write ? ["$.capabilities.webhookThreadEdits", "$.capabilities.webhookThreadDeletions", "$.scopes.webhookThreadEditIds", "$.scopes.webhookThreadDeleteIds", "$.capabilities.deletions", "$.scopes.deleteChannelIds"] : [])],
+      permissions: ["VIEW_CHANNEL", "READ_MESSAGE_HISTORY"],
+      conditions: write ? [condition("edit-selection-requires-exact-edit-scope-and-active-thread", ["SEND_MESSAGES_IN_THREADS"]), condition("delete-selection-requires-exact-delete-scope-and-global-deletion-gates", ["MANAGE_MESSAGES"]), condition("locked-thread-write", ["MANAGE_THREADS"])] : [],
+      permissionMode: write ? "conditional" : "all-listed",
+      intents: [],
+    }
+  }
   if (name === "get_webhook_thread_message" || name === "plan_webhook_thread_publication" || name === "execute_webhook_thread_publication" || name === "verify_webhook_thread_publication") {
     const write = name === "plan_webhook_thread_publication" || name === "execute_webhook_thread_publication"
     return {

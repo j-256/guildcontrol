@@ -69,7 +69,7 @@ const HEADER_ENVIRONMENT_PATTERN = /^[A-Z][A-Z0-9_]{0,118}_HEADERS$/
 const CONFIG_JSON_MAX_DEPTH = 64
 const FILE_OVERFLOW_PROBE_BYTES = 1
 const CONFIG_STRING_CHARACTERS = 4_096
-const CONFIG_SCOPE_ENTRIES = 1_000
+const CONFIG_SCOPE_ENTRIES = CONNECTOR_LIMITS.configScopeEntries
 const CONFIG_ROOT_ENTRIES = 32
 
 export const CONFIG_SCOPE_GROUP_LIMITS = Object.freeze({
@@ -324,6 +324,8 @@ export const CONFIG_CAPABILITY_NAMES = Object.freeze([
   "webhookMessageDelivery",
   "webhookThreadAudit",
   "webhookThreadPublications",
+  "webhookThreadEdits",
+  "webhookThreadDeletions",
   "widgetPublicExposure",
   "widgetImageUrls",
   "widgetSettingsAudit",
@@ -605,6 +607,8 @@ const CHANNEL_SCOPE_NAMES = Object.freeze([
   "webhookThreadIds",
   "webhookPublicationThreadIds",
   "webhookPostParentChannelIds",
+  "webhookThreadEditIds",
+  "webhookThreadDeleteIds",
 ] satisfies readonly ConnectorConfigScopeName[])
 
 const ROLE_SCOPE_NAMES = Object.freeze([
@@ -941,6 +945,8 @@ function capabilityDescription(documentKey: string): string {
   }
   if (documentKey === "webhookThreadAudit") return "Enable exact incoming-webhook thread message reads and reviewed publication evidence, without enabling Gateway or writes"
   if (documentKey === "webhookThreadPublications") return "Enable separately reviewed plaintext webhook publication to exact existing threads or new tagged forum/media posts"
+  if (documentKey === "webhookThreadEdits") return "Enable separately reviewed exact-thread webhook message edits with explicit embed suppression"
+  if (documentKey === "webhookThreadDeletions") return "Enable reviewed exact-thread webhook message deletion within the independent global deletion policy"
   if (documentKey === "webhookMessageAudit") {
     return WEBHOOK_MESSAGE_AUDIT_CAPABILITY_DESCRIPTION
   }
@@ -1075,6 +1081,8 @@ function scopeDescription(documentKey: string): string {
   if (documentKey === "webhookThreadWebhookIds") return "Exact incoming webhook IDs whose privately stored credentials may authorize thread evidence"
   if (documentKey === "webhookThreadIds") return "Exact existing thread IDs for webhook message reads, within ordinary channel read scope"
   if (documentKey === "webhookPublicationThreadIds") return "Exact private write scope for reviewed webhook publication into existing readable threads"
+  if (documentKey === "webhookThreadEditIds") return "Exact readable thread IDs for separately reviewed webhook message editing"
+  if (documentKey === "webhookThreadDeleteIds") return "Exact readable thread IDs for webhook message deletion, also bounded by the global deletion-channel allowlist"
   if (documentKey === "webhookPostParentChannelIds") return "Exact private write scope for new webhook-authored forum/media posts within readable parent channels"
   if (documentKey === "webhookMessageChannelIds") {
     return WEBHOOK_MESSAGE_SCOPE_DESCRIPTION
