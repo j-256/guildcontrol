@@ -566,6 +566,28 @@ const ORYGN_GROUPS = Object.freeze([
   },
 ] as const satisfies readonly MigrationGroupDefinition[])
 
+const ORYGN_222_INSTRUCTIONS: Readonly<Partial<Record<(typeof ORYGN_GROUPS)[number]["id"], string>>> = Object.freeze({
+  "application-commands": "Review only the independently configured application-command route. Rebuild complete definitions with exact contexts, installation types and update or deletion IDs. The source refuses global mutations when its server allowlist is set. A target global change needs independent global exposure and permission-reset review. Source name-upserts have no target equivalent.",
+  "bot-profile": "Bind a single credential to pinned application and bot IDs. Use separate configured processes or policies for different identities. A source SERVER update can map only the self nickname. Per-guild avatar, banner, bio and source profile backups have no equivalent. Review source EVERYWHERE username, avatar or banner independently as application-wide intent. Use only a target-approved local file for supported global media. Source files, URLs and acknowledgements are not imported.",
+  "channel-and-permission-administration": "Review separate exact-scope operations. Source absolute bulk positions, combined moves and multi-edit requests have no atomic equivalent. Move first, inspect the intermediate state, then review parent permission synchronization independently. Voice status has a separate lifecycle. Creation supports categories, text and forums. Source voice, Stage, announcement, media and create-with-overwrites variants are unavailable. Retirement supports exact direct guild category, forum, media, Stage, text and voice channels. Threads and DMs have no equivalent channel-retirement route. Existing source change records do not replace target-bound recovery evidence.",
+  "expressions-and-soundboard": "Review separate exact-asset operations using approved local files and independent readback. Split source batch emoji upload, rename and emoji, sticker or soundboard deletion into independently reviewed target operations. Source URL fetch, automatic resizing, bulk capacity checks and asset-bearing undo are separate source behaviors. Workflows that require combined execution or selective restoration have no complete equivalent. Soundboard asset administration grants no playback authority.",
+  "gateway-events": "Configure the exact target Gateway policy independently. Bounded content-free event reads are available. Source subscription objects, buffered message snippets, destructive draining and presence changes have no equivalent. Existing subscriptions do not become target policy.",
+  "guild-administration": "Choose the independently configured exact-guild lifecycle for the requested setting. Source guild icon and banner file or URL changes, ownership transfer, arbitrary features, preferred locale and Community disable have no equivalent. Do not load guild image payloads or prior source snapshots into target policy. Use fresh reviewed state, durable coordination and independent readback.",
+  "guild-departure": "Review the exact pinned application and bot installation, prepare target-bound recovery and inspect reinstallation consequences before irreversible departure. Source bot routing and structural or expression undo records do not replace departure recovery evidence.",
+  "invites": "Use exact reviewed guild scope and private invite capability custody. Source public code lookup, including base metadata outside its guild allowlist, has no equivalent. Recreate only supported finite invite intent through the reviewed route. Inspect any role grants and exact-user acceptance independently. Source invite codes, links and target lists do not become target configuration.",
+  "member-administration": "Use exact member IDs, protected-user rules, complete hierarchy, fresh signed review, one-shot coordination and readback. The source resolves equal role positions by role age. Recompute target eligibility with current Discord evidence and the target policy.",
+  "messages-and-reactions": "Split rich payloads by exact target domain. Apply target mention allowlists, stable operation keys, anti-spam controls and private-file roots where applicable. For source filter-based bulk deletion, independently gather exact message IDs and review the target deletion plan. Source confirmation tokens, frozen preview sets, author or text filters and scheduler state do not become target approvals or execution inputs.",
+  "role-administration": "Use individual exact-ID reviewed standard-role operations with strict hierarchy and complete modeled permission evidence. Source @everyone edits have no target equivalent. A supported existing-role icon change requires an independently validated local file or supported Unicode value. Role creation cannot reproduce source icon or gradient options. Source URL and an arbitrary local files folder confer no target authority. Filtered member-role work requires an independently enumerated exact user set and separately reviewed bounded batches.",
+  "server-inspection": "Use exact configured IDs, pinned identity and privacy-bounded projections. Source friendly-name resolution, combined overview with slot and unlock diagnostics, broad occupant identities and source permission report fields do not import. Read each supported resource through its exact target lifecycle.",
+  "setup-and-diagnostics": "Run GuildControl offline doctor, online doctor and smoke using independently reviewed exact scopes. Source wizard state and backups, rate-limit counters, outbound usage reports, configured files-folder summaries and local policy switches do not carry over. A source read-only or guild allowlist setting does not establish target readiness.",
+  "unsupported-source-outcomes": "Retain source-specific outcomes outside GuildControl when needed. Mixed existing-guild build execution and restart recovery, selective structural or asset undo, saved blueprints, autonomous schedules and presence changes have no equivalent. An additive target scaffold, individual reviewed asset changes and plain-text messaging cannot execute these source workflows or import their state.",
+})
+
+const ORYGN_222_GROUPS = Object.freeze(ORYGN_GROUPS.map((group) => {
+  const instruction = ORYGN_222_INSTRUCTIONS[group.id]
+  return instruction === undefined ? group : { ...group, instruction }
+})) satisfies readonly MigrationGroupDefinition[]
+
 const PASYMPA_GROUPS = Object.freeze([
   {
     disposition: "review-required",
@@ -696,6 +718,91 @@ const PASYMPA_GROUPS = Object.freeze([
     sourceNames: ["discord_create_webhook", "discord_delete_webhook", "discord_delete_webhook_message", "discord_edit_webhook", "discord_edit_webhook_message", "discord_fetch_webhook_message", "discord_list_webhooks", "discord_send_webhook_message"],
     targetTools: ["audit_guild_webhooks", "edit_webhook_message", "execute_webhook_change", "execute_webhook_creation", "execute_webhook_deletion", "execute_webhook_message_deletion", "get_channel_webhook", "get_webhook_message", "list_channel_webhooks", "plan_webhook_change", "plan_webhook_creation", "plan_webhook_deletion", "plan_webhook_message_deletion", "send_webhook_message"],
     trustChange: "Reusable webhook credentials remain private and mutations gain exact scope, coordination, and readback.",
+  },
+] as const satisfies readonly MigrationGroupDefinition[])
+
+const PASYMPA_262_GROUPS = Object.freeze([
+  ...PASYMPA_GROUPS.map((group) => {
+    if (group.id === "channel-and-permission-administration") {
+      return {
+        ...group,
+        instruction: "Use the independently reviewed channel creation, retirement, placement, metadata, overwrite, or parent synchronization lifecycle. Target creation supports categories, text, and forums. Standalone voice creation, thread deletion, and closing a DM have no equivalent through these routes. Recompute permission subject and scope evidence before reviewing an overwrite.",
+      }
+    }
+    if (group.id === "messages-and-reactions") {
+      return {
+        ...group,
+        instruction: "Use channel-reader for source reads, with independent target cursors for reaction users and the target's separate active and archived thread lists. Use message-channel for plain sends or own-message edits, and channel-publisher for broader reaction and embed outcomes. Use transient exact attachment reads instead of copying source URLs. Keep single deletion, pins, forwarding, and crossposts on their reviewed routes. Reauthor source payloads against target schemas.",
+        outcome: "Messages, search, attachments, embeds, reactions, pins, forwarding, crossposts, and thread discovery",
+        sourceNames: group.sourceNames.filter((name) =>
+          name !== "discord_bulk_delete_messages" && name !== "discord_create_thread"
+        ),
+        targetTools: group.targetTools.filter((name) =>
+          name !== "plan_thread_creation" && name !== "execute_thread_creation"
+        ),
+      }
+    }
+    return group
+  }),
+  {
+    disposition: "review-required",
+    id: "bulk-message-deletion",
+    instruction: "Inspect the exact channel and message IDs, then use the target deletion plan and execute only its freshly reviewed scope. A source count is a preview selector only. Source preview IDs can help select targets, but source confirmation, progress, failure, and remaining results grant no target authority and cannot resume an earlier target operation. Keep ambiguous source outcomes out of unattended replay.",
+    outcome: "Exact-ID bulk message deletion",
+    recipes: [],
+    sourceNames: ["discord_bulk_delete_messages"],
+    targetTools: ["delete_messages", "plan_message_deletion", "read_messages"],
+    trustChange: "The target requires exact scope, a fresh signed review, and durable content-free operation records.",
+  },
+  {
+    disposition: "review-required",
+    id: "bulk-member-roles",
+    instruction: "Use reviewed exact-guild changes for one explicitly selected role and 2-25 exact members per batch. Use the single-member lifecycle for one target. Divide larger selections into separately reviewed batches. Recheck actual membership and role state before planning a follow-up. Source would_change, done, failed, remaining, and elicitation are source-only evidence.",
+    outcome: "Add or remove one role for exact members",
+    recipes: ["incident-response"],
+    sourceNames: ["discord_bulk_add_role", "discord_bulk_remove_role"],
+    targetTools: ["execute_bulk_member_role_change", "get_guild_member", "get_role", "plan_bulk_member_role_change"],
+    trustChange: "Protected-user, hierarchy, fresh signed review, and exact readback checks replace a voluntary preview and bounded source batch.",
+  },
+  {
+    disposition: "review-required",
+    id: "thread-creation",
+    instruction: "Use the separate reviewed message-anchored, standalone public, or standalone private creation plan. Set auto-archive and private-thread invitation policy explicitly where the intended defaults matter. Source member_ids is a follow-up sequence: use exact readback of the created thread, then independently review each member addition. Do not treat source progress or remaining IDs as execution authority.",
+    outcome: "Public, announcement, and private thread creation",
+    recipes: [],
+    sourceNames: ["discord_create_thread"],
+    targetTools: ["execute_thread_change", "execute_thread_creation", "get_thread_state", "plan_thread_change", "plan_thread_creation"],
+    trustChange: "Creation and exact membership each get fresh authority evidence and reviewed readback.",
+  },
+  {
+    disposition: "review-required",
+    id: "thread-membership",
+    instruction: "Select add-member or remove-member for the exact guild, thread, and user. For an archived thread, review unarchive independently if the target permits it, then plan the membership change against the fresh active unlocked state. No automatic unarchive, retry, or rearchive is imported.",
+    outcome: "Thread member add and removal",
+    recipes: [],
+    sourceNames: ["discord_add_thread_member", "discord_remove_thread_member"],
+    targetTools: ["execute_thread_change", "get_thread_membership", "get_thread_state", "plan_thread_change"],
+    trustChange: "Exact parent, connector, member visibility and authority checks plus fresh review and readback precede a single membership change.",
+  },
+  {
+    disposition: "supported",
+    id: "native-poll-reads",
+    instruction: "Inspect the poll by exact guild, channel, message, and answer as applicable. Start with the target's own voter cursor and bounded scope. Preserve its privacy-projected results without copying source usernames.",
+    outcome: "Native poll result and voter inspection",
+    recipes: [],
+    sourceNames: ["discord_get_poll_results", "discord_get_poll_voters"],
+    targetTools: ["get_poll", "list_poll_answer_voters"],
+    trustChange: "Reads use exact scope and a minimized response with caller-retained target pagination.",
+  },
+  {
+    disposition: "review-required",
+    id: "native-poll-writes",
+    instruction: "Review and reauthor native poll creation within target schema, mention, and exact-channel policy. End only an active, reviewed, connector-owned poll. Use an exact read for an already finished source poll and give every new mutation its own reviewed plan.",
+    outcome: "Native poll creation and early ending",
+    recipes: ["channel-publisher"],
+    sourceNames: ["discord_create_poll", "discord_end_poll"],
+    targetTools: ["execute_poll_creation", "execute_poll_end", "get_poll", "plan_poll_creation", "plan_poll_end"],
+    trustChange: "Publication and irreversible early ending each use a separate reviewed target lifecycle.",
   },
 ] as const satisfies readonly MigrationGroupDefinition[])
 
@@ -1319,6 +1426,24 @@ export const AUDITED_MIGRATION_SOURCE_DEFINITIONS = Object.freeze([
   },
   {
     auditFidelity: "tagged-source",
+    auditedInventoryDigest: "sha256:da455aa5fd254972addca344e12c7ae8c1fc332d7db599dc8fde3d0da51714e9",
+    baselinePreset: "channel-reader",
+    evidenceUrl: "https://github.com/OrygnsCode/discord-mcp/tree/4bc9df5b764f6a64dcf2c996bab8fec38a2831f9",
+    groups: ORYGN_222_GROUPS,
+    id: "orygn@2.2.2",
+    limitations: [
+      "Exact registration names match 2.0.0. Selected groups and optional read-only mode narrow discovery. Runtime capability and scope still depend on the configured bot, Discord, and the MCP host.",
+      "Source bot routing, guild allowlist, local files folder, usage telemetry, confirmation tokens and saved state do not become target policy or authorization.",
+      "Asset batches, mixed builder execution, structural or expression undo, scheduling, presence changes, and @everyone role edits have no complete equivalent. Use only individually reviewed routes for supported exact operations.",
+    ],
+    product: "OrygnsCode",
+    registryName: "io.github.OrygnsCode/discord-mcp",
+    registryUrl: "https://registry.modelcontextprotocol.io/v0.1/servers/io.github.OrygnsCode%2Fdiscord-mcp/versions/2.2.2",
+    sourceTools: Object.freeze(ORYGN_222_GROUPS.flatMap((group) => [...group.sourceNames]).sort()),
+    version: "2.2.2",
+  },
+  {
+    auditFidelity: "tagged-source",
     auditedInventoryDigest: "sha256:120804e452aedf8ab8bb06ca92cc658fcbbabcc37402479665a614f379b7bcae",
     baselinePreset: "channel-reader",
     evidenceUrl: "https://github.com/PaSympa/discord-mcp/tree/6cb902d436ff517c08d035c303fb28b687591817",
@@ -1330,6 +1455,25 @@ export const AUDITED_MIGRATION_SOURCE_DEFINITIONS = Object.freeze([
     registryUrl: "https://registry.modelcontextprotocol.io/v0.1/servers/io.github.PaSympa%2Fdiscord-mcp/versions/2.4.0",
     sourceTools: Object.freeze(PASYMPA_GROUPS.flatMap((group) => [...group.sourceNames]).sort()),
     version: "2.4.0",
+  },
+  {
+    auditFidelity: "tagged-source",
+    auditedInventoryDigest: "sha256:9b9fae6e3de52626618e64fb238e937149aa71d509b955e75ad4da93efc59d34",
+    baselinePreset: "channel-reader",
+    evidenceUrl: "https://github.com/PaSympa/discord-mcp/tree/29d399adf8d6e05493108df4886b40e5cac8435c",
+    groups: PASYMPA_262_GROUPS,
+    id: "pasympa@2.6.2",
+    limitations: [
+      "Full, toolset-selected, and read-only surfaces share a union inventory. Select permissions to retain discord_lock_channel_permissions, moved from channels in the source.",
+      "Discord guild discovery and friendly name lookup require independently chosen exact GuildControl scope. Source guild filters and DM membership checks grant no target authority.",
+      "Source dry runs, stdio elicitation, progress notifications, and unfinished batches are source-only evidence. Configure target authority and start a new target review for each operation.",
+      "Membership-screening forms, DM embeds, and thread deletion have no equivalent target lifecycle.",
+    ],
+    product: "PaSympa",
+    registryName: "io.github.PaSympa/discord-mcp",
+    registryUrl: "https://registry.modelcontextprotocol.io/v0.1/servers/io.github.PaSympa%2Fdiscord-mcp/versions/2.6.2",
+    sourceTools: Object.freeze(PASYMPA_262_GROUPS.flatMap((group) => [...group.sourceNames]).sort()),
+    version: "2.6.2",
   },
   {
     auditFidelity: "tagged-source",
