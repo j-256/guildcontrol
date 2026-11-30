@@ -29,10 +29,13 @@ The catalog contains these immutable source IDs:
 | `hypark@0.1.1` | Public version tag resolved to a commit-pinned source snapshot | `channel-reader` |
 | `jaimen-bell@0.1.1` | Exact PyPI release and matching commit-pinned public source without a source tag | `server-observer` |
 | `oratorian@1.1.4` | Public version tag resolved to a commit-pinned source snapshot | `channel-reader` |
+| `oratorian@1.2.0` | Exact tagged source and byte-matched npm build, including the expanded forum, poll, permission, and bot-profile tool surface | `channel-reader` |
 | `orygn@2.0.0` | Exact tagged source with complete selected-toolset registration accounting | `channel-reader` |
+| `orygn@2.2.2` | Exact tagged source with the full and selected-toolset union, including changes to existing tool contracts | `channel-reader` |
 | `pasympa@2.1.1` | Public version tag resolved to a commit-pinned source snapshot | `channel-reader` |
 | `pasympa@2.2.0` | Public version tag resolved to a commit-pinned source snapshot | `channel-reader` |
 | `pasympa@2.4.0` | Exact tagged source covering full, selected-toolset, and read-only registration | `channel-reader` |
+| `pasympa@2.6.2` | Exact tagged source and byte-matched npm build, including full, selected-toolset, and read-only registration | `channel-reader` |
 | `pr5ias@1.1.1` | Exact `1.1.1` tag matches npm source and published files; includes dynamic-pack and raw dispatch tools | `channel-reader` |
 | `qungtai@0.2.0` | Exact tagged source with complete recursively loaded operation descriptors | `channel-reader` |
 | `targeted-reader@1.0.0` | Version-matching commit-pinned public source without a source tag or installable Registry package | `channel-reader` |
@@ -106,7 +109,13 @@ Cappyeo's application-object settings are distinct from global bot-user profile 
 
 For PaSympa 2.4.0, combined active/archive thread discovery becomes separate bounded target reads with explicit coverage and caller state. Membership-screening form terms and descriptions are a different Discord resource from Community onboarding and an individual member's verification bypass. The screening tools remain excluded, including in the corrected historical mappings. Classic embed DMs and forum-post thread deletion also lack equivalent target lifecycles; text, Components V2, private-file DMs, and thread archive/lock are distinct alternatives. An event-associated invite is not reproduced merely by creating an ordinary invite.
 
+PaSympa 2.6.2 adds batch role updates, thread membership changes, and native polls. Rebuild bulk role and deletion selections from exact IDs and use independent target plans. Review thread creation, any unarchive, and the membership changes separately. Poll creation and early ending also have separate reviewed routes. A source dry run, elicitation response, progress event, or unfinished batch is evidence about the source operation only.
+
+Oratorian 1.2.0 adds scoped alternatives for Discord-indexed search, permission views, role holder counts, forum reads and supported writes, native polls, and selected bot presentation changes. Review the target's narrower input and output contracts. Forum-post deletion and management of an existing invite's acceptance list are excluded. An eligible replacement uses a new finite invite with private-file delivery and independent review of any exact user restriction or persistent role grant.
+
 For OrygnsCode 2.0.0, mixed build execution, structural undo, scheduling, stored blueprint management, runtime subscription changes, and fuzzy cross-resource name resolution are not imported. A caller-retained structural capture is only the supported subset of source blueprint export. Source default per-server bot-profile edits must not become global profile changes: the self nickname has an exact member route, while per-guild avatar/banner/bio and image restoration are not supported. Source global username/avatar/banner edits require the separate global acknowledgement. Member-role filters must be replaced with an independently enumerated finite exact-ID set and reviewed batches; their automatic filtered executor is not preserved. Thread and voice occupant enumeration and thread/post retirement are also excluded.
+
+OrygnsCode 2.2.2 retains the registered names and changes some operations under those names. Review the independently selected exact message IDs in GuildControl before any deletion. Use separate reviewed asset operations for supported portions of source batches. Source asset backups, selective undo, usage records, guild allowlists, and saved bot settings do not carry over. GuildControl role configuration is limited to standard roles and excludes source `@everyone` edits.
 
 For qungtai 0.2.0, existing-invite target-user administration and processing jobs, recurring-event occurrence exceptions, join-request review, account connections, arbitrary public-only resources, standalone DM creation, thread-member enumeration, and persisted attachment downloads are excluded. GuildControl separately supports a new finite private-file invite with exact-user acceptance and verified target-user processing, plus recurring scheduled-event series changes. Transient native attachment inspection returns no saved-file path. Source bulk guild-role updates mean role positioning, not member-role grants. Verification-bypass changes use their own reviewed lifecycle; whole-role-set replacement and unsupported member flags are not copied.
 

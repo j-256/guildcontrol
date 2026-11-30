@@ -14,10 +14,13 @@ export const MIGRATION_SOURCE_IDS = Object.freeze([
   "hypark@0.1.1",
   "jaimen-bell@0.1.1",
   "oratorian@1.1.4",
+  "oratorian@1.2.0",
   "orygn@2.0.0",
+  "orygn@2.2.2",
   "pasympa@2.1.1",
   "pasympa@2.2.0",
   "pasympa@2.4.0",
+  "pasympa@2.6.2",
   "pr5ias@1.1.1",
   "qungtai@0.2.0",
   "targeted-reader@1.0.0",
@@ -1399,6 +1402,132 @@ const ORATORIAN_GROUPS = Object.freeze([
   },
 ] as const satisfies readonly MigrationGroupDefinition[])
 
+const ORATORIAN_GROUPS_120 = Object.freeze([
+  ...ORATORIAN_GROUPS.map((group) => {
+    switch (group.id) {
+      case "guild-and-channel-reads":
+        return {
+          ...group,
+          instruction: "Use exact-scope read tools for guild, channel, member, role, permission, audit, and pinned-message inspection. Rebuild member, pin, and audit cursors from the target's own bounded pages. Audit reasons, raw Discord change and option values, and attachment URLs are omitted. The target refuses stale or hidden channel evidence according to its own scope and visibility checks.",
+        }
+      case "channels-and-permissions":
+        return {
+          ...group,
+          instruction: "Use the separately reviewed structural, overwrite, or parent-sync lifecycle. Replace absolute positions with exact relative placement. Review a move and any subsequent parent synchronization separately without exposing an intermediate channel. New voice channels and generic thread or DM deletion are outside these target routes. Forum tag definitions use their own reviewed lifecycle. Revalidate each permission bit against target support.",
+          targetTools: [...group.targetTools, "audit_forum_tags", "plan_forum_tag_change", "execute_forum_tag_change"] as const,
+        }
+      case "messages-and-reactions":
+        return {
+          ...group,
+          instruction: "Use message-channel for plain sends or own-message edits and channel-publisher for reaction or component outcomes. Review supported embeds, static components, and single-file attachment sends through separate exact workflows. The target uses a private local file for an attachment. Combined multipart sends and edits, new files appended in place, and in-place alt-text or spoiler changes have no equivalent. Re-select exact HTTPS destinations and target-supported notifications. Retain separate review for deletion and pins, including the exact audit reason.",
+          targetTools: [...group.targetTools, "plan_attachment_message", "execute_attachment_message", "plan_embed_message", "execute_embed_message", "verify_embed_message", "plan_component_message", "execute_component_message", "verify_component_message", "preview_component_layout"] as const,
+        }
+      case "member-and-role-administration":
+        return {
+          ...group,
+          instruction: "Use separate role, nickname, member-voice, moderation, prune, and ordering workflows with exact scope. Select the verified current-bot nickname action for the source self-nickname branch. Revalidate each role permission against target support and use reviewed relative role ordering.",
+        }
+      case "events-invites-webhooks-and-assets":
+        return {
+          ...group,
+          instruction: "Inspect the exact inventory first, then select a narrow reviewed event, invite, webhook, emoji, or sticker operation. Replace source image URLs with supported local-file asset inputs. Reauthor invite creation as finite unique private-file delivery with explicit bearer or exact-user acceptance and separately reviewed persistent exact role grants when eligible. Unbounded lifetime or uses, invite reuse, and temporary role grants have no equivalent. Code-bearing MCP outputs and existing-invite target-user lists are outside the target contract.",
+        }
+      default:
+        return group
+    }
+  }),
+  {
+    disposition: "supported",
+    id: "effective-permissions-and-role-counts",
+    instruction: "For exact member or role inspection choose a named permission or supported action in the configured guild or channel. Use the separate read-only role-order audit for aggregate holder counts. Treat incomplete permission evidence as unknown and use the returned bounded diagnostic projection.",
+    outcome: "Effective permissions and role holder counts",
+    recipes: [],
+    sourceNames: ["discord_get_guild_role_member_counts", "discord_get_member_permissions", "discord_get_role_permissions"],
+    targetTools: ["audit_channel_role_access", "audit_role_order", "explain_principal_permissions"],
+    trustChange: "Discord-computed raw bitfields become exact-scope permission explanations and bounded role audits. Holder counts omit member identities and require separate exact guild scope.",
+  },
+  {
+    disposition: "supported",
+    id: "indexed-guild-search",
+    instruction: "Re-enter the supported filters through scoped search_messages. Select a substantive filter and exact allowed channels where required. Use the target's own indexing and offset evidence, and use its separate live recall workflow when fresh surrounding context is needed. Reassess larger source filter lists, make any intended age-restricted search explicit, and omit raw-result requirements.",
+    outcome: "Scoped Discord indexed message search",
+    recipes: [],
+    sourceNames: ["discord_search_guild_messages"],
+    targetTools: ["search_messages"],
+    trustChange: "Guild-wide bot visibility becomes exact local scope and bounded filters. Results omit attachment URLs and avoid echoing raw Discord objects.",
+  },
+  {
+    disposition: "supported",
+    id: "forum-reads",
+    instruction: "Use exact forum or thread scope and inspect active and archived pages separately. Thread state omits source post tags, pin status, and activity counts. Parent tag definitions remain independently auditable.",
+    outcome: "Active and archived forum posts and exact thread state",
+    recipes: [],
+    sourceNames: ["discord_get_forum_post", "discord_list_forum_posts"],
+    targetTools: ["audit_forum_tags", "get_thread_state", "list_active_threads", "list_archived_threads"],
+    trustChange: "Caller-owned paging and exact parent, thread, and permission evidence replace source cache-first exact lookup or combined listing.",
+  },
+  {
+    disposition: "review-required",
+    id: "forum-post-writes",
+    instruction: "Review a supported plain-text tagged forum opener through the exact forum lifecycle. Review supported title, archive duration, archive, and lock changes as separate thread actions. The target has no equivalent for rich forum openers, replacing a post's applied tags, post pinning, or a combined multi-field edit.",
+    outcome: "Forum post creation and supported thread governance",
+    recipes: [],
+    sourceNames: ["discord_create_forum_post", "discord_edit_forum_post"],
+    targetTools: ["execute_forum_post", "execute_thread_change", "plan_forum_post", "plan_thread_change"],
+    trustChange: "Direct create and multi-action mutation become narrowly reviewed and verified exact writes. Rich publication in an existing thread is distinct from embedding an attachment or layout in the opener.",
+  },
+  {
+    disposition: "intentionally-excluded",
+    id: "forum-post-deletion",
+    instruction: "Keep forum post deletion outside GuildControl. A forum post is a thread. Deleting an ordinary message or retiring an exact direct guild channel is a different outcome.",
+    outcome: "Permanent forum post and thread deletion",
+    recipes: [],
+    sourceNames: ["discord_delete_forum_post"],
+    targetTools: [],
+    trustChange: "No target authority is inferred from channel retirement or message deletion.",
+  },
+  {
+    disposition: "review-required",
+    id: "bot-profile",
+    instruction: "Bind the verified current bot before planning global changes. Use the independent application-wide acknowledgement and a supported local image to set or clear a global avatar or banner. Use the current-bot nickname route for a supported guild nickname change. Per-guild avatar and banner edits and source image URLs or inline bytes have no target equivalent as supplied.",
+    outcome: "Current bot global profile and guild-local nickname",
+    recipes: [],
+    sourceNames: ["discord_update_bot_guild_profile", "discord_update_bot_profile"],
+    targetTools: ["execute_bot_profile_change", "execute_member_nickname_change", "get_current_bot_profile", "plan_bot_profile_change", "plan_member_nickname_change"],
+    trustChange: "Direct current-client profile changes become separately scoped reviewed writes with pinned identity. Owned local image evidence replaces caller-supplied image bytes and CDN downloads.",
+  },
+  {
+    disposition: "supported",
+    id: "native-poll-read",
+    instruction: "Read the native poll using the exact channel and message IDs and retain the distinction among provisional, final, and unavailable counts.",
+    outcome: "Native poll state and aggregate results",
+    recipes: [],
+    sourceNames: ["discord_get_poll"],
+    targetTools: ["get_poll"],
+    trustChange: "Poll reads use exact target scope and a bounded vote projection.",
+  },
+  {
+    disposition: "review-required",
+    id: "native-poll-writes",
+    instruction: "Use a separate reviewed lifecycle to create a native poll or end one exact verified bot-owned poll. Provide at least two distinct answers and re-author custom-emoji answers using supported text or Unicode. Recheck live counts and finalization on the target.",
+    outcome: "Native poll creation and irreversible ending",
+    recipes: [],
+    sourceNames: ["discord_create_poll", "discord_end_poll"],
+    targetTools: ["execute_poll_creation", "execute_poll_end", "plan_poll_creation", "plan_poll_end"],
+    trustChange: "Direct publication and ending gain exact native authority, review, one-shot reservation, content-free activity, and finalization-aware verification.",
+  },
+  {
+    disposition: "intentionally-excluded",
+    id: "existing-invite-target-users",
+    instruction: "Keep listing and changing the acceptance set on an existing invite outside GuildControl. Do not paste existing invite capability codes into a migration or tool request. A separately reviewed new finite exact-user invite requires explicit reauthorization.",
+    outcome: "Existing invite target-user listing and changes",
+    recipes: [],
+    sourceNames: ["discord_edit_invite_target_users", "discord_list_invite_target_users"],
+    targetTools: [],
+    trustChange: "Creating a new private invite does not port authority to inspect or change an existing invitation.",
+  },
+] as const satisfies readonly MigrationGroupDefinition[])
+
 const TARGETED_READER_GROUPS = Object.freeze([
   {
     disposition: "supported",
@@ -1617,7 +1746,27 @@ const HISTORICAL_MIGRATION_SOURCE_DEFINITIONS = Object.freeze([
   },
 ] as const satisfies readonly MigrationSourceDefinition[])
 
+const ORATORIAN_RELEASE_120 = {
+  auditFidelity: "tagged-source",
+  auditedInventoryDigest: "sha256:0b87730acd6d3439555dbc7390fa8d119dd687d60abef33a523ba0dbd68c289c",
+  baselinePreset: "channel-reader",
+  evidenceUrl: "https://github.com/Oratorian/discord-node-mcp/tree/eda063a6bb58127230ad62a80260062c07c8a8b3",
+  groups: ORATORIAN_GROUPS_120,
+  id: "oratorian@1.2.0",
+  limitations: [
+    "The source release supports stdio and unauthenticated HTTP. Migration targets local stdio and does not reproduce the HTTP exposure.",
+    "Direct broad writes, inline file or image inputs, compound rich message and forum-starter mutations, in-place attachment metadata edits, and per-guild avatar or banner changes are not configuration-compatible.",
+    "Existing-invite target-user administration and forum post deletion have no complete target equivalent. Restricted or persistent role-grant invites must use the independently reviewed finite private-file workflow where eligible.",
+  ],
+  product: "Oratorian",
+  registryName: "io.github.Oratorian/discord-node-mcp",
+  registryUrl: "https://registry.modelcontextprotocol.io/v0.1/servers/io.github.Oratorian%2Fdiscord-node-mcp/versions/1.2.0",
+  sourceTools: Object.freeze(ORATORIAN_GROUPS_120.flatMap((group) => [...group.sourceNames]).sort()),
+  version: "1.2.0",
+} satisfies MigrationSourceDefinition
+
 export const MIGRATION_SOURCE_DEFINITIONS: readonly MigrationSourceDefinition[] = Object.freeze([
   ...HISTORICAL_MIGRATION_SOURCE_DEFINITIONS,
+  ORATORIAN_RELEASE_120,
   ...AUDITED_MIGRATION_SOURCE_DEFINITIONS,
 ].sort((left, right) => left.id.localeCompare(right.id)))

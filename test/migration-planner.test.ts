@@ -35,8 +35,11 @@ const PUBLISHED_SOURCE_IDS = [
 ]
 const AUDITED_SOURCE_IDS = [
   "cappyeo@0.34.1",
+  "oratorian@1.2.0",
   "orygn@2.0.0",
+  "orygn@2.2.2",
   "pasympa@2.4.0",
+  "pasympa@2.6.2",
   "pr5ias@1.1.1",
   "qungtai@0.2.0",
   "thestreamcode@0.2.0",
@@ -100,8 +103,11 @@ test("migration preserves unsupported executor, authority, and Discord resource 
   const unsupported = new Map([
     ["cappyeo@0.34.1", ["events_dm_reply", "events_message_context", "workflow_start", "mcp_pipeline", "guild_change_restore", "application_modify_current", "commands_bulk_overwrite_global", "commands_bulk_overwrite_guild", "commands_edit_command_permissions"]],
     ["pasympa@2.4.0", ["discord_get_membership_screening", "discord_update_membership_screening", "discord_send_dm_embed", "discord_edit_dm_embed", "discord_delete_forum_post"]],
+    ["pasympa@2.6.2", ["discord_get_membership_screening", "discord_update_membership_screening", "discord_send_dm_embed", "discord_edit_dm_embed", "discord_delete_forum_post"]],
     ["pasympa@2.2.0", ["discord_get_membership_screening", "discord_update_membership_screening"]],
+    ["oratorian@1.2.0", ["discord_delete_forum_post", "discord_edit_invite_target_users", "discord_list_invite_target_users"]],
     ["orygn@2.0.0", ["execute_build_plan", "undo_change", "schedule_message", "delete_thread", "delete_forum_post"]],
+    ["orygn@2.2.2", ["execute_build_plan", "undo_change", "schedule_message", "delete_thread", "delete_forum_post"]],
     ["qungtai@0.2.0", ["discord_set_invite_target_users", "discord_create_guild_scheduled_event_exception", "discord_review_guild_join_request"]],
     ["pr5ias@1.1.1", ["discord_api"]],
     ["thestreamcode@0.2.0", ["discord_backup_restore_apply"]],
