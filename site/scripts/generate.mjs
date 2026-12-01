@@ -278,7 +278,7 @@ const SECURITY_GROUPS = Object.freeze([
 
 const FULL_DOCUMENTS = Object.freeze([
   {
-    description: "List the channels your bot can see, explore common tasks, and understand write approvals",
+    description: "Publish messages, create channels, and manage member roles through a bot you control",
     route: "understand/project-overview",
     source: "README.md",
   },

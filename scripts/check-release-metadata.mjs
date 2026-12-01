@@ -49,8 +49,8 @@ const GITHUB_CLI_SHA256 = "3b8ac6b30336802fc1a858d7c084e11cdf24ac1a761ca90b68022
 const README_MAX_BYTES = 32 * 1024
 const COMMUNITY_FILE_MAX_BYTES = 12 * 1024
 const README_REQUIRED_HEADINGS = Object.freeze([
+  "## What you can change",
   "## Quick start",
-  "## What you can do next",
   "## Safety model",
   "## Documentation",
 ])
