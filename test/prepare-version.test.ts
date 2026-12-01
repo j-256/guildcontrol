@@ -28,6 +28,11 @@ test("accepts the tracked release frontier without rewriting pinned third-party 
 
   assert.doesNotThrow(() => validateVersionFrontier(paths, includesSummary))
   assert.doesNotThrow(() => validateVersionFrontier([...paths, "site/package.json", "site/test/site.test.mjs"], includesSummary))
+  assert.doesNotThrow(() => validateVersionFrontier([
+    ...paths,
+    "src/migration-audited-releases.ts",
+    "test/migration-planner.test.ts",
+  ], includesSummary))
   assert.throws(
     () => validateVersionFrontier([...paths, "src/unreviewed-version.ts"], includesSummary),
     /unexpected src\/unreviewed-version\.ts/,
