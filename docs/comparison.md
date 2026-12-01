@@ -2,6 +2,54 @@
 
 Choose GuildControl when you want your AI assistant to manage a Discord server through a bot you own, and you want to see what a change will do before you approve it. You set the channels where the bot can act and the changes it can make. For the writes below, GuildControl checks the result against what you approved.
 
+## Feature comparison
+
+The table compares GuildControl from this source revision with two general-purpose Discord MCP servers. **Lead** means the audit found the strongest public evidence for that particular outcome among the releases it scored.
+
+**Covered** means the release demonstrates the outcome. **Partial** means it demonstrates part of it. **Unverified** means the audit found insufficient evidence. [Full matrix and scoring criteria](https://github.com/j-256/guildcontrol/blob/main/maintainers/comparison-audit.md#head-to-head-matrix)
+
+| What you want to do | GuildControl MCP | [Cappyeo 0.34.1](https://github.com/cappyeo/discord-mcp/tree/v0.34.1) | [PaSympa 2.7.0](https://github.com/PaSympa/discord-mcp/tree/v2.7.0) |
+| --- | --- | --- | --- |
+| Review a destructive change against the exact targets and their permissions before it runs <!-- Destructive and administrative safeguards --> | **Lead** | Partial | Partial |
+| Move a channel and verify whose permissions change when it adopts the destination category's rules <!-- Reviewed parent-category permission synchronization --> | **Lead** | Partial | Partial |
+| Publish a message with deliberate mentions and protection against duplicate sends <!-- Safe message writes, mentions, and duplicate prevention --> | **Lead** | Partial | Partial |
+| Publish a reviewed Components V2 message from a typed template <!-- Typed local Components V2 template authoring and reviewed publication --> | **Lead** | Covered | Unverified |
+| Verify which published button produced a private request before acting on it <!-- Authenticated request-button publication and private ingress --> | **Lead** | Partial | Unverified |
+| Find a half-remembered conversation and verify the result against fresh context <!-- Live vague-memory conversation recall with fresh context --> | **Lead** | Partial | Partial |
+| Catch up across several channels and keep the continuation point yourself <!-- Caller-retained multi-channel message catch-up with loss-resistant coverage --> | **Lead** | Partial | Partial |
+| Check which servers the bot actually joined against the ones you authorized <!-- Complete privacy-safe bot-installation drift detection --> | **Lead** | Partial | Partial |
+| Prepare recovery for a specific role or channel before deleting it <!-- Target-bound recovery preparation before irreversible retirement --> | **Lead** | Unverified | Unverified |
+| Resolve an uncertain write after a restart without blindly repeating it <!-- Ambiguous failure handling and restart-safe recovery --> | **Lead** | Covered | Partial |
+| Audit changes without keeping message content in the activity log <!-- Content-free audit and privacy-safe observability --> | **Lead** | Covered | Unverified |
+| Inspect reproducible release artifacts and verify where they came from <!-- Reproducible distribution and supply-chain evidence --> | **Lead** | Covered | Covered |
+| Plan a migration against the exact release you're leaving <!-- Release-exact migration and safe switching ergonomics --> | **Lead** | Partial | Unverified |
+| Set up the server, diagnose access, and complete a first read <!-- Setup, diagnostics, and read-only first success --> | Covered (TODO: generate DeepSeek Harness setup) | Covered | Partial |
+
+<details>
+<summary>More features, from bot setup to Discord interactions</summary>
+
+| What you want to do | GuildControl MCP | [Cappyeo 0.34.1](https://github.com/cappyeo/discord-mcp/tree/v0.34.1) | [PaSympa 2.7.0](https://github.com/PaSympa/discord-mcp/tree/v2.7.0) |
+| --- | --- | --- | --- |
+| Check a tool's setup requirements before testing live access <!-- Complete machine-readable setup requirements and live-readiness boundary --> | **Lead** | Covered | Partial |
+| Verify the bot and application identity while keeping the bot credential private <!-- Credential custody and pinned application identity --> | **Lead** | Covered | Partial |
+| See what authorizes each stage of a write against its exact target <!-- Transparent access lifecycle and target-bound authorization --> | **Lead** | Covered | Partial |
+| Configure write access for just the targets a task requires <!-- Least-privilege authority with usable exact-scope authoring --> | **Lead** | Partial | Partial |
+| Review a high-impact write against fresh Discord state before approving <!-- Intent-first guarded writes and fresh review for high-impact mutations --> | **Lead** | Partial | Partial |
+| Place a channel above or below an exact neighbor while preserving permissions <!-- Deterministic channel placement and safe reparenting --> | **Lead** | Partial | Partial |
+| Read Discord data while minimizing what is returned and retained <!-- Privacy-minimized reads and non-persistence --> | **Lead** | Partial | Partial |
+| Coordinate work through directed notes tied to exact Discord messages <!-- Human-visible exact-message and directed-note coordination with bounded inspection --> | **Lead** | Partial | Partial |
+| Verify that a Discord Activity session belongs to your application <!-- Application-owned Activity session verification --> | **Lead** | Covered | Unverified |
+| Check soundboard playback permissions and guard against accidental replay <!-- Guarded soundboard playback with exact readiness and replay safety --> | **Lead** | Covered | Unverified |
+| Respond to native Discord interactions while keeping the response token private <!-- Token-private native Interaction response lifecycle --> | **Lead** | Partial | Unverified |
+| Review your app's MCP configuration, detect drift, and recover an earlier configuration <!-- Optional host discovery plus reviewed configuration installation, drift inspection, and recovery --> | **Lead** | Partial | Unverified |
+| Inspect which tools and operations an exact release provides <!-- Capability breadth and release-exact contract inspection --> | Covered (TODO: extend file publishing) | Covered | Covered |
+| Find the tools, resources, and review steps for a task <!-- MCP-native outcome discovery, resources, prompts, and intent-first review UX --> | Covered (TODO: test full-sentence multilingual requests) | Covered | Partial |
+| Observe real-time events with privacy controls <!-- Optional real-time behavior with privacy bounds --> | Covered (TODO: test coverage after a disconnect) | Covered | Partial |
+| Search the documentation and check its claims against the released tools <!-- Searchable, verifiable, privacy-preserving documentation --> | Covered (TODO: test offline lookup of permissions and recovery) | Covered | Covered |
+| Inspect automated checks for the product, packages, security, and documentation <!-- Automated product, security, package, and documentation verification --> | Covered (TODO: compare which failures package checks catch) | Covered | Partial |
+
+</details>
+
 ## Publish an announcement
 
 Suppose you're posting release notes with a diagram and a PDF. GuildControl shows you the destination, embed, and local files together for approval. It then sends one message and reads it back to check the embed and attachment details. The files can stay on your machine until you publish. The same local-file approach works for the opening post in a forum. [Announcement attachments](reference.md#reviewed-local-file-attachment-messages) · [Forum posts](reference.md#reviewed-forum-posts)
@@ -14,12 +62,20 @@ GuildControl and Cappyeo 0.32.0 can both move a channel and apply the destinatio
 
 For a role grant, GuildControl and Cappyeo 0.32.0 both accept up to 100 exact member IDs in one batch. Cappyeo applies the grants one at a time and reports unknown members individually. With GuildControl, you can inspect the permissions each member would gain before the first grant. A protected account blocks the whole batch at review. If execution pauses safely, GuildControl shows the verified grants and asks you to review the remaining members before continuing. [GuildControl bulk role review](reference.md#reviewed-bulk-member-role-changes) · [Cappyeo bulk role grants](https://github.com/cappyeo/discord-mcp/blob/v0.32.0/packages/mcp-core/src/tools/members/bulk_add_role.ts)
 
+## Open product work
+
+These are specific workflows another release already supports. Where the broader comparison finds shared coverage, the audit records what to improve or measure next. [TODOs for each covered outcome](https://github.com/j-256/guildcontrol/blob/main/maintainers/comparison-audit.md#follow-up-for-outcomes-without-a-demonstrated-lead)
+
+| Operator need | GuildControl TODO | Released example |
+| --- | --- | --- |
+| Display an uploaded diagram inside an embed | Let the embed refer to a file in the same reviewed upload. GuildControl already sends the embed and files together. | [Cappyeo 0.32.0 composer](https://github.com/cappyeo/discord-mcp/blob/v0.32.0/packages/mcp-core/src/tools/messages/_lib/composer.ts) |
+| Send files in a reply or webhook post | Extend single-file replies to multiple files and support reviewed webhook uploads. | [PaSympa 2.7.0 attachments](https://github.com/PaSympa/discord-mcp/blob/v2.7.0/src/attachments.ts) |
+| Recover selected edits from a server reorganization | Group edits to existing roles and channels, resume an interrupted group, and review which edits to undo. Cappyeo's released tools support grouped apply and selective restore. | [Cappyeo 0.32.0 apply](https://github.com/cappyeo/discord-mcp/blob/v0.32.0/packages/mcp-core/src/tools/guild/change_apply.ts) · [Restore](https://github.com/cappyeo/discord-mcp/blob/v0.32.0/packages/mcp-core/src/tools/guild/change_restore.ts) |
+| Set up DeepSeek Harness without hand-editing its launcher | Generate the Cordis YAML entry during setup. | [Cappyeo 0.32.0 launcher generator](https://github.com/cappyeo/discord-mcp/blob/v0.32.0/packages/mcp-server/src/lib/client-snippets/deepseek-harness.ts) |
+
 ## Try it or plan a switch
 
 [Connect your bot and verify a read](getting-started.md) if you're starting fresh. Already using another connector? [Generate a migration plan for your installed version](migration.md) to match the tasks you use to GuildControl workflows.
-
-- **Where files appear.** GuildControl supports web-hosted embed images and local files attached to a message. Cappyeo 0.32.0 can display an uploaded file inside the embed. PaSympa 2.7.0 supports multi-file replies and webhook posts. [Cappyeo message composer](https://github.com/cappyeo/discord-mcp/blob/v0.32.0/packages/mcp-core/src/tools/messages/_lib/composer.ts) · [PaSympa attachment handling](https://github.com/PaSympa/discord-mcp/blob/v2.7.0/src/attachments.ts)
-- **What you need to undo.** GuildControl reviews each channel move individually. Cappyeo's grouped changes in 0.32.0 let you resume edits to existing roles and channels and selectively restore earlier edits across the group. [Cappyeo group apply](https://github.com/cappyeo/discord-mcp/blob/v0.32.0/packages/mcp-core/src/tools/guild/change_apply.ts) · [Selective restore](https://github.com/cappyeo/discord-mcp/blob/v0.32.0/packages/mcp-core/src/tools/guild/change_restore.ts)
 
 To browse the tools in your installed version, run `guildctl catalog --html guildcontrol-catalog.html`, then open the generated file in your browser. Plain `guildctl catalog` starts a stdio server and waits for an MCP client.
 

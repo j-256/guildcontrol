@@ -24,7 +24,7 @@ const COMPARISON_CLASSIFICATIONS = new Set([
   "Lead", "Covered", "Partial", "Not demonstrated", "Different fit", "Not auditable",
 ])
 
-export function assertComparisonMatrix(markdown) {
+export function assertComparisonMatrix(markdown, operatorGuide) {
   const matrix = markdown.split("## Head-to-head matrix\n", 2)[1]
     ?.split("\n## Narrower competitor leads and product gaps", 1)[0]
   assert.ok(matrix, "Comparison matrix is missing")
@@ -37,16 +37,57 @@ export function assertComparisonMatrix(markdown) {
   assert.equal(new Set(header).size, header.length, "Comparison matrix contains duplicate columns")
   assert.ok(rows.length > 2, "Comparison matrix has no scored outcomes")
   assert.ok(rows[1].length === header.length && rows[1].every((cell) => cell === "---"), "Comparison matrix separator columns are invalid")
-  const outcomes = new Set()
+  const outcomes = new Map()
   for (const row of rows.slice(2)) {
     assert.equal(row.length, header.length, "Comparison matrix row has incomplete columns")
     assert.ok(row[0], "Comparison matrix outcome is empty")
     assert.ok(!outcomes.has(row[0]), "Comparison matrix contains a duplicate outcome")
-    outcomes.add(row[0])
+    outcomes.set(row[0], row)
     for (const cell of row.slice(1)) {
       assert.ok(COMPARISON_CLASSIFICATIONS.has(cell.replaceAll("**", "")), `Comparison matrix classification is invalid: ${cell}`)
     }
   }
+
+  const followUps = markdown.split("| Outcome to improve | Next action |\n")[1]?.split("\n\n", 1)[0] ?? ""
+  const tasks = followUps.split("\n").slice(1).map((line) => {
+    const [outcome, action] = line.split("|").slice(1, -1).map((cell) => cell.trim())
+    assert.ok(action, `Missing comparison TODO for ${outcome}`)
+    return outcome
+  })
+  const nonLeading = rows.slice(2).filter((row) => row[1].replaceAll("**", "") !== "Lead")
+  assert.deepEqual(tasks.sort(), nonLeading.map((row) => row[0]).sort(), "Each non-leading outcome needs one comparison TODO")
+
+  if (operatorGuide !== undefined) assertOperatorRatings(operatorGuide, header, outcomes)
+}
+
+function assertOperatorRatings(operatorGuide, header, outcomes) {
+  const seen = new Set()
+  let columns
+  const section = operatorGuide.split("## Feature comparison\n")[1]?.split("\n## ", 1)[0]
+  assert.ok(section, "Public feature comparison is missing")
+  for (const line of section.split("\n")) {
+    if (!line.startsWith("| ") || line.startsWith("| ---")) continue
+    const cells = line.split("|").slice(1, -1).map((cell) => cell.trim())
+    if (cells[0] === "What you want to do") {
+      columns = cells.slice(1).map((cell) => header.indexOf(cell.replace(/\[([^\]]+)\]\([^)]+\)/gu, "$1")))
+      assert.ok(columns[0] === 1 && columns.every((index) => index > 0), "Unknown public comparison column or release")
+      assert.ok(columns.length > 1 && new Set(columns).size === columns.length, "Public comparison needs distinct peer columns")
+      continue
+    }
+    const key = cells[0]?.match(/<!-- (.+?) -->$/u)?.[1]
+    const audited = outcomes.get(key)
+    assert.ok(columns && audited && !seen.has(key), `Unknown or repeated public comparison outcome: ${key}`)
+    seen.add(key)
+    const expected = columns.map((column) => audited[column].replaceAll("**", "").replace("Not demonstrated", "Unverified"))
+    const ratings = cells.slice(1).map((cell) => cell.replaceAll("**", ""))
+    if (expected[0] !== "Lead") {
+      const todo = ratings[0]?.match(/^(.+) \(TODO: (.+)\)$/u)
+      assert.ok(todo?.[2]?.trim(), `Missing public comparison TODO for ${key}`)
+      ratings[0] = todo[1]
+    }
+    assert.deepEqual(ratings, expected, `Public comparison rating differs for ${key}`)
+  }
+  assert.equal(seen.size, outcomes.size, "Public comparison is missing an audited outcome")
 }
 
 function strictRecord(value, description) {
