@@ -58,9 +58,11 @@ const VERSION_MATCH_EXCEPTIONS = Object.freeze([
   "site/package-lock.json",
   "site/package.json",
   "site/test/site.test.mjs",
+  "src/migration-audited-releases.ts",
   "src/migration-manifests.ts",
   "test/cli.test.ts",
   "test/migration-html.test.ts",
+  "test/migration-planner.test.ts",
   "test/prepare-version.test.ts",
 ])
 const MUTATED_FILES = Object.freeze([
