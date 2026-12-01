@@ -311,7 +311,7 @@ const FULL_DOCUMENTS = Object.freeze([
     source: "README.md",
   },
   {
-    description: "Map an audited GuildControl MCP release into least-privilege setup, policy, verification, and retirement steps",
+    description: "Plan a switch from another Discord MCP server, verify the tasks you use, and retire the old server",
     route: "start/migration",
     source: "docs/migration.md",
   },

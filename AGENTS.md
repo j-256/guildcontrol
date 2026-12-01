@@ -32,6 +32,8 @@ Keep the comparison at `docs/comparison.md` focused on operator decisions. Compa
 
 Maintain the rubric, full scorecards, Registry inventory, dated findings, and evidence history in `maintainers/comparison-audit.md`. Point coverage, evidence, and migration-accounting checks at that record. Keep it available by source link and outside the published portal content, packaged guides, documentation search, and full-text export. When refreshing an audit, update the public guide if the practical tradeoff has changed.
 
+Keep the migration guide focused on selecting a source release, interpreting the generated plan, and verifying the switch. Maintain release-specific mappings in the migration catalog and field-level instructions in the relevant tool reference.
+
 ## Development
 
 Target Node.js 22 or newer and TypeScript ESM. Keep production dependencies small and pinned exactly. Use native fetch for Discord REST calls.
