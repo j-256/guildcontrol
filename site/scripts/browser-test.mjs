@@ -31,6 +31,7 @@ const TEST_PATHS = [
   "/understand/boundaries/",
   "/understand/comparison/",
   "/understand/privacy/",
+  "/understand/project-overview/",
   "/understand/safety-decisions/",
   "/reference/",
   "/reference/capabilities/foundations/safety-model/",
@@ -174,6 +175,11 @@ async function main() {
       await page.getByRole("link", { name: "Get a verified read" }).click()
       await page.waitForURL(`${BASE_URL}/start/getting-started/`)
       assert.equal(await page.getByRole("heading", { level: 1 }).innerText(), "Getting started: first verified Discord read")
+
+      await page.getByRole("link", { name: "recovery ladder", exact: true }).click()
+      await page.waitForURL(`${BASE_URL}/start/manual-setup/#recovery-ladder`)
+      await page.getByRole("link", { name: "complete the first read", exact: true }).click()
+      await page.waitForURL(`${BASE_URL}/start/getting-started/#complete-the-first-read`)
 
       reportProgress("checking migration and search")
       await page.goto(`${BASE_URL}/start/migration/`, { waitUntil: "networkidle" })

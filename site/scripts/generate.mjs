@@ -278,15 +278,9 @@ const SECURITY_GROUPS = Object.freeze([
 
 const FULL_DOCUMENTS = Object.freeze([
   {
-    description: "The complete project overview, quick start, capability map, safety model, trust model, and architecture",
+    description: "List the channels your bot can see, explore common tasks, and understand write approvals",
     route: "understand/project-overview",
     source: "README.md",
-  },
-  {
-    description: "Create an owner-managed bot and complete one verified read through a compatible MCP host",
-    route: "start/manual-setup",
-    source: "docs/getting-started.md",
-    title: "Advanced manual setup and verification",
   },
   {
     description: "Map an audited GuildControl MCP release into least-privilege setup, policy, verification, and retirement steps",
@@ -456,6 +450,34 @@ function splitMarkdown(markdown, source) {
     }
   })
   return { intro, sections, title: h1[0].title }
+}
+
+function setupGuidePages(source, markdown) {
+  const { lines, headings } = markdownHeadings(markdown, source)
+  const manualStart = headings.find(({ depth, title }) => depth === 2 && title === "Manual setup")
+  invariant(manualStart, "Setup guide is missing its manual setup section")
+
+  const guided = "start/getting-started"
+  const manual = "start/manual-setup"
+  const anchors = new Map(headings.map(({ anchor, index }) => [
+    anchor,
+    { fragment: anchor, route: index < manualStart.index ? guided : manual },
+  ]))
+  const pages = [
+    {
+      description: "Connect your bot to a local MCP host and list the channels it can see",
+      markdown: lines.slice(0, manualStart.index).join("\n"),
+      route: guided,
+      source,
+    },
+    {
+      description: "Choose a preset, install the bot, connect your host, and diagnose setup failures",
+      markdown: ["# Advanced manual setup and verification", ...lines.slice(manualStart.index)].join("\n"),
+      route: manual,
+      source,
+    },
+  ]
+  return { anchors, pages }
 }
 
 function frontmatter({ description, editUrl, hidden = false, order, title }) {
@@ -728,10 +750,15 @@ async function main() {
     SECURITY_GROUPS.flatMap(({ titles }) => titles.map((title) => [title, `security/details/${stableRouteSlug(title)}`])),
   )
 
+  const guideSource = "docs/getting-started.md"
+  const guide = setupGuidePages(guideSource, sourceContents.get(guideSource).toString("utf8"))
+  const documents = [...FULL_DOCUMENTS, ...guide.pages]
   const sourceRoutes = new Map(FULL_DOCUMENTS.map(({ route, source }) => [source, route]))
+  sourceRoutes.set(guideSource, guide.pages[0].route)
   sourceRoutes.set("docs/reference.md", "reference")
   sourceRoutes.set("SECURITY.md", "security")
   const anchorRoutes = new Map([
+    [guideSource, guide.anchors],
     ["docs/reference.md", sectionAnchorRoutes(reference.sections, (title) => referenceRoutes.get(title))],
     ["SECURITY.md", sectionAnchorRoutes(security.sections, (title) => securityRoutes.get(title))],
   ])
@@ -743,8 +770,8 @@ async function main() {
     rm(PUBLIC_ROOT, { force: true, recursive: true }),
   ])
 
-  for (const document of FULL_DOCUMENTS) {
-    const markdown = sourceContents.get(document.source).toString("utf8")
+  for (const document of documents) {
+    const markdown = document.markdown ?? sourceContents.get(document.source).toString("utf8")
     const parsed = markdownHeadings(markdown, document.source)
     const h1 = parsed.headings.filter(({ depth }) => depth === 1)
     invariant(h1.length === 1, `${document.source} must contain exactly one level-one heading`)
@@ -848,7 +875,7 @@ async function main() {
     `Package: ${packageJson.name}@${packageJson.version}`,
     `Repository: ${REPOSITORY_URL}`,
     "",
-    "Canonical public documents follow in source order. GuildControl MCP is local owner-managed stdio software. Keep credentials in a caller-owned secret source, start read-only, and treat every write as a reviewed workflow.",
+    "Canonical public documents follow in source order. GuildControl MCP is local owner-managed stdio software. Keep credentials in a caller-owned secret source, start read-only, and require host approval for writes. Destructive and administrative changes also require a fresh plan and signed confirmation.",
     "",
     ...fullSources.flatMap((source) => [
       `===== SOURCE: ${source} =====`,
@@ -864,7 +891,7 @@ async function main() {
   const generatedFiles = [
     ...await collectFiles(join(CONTENT_ROOT, "reference", "capabilities")),
     ...await collectFiles(join(CONTENT_ROOT, "security", "details")),
-    ...FULL_DOCUMENTS.map(({ route }) => pageFile(route)),
+    ...documents.map(({ route }) => pageFile(route)),
     pageFile("security/index"),
     ...await collectFiles(PUBLIC_ROOT),
     join(SITE_DIRECTORY, "public", "llms.txt"),

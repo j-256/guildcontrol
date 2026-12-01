@@ -57,7 +57,6 @@ const DOCUMENTATION_BUILD_PATHS = Object.freeze([
   "site/src/content/docs/operate/index.mdx",
   "site/src/content/docs/reference/index.mdx",
   "site/src/content/docs/start/choose.mdx",
-  "site/src/content/docs/start/getting-started.mdx",
   "site/src/content/docs/understand/safety.mdx",
   "site/src/pages/404.astro",
   "site/src/styles/custom.css",
