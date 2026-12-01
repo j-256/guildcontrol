@@ -438,7 +438,6 @@ function expectedThreadType(
   parentType: number,
 ): number {
   if (mode === "standalone-private") return DISCORD_CHANNEL_TYPES.privateThread
-  if (mode === "standalone-public") return DISCORD_CHANNEL_TYPES.publicThread
   return parentType === DISCORD_CHANNEL_TYPES.announcement
     ? DISCORD_CHANNEL_TYPES.announcementThread
     : DISCORD_CHANNEL_TYPES.publicThread
@@ -580,14 +579,13 @@ function assertExactParent(
   channelId: string,
   mode: ThreadCreationMode,
 ): DiscordChannel {
-  const supported: readonly number[] = mode === "from-message"
-    ? [DISCORD_CHANNEL_TYPES.announcement, DISCORD_CHANNEL_TYPES.text]
-    : [DISCORD_CHANNEL_TYPES.text]
+  const supported = channel.type === DISCORD_CHANNEL_TYPES.text
+    || (channel.type === DISCORD_CHANNEL_TYPES.announcement && mode !== "standalone-private")
   if (
     channel.id !== channelId
     || !validSnowflake(channel.id)
     || !validSnowflake(channel.guild_id)
-    || !supported.includes(channel.type)
+    || !supported
     || typeof channel.name !== "string"
     || channel.name.length < 1
     || channel.name.length > DISCORD_LIMITS.channelNameCharacters

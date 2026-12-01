@@ -7161,10 +7161,11 @@ function assertCreateThreadWithoutMessageInput(
   if (
     input.type !== DISCORD_CHANNEL_TYPES.publicThread
     && input.type !== DISCORD_CHANNEL_TYPES.privateThread
+    && input.type !== DISCORD_CHANNEL_TYPES.announcementThread
   ) {
     throw new RangeError("Discord standalone thread type is not supported")
   }
-  if (input.type === DISCORD_CHANNEL_TYPES.publicThread) {
+  if (input.type !== DISCORD_CHANNEL_TYPES.privateThread) {
     if (input.invitable !== undefined) {
       throw new RangeError("Discord public thread creation does not accept invitable")
     }

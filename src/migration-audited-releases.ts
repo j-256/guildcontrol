@@ -767,8 +767,8 @@ const PASYMPA_262_GROUPS = Object.freeze([
   {
     disposition: "review-required",
     id: "thread-creation",
-    instruction: "Use the separate reviewed message-anchored, standalone public, or standalone private creation plan. Set auto-archive and private-thread invitation policy explicitly where the intended defaults matter. Source member_ids is a follow-up sequence: use exact readback of the created thread, then independently review each member addition. Do not treat source progress or remaining IDs as execution authority.",
-    outcome: "Public, announcement, and private thread creation",
+    instruction: "Use reviewed message-anchored or standalone public creation in text and announcement channels. Standalone private creation uses text parents only. Set auto-archive and private-thread invitation policy explicitly where the intended defaults matter. Verify the created thread before independently reviewing each exact member addition. Source progress and remaining IDs carry no target execution authority.",
+    outcome: "Message-anchored and standalone thread creation",
     recipes: [],
     sourceNames: ["discord_create_thread"],
     targetTools: ["execute_thread_change", "execute_thread_creation", "get_thread_state", "plan_thread_change", "plan_thread_creation"],

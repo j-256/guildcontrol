@@ -443,6 +443,51 @@ test("existing anchored threads are deterministic no-ops without reservations or
   assert.equal(state.events.some((event) => event.startsWith("discord:create")), false)
 })
 
+test("standalone public creation uses the announcement thread type and exact readback", async () => {
+  const created = thread({
+    id: STANDALONE_ID,
+    type: DISCORD_CHANNEL_TYPES.announcementThread,
+  })
+  const { service, state } = fixture({
+    state: {
+      parent: parent({ type: DISCORD_CHANNEL_TYPES.announcement }),
+      readback: created,
+      response: created,
+      roles: [
+        role(GUILD_ID, 0n, 0),
+        role(BOT_ROLE_ID, DISCORD_PERMISSIONS.VIEW_CHANNEL | DISCORD_PERMISSIONS.CREATE_PUBLIC_THREADS, 1),
+      ],
+    },
+  })
+  const request = privateRequest({
+    mode: "standalone-public",
+    operationKey: "thread-announcement-operation-0001",
+  })
+  const plan = await service.plan(APPLICATION_ID, BOT_ID, request)
+  const result = await service.execute(APPLICATION_ID, BOT_ID, request, plan.digest)
+
+  assert.equal(plan.target.threadType, DISCORD_CHANNEL_TYPES.announcementThread)
+  assert.equal(plan.target.sourceMessageId, null)
+  assert.equal(result.status, "completed")
+  assert.equal(result.threadId, STANDALONE_ID)
+  assert.equal(result.readbackMatched, true)
+  assert.deepEqual(state.standaloneInput, {
+    autoArchiveDuration: 1_440,
+    name: "Reviewed thread",
+    rateLimitPerUser: 5,
+    type: DISCORD_CHANNEL_TYPES.announcementThread,
+  })
+  assert.equal(state.events.includes("discord:get-message"), false)
+  assert.deepEqual(state.events.slice(-6), [
+    "operation:reserve",
+    "activity:pending",
+    "discord:create-standalone",
+    `discord:get-channel:${STANDALONE_ID}`,
+    "operation:completed",
+    "activity:completed",
+  ])
+})
+
 test("private creation journals content-free intent before one exact write and readback", async () => {
   const privateThread = thread({
     id: STANDALONE_ID,

@@ -5467,13 +5467,16 @@ test("Discord client sends exact non-retried anchored and standalone thread cont
         reason: new Headers(init?.headers).get("X-Audit-Log-Reason"),
         url: String(input),
       })
+      const response = [
+        { id: "300", name: "Anchored", type: 11 },
+        { id: "301", name: "Private", type: 12 },
+        { id: "302", name: "Announcement", type: 10 },
+      ][requests.length - 1]
       return jsonResponse({
+        ...response,
         guild_id: "100",
-        id: requests.length === 1 ? "300" : "301",
-        name: requests.length === 1 ? "Anchored" : "Private",
         owner_id: "400",
         parent_id: "200",
-        type: requests.length === 1 ? 11 : 12,
       })
     },
     observer: recordingObserver(records),
@@ -5492,6 +5495,12 @@ test("Discord client sends exact non-retried anchored and standalone thread cont
     rateLimitPerUser: 30,
     type: 12,
   }, "Reviewed private thread")
+  await client.createThreadWithoutMessage("200", {
+    autoArchiveDuration: 1_440,
+    name: "Announcement",
+    rateLimitPerUser: 0,
+    type: 10,
+  }, "Reviewed announcement thread")
 
   assert.deepEqual(requests, [{
     body: {
@@ -5513,9 +5522,20 @@ test("Discord client sends exact non-retried anchored and standalone thread cont
     method: "POST",
     reason: "Reviewed%20private%20thread",
     url: `${API_BASE_URL}/channels/200/threads`,
+  }, {
+    body: {
+      auto_archive_duration: 1_440,
+      name: "Announcement",
+      rate_limit_per_user: 0,
+      type: 10,
+    },
+    method: "POST",
+    reason: "Reviewed%20announcement%20thread",
+    url: `${API_BASE_URL}/channels/200/threads`,
   }])
   assert.deepEqual(records.map((record) => record.operation), [
     "create_thread_from_message",
+    "create_thread_without_message",
     "create_thread_without_message",
   ])
   assert.equal(records.every((record) => record.retries === 0), true)
@@ -5558,11 +5578,15 @@ test("Discord client validates exact thread inputs before fetching", () => {
     /auto-archive/,
   )
   assert.throws(
-    () => client.createThreadWithoutMessage("200", { ...standalone, type: 10 }, "reviewed"),
+    () => client.createThreadWithoutMessage("200", { ...standalone, type: 0 }, "reviewed"),
     /type is not supported/,
   )
   assert.throws(
     () => client.createThreadWithoutMessage("200", { ...standalone, invitable: false }, "reviewed"),
+    /public thread creation does not accept invitable/,
+  )
+  assert.throws(
+    () => client.createThreadWithoutMessage("200", { ...standalone, type: 10, invitable: false }, "reviewed"),
     /public thread creation does not accept invitable/,
   )
   assert.throws(
