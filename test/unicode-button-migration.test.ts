@@ -29,7 +29,7 @@ test("Cappyeo ButtonBase source variants and Orygn guild-media have distinct mig
     assert.match(mapping.instruction, /Cappyeo's ButtonBase[^.]*id-only[^.]*animated[^.]*unfinished/u)
     assert.match(mapping.instruction, /Orygn's guild-message media[^.]*layoutFormat:media/u)
   }
-  const docs = await readFile(new URL("../docs/migration.md", import.meta.url), "utf8")
+  const docs = await readFile(new URL("../docs/reference.md", import.meta.url), "utf8")
   assert.match(docs, /Cappyeo's `ButtonBase`[^.]*id-only[^.]*animated[^.]*unfinished/u)
   assert.match(docs, /^Orygn's guild-message media[^.]*layoutFormat: "media"/mu)
 })
