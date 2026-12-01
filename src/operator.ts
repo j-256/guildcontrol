@@ -4614,7 +4614,7 @@ async function inspectSmokeClient(
         throw new Error(`MCP ${toolset} toolset discovery smoke call failed`)
       }
     }
-    listed = await client.listTools()
+    listed = await client.listTools(undefined, { cacheMode: "refresh" })
   }
   assertExactCatalog(
     listed.tools.map(({ name }) => name),
