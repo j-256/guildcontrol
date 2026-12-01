@@ -153,6 +153,8 @@ test("built documentation has complete local navigation and no remote runtime as
   )
   assert.match(comparisonMarkup, /Cappyeo's /u)
   assert.doesNotMatch(comparisonMarkup, /Cappyeo\u2019s /u)
+  assert.match(comparisonMarkup, /Sources and methodology/u)
+  assert.doesNotMatch(comparisonMarkup, /Head-to-head matrix/u)
 
   const htmlByFile = new Map()
   for (const file of htmlFiles) htmlByFile.set(file, await readFile(file, "utf8"))
@@ -222,6 +224,7 @@ test("published machine-readable artifacts preserve credential-free evidence", a
   assert.match(llms, new RegExp(`${packageJson.name.replace("/", "\\/")}@${packageJson.version}`, "u"))
   assert.match(llms, /\/start\/migration\//u)
   const llmsFull = await readFile(join(DIST_DIRECTORY, "llms-full.txt"), "utf8")
+  assert.doesNotMatch(llmsFull, /## Head-to-head matrix|===== SOURCE: maintainers\//u)
   assert.match(llmsFull, /===== SOURCE: docs\/migration\.md =====/u)
   assert.match(llmsFull, /===== SOURCE: docs\/safety-usability\.md =====/u)
   const unpinnedPackage = new RegExp(`${packageJson.name.replace("/", "\\/")}@latest\\b`, "u")

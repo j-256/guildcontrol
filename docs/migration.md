@@ -1,8 +1,8 @@
 # Migrate from another Discord MCP
 
-[Getting started](getting-started.md) | [Field comparison](comparison.md) | [Complete reference](reference.md) | [Privacy policy](../PRIVACY.md) | [Support](../SUPPORT.md)
+[Getting started](getting-started.md) | [Compare Discord MCP servers](comparison.md) | [Complete reference](reference.md) | [Privacy policy](../PRIVACY.md) | [Support](../SUPPORT.md)
 
-GuildControl MCP can produce an inventory-backed, release-scoped switching plan for every competitor in the scored local comparison and retains the audited versions offered by previous published GuildControl releases. The planner maps audited source tools into operator outcomes, then routes each outcome to this connector's least-privilege presets, additive recipes, exact target tools, and reviewed lifecycles. Complete source-name accounting does not certify argument, field, default, return-shape, or execution equivalence; reconstruct each intended operation and retain the documented qualifications.
+GuildControl can generate a switching plan for each source release in its migration catalog. The planner maps audited source tools into operator outcomes, then routes each outcome to this connector's least-privilege presets, additive recipes, exact target tools, and reviewed lifecycles. Rebuild each request from its intended outcome. Matching a tool name alone does not establish that arguments, defaults, results, or execution behavior carry over.
 
 `migrate plan` reads only bundled public migration evidence. It does not scan another checkout, read an existing policy or MCP host file, resolve a credential, contact a network or Discord endpoint, rewrite prompts or arguments, or change anything. Source environment variables never become an alternate policy interface. The only environment value shown in staged commands is a non-secret reference to the bot-token variable selected by a new schema-v2 configuration file.
 
@@ -49,7 +49,7 @@ The catalog contains these immutable source IDs:
 | `thestreamcode@0.2.0` | Exact tagged runtime source; runtime equivalence to the distinct npm publishing source was checked | `channel-reader` |
 | `willuhm@1.1.1` | Public version tag resolved to a commit-pinned source snapshot | `channel-reader` |
 
-This table describes the catalog built from this source revision. The [field comparison](comparison.md) scores the latest audited release of each competitor, while older rows here preserve release-exact planning for source versions offered by published GuildControl releases. An installed package may have a different catalog; use its `migrate list` output to select a supported ID.
+See [how GuildControl compares to other Discord MCP servers](comparison.md) for examples of tasks you can carry over. Use the table above to match your installed source release. Run `migrate list` with your installed package to see the source IDs it supports.
 
 Each entry includes its Registry identity, commit-pinned evidence URL, audit fidelity, complete source-tool inventory digest, mapping summary, limitations, and manifest digest. Untagged evidence stays visibly weaker; the planner does not turn a version-matching public source snapshot into a tagged-source claim.
 
@@ -122,7 +122,7 @@ Qungtai's `discord_search_threads` has a separate `search_threads` mapping with 
 
 ## Release-specific differences
 
-The [completed comparable-release audits](comparison.md#current-comparable-release-audits) record both useful source capabilities and the limits of replacement. Exact source names, supported target routes, unsupported fields, and trust changes appear in each generated plan. `review-required` may cover a deliberately narrower reauthored payload; inspect its instructions before treating a grouped source tool as fully replaceable.
+Exact source names, supported target routes, unsupported fields, and trust changes appear in each generated plan. `review-required` may cover a deliberately narrower reauthored payload; inspect its instructions before treating a grouped source tool as fully replaceable.
 
 For Cappyeo 0.34.1, the inventory includes progressive wrappers, the architecture alias, and optional Event tools, not only the canonical catalog. Older published source IDs remain available with their earlier inventory scope; use the new audited ID for the complete conditional union. Progressive wrappers become outcome discovery followed by canonical typed calls. Target discovery adds finite local Vietnamese, Korean, Japanese, Chinese, Spanish, French, German, and Portuguese management vocabulary with bounded lexical evidence. It retains canonical names, argument schemas, configured workflow companions, and runtime authority; it does not port the source statistical language-hint model or establish full-sentence relevance parity. Unrecognized or fully redacted queries enable nothing, while an omitted query can browse an explicit filter. The architecture entry point requires a newly authored supported blueprint and grants no model generation or execution authority. Generic workflows, existing-guild convergence and selective restore, MCP Tasks execution, durable Event delivery and accepted-event-bound replies have no complete target equivalent. Host-side tool sequences and separately reviewed message or DM workflows do not port their durable execution state or delivery guarantees.
 
@@ -239,10 +239,6 @@ If HTML creation reports that the target exists, move the existing file or choos
 If planning reports a missing target tool, stop and run `guildctl catalog --check --json`. The installed package and migration manifest do not describe the same production contract. Reinstall one exact package release rather than editing the plan.
 
 If setup or live verification fails, use the [recovery ladder](getting-started.md#recovery-ladder). Do not broaden Discord permissions, add policy environment variables, paste a token into static host configuration, or skip the exact failing layer.
-
-## Evidence maintenance
-
-The [field comparison](comparison.md#migration-planning-head-to-head) scores the latest audited source releases and records the remaining differences. Tests require the migration catalog to cover every Registry link in the scored local release table, retain the source IDs offered by published GuildControl releases, match every source inventory to its audited digest, and assign every source tool to one outcome group. A newly audited source release needs a source audit, manifest, and documentation update. Update the scored comparison when that release becomes the latest audited version; keep older supported manifests available.
 
 ## Existing Codex launcher maintenance
 

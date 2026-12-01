@@ -64,7 +64,7 @@ npm --prefix site run security:check
 npm --prefix site run verify
 ```
 
-Run `npm --prefix site run test:evidence-links` after changing the field comparison or its external sources. Scheduled CI repeats that network-dependent check; every pull request still verifies deterministic generation, local navigation and fragments, runtime asset privacy, browser behavior, responsive layout, search, and accessibility without depending on third-party availability.
+Record scored releases and their evidence in the [maintainer audit](https://github.com/j-256/guildcontrol/blob/main/maintainers/comparison-audit.md). Update the [connector comparison](docs/comparison.md) when a finding changes an operator decision. Run `npm --prefix site run test:evidence-links` after changing either document or its citations. Scheduled CI repeats that network-dependent check; every pull request still verifies deterministic generation, local navigation and fragments, runtime asset privacy, browser behavior, responsive layout, search, and accessibility without depending on third-party availability.
 
 Live probes are exceptional, explicit, read-only by default, and limited to a bot and guild controlled by the person running them. Do not fetch message content unless the exact probe and review require it. Never attach raw live output to a public report; summarize fixed error categories and privacy-safe counts instead.
 

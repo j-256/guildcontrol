@@ -24,6 +24,14 @@ Never persist message content, attachment URLs, embeds, components, Discord audi
 
 Unsupported direct channel types remain opaque topology. Their presence alone must not block member-role changes, invite role grants, or role deletion. Preserve required authorization and modeled-risk checks, disclose exact partial analysis coverage in plans and confirmations, bind unsupported topology into freshness evidence, and retain discovered role references as deletion blockers. Never substitute a browser, user session, or user token for bot access.
 
+## Documentation audiences
+
+Write the README, portal guides, and packaged documentation for people evaluating, setting up, or operating GuildControl. Include a finding when it changes a reader's choice, action, or understanding of a limitation. Keep procedures and technical details in the guide or reference that owns the task.
+
+Keep the comparison at `docs/comparison.md` focused on operator decisions. Compare the same task across connectors and explain what the operator can review, verify, or recover. Keep the full inventory of closable gaps in the audit. Name the release and link the supporting source beside each competitor claim. Describe where alternatives fit, preserve uncertainty about unverified behavior, and distinguish a released version from a source-head observation.
+
+Maintain the rubric, full scorecards, Registry inventory, dated findings, and evidence history in `maintainers/comparison-audit.md`. Point coverage, evidence, and migration-accounting checks at that record. Keep it available by source link and outside the published portal content, packaged guides, documentation search, and full-text export. When refreshing an audit, update the public guide if the practical tradeoff has changed.
+
 ## Development
 
 Target Node.js 22 or newer and TypeScript ESM. Keep production dependencies small and pinned exactly. Use native fetch for Discord REST calls.
