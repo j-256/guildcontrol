@@ -30,7 +30,7 @@ const document = createConnectorConfigDocument({
   guildIds: [GUILD_ID],
   name: "spawned-smoke",
   toolsets: ["connector"],
-  toolSurface: "full",
+  toolSurface: "progressive",
 })
 const config = loadConnectorConfigDocument(document, process.env)
 if (config.token === "spawned-stdio-private-token") {

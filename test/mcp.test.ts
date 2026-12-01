@@ -42136,6 +42136,49 @@ test("MCP stdio entrypoint negotiates modern catalogs without stdout noise", asy
   assert.doesNotMatch(diagnostics, new RegExp(TOKEN))
 })
 
+test("MCP stdio progressive tools remain fresh after discovery", async (context) => {
+  const configFile = await stdioConfigFile(context, {
+    toolsets: ["guilds"],
+    toolSurface: "progressive",
+  })
+  const transport = new StdioClientTransport({
+    args: ["--import", "tsx", "src/cli.ts", "serve", "--config", configFile],
+    command: process.execPath,
+    env: { [STDIO_TOKEN_VARIABLE]: TOKEN },
+    stderr: "pipe",
+  })
+  const client = new Client(
+    { name: "guildcontrol-progressive-stdio-test", version: "1.0.0" },
+    {
+      defaultCacheTtlMs: CATALOG_CACHE_TTL_MS,
+      versionNegotiation: { mode: { pin: "2026-07-28" } },
+    },
+  )
+  context.after(() => client.close())
+  await client.connect(transport)
+
+  const initial = await client.listTools()
+  assert.deepEqual(
+    initial.tools.map(({ name }) => name).sort(),
+    [...MCP_ALWAYS_AVAILABLE_TOOL_NAMES].sort(),
+  )
+  const discovery = await client.callTool({
+    arguments: { query: "list_channels" },
+    name: MCP_DISCOVERY_TOOL_NAME,
+  })
+  assert.equal(discovery.isError, undefined)
+  assert.equal(structuredContent(discovery).refreshToolsList, true)
+
+  const updated = await client.listTools()
+  assert.deepEqual(
+    updated.tools.map(({ name }) => name).sort(),
+    [...MCP_ALWAYS_AVAILABLE_TOOL_NAMES, "list_channels"].sort(),
+  )
+  assert.equal(initial.ttlMs, 0)
+  assert.equal(updated.ttlMs, 0)
+  assert.equal(updated.cacheScope, "private")
+})
+
 test("MCP stdio entrypoint completes policy IDs for legacy clients", async (context) => {
   const configFile = await stdioConfigFile(context, {
     toolsets: ["connector", "messages"],

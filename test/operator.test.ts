@@ -6567,7 +6567,7 @@ test("MCP smoke negotiates the adapter, validates risk annotations, and calls st
   )
 })
 
-test("MCP smoke negotiates the stable protocol through a minimized spawned stdio process", async () => {
+test("MCP smoke expands progressive tools through a minimized spawned stdio process", async () => {
   const token = "spawned-stdio-smoke-token"
   const environment = {
     [SPAWNED_SMOKE_TOKEN_VARIABLE]: token,
@@ -6580,7 +6580,7 @@ test("MCP smoke negotiates the stable protocol through a minimized spawned stdio
     guildIds: [GUILD_ID],
     name: "spawned-smoke",
     toolsets: ["connector"],
-    toolSurface: "full",
+    toolSurface: "progressive",
   })
   const config = loadConnectorConfigDocument(document, environment)
   const report = await smokeNativeConnector({
@@ -6601,6 +6601,8 @@ test("MCP smoke negotiates the stable protocol through a minimized spawned stdio
   assert.equal(report.protocolVersion, "2026-07-28")
   assert.equal(report.serverName, "guildcontrol")
   assert.equal(report.serverVersion, "2.4.0")
+  assert.equal(report.toolSurface, "progressive")
+  assert.equal(report.readOnlyTools.includes("get_connector_status"), true)
   assert.equal(report.applicationId, APPLICATION_ID)
   assert.equal(report.botId, BOT_ID)
   assert.equal(report.toolsets.includes("connector"), true)

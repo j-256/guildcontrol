@@ -20927,7 +20927,9 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
         "resources/list": { cacheScope: "public", ttlMs: CATALOG_CACHE_TTL_MS },
         "resources/templates/list": { cacheScope: "public", ttlMs: CATALOG_CACHE_TTL_MS },
         "server/discover": { cacheScope: "public", ttlMs: CATALOG_CACHE_TTL_MS },
-        "tools/list": { cacheScope: "public", ttlMs: CATALOG_CACHE_TTL_MS },
+        ...(config.mcpToolSurface === "full"
+          ? { "tools/list": { cacheScope: "public", ttlMs: CATALOG_CACHE_TTL_MS } }
+          : {}),
       },
       capabilities: {
         extensions: {
