@@ -1413,7 +1413,7 @@ const ORATORIAN_GROUPS_120 = Object.freeze([
       case "channels-and-permissions":
         return {
           ...group,
-          instruction: "Use the separately reviewed structural, overwrite, or parent-sync lifecycle. Replace absolute positions with exact relative placement. Review a move and any subsequent parent synchronization separately without exposing an intermediate channel. New voice channels and generic thread or DM deletion are outside these target routes. Forum tag definitions use their own reviewed lifecycle. Revalidate each permission bit against target support.",
+          instruction: "Use the separately reviewed structural, overwrite, or parent-sync lifecycle. Replace absolute positions with exact relative placement. Review a move and any subsequent parent synchronization separately without exposing an intermediate channel. New voice channels and generic thread or DM deletion are outside these target routes. Forum tag definitions use their own reviewed lifecycle. The target cannot set a forum's default reaction emoji, sort order, or layout through channel creation or editing. Revalidate each permission bit against target support.",
           targetTools: [...group.targetTools, "audit_forum_tags", "plan_forum_tag_change", "execute_forum_tag_change"] as const,
         }
       case "messages-and-reactions":
@@ -1489,7 +1489,7 @@ const ORATORIAN_GROUPS_120 = Object.freeze([
   {
     disposition: "review-required",
     id: "bot-profile",
-    instruction: "Bind the verified current bot before planning global changes. Use the independent application-wide acknowledgement and a supported local image to set or clear a global avatar or banner. Use the current-bot nickname route for a supported guild nickname change. Per-guild avatar and banner edits and source image URLs or inline bytes have no target equivalent as supplied.",
+    instruction: "Bind the verified current bot and independently acknowledge application-wide scope before planning global changes. Use a supported local image for avatar or banner replacement. Clearing an image requires no local file. Use the current-bot nickname route for a supported guild nickname change. Per-guild avatar and banner edits and source image URLs or inline bytes have no target equivalent as supplied.",
     outcome: "Current bot global profile and guild-local nickname",
     recipes: [],
     sourceNames: ["discord_update_bot_guild_profile", "discord_update_bot_profile"],
