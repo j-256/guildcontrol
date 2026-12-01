@@ -806,6 +806,25 @@ const PASYMPA_262_GROUPS = Object.freeze([
   },
 ] as const satisfies readonly MigrationGroupDefinition[])
 
+const PASYMPA_270_GROUPS = Object.freeze(PASYMPA_262_GROUPS.map((group) => {
+  switch (group.id) {
+    case "messages-and-reactions":
+      return {
+        ...group,
+        instruction: "Use channel-reader for source reads and target-owned cursors. Use message-channel for plain sends or own-message edits, and channel-publisher for broader reaction and embed outcomes. Use transient exact attachment reads, and route a supported file send or reply through reviewed local-file delivery for one exact file with optional plain text. Multi-file and combined embed-and-file publication have no equivalent in that workflow. Keep deletion, pins, forwarding, and crossposts on their reviewed routes. Reauthor requests against target schemas.",
+        targetTools: [...group.targetTools, "execute_attachment_message", "plan_attachment_message"] as const,
+      }
+    case "forums":
+      return {
+        ...group,
+        instruction: "Inspect exact channels, posts, threads, and tags, then select the reviewed forum-post or tag workflow. The native forum opener uses plain text and supported tags. An opener containing files has no equivalent. In an existing eligible scoped thread, review supported replies using one exact local file per request. Combined forum payloads and unsupported metadata fields require reauthoring.",
+        targetTools: [...group.targetTools, "execute_attachment_message", "plan_attachment_message"] as const,
+      }
+    default:
+      return group
+  }
+})) satisfies readonly MigrationGroupDefinition[]
+
 const PR5IAS_GROUPS = Object.freeze([
   {
     disposition: "intentionally-excluded",
@@ -1474,6 +1493,25 @@ export const AUDITED_MIGRATION_SOURCE_DEFINITIONS = Object.freeze([
     registryUrl: "https://registry.modelcontextprotocol.io/v0.1/servers/io.github.PaSympa%2Fdiscord-mcp/versions/2.6.2",
     sourceTools: Object.freeze(PASYMPA_262_GROUPS.flatMap((group) => [...group.sourceNames]).sort()),
     version: "2.6.2",
+  },
+  {
+    auditFidelity: "tagged-source",
+    auditedInventoryDigest: "sha256:9b9fae6e3de52626618e64fb238e937149aa71d509b955e75ad4da93efc59d34",
+    baselinePreset: "channel-reader",
+    evidenceUrl: "https://github.com/PaSympa/discord-mcp/tree/db8ac5c0decd58491f80996f3b150f3eb7695e90",
+    groups: PASYMPA_270_GROUPS,
+    id: "pasympa@2.7.0",
+    limitations: [
+      "Registered names match 2.6.2. The source command-line toolset and read-only options select an existing callable surface and grant no target authority.",
+      "Reauthor an eligible source file send or reply as a reviewed single local-file request. Source inline bytes, multi-file bodies, spoiler controls, and compound embed, forum-opener, or webhook uploads do not carry over.",
+      "Source nonces, confirmation dialogs, progress, and timeout outcomes are source evidence only. Review the exact target operation independently.",
+      "Membership-screening forms, DM embeds, and thread deletion have no equivalent target lifecycle.",
+    ],
+    product: "PaSympa",
+    registryName: "io.github.PaSympa/discord-mcp",
+    registryUrl: "https://registry.modelcontextprotocol.io/v0.1/servers/io.github.PaSympa%2Fdiscord-mcp/versions/2.7.0",
+    sourceTools: Object.freeze(PASYMPA_270_GROUPS.flatMap((group) => [...group.sourceNames]).sort()),
+    version: "2.7.0",
   },
   {
     auditFidelity: "tagged-source",
