@@ -32,6 +32,13 @@ test("audited plaintext DM editor maps caption-only replacement separately from 
   assert.match(mapping.instruction, /preserv.*embed.*reply/u)
   assert.ok(mapping.targetTools.includes("plan_direct_message_change"))
   assert.ok(mapping.targetTools.includes("verify_direct_message_change"))
-  const historical = MIGRATION_SOURCE_DEFINITIONS.filter(row => row.id !== "pasympa@2.4.0")
-  assert.ok(historical.every(row => !row.groups.some(group => group.instruction.includes("embed-caption"))))
+  const captionSources = MIGRATION_SOURCE_DEFINITIONS.filter(source =>
+    source.groups.some(group => group.instruction.includes("embed-caption")),
+  )
+  assert.deepEqual(captionSources.map(source => source.id).sort(),
+    ["pasympa@2.4.0", "pasympa@2.6.2", "pasympa@2.7.0"])
+  for (const source of captionSources) {
+    assert.equal(source.groups.find(group => group.sourceNames?.includes("discord_edit_dm"))?.instruction,
+      mapping.instruction)
+  }
 })

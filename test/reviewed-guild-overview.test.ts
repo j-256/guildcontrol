@@ -453,15 +453,17 @@ test("server overview output validation binds aggregate arithmetic and exact aut
   }
 })
 
-test("server overview migration is qualified for the latest audited PaSympa release", () => {
+test("server overview migration qualifies each audited PaSympa server-stats contract", () => {
   const sources = MIGRATION_SOURCE_DEFINITIONS.filter(row => row.product === "PaSympa")
-  const latest = sources.find(row => row.id === "pasympa@2.4.0")
-  const mapping = latest?.groups.find(row => row.sourceNames?.includes("discord_get_server_stats"))
-  assert.deepEqual(mapping?.sourceNames, ["discord_get_server_stats"])
-  assert.deepEqual(mapping?.targetTools, [TOOL])
-  assert.equal(mapping?.disposition, "review-required")
-  assert.match(mapping?.instruction ?? "", /approximate; optional member types.*intent\..*incomplete.*unknown.*active threads.*selected.*archived/iu)
-  assert.ok(sources.filter(row => row !== latest).every(row => !row.groups.some(group => group.targetTools.includes(TOOL))))
+  const mapped = sources.filter(source => source.groups.some(group => group.targetTools.includes(TOOL)))
+  assert.deepEqual(mapped.map(source => source.id).sort(), ["pasympa@2.4.0", "pasympa@2.6.2", "pasympa@2.7.0"])
+  for (const source of mapped) {
+    const mapping = source.groups.find(group => group.sourceNames?.includes("discord_get_server_stats"))
+    assert.deepEqual(mapping?.sourceNames, ["discord_get_server_stats"])
+    assert.deepEqual(mapping?.targetTools, [TOOL])
+    assert.equal(mapping?.disposition, "review-required")
+    assert.match(mapping?.instruction ?? "", /approximate; optional member types.*intent\..*incomplete.*unknown.*active threads.*selected.*archived/iu)
+  }
 })
 for (const protocol of ["2025-11-25", "2026-07-28"] as const) {
   test(`server overview SDK ${protocol} advertises and executes the strict privacy-minimized read`, async context => {

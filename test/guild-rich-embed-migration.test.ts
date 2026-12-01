@@ -19,7 +19,8 @@ test("guild rich migration covers the audited HTTP fields while keeping source p
     for (const field of ["titleUrl", "authorUrl", "authorIconUrl", "imageUrl", "thumbnailUrl", "footerIconUrl"]) assert.ok(group.instruction.includes(field))
     assert.match(group.instruction, /omitted caption preserves.*empty string clears/u)
     assert.match(group.instruction, /delivery:silent.*CREATE/u)
-    assert.match(group.instruction, /attachment references.*multipart.*remain unsupported/u)
+    assert.match(group.instruction, /embed-message tools accept no attachment references or multipart payloads/u)
+    assert.match(group.instruction, /with authored embeds and local files, use the separately reviewed files collection/u)
     assert.match(group.instruction, /reauthored.*not translated/u)
     for (const name of ["plan_embed_message", "execute_embed_message", "verify_embed_message"] as const) assert.ok(group.targetTools.includes(name))
   }

@@ -1605,6 +1605,7 @@ export interface PollVoterPageOptions extends RequestOptions {
 
 export interface CreateChannelFileMessageInput {
   content?: string
+  embeds?: readonly DiscordGuildRichEmbed[]
   files: readonly { bytes: Uint8Array; filename: string; description?: string }[]
   nonce: string
 }
@@ -8398,7 +8399,7 @@ function snapshotChannelFileMessageInput(value: CreateChannelFileMessageInput): 
       }
       return result
     }
-    const input = ownData(value, ["files", "nonce"], ["content"])
+    const input = ownData(value, ["files", "nonce"], ["content", "embeds"])
     if (utilTypes.isProxy(input.files) || !Array.isArray(input.files) || Object.getPrototypeOf(input.files) !== Array.prototype) throw new RangeError()
     const length = Object.getOwnPropertyDescriptor(input.files, "length")?.value as unknown
     if (typeof length !== "number" || !Number.isSafeInteger(length) || length < 1
@@ -8447,7 +8448,14 @@ function snapshotChannelFileMessageInput(value: CreateChannelFileMessageInput): 
         encodeURIComponent(file.description)
       }
     }
-    return { files, nonce: input.nonce, ...(content ? { content: content as string } : {}) }
+    const embeds = Object.hasOwn(input, "embeds") ? captureGuildRichEmbedValue(input.embeds) : undefined
+    if (Object.hasOwn(input, "embeds")) assertCompiledGuildRichEmbedLayout(embeds)
+    return {
+      files,
+      nonce: input.nonce,
+      ...(content ? { content: content as string } : {}),
+      ...(embeds === undefined ? {} : { embeds: embeds as readonly DiscordGuildRichEmbed[] }),
+    }
   } catch {
     throw new RangeError("Discord channel file message input is invalid")
   }
@@ -18496,6 +18504,7 @@ export class DiscordClient {
       attachments: snapshot.files.map((file, index) => ({ id: String(index), filename: file.filename,
         ...(file.description === undefined ? {} : { description: file.description }) })),
       ...(snapshot.content === undefined ? {} : { content: snapshot.content }),
+      ...(snapshot.embeds === undefined ? {} : { embeds: snapshot.embeds }),
       enforce_nonce: true,
       flags: 0,
       nonce: snapshot.nonce,

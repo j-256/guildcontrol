@@ -61,11 +61,16 @@ const VERSION_MATCH_EXCEPTIONS = Object.freeze([
   "src/migration-audited-releases.ts",
   "src/migration-manifests.ts",
   "test/cli.test.ts",
+  "test/direct-rich-embed-migration.test.ts",
+  "test/guild-rich-embed-migration.test.ts",
+  "test/guild-runtime-embed-migration.test.ts",
   "test/host-launcher-version.test.ts",
   "test/host-toml-launcher.test.ts",
   "test/migration-html.test.ts",
   "test/migration-planner.test.ts",
   "test/prepare-version.test.ts",
+  "test/reviewed-guild-overview.test.ts",
+  "test/reviewed-guild-resource-candidates.test.ts",
 ])
 const MUTATED_FILES = Object.freeze([
   ...PACKAGE_VERSION_FILES,

@@ -890,6 +890,14 @@ test("attachment publication readiness distinguishes own-message reads from exte
   assert.ok(requirement.configuration.policyPaths.includes("$.limits.attachmentMaxBytes"))
   assert.ok(requirement.discord.intents.some(value => value.name === "MESSAGE_CONTENT" && value.status === "conditional"))
   assert.ok(requirement.discord.permissions.includes("ATTACH_FILES"))
+  assert.ok(!requirement.configuration.policyPaths.includes("$.capabilities.embedMessages"))
+  assert.deepEqual(requirement.configuration.conditionalPolicyPaths, [
+    { case: "embeds is provided", policyPaths: ["$.capabilities.embedMessages", "$.scopes.embedMessageChannelIds"] },
+    { case: "authored embeds include HTTP(S) destinations", policyPaths: ["$.scopes.embedMessageOrigins"] },
+  ])
+  assert.ok(requirement.discord.conditions.some(value =>
+    value.case === "authored-embeds" && value.permissions.includes("EMBED_LINKS"),
+  ))
 })
 
 
