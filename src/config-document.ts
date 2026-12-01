@@ -9,7 +9,6 @@ import {
 } from "node:fs"
 import type { BigIntStats } from "node:fs"
 import {
-  dirname,
   isAbsolute,
   resolve,
 } from "node:path"
@@ -1709,12 +1708,6 @@ export function inspectConnectorConfigDocumentFile(
     ?? (typeof process.getuid === "function" ? process.getuid() : undefined)
   let handle: number | undefined
   try {
-    const parent = dirname(normalized)
-    if (realpathSync.native(parent) !== parent) {
-      throw new ConfigDocumentError(
-        "Configuration file path may use only one explicit final symlink",
-      )
-    }
     const beforeLink = lstatSync(normalized, { bigint: true })
     if (!beforeLink.isFile() && !beforeLink.isSymbolicLink()) {
       throw new ConfigDocumentError(
@@ -1723,12 +1716,10 @@ export function inspectConnectorConfigDocumentFile(
     }
     const canonical = realpathSync.native(normalized)
     const symbolicLink = beforeLink.isSymbolicLink()
-    if (!symbolicLink && canonical !== normalized) {
-      throw new ConfigDocumentError(
-        "Configuration file path may use only one explicit final symlink",
-      )
-    }
     const beforeTarget = lstatSync(canonical, { bigint: true })
+    if (!symbolicLink && !sameStableFileMetadata(beforeLink, beforeTarget)) {
+      throw new ConfigDocumentError("Configuration file target changed while it was opened")
+    }
     assertConfigDocumentFileMetadata(beforeTarget, { platform, processUserId })
     const noFollow = typeof fsConstants.O_NOFOLLOW === "number"
       ? fsConstants.O_NOFOLLOW

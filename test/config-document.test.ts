@@ -643,10 +643,9 @@ test("configuration file loading is canonical, bounded, and usable by the connec
 
   const linkedDirectory = join(file, "..", "linked-directory")
   await symlink(join(file, ".."), linkedDirectory)
-  assert.throws(
-    () => loadConnectorConfigDocumentFile(join(linkedDirectory, "guildcontrol.json")),
-    /only one explicit final symlink/,
-  )
+  const linkedDirectoryFile = join(linkedDirectory, "guildcontrol.json")
+  assert.deepEqual(loadConnectorConfigDocumentFile(linkedDirectoryFile), document())
+  assert.equal(inspectConnectorConfigDocumentFile(linkedDirectoryFile).targetFile, file)
 
   const dangling = join(file, "..", "dangling.json")
   await symlink(join(file, "..", "missing.json"), dangling)
