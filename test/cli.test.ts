@@ -5729,6 +5729,7 @@ test("CLI lists release-exact migration sources and renders complete plans with 
     "pasympa@2.2.0",
     "pasympa@2.4.0",
     "pasympa@2.6.2",
+    "pasympa@2.7.0",
     "pr5ias@1.1.1",
     "qungtai@0.2.0",
     "targeted-reader@1.0.0",

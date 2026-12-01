@@ -40,6 +40,7 @@ const AUDITED_SOURCE_IDS = [
   "orygn@2.2.2",
   "pasympa@2.4.0",
   "pasympa@2.6.2",
+  "pasympa@2.7.0",
   "pr5ias@1.1.1",
   "qungtai@0.2.0",
   "thestreamcode@0.2.0",
@@ -194,6 +195,16 @@ test("PaSympa 2.6.2 migration maps standalone announcement threads to reviewed p
   assert.equal(creation.disposition, "review-required")
   assert.match(creation.instruction, /standalone public creation in text and announcement channels/u)
   assert.match(creation.instruction, /Standalone private creation uses text parents only/u)
+})
+
+test("PaSympa 2.7.0 migration routes supported file sends through reviewed local attachment delivery", async () => {
+  const plan = await createMigrationPlan("pasympa@2.7.0")
+  const messages = plan.mappings.find(({ sourceTools }) => sourceTools.includes("discord_send_message"))
+
+  assert.ok(messages)
+  assert.equal(messages.disposition, "review-required")
+  assert.ok(messages.targetTools.includes("plan_attachment_message"))
+  assert.ok(messages.targetTools.includes("execute_attachment_message"))
 })
 
 test("every migration plan binds complete source accounting to the negotiated target catalog", async () => {
