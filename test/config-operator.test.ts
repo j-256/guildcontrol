@@ -213,6 +213,30 @@ test("configuration replacement preserves an explicit symlink and binds its reso
   assert.deepEqual(loadConnectorConfigDocumentFile(alternateTarget), original)
 })
 
+test("configuration creation and replacement use the resolved policy directory", async (context) => {
+  const root = await operatorRoot(context)
+  const alias = join(root, "linked-directory")
+  const file = join(alias, "guildcontrol.json")
+  const targetFile = join(root, "guildcontrol.json")
+  const original = document()
+  const replacement = document({ limits: { interactionMaxWritesPerMinute: 9 } })
+  await symlink(root, alias, "dir")
+
+  const created = await writeConnectorConfigDocumentFile(file, original)
+  assert.equal(created.targetFile, targetFile)
+  assert.equal(created.created, true)
+
+  const replaced = await writeConnectorConfigDocumentFile(file, replacement, {
+    expectedCurrent: original,
+    expectedTargetFile: targetFile,
+    overwrite: true,
+  })
+  assert.equal(replaced.targetFile, targetFile)
+  assert.equal(await readlink(alias), root)
+  assert.deepEqual(loadConnectorConfigDocumentFile(file), replacement)
+  assert.deepEqual(loadConnectorConfigDocumentFile(replaced.backupFile as string), original)
+})
+
 test("configuration replacement accepts hard links and atomically detaches only the selected path", async (context) => {
   const root = await operatorRoot(context)
   const managedFile = join(root, "managed-policy.json")
@@ -269,16 +293,9 @@ test("configuration publication respects directory safety and another writer's l
   if (process.platform !== "win32") {
     const linkedDirectory = join(root, "linked-directory")
     await symlink(root, linkedDirectory)
-    await assert.rejects(
-      () => writeConnectorConfigDocumentFile(
-        join(linkedDirectory, "guildcontrol.json"),
-        document(),
-      ),
-      /directory must not be a symbolic link/,
-    )
     await chmod(root, 0o722)
     await assert.rejects(
-      () => writeConnectorConfigDocumentFile(file, document()),
+      () => writeConnectorConfigDocumentFile(join(linkedDirectory, "guildcontrol.json"), document()),
       /must not be group or world writable/,
     )
     await chmod(root, 0o700)

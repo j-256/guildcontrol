@@ -447,6 +447,41 @@ test("configuration change review binds a policy symlink to its resolved target"
   assert.deepEqual(loadConnectorConfigDocumentFile(candidateFile), candidate)
 })
 
+test("configuration change rejects a retargeted policy directory", async (context) => {
+  const original = document()
+  const candidate = document({ name: "reviewed-bot" })
+  const root = await reviewRoot(context)
+  const candidateFile = join(root, "candidate.json")
+  await writeConnectorConfigDocumentFile(candidateFile, candidate)
+  const originalDirectory = join(root, "original")
+  const alternateDirectory = join(root, "alternate")
+  const alias = join(root, "linked-directory")
+  await mkdir(originalDirectory, { mode: 0o700 })
+  await mkdir(alternateDirectory, { mode: 0o700 })
+  const target = join(originalDirectory, "active.json")
+  const alternateTarget = join(alternateDirectory, "active.json")
+  await writeConnectorConfigDocumentFile(target, original)
+  await writeConnectorConfigDocumentFile(alternateTarget, original)
+  await symlink(originalDirectory, alias, "dir")
+  const linkedFile = join(alias, "active.json")
+  const plan = planConfigChange({ file: linkedFile, candidateFile })
+  assert.equal(plan.targetFile, target)
+
+  await rm(alias)
+  await symlink(alternateDirectory, alias, "dir")
+  await assert.rejects(
+    () => applyConfigChange({
+      candidateFile,
+      confirmation: "support-bot",
+      file: linkedFile,
+      planDigest: plan.planDigest,
+    }),
+    /stale or does not match/,
+  )
+  assert.deepEqual(loadConnectorConfigDocumentFile(target), original)
+  assert.deepEqual(loadConnectorConfigDocumentFile(alternateTarget), original)
+})
+
 test("configuration change apply requires exact fresh review and preserves the candidate", async (context) => {
   const original = document()
   const candidate = document({

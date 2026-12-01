@@ -567,6 +567,19 @@ async function withConfigLock<T>(
   return result as T
 }
 
+async function resolvePolicyDirectory(directory: string): Promise<string> {
+  try {
+    return await realpath(directory)
+  } catch (error) {
+    if (isNodeError(error, "ENOENT")) {
+      throw new ConfigDocumentError(
+        "Configuration directory was not found; create a canonical process-owned private directory before setup",
+      )
+    }
+    throw new ConfigDocumentError("Unable to resolve configuration directory", { cause: error })
+  }
+}
+
 export async function writeConnectorConfigDocumentFile(
   file: string,
   documentValue: ConnectorConfigDocument,
@@ -574,16 +587,18 @@ export async function writeConnectorConfigDocumentFile(
 ): Promise<ConfigWriteOutcome> {
   const requestedFile = resolveConnectorConfigFile(file)
   const requestedDirectory = dirname(requestedFile)
-  await assertConfigDirectory(requestedDirectory)
+  const resolvedDirectory = await resolvePolicyDirectory(requestedDirectory)
+  await assertConfigDirectory(resolvedDirectory)
+  const resolvedFile = resolve(resolvedDirectory, basename(requestedFile))
   const document = validateConnectorConfigDocumentPolicy(
     documentValue,
     { guidanceFile: requestedFile },
   )
-  const initiallyExists = await pathExists(requestedFile)
+  const initiallyExists = await pathExists(resolvedFile)
   const initialInspection = initiallyExists
-    ? inspectConnectorConfigDocumentFile(requestedFile)
+    ? inspectConnectorConfigDocumentFile(resolvedFile)
     : undefined
-  const targetFile = initialInspection?.targetFile ?? requestedFile
+  const targetFile = initialInspection?.targetFile ?? resolvedFile
   const targetDirectory = dirname(targetFile)
   const targetName = basename(targetFile)
   await assertConfigDirectory(targetDirectory)
@@ -596,7 +611,7 @@ export async function writeConnectorConfigDocumentFile(
     )
   }
   return withConfigLock(targetDirectory, targetName, async () => {
-    const exists = await pathExists(requestedFile)
+    const exists = await pathExists(resolvedFile)
     if (exists !== initiallyExists) {
       throw new ConfigDocumentError(exists
         ? "Configuration file was created by another operation"
@@ -607,7 +622,7 @@ export async function writeConnectorConfigDocumentFile(
       : undefined
     if (inspection && inspection.targetFile !== targetFile) {
       throw new ConfigDocumentError(
-        "Configuration file symlink was retargeted after inspection",
+        "Configuration file path was retargeted after inspection",
       )
     }
     let backupFile: string | undefined
@@ -648,6 +663,9 @@ export async function writeConnectorConfigDocumentFile(
     const temporary = await writeTemporaryConfig(targetDirectory, targetName, document)
     let published = false
     try {
+      if (await resolvePolicyDirectory(requestedDirectory) !== resolvedDirectory) {
+        throw new ConfigDocumentError("Configuration directory was retargeted after inspection")
+      }
       if (exists) {
         backupFile = resolve(
           targetDirectory,
@@ -717,7 +735,7 @@ export async function writeConnectorConfigDocumentFile(
     const verifiedInspection = inspectConnectorConfigDocumentFile(requestedFile)
     if (verifiedInspection.targetFile !== targetFile) {
       throw new ConfigDocumentError(
-        "Configuration file symlink changed during publication",
+        "Configuration file path changed during publication",
       )
     }
     const verified = validateConnectorConfigDocumentPolicy(verifiedInspection.document)
