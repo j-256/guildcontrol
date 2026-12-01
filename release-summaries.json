@@ -148,5 +148,16 @@
       "Expand exact-release migration inventories with explicit unsupported outcomes.",
       "Clarify competitor comparisons and verify the comparison data included in the package."
     ]
+  },
+  "2.4.0": {
+    "version": "2.4.0",
+    "paragraphs": [
+      "GuildControl MCP adds reviewed standalone public threads in announcement channels. This backward-compatible minor release also refreshes the Discord MCP comparison and migration catalog and updates a transitive dependency affected by a Windows command-injection advisory."
+    ],
+    "highlights": [
+      "Create a standalone public thread in an exact allowlisted announcement channel through the existing reviewed thread-creation workflow.",
+      "Generate release-specific migration plans for Oratorian 1.2.0, OrygnsCode 2.2.2, and PaSympa releases through 2.7.0.",
+      "Update cross-spawn to address CVE-2026-137199."
+    ]
   }
 }
