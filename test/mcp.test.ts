@@ -158,6 +158,7 @@ import type {
   ComponentMessageResult,
   ComponentMessageVerificationResult,
 } from "../src/component-message-service.js"
+import { normalizeGuildRichEmbedLayout } from "../src/guild-rich-embed.js"
 import type { GuildRuntimeEmbedMessageRequest } from "../src/guild-rich-embed-message-service.js"
 import type { CommunityActivityService } from "../src/community-activity-service.js"
 import {
@@ -6490,7 +6491,10 @@ function attachmentFilesPlan(
     permission: baseline.permission,
     schemaVersion: 1,
     status: "planned",
-    target: { content: request.content === "" || request.content === undefined ? null : request.content },
+    target: {
+      content: request.content || null,
+      ...(request.embeds ? { embeds: normalizeGuildRichEmbedLayout(request.embeds).embeds } : {}),
+    },
     totalBytes: files.reduce((total, file) => total + file.sizeBytes, 0),
     warnings: ["Metadata-only verification; no CDN byte or visual-order proof"],
   }
@@ -44734,6 +44738,42 @@ test("MCP attachment file collection signed state binds order metadata content a
     inputResponses: { confirm_attachment_message: { action: "accept", content: { approve: true } } },
   } }, specTypeSchemas.CallToolResult)
   assert.equal(structuredContent(accepted).status, "completed")
+  assert.equal(target.calls.attachmentExecute, 1)
+})
+
+test("MCP rich file review shows authored embeds and binds them to the signed request", async context => {
+  const target = await connectedModernStdioFixture(context)
+  const filePath = "/test/private-launch-deck.pdf"
+  const title = "Private announcement title"
+  const imageUrl = "https://images.invalid/private-announcement.png"
+  const input = {
+    channelId: CHANNEL_ID,
+    files: [{ filePath }, { filePath: "/test/second.txt" }],
+    embeds: [{ title, imageUrl }],
+    operationKey: ATTACHMENT_OPERATION_KEY,
+  }
+  const initial = await target.client.request({
+    method: "tools/call",
+    params: { name: "execute_attachment_message", arguments: input },
+  }, withInputRequired(specTypeSchemas.CallToolResult), { allowInputRequired: true })
+  assert.equal(initial.resultType, "input_required")
+  assert.ok(JSON.stringify(initial.inputRequests).includes(title))
+  assert.ok(JSON.stringify(initial.inputRequests).includes(imageUrl))
+  const { embeds: omitted, ...fileOnly } = input
+  const resume = (args: Record<string, unknown>) => target.client.request({
+    method: "tools/call",
+    params: {
+      name: "execute_attachment_message",
+      arguments: args,
+      requestState: initial.requestState,
+      inputResponses: { confirm_attachment_message: { action: "accept", content: { approve: true } } },
+    },
+  }, specTypeSchemas.CallToolResult)
+  for (const changed of [fileOnly, { ...input, embeds: [{ ...omitted[0], title: "Different" }] }]) {
+    assert.equal(structuredContent(await resume(changed)).status, "confirmation-invalid")
+  }
+  assert.equal(target.calls.attachmentExecute, 0)
+  assert.equal(structuredContent(await resume(input)).status, "completed")
   assert.equal(target.calls.attachmentExecute, 1)
 })
 

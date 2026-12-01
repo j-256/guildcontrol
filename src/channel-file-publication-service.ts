@@ -26,6 +26,16 @@ import {
   DiscordApiError,
 } from "./errors.js"
 import { EMBED_LAYOUT_LIMITS } from "./embed-layout.js"
+import {
+  compileNormalizedGuildRichEmbedLayout,
+  matchGuildRichEmbedResponse,
+  normalizeGuildRichEmbedLayout,
+  reviewGuildRichEmbedLayout,
+  reviewGuildRichEmbedPresentation,
+  snapshotGuildRichEmbedResponse,
+  type GuildRichEmbedInput,
+  type NormalizedGuildRichEmbedLayout,
+} from "./guild-rich-embed.js"
 import { InteractionLimiter } from "./interaction-limiter.js"
 import { isExplicitOffsetIso8601Timestamp } from "./iso-timestamp.js"
 import { discordMessageUrl } from "./normalize.js"
@@ -95,6 +105,7 @@ export interface ChannelFilePublicationRequest {
     description?: string
   }[]
   content?: string
+  embeds?: readonly GuildRichEmbedInput[]
   operationKey: string
 }
 export interface NormalizedChannelFilePublicationRequest {
@@ -102,6 +113,7 @@ export interface NormalizedChannelFilePublicationRequest {
   channelId: string
   files: { filePath: string; filename: string; description: string | null }[]
   content: string | null
+  embedLayout?: NormalizedGuildRichEmbedLayout
   operationKeyHash: string
 }
 export interface ChannelFilePublicationPlan {
@@ -132,7 +144,7 @@ export interface ChannelFilePublicationPlan {
     privateThreadAccess: "lookup-succeeded" | "not-applicable"
     requiredPermissionNames: DiscordPermissionName[]
   }
-  target: { content: string | null }
+  target: { content: string | null; embeds?: NormalizedGuildRichEmbedLayout["embeds"] }
   warnings: string[]
   schemaVersion: number
   status: "planned"
@@ -402,7 +414,7 @@ export function normalizeChannelFilePublicationRequest(
     !value ||
     typeof value !== "object" ||
     Array.isArray(value) ||
-    !exact(value, ["channelId", "files", "operationKey"], ["content"])
+    !exact(value, ["channelId", "files", "operationKey"], ["content", "embeds"])
   )
     throw new RangeError(
       "Channel file request requires exact channel files and operation key",
@@ -470,11 +482,16 @@ export function normalizeChannelFilePublicationRequest(
     plaintext(value.content)
     content = value.content === "" ? null : value.content
   }
+  const embedLayout = Object.hasOwn(value, "embeds")
+    ? normalizeGuildRichEmbedLayout(value.embeds)
+    : undefined
+  if (embedLayout) reviewGuildRichEmbedPresentation(embedLayout, content ?? "")
   return {
     mode: "files",
     channelId: value.channelId,
     files,
     content,
+    ...(embedLayout ? { embedLayout } : {}),
     operationKeyHash: operationKeyHash(value.operationKey as string),
   }
 }
@@ -680,6 +697,10 @@ function observedMessage(
       PREVIEW_BYTES
   )
     throw new EvidenceError("message")
+  if (request.embedLayout && !matchGuildRichEmbedResponse(
+    request.embedLayout,
+    snapshotGuildRichEmbedResponse(raw.embeds),
+  )) throw new EvidenceError("message")
   for (const key of [
     "message_reference",
     "referenced_message",
@@ -756,6 +777,18 @@ function observedMessage(
   }
 }
 
+function assertEmbedPolicy(
+  policy: ScopePolicy,
+  channel: DiscordChannel,
+  guildId: string,
+  layout: NormalizedGuildRichEmbedLayout,
+): void {
+  if (policy.assertChannelEmbedMessageAllowed(channel) !== guildId)
+    throw new EvidenceError("authority")
+  const { destinations } = reviewGuildRichEmbedLayout(layout)
+  if (destinations.length) policy.assertGuildRichEmbedOrigins(destinations.map(({ url }) => url))
+}
+
 export class ChannelFilePublicationService {
   readonly #options: ChannelFilePublicationServiceOptions
   readonly #key: Uint8Array
@@ -827,6 +860,7 @@ export class ChannelFilePublicationService {
     canonical(channel.guild_id)
     const guildId = policy.assertChannelAttachmentAllowed(channel)
     if (guildId !== channel.guild_id) throw new EvidenceError("identity")
+    if (request.embedLayout) assertEmbedPolicy(policy, channel, guildId, request.embedLayout)
     let parent: DiscordChannel | null = null
     if (THREADS.has(channel.type)) {
       canonical(channel.parent_id)
@@ -935,6 +969,7 @@ export class ChannelFilePublicationService {
       "VIEW_CHANNEL",
       "READ_MESSAGE_HISTORY",
       "ATTACH_FILES",
+      ...(request.embedLayout ? ["EMBED_LINKS" as const] : []),
       THREADS.has(channel.type) ? "SEND_MESSAGES_IN_THREADS" : "SEND_MESSAGES",
     ]
     const effective = bits(permission.effectivePermissions)
@@ -1054,11 +1089,18 @@ export class ChannelFilePublicationService {
         privateThreadAccess: membership ? "lookup-succeeded" : "not-applicable",
         requiredPermissionNames: required,
       },
-      target: { content: request.content },
+      target: {
+        content: request.content,
+        ...(request.embedLayout ? { embeds: request.embedLayout.embeds } : {}),
+      },
       warnings: [
         "One ordered multipart upload discloses the reviewed owned local bytes and selected metadata to Discord",
         "File paths, upload names, descriptions, caption and file digests remain transient and are never persisted",
         "All mentions are suppressed; no reply or notification audience is selected",
+        ...(request.embedLayout ? [
+          "The authored embeds and their destinations are disclosed to Discord and channel viewers",
+          "Discord may fetch reviewed media URLs. Exact authored fields are verified in both observations, while rendering and remote media bytes are unverified",
+        ] : []),
         "Provider attachment previews and dimensions are untrusted metadata; no remote byte integrity or rendering is certified",
         "Mutation is never retried or rolled back; reserved operation keys remain spent",
         "A response cap bounds accepted bytes after allocation, not streaming ingress memory",
@@ -1238,6 +1280,12 @@ export class ChannelFilePublicationService {
         }) !== proof
       )
         throw new EvidenceError("receipt")
+      if (request.embedLayout) {
+        const { policy } = this.#options
+        if (policy.assertChannelAttachmentAllowed(fresh.state.channel) !== fresh.state.guildId)
+          throw new EvidenceError("authority")
+        assertEmbedPolicy(policy, fresh.state.channel, fresh.state.guildId, request.embedLayout)
+      }
       checkAbort(captured)
       const nonce = createHash("sha256")
         .update("guildcontrol-channel-file-publication-nonce.v1\0")
@@ -1250,11 +1298,15 @@ export class ChannelFilePublicationService {
         .update(request.operationKeyHash)
         .digest("base64url")
         .slice(0, DISCORD_LIMITS.messageNonceCharacters)
+      const embeds = request.embedLayout
+        ? compileNormalizedGuildRichEmbedLayout(request.embedLayout)
+        : undefined
       started = true
       const response = await this.#options.client.createChannelFileMessage!(
         request.channelId,
         {
           ...(request.content === null ? {} : { content: request.content }),
+          ...(embeds === undefined ? {} : { embeds }),
           files: request.files.map((file, i) => ({
             filename: file.filename,
             ...(file.description === null

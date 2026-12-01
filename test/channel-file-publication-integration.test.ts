@@ -16,12 +16,15 @@ const APP = "900000000000000001"
 const BOT = "900000000000000002"
 const GUILD = "100000000000000001"
 const CHANNEL = "200000000000000001"
+const OTHER_CHANNEL = "200000000000000002"
 const MESSAGE = "400000000000000001"
 const NOW = "2026-11-17T10:00:00.000Z"
+const EMBED_IMAGE = "https://images.invalid/private-embed.png"
+const EMBED_TITLE = "Private launch announcement"
 const BASE_PERMISSIONS = DISCORD_PERMISSIONS.VIEW_CHANNEL | DISCORD_PERMISSIONS.READ_MESSAGE_HISTORY
   | DISCORD_PERMISSIONS.ATTACH_FILES | DISCORD_PERMISSIONS.SEND_MESSAGES
 
-async function fixture(options: { pending?: "deny" | "bytes"; response?: "bad" | "rate-limit"; mutateOnCoordinate?: boolean; privatePreflightFailure?: boolean } = {}) {
+async function fixture(options: { pending?: "deny" | "bytes"; response?: "bad" | "rate-limit"; mutateOnCoordinate?: boolean; privatePreflightFailure?: boolean; embeds?: "allowed" | "missing-scope" | "missing-permission" | "missing-origin"; embedMismatch?: "response" | "readback" } = {}) {
   const rawRoot = await mkdtemp(join(tmpdir(), "guildcontrol-files-integration-"))
   const root = await realpath(rawRoot)
   const filePath = join(root, "private-source-file.txt")
@@ -31,6 +34,9 @@ async function fixture(options: { pending?: "deny" | "bytes"; response?: "bad" |
   const logPath = join(root, "activity.jsonl")
   const log = new JsonlActivityLog(logPath)
   let permissions = BASE_PERMISSIONS
+  if (options.embeds === "allowed" || options.embeds === "missing-origin") {
+    permissions |= DISCORD_PERMISSIONS.EMBED_LINKS
+  }
   const activityStore: ActivityStore = {
     async append(entry) {
       await log.append(entry)
@@ -68,9 +74,13 @@ async function fixture(options: { pending?: "deny" | "bytes"; response?: "bad" |
           attachments: { id: string; filename: string; description?: string }[]
           content?: string
           nonce: string
+          embeds?: { title: string; image: { url: string } }[]
         }
         assert.deepEqual(payload.allowed_mentions, { parse: [], roles: [], users: [], replied_user: false })
         assert.equal(payload.content, " \t\n ")
+        assert.deepEqual(payload.embeds, options.embeds
+          ? [{ title: EMBED_TITLE, image: { url: EMBED_IMAGE } }]
+          : undefined)
         const attachments = await Promise.all(payload.attachments.map(async (selected, index) => {
           assert.equal(selected.id, String(index))
           const part = init.body instanceof FormData ? init.body.get(`files[${index}]`) : null
@@ -82,15 +92,24 @@ async function fixture(options: { pending?: "deny" | "bytes"; response?: "bad" |
         message = { id: MESSAGE, channel_id: CHANNEL, guild_id: GUILD, author: { id: BOT, bot: true, username: "private bot" },
           type: 0, content: payload.content ?? "", timestamp: NOW, edited_timestamp: null, flags: 0,
           pinned: false, tts: false, mention_everyone: false, mentions: [], mention_roles: [], components: [],
-          embeds: [{ type: "image", image: { url: "https://cdn.invalid/private-preview" } }], nonce: payload.nonce, attachments: attachments.reverse() }
+          embeds: payload.embeds?.map(embed => ({ ...embed, type: "rich" }))
+            ?? [{ type: "image", image: { url: "https://cdn.invalid/private-preview" } }], nonce: payload.nonce, attachments: attachments.reverse() }
+        if (options.embedMismatch === "response") return json({ ...message, embeds: [] })
         return json(options.response === "bad" ? { ...message, content: "wrong post content" } : message)
       }
-      if (path === `/channels/${CHANNEL}/messages/${MESSAGE}`) { exactReads += 1; return json(message) }
+      if (path === `/channels/${CHANNEL}/messages/${MESSAGE}`) {
+        exactReads += 1
+        return json(options.embedMismatch === "readback" ? { ...message, embeds: [{ type: "rich", title: "Different" }] } : message)
+      }
       throw new Error("Unexpected synthetic Discord route")
     },
   })
-  const config = loadFixtureConfig({ token: "synthetic-test-token", capabilities: { attachments: true },
-    scopes: { attachmentChannelIds: [CHANNEL] }, readScope: { guildIds: [GUILD], channelIds: [CHANNEL] },
+  const config = loadFixtureConfig({ token: "synthetic-test-token", capabilities: { attachments: true, embedMessages: Boolean(options.embeds) },
+    scopes: {
+      attachmentChannelIds: [CHANNEL],
+      ...(options.embeds ? { embedMessageChannelIds: [options.embeds === "missing-scope" ? OTHER_CHANNEL : CHANNEL] } : {}),
+      ...(options.embeds && options.embeds !== "missing-origin" ? { embedMessageOrigins: ["https://images.invalid"] } : {}),
+    }, readScope: { guildIds: [GUILD], channelIds: [CHANNEL, OTHER_CHANNEL] },
     limits: { attachmentMaxBytes: 1024, interactionMinWriteIntervalMs: 0 }, storage: { attachmentRoots: [root], auditFile: logPath } })
   const service = new ConnectorService({ config, client, activityStore, operationStore: store, writeCoordinator: {
     run(intent, operation, runOptions) {
@@ -169,4 +188,58 @@ test("channel file preflight errors discard private authority provider diagnosti
     return true
   })
   assert.equal(target.counters().posts, 0)
+})
+
+
+test("channel file publication sends reviewed rich embeds in the same multipart POST", async context => {
+  const target = await fixture({ embeds: "allowed" })
+  context.after(target.cleanup)
+  const request = { ...target.request, embeds: [{ title: EMBED_TITLE, imageUrl: EMBED_IMAGE }] }
+  const plan = await target.service.planAttachmentMessage(request)
+  assert.deepEqual(target.counters(), { posts: 0, exactReads: 0 })
+  assert.equal(plan.target.embeds?.[0]?.title, EMBED_TITLE)
+  assert.ok(plan.permission.requiredPermissionNames.includes("EMBED_LINKS"))
+  await assert.rejects(target.service.executeAttachmentMessage({
+    ...request, embeds: [{ ...request.embeds[0]!, title: "Changed after review" }],
+  }, plan.digest))
+  assert.equal(target.counters().posts, 0)
+  const result = await target.service.executeAttachmentMessage(request, plan.digest)
+  assert.equal(result.status, "completed")
+  assert.equal(result.attachments.length, 2)
+  assert.deepEqual(target.counters(), { posts: 1, exactReads: 1 })
+  const receipt = await target.store.get("attachment-message", operationKeyHash(request.operationKey))
+  const persisted = JSON.stringify(receipt) + await readFile(target.logPath, "utf8")
+  assert.equal(persisted.includes(EMBED_TITLE), false)
+  assert.equal(persisted.includes(EMBED_IMAGE), false)
+})
+
+test("rich file publication requires embed scope, permission and origin before opening files", async context => {
+  for (const embeds of ["missing-scope", "missing-permission", "missing-origin"] as const) {
+    await context.test(embeds, async child => {
+      const target = await fixture({ embeds })
+      child.after(target.cleanup)
+      await assert.rejects(target.service.planAttachmentMessage({
+        ...target.request,
+        files: [{ filePath: join(target.root, "does-not-exist") }],
+        embeds: [{ title: EMBED_TITLE, imageUrl: EMBED_IMAGE }],
+      }), /embed|authority/i)
+      assert.deepEqual(target.counters(), { posts: 0, exactReads: 0 })
+    })
+  }
+})
+
+test("rich file publication requires matching authored embeds in both observations", async context => {
+  for (const embedMismatch of ["response", "readback"] as const) {
+    await context.test(embedMismatch, async child => {
+      const target = await fixture({ embeds: "allowed", embedMismatch })
+      child.after(target.cleanup)
+      const request = { ...target.request, embeds: [{ title: EMBED_TITLE, imageUrl: EMBED_IMAGE }] }
+      const plan = await target.service.planAttachmentMessage(request)
+      await assert.rejects(target.service.executeAttachmentMessage(request, plan.digest))
+      assert.deepEqual(target.counters(), { posts: 1, exactReads: embedMismatch === "response" ? 0 : 1 })
+      const receipt = await target.store.get("attachment-message", operationKeyHash(request.operationKey))
+      assert.equal(receipt?.status, "uncertain")
+      assert.equal((await target.coordinator.list()).claims.length, 1)
+    })
+  }
 })

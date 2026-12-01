@@ -218,7 +218,7 @@ test("PaSympa 2.6.2 migration maps standalone announcement threads to reviewed p
   assert.match(creation.instruction, /Standalone private creation uses text parents only/u)
 })
 
-test("PaSympa 2.7.0 migration routes supported file sends through reviewed local attachment delivery", async () => {
+test("PaSympa 2.7.0 migration maps reviewed embed-and-file sends and file-bearing forum openers", async () => {
   const plan = await createMigrationPlan("pasympa@2.7.0")
   const messages = plan.mappings.find(({ sourceTools }) => sourceTools.includes("discord_send_message"))
 
@@ -226,6 +226,22 @@ test("PaSympa 2.7.0 migration routes supported file sends through reviewed local
   assert.equal(messages.disposition, "review-required")
   assert.ok(messages.targetTools.includes("plan_attachment_message"))
   assert.ok(messages.targetTools.includes("execute_attachment_message"))
+
+  const embeds = plan.mappings.find(({ sourceTools }) => sourceTools.includes("discord_send_embed"))
+  assert.equal(embeds, messages)
+  assert.match(messages.instruction, /optional authored embeds/u)
+  assert.match(messages.instruction, /legacy single-file shape/u)
+
+  const forums = plan.mappings.find(({ sourceTools }) => sourceTools.includes("discord_create_forum_post"))
+  assert.ok(forums)
+  assert.ok(forums.targetTools.includes("plan_forum_post"))
+  assert.ok(forums.targetTools.includes("execute_forum_post"))
+  assert.match(forums.instruction, /Owned local-file starters/u)
+
+  const bulkRoles = plan.mappings.find(({ sourceTools }) => sourceTools.includes("discord_bulk_add_role"))
+  assert.ok(bulkRoles)
+  assert.ok(bulkRoles.targetTools.includes("plan_bulk_member_role_change"))
+  assert.match(bulkRoles.instruction, /2-100 exact members/u)
 })
 
 test("every migration plan binds complete source accounting to the negotiated target catalog", async () => {
@@ -501,8 +517,10 @@ test("audited local-file collection migration retains partial publication bounda
     assert.match(mapping.instruction, /one combined byte allowance/u)
     assert.match(mapping.instruction, /fresh bytes after pending audit/u)
     assert.match(mapping.instruction, /suppresses notifications and creates no reply/u)
-    assert.match(mapping.instruction, /CDN bytes and rendered order are not/u)
-    assert.match(mapping.instruction, /rich composition, edits and retention/u)
+    assert.match(mapping.instruction, /optional authored embeds/u)
+    assert.match(mapping.instruction, /Inline attachment references/u)
+    assert.match(mapping.instruction, /CDN byte integrity and rendering remain unclaimed/u)
+    assert.match(mapping.instruction, /editing, retention/u)
   }
 })
 

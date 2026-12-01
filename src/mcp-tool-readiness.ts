@@ -244,9 +244,20 @@ const MCP_TOOLSET_REQUIREMENTS = Object.freeze({
     "$.storage.attachmentRoots",
     "$.limits.attachmentMaxBytes",
   ], ["VIEW_CHANNEL", "READ_MESSAGE_HISTORY", "ATTACH_FILES"], {
+    conditionalPolicyPaths: [
+      {
+        case: "embeds is provided",
+        policyPaths: ["$.capabilities.embedMessages", "$.scopes.embedMessageChannelIds"],
+      },
+      {
+        case: "authored embeds include HTTP(S) destinations",
+        policyPaths: ["$.scopes.embedMessageOrigins"],
+      },
+    ],
     conditions: [
       condition("direct-channel", ["SEND_MESSAGES"]),
       condition("thread-channel", ["SEND_MESSAGES_IN_THREADS"]),
+      condition("authored-embeds", ["EMBED_LINKS"]),
     ],
     intents: [intent("MESSAGE_CONTENT", "conditional")],
     permissionMode: "conditional",

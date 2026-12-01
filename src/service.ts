@@ -1787,6 +1787,11 @@ function snapshotAttachmentPublicationRequest(request: AttachmentPublicationRequ
         filename: file.filename,
         ...(file.description === null ? {} : { description: file.description }),
       })),
+      ...(normalized.embedLayout ? {
+        embeds: captureGuildRichEmbedValue(
+          Object.getOwnPropertyDescriptor(request, "embeds")!.value as NonNullable<ChannelFilePublicationRequest["embeds"]>,
+        ),
+      } : {}),
       operationKey: Object.getOwnPropertyDescriptor(request, "operationKey")!.value as string,
     }
   }
