@@ -95,6 +95,19 @@ The aggregate results do not erase these narrower management, setup, and ergonom
 | [Route friendly-name targets among several saved bots](#thestreamcode-and-pr5ias-release-audits) | OrygnsCode 2.0.0 and pr5ias 1.1.1 | One pinned identity pair per configuration and exact write targets require more operator coordination |
 | [Persist message backups, transcripts, reports, and resumable replay jobs](#thestreamcode-and-pr5ias-release-audits) | pr5ias 1.1.1 | Fit difference: content persistence and generic replay are outside this connector; retain separately chosen tooling if required |
 
+### Follow-up for outcomes without a demonstrated lead
+
+Use these TODOs alongside the specific management gaps above. A missing workflow calls for implementation. A shared capability calls for evidence of a meaningful operator advantage before its rating changes.
+
+| Outcome to improve | Next action |
+| --- | --- |
+| Capability breadth and release-exact contract inspection | Add inline file references, multi-file replies, and webhook uploads. Check that the installed catalog describes the supported combinations. |
+| Setup, diagnostics, and read-only first success | Add guided DeepSeek Harness configuration. Compare the steps from installation through a verified first read for the same client. |
+| MCP-native outcome discovery, resources, prompts, and intent-first review UX | Test full-sentence multilingual requests against the same operator tasks in Cappyeo. Record which requests miss the intended tool and improve those matches. |
+| Optional real-time behavior with privacy bounds | Compare what an operator can observe after a disconnect. Record any recoverable coverage gap within the existing privacy policy. |
+| Searchable, verifiable, privacy-preserving documentation | Test whether a reader can find an exact write's permissions and recovery steps in each project's offline documentation. Record missed tasks and improve the paths that failed. |
+| Automated product, security, package, and documentation verification | Compare which failures each released package's checks catch during installation, authorization, and interrupted writes. Add coverage for verified omissions. |
+
 ## Current comparable-release audits
 
 The audits cover the complete union of tools registered by each exact release, including conditional surfaces, discovery wrappers, aliases, Events, and nested dispatchers where present. Earlier audit sections retain their version labels. The migration catalog accounts for each audited name exactly once. Registration and control-flow inspection establish source behavior; they do not prove a private deployment, live Discord permissions, successful host approval, or cryptographically verified upstream publication. The historical focused audits below retain their own version labels and do not silently score newer releases.

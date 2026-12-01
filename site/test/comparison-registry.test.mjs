@@ -20,7 +20,7 @@ const COMPETITOR_TWO = "ai.smithery/discord-two"
 const VERSION_ONE = "1.2.3"
 const VERSION_TWO = "2.0.0-beta.1"
 
-function comparisonMatrix(rows) {
+function comparisonMatrix(rows, followUps = []) {
   return [
     "## Head-to-head matrix",
     "",
@@ -29,6 +29,10 @@ function comparisonMatrix(rows) {
     ...rows,
     "",
     "## Narrower competitor leads and product gaps",
+    "",
+    "| Outcome to improve | Next action |",
+    "| --- | --- |",
+    ...followUps,
   ].join("\n")
 }
 
@@ -37,8 +41,30 @@ test("comparison scoring permits competitor leads and shared coverage without pr
     "| Durable background delivery | Partial | **Lead** |",
     "| Scoped reads | Covered | Covered |",
     "| Reviewed exact changes | **Lead** | Partial |",
+  ], [
+    "| Durable background delivery | Test missed-event recovery. |",
+    "| Scoped reads | Compare how scope is diagnosed. |",
   ])
   assert.doesNotThrow(() => assertComparisonMatrix(markdown))
+  assert.throws(() => assertComparisonMatrix(markdown.replace("| Scoped reads | Compare how scope is diagnosed. |", "")), /TODO/u)
+})
+
+test("public comparison checks the exact peer release, task, and ratings against the audit", () => {
+  const audit = comparisonMatrix(["| Scoped reads | **Lead** | Not demonstrated |"])
+  const guide = [
+    "## Feature comparison",
+    "| What you want to do | GuildControl MCP | [Peer 1.0.0](https://example.com/tag) |",
+    "| --- | --- | --- |",
+    "| Read one channel <!-- Scoped reads --> | **Lead** | Unverified |",
+  ].join("\n")
+  assert.doesNotThrow(() => assertComparisonMatrix(audit, guide))
+  assert.throws(() => assertComparisonMatrix(audit, guide.replace("1.0.0", "1.0.1")), /release/u)
+  assert.throws(() => assertComparisonMatrix(audit, guide.replace("Unverified", "Partial")), /rating/u)
+  assert.throws(() => assertComparisonMatrix(audit, guide.replace("Scoped reads", "Other task")), /outcome/u)
+
+  const shared = comparisonMatrix(["| Scoped reads | Covered | Not demonstrated |"], ["| Scoped reads | Check how scope is diagnosed. |"])
+  assert.throws(() => assertComparisonMatrix(shared, guide.replace("**Lead**", "Covered")), /public comparison TODO/u)
+  assert.doesNotThrow(() => assertComparisonMatrix(shared, guide.replace("**Lead**", "Covered (TODO: check scope diagnostics)")))
 })
 
 test("comparison scoring rejects incomplete, duplicate, and unknown classifications", () => {

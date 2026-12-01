@@ -847,7 +847,7 @@ async function checkDocumentation(packageJson) {
       invariant(!comparison.includes(required), `move audit section to ${COMPARISON_AUDIT_PATH}: ${required}`)
     }
   }
-  assertComparisonMatrix(audit)
+  assertComparisonMatrix(audit, comparison)
   const comparisonLines = audit.split("\n")
   const sourceHeadSectionStart = comparisonLines.indexOf(
     "## Broader unregistered field scan",
