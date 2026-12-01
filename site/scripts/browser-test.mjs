@@ -237,13 +237,9 @@ async function main() {
       await page.goto(`${BASE_URL}/understand/comparison/`, { waitUntil: "networkidle" })
       const comparisonOverflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)
       assert.ok(comparisonOverflow <= 1, `Comparison overflows the mobile viewport by ${comparisonOverflow}px`)
-      const comparisonTable = page.locator("table").first()
-      assert.ok(await comparisonTable.isVisible(), "Comparison matrix is not visible")
-      assert.ok(
-        await comparisonTable.evaluate((table) => table.scrollWidth > table.clientWidth),
-        "Comparison matrix does not provide bounded horizontal scrolling on mobile",
-      )
       await assertAccessible(page, "/understand/comparison/ mobile")
+      await page.getByRole("link", { name: "Generate a migration plan for your installed version" }).click()
+      await page.waitForURL(`${BASE_URL}/start/migration/`)
 
       await page.goto(`${BASE_URL}${CHANNEL_COMPATIBILITY_PATH}`, { waitUntil: "networkidle" })
       const compatibilityOverflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)

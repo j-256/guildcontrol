@@ -41,7 +41,7 @@ GuildControl keeps the bot token outside its policy and records operational evid
 ## Documentation
 
 - [Documentation portal](https://docs.guildcontrol.lasers.app/) and [complete operator and tool reference](docs/reference.md)
-- [Compatible apps and requirements](docs/limitations.md), [field comparison](docs/comparison.md), and [migration from another Discord MCP](docs/migration.md)
+- [Compatible apps and requirements](docs/limitations.md), [how GuildControl compares to other Discord MCP servers](docs/comparison.md), and [migration from another Discord MCP](docs/migration.md)
 - [Setup support](SUPPORT.md), [contributor guide](CONTRIBUTING.md), and [release verification](docs/releasing.md)
 
 GuildControl MCP is licensed under [AGPL-3.0-only](LICENSE). GuildControl is an independent project and is not affiliated with or endorsed by Discord Inc. Discord is used only to identify the platform that GuildControl connects to.

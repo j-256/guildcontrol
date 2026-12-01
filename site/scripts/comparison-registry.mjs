@@ -1,5 +1,7 @@
 import assert from "node:assert/strict"
 
+export const COMPARISON_AUDIT_PATH = "maintainers/comparison-audit.md"
+export const COMPARISON_AUDIT_URL = `https://github.com/j-256/guildcontrol/blob/main/${COMPARISON_AUDIT_PATH}`
 export const MCP_REGISTRY_ORIGIN = "https://registry.modelcontextprotocol.io"
 export const SELF_REGISTRY_NAME = "app.lasers.guildcontrol/discord"
 export const SUPERSEDED_SELF_REGISTRY_NAME = [

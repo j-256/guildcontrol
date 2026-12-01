@@ -15,7 +15,7 @@ import {
   sha256,
 } from "./release-lib.mjs"
 import { containsSpecificReference } from "./neutrality.mjs"
-import { assertComparisonMatrix } from "../site/scripts/comparison-registry.mjs"
+import { COMPARISON_AUDIT_PATH, COMPARISON_AUDIT_URL, assertComparisonMatrix } from "../site/scripts/comparison-registry.mjs"
 import {
   DOCUMENTATION_CONTENT_PATHS,
   DOCUMENTATION_MANIFEST_FORMAT,
@@ -144,6 +144,7 @@ const EXPECTED_SITE_PRERELEASE_DEPENDENCIES = {
   "node_modules/youch": "4.1.0-beta.10",
 }
 const LEGACY_IDENTITY_EXCEPTIONS = new Set([
+  COMPARISON_AUDIT_PATH,
   "docs/comparison.md",
   "src/migration-audited-releases.ts",
   "src/migration-manifests.ts",
@@ -170,6 +171,7 @@ async function checkNeutrality() {
   const clientCompatibilityPaths = new Set([
     "PRIVACY.md",
     "SECURITY.md",
+    COMPARISON_AUDIT_PATH,
     "README.md",
     "SUPPORT.md",
     "docs/comparison.md",
@@ -818,9 +820,11 @@ async function checkDocumentation(packageJson) {
   ]) {
     invariant(gettingStarted.includes(required), `getting-started guide is missing ${required}`)
   }
-  invariant(comparison.startsWith("# GuildControl MCP field comparison\n"), "field comparison heading is invalid")
+  invariant(comparison.includes(`(${COMPARISON_AUDIT_URL})`), "connector comparison lacks its source audit link")
+  const audit = await readFile(join(REPOSITORY_ROOT, COMPARISON_AUDIT_PATH), "utf8")
   for (const required of [
     "## How to read the matrix",
+    "## Current comparable-release audits",
     "## Head-to-head matrix",
     "## Narrower competitor leads and product gaps",
     "## Evidence for the aggregate outcomes",
@@ -838,10 +842,13 @@ async function checkDocumentation(packageJson) {
     "captioned live walkthrough",
     "credential-free offline tour bound to required negotiated prompts, tools, and access stages",
   ]) {
-    invariant(comparison.includes(required), `field comparison is missing ${required}`)
+    invariant(audit.includes(required), `comparison audit is missing ${required}`)
+    if (required.startsWith("## ")) {
+      invariant(!comparison.includes(required), `move audit section to ${COMPARISON_AUDIT_PATH}: ${required}`)
+    }
   }
-  assertComparisonMatrix(comparison)
-  const comparisonLines = comparison.split("\n")
+  assertComparisonMatrix(audit)
+  const comparisonLines = audit.split("\n")
   const sourceHeadSectionStart = comparisonLines.indexOf(
     "## Broader unregistered field scan",
   )
@@ -897,17 +904,17 @@ async function checkDocumentation(packageJson) {
   }
   invariant(
     scoredComparisonTables > 1,
-    "field comparison lacks focused head-to-head tables",
+    "comparison audit lacks focused head-to-head tables",
   )
   invariant(
     sourceHeadComparisonTables > 0,
-    "field comparison lacks focused source-head tables",
+    "comparison audit lacks focused source-head tables",
   )
   invariant(
     missingNarrowCompetitorLeadOutcomes.size === 0,
     `field comparison lacks declared competitor leads: ${[...missingNarrowCompetitorLeadOutcomes].join(", ")}`,
   )
-  invariant(comparison.includes("| Update an existing compatible default-path Codex launcher through explicit review and apply | Covered with qualifications:"), "field comparison must qualify reviewed Codex launcher maintenance")
+  invariant(audit.includes("| Update an existing compatible default-path Codex launcher through explicit review and apply | Covered with qualifications:"), "field comparison must qualify reviewed Codex launcher maintenance")
   invariant(reference.includes("### Reviewed Codex launcher updates") && reference.includes("--release-source registry-latest") && reference.includes("--timeout insert-if-missing"), "complete reference lacks separately scoped launcher update subcases")
   invariant(migration.startsWith("# Migrate from another Discord MCP\n"), "migration guide heading is invalid")
   for (const required of [
@@ -951,11 +958,11 @@ async function checkDocumentation(packageJson) {
   invariant(limitations.includes("`--inspect-host-file FILE`"), "product boundaries lack host inspection limits")
   invariant(limitations.includes("`host plan --adapter ID --host-file FILE`"), "product boundaries lack host installation planning")
   invariant(limitations.includes("Native-process memory parity"), "product boundaries lack the native-memory limitation")
-  invariant(comparison.includes("A `Lead` classification applies only to its row"), "field comparison lacks its scoped classification claim")
-  invariant(comparison.includes("while focused rows below identify narrower tasks where a competitor leads"), "field comparison lacks its competitor-lead qualification")
-  invariant(comparison.includes("one deterministic MCPB for macOS, Windows, or Linux"), "field comparison lacks the cross-platform one-click outcome")
-  invariant(comparison.includes("executes the unpacked server handshake"), "field comparison lacks bundle execution evidence")
-  invariant(comparison.includes("Optional host discovery plus reviewed configuration installation, drift inspection, and recovery"), "field comparison lacks usable reviewed host installation")
+  invariant(audit.includes("A `Lead` classification applies only to its row"), "comparison audit lacks its scoped classification claim")
+  invariant(audit.includes("while focused rows below identify narrower tasks where a competitor leads"), "comparison audit lacks its competitor-lead qualification")
+  invariant(audit.includes("one deterministic MCPB for macOS, Windows, or Linux"), "comparison audit lacks the cross-platform one-click outcome")
+  invariant(audit.includes("executes the unpacked server handshake"), "comparison audit lacks bundle execution evidence")
+  invariant(audit.includes("Optional host discovery plus reviewed configuration installation, drift inspection, and recovery"), "comparison audit lacks usable reviewed host installation")
   invariant(reference.includes("[release runbook](releasing.md)"), "complete reference release link is invalid")
   invariant(releasing.includes(`description exactly to \`${MCP_DESCRIPTION}\``), "release runbook lacks the canonical repository description")
   invariant(releasing.includes("exact model- and harness-neutral topic set"), "release runbook lacks the repository topic policy")

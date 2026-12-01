@@ -341,7 +341,7 @@ const FULL_DOCUMENTS = Object.freeze([
     source: "PRIVACY.md",
   },
   {
-    description: "Dated source-audited comparison of operator outcomes across the GuildControl MCP field",
+    description: "Compare GuildControl with other Discord MCP servers for publishing messages, changing channel permissions, and assigning roles",
     route: "understand/comparison",
     source: "docs/comparison.md",
   },
@@ -731,7 +731,7 @@ Documentation: ${DOCUMENTATION_URL}/
 - [Switch from another Discord MCP](${DOCUMENTATION_URL}/start/migration/): Release-exact outcome mapping and a staged least-privilege cutover
 - [Fit and boundaries](${DOCUMENTATION_URL}/understand/boundaries/): Custody, privacy, compatibility, and operational constraints
 - [Privacy policy](${DOCUMENTATION_URL}/understand/privacy/): Credential, Discord-data, local-record, observability, and deletion boundaries
-- [Field comparison](${DOCUMENTATION_URL}/understand/comparison/): Dated head-to-head rubric with direct released-source evidence
+- [How GuildControl compares to other Discord MCP servers](${DOCUMENTATION_URL}/understand/comparison/): Publishing, channel changes, and member-role tradeoffs with release-specific sources
 
 ## Safety and operation
 

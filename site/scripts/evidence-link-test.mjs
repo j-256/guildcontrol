@@ -3,6 +3,8 @@ import { dirname, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
 
 import {
+  COMPARISON_AUDIT_PATH,
+  COMPARISON_AUDIT_URL,
   assertComparisonRegistryCoverage,
   collectCurrentRegistryCompetitors,
   comparisonExternalLinks,
@@ -81,8 +83,11 @@ async function verifyLink(url) {
 
 async function main() {
   const markdown = await readFile(COMPARISON_FILE, "utf8")
-  const links = comparisonExternalLinks(markdown)
-  const classificationLinks = comparisonRegistryClassificationLinks(markdown)
+  const audit = await readFile(resolve(SCRIPT_DIRECTORY, "../..", COMPARISON_AUDIT_PATH), "utf8")
+  // The guide's repository link refers to the audit in the checkout under test
+  const externalSources = comparisonExternalLinks(markdown).filter((url) => url !== COMPARISON_AUDIT_URL)
+  const links = [...new Set([...externalSources, ...comparisonExternalLinks(audit)])]
+  const classificationLinks = comparisonRegistryClassificationLinks(audit)
   const verifiedSearchUrls = new Set()
   const registryPages = await loadCurrentRegistryPages(fetchRegistryResponse, verifiedSearchUrls)
   const competitors = collectCurrentRegistryCompetitors(registryPages)

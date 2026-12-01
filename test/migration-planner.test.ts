@@ -154,7 +154,7 @@ test("migration routes active thread retirement through separately scoped review
 })
 
 test("migration sources cover the scored local competitor release table", async () => {
-  const comparison = await readFile("docs/comparison.md", "utf8")
+  const comparison = await readFile("maintainers/comparison-audit.md", "utf8")
   const section = comparison
     .split("## Audited releases and source limits\n")[1]
     ?.split("## Registry matches outside the scored local comparison\n")[0]
