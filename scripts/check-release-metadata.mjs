@@ -49,15 +49,10 @@ const GITHUB_CLI_SHA256 = "3b8ac6b30336802fc1a858d7c084e11cdf24ac1a761ca90b68022
 const README_MAX_BYTES = 32 * 1024
 const COMMUNITY_FILE_MAX_BYTES = 12 * 1024
 const README_REQUIRED_HEADINGS = Object.freeze([
-  "## Why this connector",
   "## Quick start",
-  "## Capability map",
+  "## What you can do next",
   "## Safety model",
-  "## Trust and verification",
-  "## Architecture",
   "## Documentation",
-  "## Development",
-  "## License",
 ])
 const REFERENCE_REQUIRED_HEADINGS = Object.freeze([
   "## Safety model",
@@ -709,9 +704,22 @@ async function checkDocumentation(packageJson) {
     previousHeading = position
   }
   for (const required of [
-    "[Complete reference](docs/reference.md)",
-    "[Safety and usability decisions](docs/safety-usability.md)",
-    `[Verified product tour](${DOCUMENTATION_URL}/generated/contract-explorer.html#tour)`,
+    "npx guildctl",
+    "server-observer",
+    "Show me the channels in Discord server YOUR_GUILD_ID using GuildControl MCP.",
+    "(docs/getting-started.md)",
+    "(docs/reference.md)",
+    "(docs/safety-usability.md)",
+    "(docs/limitations.md)",
+    "(docs/migration.md)",
+    "(docs/comparison.md)",
+    "(CONTRIBUTING.md)",
+    "(SUPPORT.md)",
+    `(${DOCUMENTATION_URL}/generated/contract-explorer.html#tour)`,
+  ]) {
+    invariant(readme.includes(required), `README is missing ${required}`)
+  }
+  for (const required of [
     "--preset server-observer",
     "preset install server-observer",
     "--config ./guildcontrol.json",
@@ -729,9 +737,8 @@ async function checkDocumentation(packageJson) {
     "recipe apply guild-starter",
     "smoke --config ./guildcontrol.json",
   ]) {
-    invariant(readme.includes(required), `README is missing ${required}`)
+    invariant(reference.includes(required), `operator reference is missing ${required}`)
   }
-  invariant(reference.includes("preset install server-observer"), "complete reference lacks preset-derived bot installation")
   invariant(reference.includes("guided product tour and searchable standalone explorer"), "complete reference lacks the guided catalog tour")
   invariant(reference.includes("recipe show guild-starter --json"), "complete reference lacks starter recipe inspection")
   invariant(reference.includes("recipe show guild-builder --json"), "complete reference lacks broad blueprint recipe inspection")
@@ -747,10 +754,8 @@ async function checkDocumentation(packageJson) {
   invariant(reference.includes("## Privacy-minimized guild incident actions and reviewed lockdown changes"), "complete reference lacks reviewed guild incident actions")
   invariant(reference.includes("does not document `X-Audit-Log-Reason`"), "complete reference lacks the guild incident audit-header boundary")
   invariant(security.includes("## Guild incident actions"), "security policy lacks reviewed guild incident actions")
-  invariant(readme.includes("reviewed public layouts with nonprivileged `GUILDS` evidence"), "README lacks guild-starter Gateway evidence disclosure")
   invariant(reference.includes("privacy-minimized `GUILDS`-only layout connection"), "complete reference lacks guild-builder Gateway evidence disclosure")
   invariant(security.includes("Gateway evidence requirement"), "security policy lacks recipe Gateway disclosure")
-  invariant(readme.includes("there is no alternate environment-policy or automatic import mode"), "README lacks clean-break configuration policy")
   invariant(reference.includes("There is no environment-policy or automatic configuration-import command"), "complete reference lacks clean-break configuration policy")
   invariant(security.includes("no environment-policy compatibility shape is accepted"), "security policy lacks clean-break configuration policy")
   invariant(security.includes("An already-current application is a no-write, no-backup operation"), "security policy lacks guarded recipe application")
@@ -786,20 +791,15 @@ async function checkDocumentation(packageJson) {
   for (const required of [
     "--npx",
     "list_channels",
-    "Setup is the first-run readiness gate",
+    "npx guildctl",
     "Show me the channels in Discord server YOUR_GUILD_ID using GuildControl MCP.",
     "## Recovery ladder",
-    "dist/index.js",
-    "environment.forward",
+    "node dist/bin.js serve --config FILE",
     "host --npx --config ./guildcontrol.json --html ./guildcontrol-host-activation.html",
-    "release-exact credential-free guided tour",
+    "preset install server-observer",
   ]) {
     invariant(gettingStarted.includes(required), `getting-started guide is missing ${required}`)
   }
-  invariant(readme.includes("[Get a verified read](docs/getting-started.md)"), "README lacks the getting-started route")
-  invariant(readme.includes("[Switch from another MCP](docs/migration.md)"), "README lacks the migration route")
-  invariant(readme.includes("[Fit and boundaries](docs/limitations.md)"), "README lacks the product-boundaries route")
-  invariant(readme.includes("[Field comparison](docs/comparison.md)"), "README lacks the field-comparison route")
   invariant(comparison.startsWith("# GuildControl MCP field comparison\n"), "field comparison heading is invalid")
   for (const required of [
     "## How to read the matrix",
@@ -907,12 +907,12 @@ async function checkDocumentation(packageJson) {
     invariant(migration.includes(required), `migration guide is missing ${required}`)
   }
   invariant(gettingStarted.includes("[product boundaries and host compatibility](limitations.md)"), "getting-started guide lacks the product-boundaries route")
-  invariant(gettingStarted.includes("`adapterCatalog`"), "getting-started guide lacks the complete host adapter output")
-  invariant(gettingStarted.includes("`${input:guildcontrol-credential-1}`"), "getting-started guide lacks secure VS Code activation")
+  invariant(reference.includes("`adapterCatalog`"), "reference lacks the complete host adapter output")
+  invariant(reference.includes("`${input:guildcontrol-credential-N}`"), "reference lacks secure VS Code activation")
   invariant(gettingStarted.includes("--inspect-host-file"), "getting-started guide lacks exact host drift inspection")
   invariant(gettingStarted.includes("host plan"), "getting-started guide lacks reviewed host planning")
   invariant(gettingStarted.includes("host apply"), "getting-started guide lacks reviewed host application")
-  invariant(gettingStarted.includes("`--standard-runtime`"), "getting-started guide lacks the standard-runtime recovery choice")
+  invariant(reference.includes("--standard-runtime"), "reference lacks the standard-runtime recovery choice")
   invariant(gettingStarted.includes("bundle supports macOS, Windows, and Linux with Node.js 22.15 through 26"), "getting-started guide lacks the exact MCPB runtime range")
   invariant(reference.includes("[Product boundaries and host compatibility](limitations.md)"), "complete reference lacks the product-boundaries route")
   invariant(reference.includes("public CLI launcher is `dist/bin.js`"), "complete reference lacks the public package launcher")
@@ -931,16 +931,12 @@ async function checkDocumentation(packageJson) {
   invariant(limitations.includes("`--inspect-host-file FILE`"), "product boundaries lack host inspection limits")
   invariant(limitations.includes("`host plan --adapter ID --host-file FILE`"), "product boundaries lack host installation planning")
   invariant(limitations.includes("Native-process memory parity"), "product boundaries lack the native-memory limitation")
-  invariant(readme.includes("deterministic adapters for Claude Code, Codex, Cursor, VS Code, Gemini CLI, and common MCP JSON"), "README lacks verified host adapter discovery")
-  invariant(readme.includes("`host plan` and `host apply`"), "README lacks reviewed host installation")
   invariant(comparison.includes("A `Lead` classification applies only to its row"), "field comparison lacks its scoped classification claim")
   invariant(comparison.includes("while focused rows below identify narrower tasks where a competitor leads"), "field comparison lacks its competitor-lead qualification")
   invariant(comparison.includes("one deterministic MCPB for macOS, Windows, or Linux"), "field comparison lacks the cross-platform one-click outcome")
   invariant(comparison.includes("executes the unpacked server handshake"), "field comparison lacks bundle execution evidence")
   invariant(comparison.includes("Optional host discovery plus reviewed configuration installation, drift inspection, and recovery"), "field comparison lacks usable reviewed host installation")
   invariant(reference.includes("[release runbook](releasing.md)"), "complete reference release link is invalid")
-  invariant(readme.includes("[CONTRIBUTING.md](CONTRIBUTING.md)"), "README lacks the contributor guide link")
-  invariant(readme.includes("[SUPPORT.md](SUPPORT.md)"), "README lacks the support guide link")
   invariant(releasing.includes(`description exactly to \`${MCP_DESCRIPTION}\``), "release runbook lacks the canonical repository description")
   invariant(releasing.includes("exact model- and harness-neutral topic set"), "release runbook lacks the repository topic policy")
   assertEqual(

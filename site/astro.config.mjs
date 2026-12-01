@@ -73,7 +73,7 @@ export default defineConfig({
           items: [
             { label: "Overview", link: "/" },
             "start/choose",
-            "start/getting-started",
+            { label: "First verified read", slug: "start/getting-started" },
             "start/manual-setup",
             "start/migration",
           ],
