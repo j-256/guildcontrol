@@ -75,6 +75,7 @@
     "prepack": "npm run config:schema:check && npm run metadata:check && npm run build",
     "probe:live": "node dist/bin.js doctor --online --json",
     "release:check": "node scripts/release-check.mjs",
+    "release:tag": "node scripts/create-release-tag.mjs",
     "sbom": "node scripts/generate-sbom.mjs",
     "security:check": "npm audit --audit-level=moderate && npm audit signatures",
     "test": "tsx --test test/*.test.ts",

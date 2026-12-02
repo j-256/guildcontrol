@@ -194,9 +194,10 @@ npm run security:check
 npm run --silent sbom -- --output sbom.spdx.json
 ```
 
-4. Commit the version as a release preparation change and let every CI job pass on `main`, including `Publish documentation portal`.
-5. Run `node scripts/check-public-documentation.mjs` from that exact commit and require an exact result.
-6. Create the exact `vMAJOR.MINOR.PATCH` tag on that commit and push the tag.
+4. Merge the prepared version through protected `main`. Wait for the push workflows on the merged commit to finish. The `Release runtime tests` job runs type checking and the full coverage suite on the exact Node and npm versions used for staging.
+5. From a clean checkout of that commit, run `npm run release:tag -- MAJOR.MINOR.PATCH FULL_COMMIT_SHA`. The command verifies the successful main CI and CodeQL runs, the pinned runtime tests, documentation deployment, and the public documentation before creating the tag on GitHub. Add `--check` to verify the candidate without creating the tag.
+
+Configure a separate active tag ruleset for `refs/tags/v*` with no bypass actors. Require the GitHub Actions checks `Release runtime tests`, `CI gate`, `Publish documentation portal`, and `JavaScript and TypeScript` on creation. Keep the existing owner-only tag creation and immutability ruleset alongside it. A manual push by the release owner must satisfy the checks too.
 
 Do not include `sbom.spdx.json` from the local command in the commit. The workflow reconstructs its own SBOM and release archive.
 
