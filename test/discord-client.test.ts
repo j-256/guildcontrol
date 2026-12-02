@@ -14180,7 +14180,7 @@ test("Discord current Stage transport refuses altered native signal prototypes a
   const own = new AbortController().signal
   Object.defineProperty(own, "aborted", { get() { callbacks++; return false } })
   const controller = new AbortController()
-  AbortSignal.any([controller.signal])
+  AbortSignal.any([controller.signal]).addEventListener("abort", () => undefined)
   const dependency = Reflect.ownKeys(controller.signal).find(key => typeof key === "symbol" && utilTypes.isSet(Object.getOwnPropertyDescriptor(controller.signal, key)?.value))
   assert.ok(dependency)
   Object.defineProperty(controller.signal, dependency, { value: { add() { callbacks++ } } })

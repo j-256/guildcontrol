@@ -1,3 +1,4 @@
+import { captureNativeRequestOptions } from "./native-request-options.js"
 import { types as utilTypes } from "node:util"
 
 import { DISCORD_SNOWFLAKE_MAX } from "./constants.js"
@@ -47,9 +48,6 @@ export interface CompileInitialChannelOverwritesInput { selection: InitialChanne
 const GRAPH_LIMITS = Object.freeze({ depth: 24, nodes: 100_000, array: 1_000, keys: 128, keyCharacters: 256, bytes: 2_500_000 })
 const CHANNEL_MASK = discordPermissionBitfield(DISCORD_CHANNEL_PERMISSION_NAMES)
 const VIEW = DISCORD_PERMISSIONS.VIEW_CHANNEL
-const SIGNAL_ABORTED = Object.getOwnPropertyDescriptor(AbortSignal.prototype, "aborted")!.get!
-const SIGNAL_ABORT = AbortSignal.prototype.throwIfAborted
-const SIGNAL_ANY = AbortSignal.any.bind(AbortSignal)
 const TARGET_ORDER = Object.freeze({ everyone: 0, role: 1, member: 2, connector: 3 })
 export type InitialChannelOverwriteEvidenceReason = "input-evidence" | "overwrite-evidence" | "capacity"
 export class InitialChannelOverwriteEvidenceError extends RangeError {
@@ -137,19 +135,11 @@ export function captureInitialChannelOverwriteValue<T>(value: T): T {
 }
 
 export function captureInitialChannelOverwriteRequestOptions(value: RequestOptions): Readonly<RequestOptions> {
-  const data = record(value, ["signal"])
-  const signal = data.signal
-  if (signal === undefined) return Object.freeze({})
-  if (!signal || typeof signal !== "object" || utilTypes.isProxy(signal) || Object.getPrototypeOf(signal) !== AbortSignal.prototype) fail()
-  for (const key of Reflect.ownKeys(signal)) {
-    const descriptor = Object.getOwnPropertyDescriptor(signal, key)!
-    if (typeof key === "string" || !("value" in descriptor) || descriptor.value && typeof descriptor.value === "object" && utilTypes.isProxy(descriptor.value)) fail()
-  }
   try {
-    SIGNAL_ABORTED.call(signal)
-    SIGNAL_ABORT.call(signal)
-    return Object.freeze({ signal: SIGNAL_ANY([signal as AbortSignal]) })
-  } catch { fail() }
+    return captureNativeRequestOptions(value)
+  } catch {
+    fail()
+  }
 }
 
 function target(value: unknown, audience = false): InitialChannelOverwriteTarget {

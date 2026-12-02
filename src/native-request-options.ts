@@ -54,6 +54,8 @@ function learnNativeShape(): NativeShape {
   const required = Reflect.ownKeys(source)
   if (required.some(key => typeof key !== "symbol")) fail()
   const composite = ANY([source])
+  // Some Node runtimes link a composite to its sources when observation starts
+  ADD_LISTENER.call(composite, "abort", () => undefined)
   const sources = setKey(composite), dependants = setKey(source)
   const compositeKeys = required.filter(key => Object.getOwnPropertyDescriptor(source, key)?.value === false && Object.getOwnPropertyDescriptor(composite, key)?.value === true)
   if (compositeKeys.length !== 1 || typeof compositeKeys[0] !== "symbol") fail()

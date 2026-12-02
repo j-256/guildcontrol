@@ -15,6 +15,7 @@ function nativeSet(signal: AbortSignal): { key: symbol; value: Set<WeakRef<Abort
 }
 function hostile(mode: string, callback: () => void): { signal: AbortSignal; restore: () => void } {
   const controller = new AbortController(), composite = AbortSignal.any([controller.signal])
+  composite.addEventListener("abort", () => undefined)
   const source = mode.startsWith("source-") ? composite : controller.signal
   const { key, value } = nativeSet(source)
   const first = Set.prototype.values.call(value).next().value as WeakRef<AbortSignal>
@@ -139,11 +140,13 @@ test("later original container and prior returned-signal changes cannot reach fr
       const child = AbortSignal.any([first.signal!])
       const reference = Set.prototype.values.call(nativeSet(child).value).next().value as WeakRef<AbortSignal>
       const leaked = WeakRef.prototype.deref.call(reference)!
-      AbortSignal.any([leaked]); target = nativeSet(leaked).value; key = "add"
+      AbortSignal.any([leaked]).addEventListener("abort", () => undefined)
+      target = nativeSet(leaked).value; key = "add"
     } else if (mode === "original-ref") {
       target = Set.prototype.values.call(nativeSet(original).value).next().value as object; key = "deref"
     } else {
-      AbortSignal.any([original]); target = nativeSet(original).value; key = "add"
+      AbortSignal.any([original]).addEventListener("abort", () => undefined)
+      target = nativeSet(original).value; key = "add"
     }
     const options = mode === "prior-output" ? captureNativeRequestOptions({ signal: original }) : first
     const previous = Object.getOwnPropertyDescriptor(target, key)
