@@ -8,11 +8,11 @@
     "source": "github",
     "id": "1334461127"
   },
-  "version": "2.4.0",
+  "version": "2.5.0",
   "websiteUrl": "https://docs.guildcontrol.lasers.app",
   "icons": [
     {
-      "src": "https://raw.githubusercontent.com/j-256/guildcontrol/v2.4.0/assets/guildcontrol-icon.png",
+      "src": "https://raw.githubusercontent.com/j-256/guildcontrol/v2.5.0/assets/guildcontrol-icon.png",
       "mimeType": "image/png",
       "sizes": [
         "1254x1254"
@@ -24,7 +24,7 @@
       "registryType": "npm",
       "registryBaseUrl": "https://registry.npmjs.org",
       "identifier": "guildctl",
-      "version": "2.4.0",
+      "version": "2.5.0",
       "runtimeHint": "npx",
       "transport": {
         "type": "stdio"
@@ -59,7 +59,7 @@
     },
     {
       "registryType": "oci",
-      "identifier": "ghcr.io/j-256/guildcontrol:2.4.0",
+      "identifier": "ghcr.io/j-256/guildcontrol:2.5.0",
       "runtimeHint": "docker",
       "transport": {
         "type": "stdio"
@@ -123,8 +123,8 @@
     },
     {
       "registryType": "mcpb",
-      "identifier": "https://github.com/j-256/guildcontrol/releases/download/v2.4.0/guildcontrol-2.4.0.mcpb",
-      "fileSha256": "d5d523dabeceb1df27c37b6e33ac9df7c3c31ec787c1111f82a3517602a29a23",
+      "identifier": "https://github.com/j-256/guildcontrol/releases/download/v2.5.0/guildcontrol-2.5.0.mcpb",
+      "fileSha256": "528aad0483fc4ff9692549876e5eda0cba0e46e102ea8a54b366b100be67c83e",
       "transport": {
         "type": "stdio"
       }

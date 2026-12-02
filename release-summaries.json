@@ -159,5 +159,18 @@
       "Generate release-specific migration plans for Oratorian 1.2.0, OrygnsCode 2.2.2, and PaSympa releases through 2.7.0.",
       "Update cross-spawn to address CVE-2026-137199."
     ]
+  },
+  "2.5.0": {
+    "version": "2.5.0",
+    "paragraphs": [
+      "GuildControl 2.5.0 expands the Discord changes you can preview and approve from your AI assistant. You can review message layouts and files together, manage more channel and forum settings, and inspect guild activity within the scope you configured."
+    ],
+    "highlights": [
+      "Publish embeds with local files, review changes to an existing message's attachments, and send or edit webhook messages in threads.",
+      "Create voice and Community channels with their initial settings, preview permission changes when moving a channel, and manage forum tags and posting defaults.",
+      "Search scoped threads, inspect active threads in a guild overview, and export a bounded selection of member data.",
+      "Review invite recipients, event associations, and stream or embedded application targets before changing an invite.",
+      "Inspect source tool references during migration and compare Discord MCP servers by the tasks you want to perform."
+    ]
   }
 }
