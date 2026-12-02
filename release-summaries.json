@@ -172,5 +172,19 @@
       "Review invite recipients, event associations, and stream or embedded application targets before changing an invite.",
       "Inspect source tool references during migration and compare Discord MCP servers by the tasks you want to perform."
     ]
+  },
+  "2.5.1": {
+    "version": "2.5.1",
+    "paragraphs": [
+      "GuildControl 2.5.1 expands reviewed Discord publishing, channel management, and scoped discovery. It is the first published update after 2.4.0. The 2.5.0 candidate stopped during release testing before npm publication.",
+      "This release fixes request cancellation on Node 24.19.0. Release tags require a passing test run on the exact release toolchain."
+    ],
+    "highlights": [
+      "Publish embeds with local files, review changes to an existing message's attachments, and send or edit webhook messages in threads.",
+      "Create voice and Community channels with their initial settings, preview permission changes when moving a channel, and manage forum tags and posting defaults.",
+      "Search scoped threads, inspect active threads in a guild overview, and export a bounded selection of member data.",
+      "Review invite recipients, event associations, and stream or embedded application targets before changing an invite.",
+      "Inspect source tool references during migration and compare Discord MCP servers by the tasks you want to perform."
+    ]
   }
 }

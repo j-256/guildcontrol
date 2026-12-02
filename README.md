@@ -1,6 +1,6 @@
 # GuildControl MCP
 
-<img src="https://raw.githubusercontent.com/j-256/guildcontrol/v2.5.0/assets/guildcontrol-icon.png" alt="GuildControl MCP" width="128">
+<img src="https://raw.githubusercontent.com/j-256/guildcontrol/v2.5.1/assets/guildcontrol-icon.png" alt="GuildControl MCP" width="128">
 
 GuildControl lets your AI assistant publish messages and administer a Discord server through a bot you own. Connect it to the app or agent harness you already use, such as Claude Code or Codex. You choose where the bot can act and which changes it can make.
 

@@ -13,7 +13,7 @@ RUN npm run build \
   && npm cache clean --force
 
 FROM ${NODE_IMAGE} AS runtime
-ARG VERSION=2.5.0
+ARG VERSION=2.5.1
 ARG REVISION=local
 
 LABEL org.opencontainers.image.title="GuildControl MCP" \
