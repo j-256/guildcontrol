@@ -1,3 +1,4 @@
+import { captureNativeRequestOptions } from "./native-request-options.js"
 import { types as utilTypes } from "node:util"
 
 import { DISCORD_LIMITS, DISCORD_SNOWFLAKE_MAX, SCHEMA_VERSION } from "./constants.js"
@@ -138,7 +139,6 @@ export class GuildResourceReadEvidenceError extends Error {
 
 const SIGNAL_ABORTED = Object.getOwnPropertyDescriptor(AbortSignal.prototype, "aborted")!.get!
 const SIGNAL_THROW_IF_ABORTED = AbortSignal.prototype.throwIfAborted
-const SIGNAL_ANY = AbortSignal.any.bind(AbortSignal)
 const MISSING = Symbol("missing-resource-field")
 const PRIVACY: GuildResourceReadPrivacy = Object.freeze({ persistence: "none", rawPayloads: "omitted", unknownFieldValues: "omitted", text: "selected-transient-untrusted", media: "presence-only-unverified" })
 const FORMATS: Readonly<Record<number, string>> = Object.freeze({ 1: "png", 2: "apng", 3: "lottie", 4: "gif" })
@@ -203,15 +203,11 @@ function capture(value: unknown, ctx: Context): unknown {
   return result
 }
 function optionsSnapshot(value: RequestOptions): RequestOptions {
-  if (!value || typeof value !== "object" || utilTypes.isProxy(value)) fail()
-  const prototype = Object.getPrototypeOf(value)
-  if (prototype !== Object.prototype && prototype !== null || Reflect.ownKeys(value).some(key => key !== "signal")) fail()
-  const descriptor = Object.getOwnPropertyDescriptor(value, "signal")
-  if (!descriptor) return Object.freeze({})
-  if (!("value" in descriptor) || !descriptor.enumerable) fail()
-  if (descriptor.value === undefined) return Object.freeze({})
-  signalCheck(descriptor.value)
-  return Object.freeze({ signal: SIGNAL_ANY([descriptor.value as AbortSignal]) })
+  try {
+    return captureNativeRequestOptions(value)
+  } catch {
+    fail()
+  }
 }
 function signalCheck(signal?: unknown): void {
   if (signal === undefined) return

@@ -1,3 +1,4 @@
+import { captureNativeRequestOptions } from "./native-request-options.js"
 import { isDeepStrictEqual, types as utilTypes } from "node:util"
 
 import { DISCORD_SNOWFLAKE_MAX } from "./constants.js"
@@ -82,9 +83,6 @@ export class StageAssociationEvidenceError extends RangeError {
   }
 }
 
-const SIGNAL_ABORTED = Object.getOwnPropertyDescriptor(AbortSignal.prototype, "aborted")!.get!
-const SIGNAL_ABORT = AbortSignal.prototype.throwIfAborted
-const SIGNAL_ANY = AbortSignal.any.bind(AbortSignal)
 const TOPIC_CONTROL = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/u
 function fail(reason: StageAssociationEvidenceReason = "input"): never { throw new StageAssociationEvidenceError(reason) }
 function record(value: unknown, keys?: readonly string[], required: readonly string[] = []): Record<string, unknown> {
@@ -162,15 +160,11 @@ export function captureStageAssociationData<T>(value: T): T {
 }
 export function captureStageAssociationValue<T>(value: T): T { return freeze(captureStageAssociationData(value)) }
 export function captureStageAssociationRequestOptions(value: RequestOptions): Readonly<RequestOptions> {
-  const data = record(value, ["signal"])
-  const signal = data.signal
-  if (signal === undefined) return Object.freeze({})
-  if (!signal || typeof signal !== "object" || utilTypes.isProxy(signal) || Object.getPrototypeOf(signal) !== AbortSignal.prototype) fail()
-  for (const key of Reflect.ownKeys(signal)) {
-    const descriptor = Object.getOwnPropertyDescriptor(signal, key)!
-    if (typeof key === "string" || !("value" in descriptor) || descriptor.value && typeof descriptor.value === "object" && utilTypes.isProxy(descriptor.value)) fail()
+  try {
+    return captureNativeRequestOptions(value)
+  } catch {
+    fail()
   }
-  try { SIGNAL_ABORTED.call(signal); SIGNAL_ABORT.call(signal); return Object.freeze({ signal: SIGNAL_ANY([signal as AbortSignal]) }) } catch { fail() }
 }
 export function normalizeStageAssociationTopic(value: unknown): string {
   const topic = string(value)

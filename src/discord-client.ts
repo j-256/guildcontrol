@@ -9007,7 +9007,7 @@ const NATIVE_CREATION_SIGNAL_PROTOTYPE = AbortSignal.prototype
 const NATIVE_CREATION_SIGNAL_ABORTED = Object.getOwnPropertyDescriptor(
   NATIVE_CREATION_SIGNAL_PROTOTYPE, "aborted",
 )!.get!
-const NATIVE_CREATION_SIGNAL_ANY = AbortSignal.any.bind(AbortSignal)
+const NATIVE_ABORT_SIGNAL = AbortSignal.abort.bind(AbortSignal)
 
 function capturedChannelCreationOptions(value: RequestOptions): RequestOptions {
   try {
@@ -9041,8 +9041,8 @@ function capturedChannelCreationOptions(value: RequestOptions): RequestOptions {
       if (typeof key !== "symbol" || !own || !("value" in own)
         || utilTypes.isProxy(own.value)) throw new RangeError()
     }
-    NATIVE_CREATION_SIGNAL_ABORTED.call(signal)
-    return { signal: NATIVE_CREATION_SIGNAL_ANY([signal as AbortSignal]) }
+    if (NATIVE_CREATION_SIGNAL_ABORTED.call(signal)) return { signal: NATIVE_ABORT_SIGNAL() }
+    return captureNativeRequestOptions({ signal: signal as AbortSignal })
   } catch {
     throw new RangeError(
       "Discord channel creation options require an exact AbortSignal",

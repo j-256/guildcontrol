@@ -1,3 +1,4 @@
+import { captureNativeRequestOptions } from "./native-request-options.js"
 import { isAbsolute, resolve } from "node:path"
 import { types as utilTypes } from "node:util"
 
@@ -19,9 +20,6 @@ const BYTE_LENGTH = Object.getOwnPropertyDescriptor(TYPED_ARRAY_PROTOTYPE, "byte
 const BYTE_BUFFER = Object.getOwnPropertyDescriptor(TYPED_ARRAY_PROTOTYPE, "buffer")!.get!
 const BUFFER_RESIZABLE = Object.getOwnPropertyDescriptor(ArrayBuffer.prototype, "resizable")?.get
 const BYTE_SET = Uint8Array.prototype.set
-const SIGNAL_ABORTED = Object.getOwnPropertyDescriptor(AbortSignal.prototype, "aborted")!.get!
-const SIGNAL_THROW_IF_ABORTED = AbortSignal.prototype.throwIfAborted
-const SIGNAL_ANY = AbortSignal.any.bind(AbortSignal)
 
 export type WebhookAvatarAction = { action: "set"; filePath: string } | { action: "clear" }
 export type WebhookAvatarUpload = { kind: "image"; bytes: Uint8Array; format: "jpeg" | "png" | "gif" } | { kind: "clear" }
@@ -134,18 +132,10 @@ export function captureWebhookAvatarValue<T>(value: T): T {
 
 export function captureWebhookAvatarRequestOptions(value: RequestOptions): Readonly<RequestOptions> {
   try {
-    const data = record(value, ["signal"])
-    const signal = data.signal
-    if (signal === undefined) return Object.freeze({})
-    if (!signal || typeof signal !== "object" || utilTypes.isProxy(signal) || Object.getPrototypeOf(signal) !== AbortSignal.prototype) invalid()
-    for (const key of Reflect.ownKeys(signal)) {
-      const descriptor = Object.getOwnPropertyDescriptor(signal, key)!
-      if (typeof key === "string" || !("value" in descriptor) || descriptor.value && typeof descriptor.value === "object" && utilTypes.isProxy(descriptor.value)) invalid()
-    }
-    SIGNAL_ABORTED.call(signal)
-    SIGNAL_THROW_IF_ABORTED.call(signal)
-    return Object.freeze({ signal: SIGNAL_ANY([signal as AbortSignal]) })
-  } catch { invalid() }
+    return captureNativeRequestOptions(value)
+  } catch {
+    invalid()
+  }
 }
 
 export function normalizeWebhookAvatarAction(value: unknown): WebhookAvatarAction {
