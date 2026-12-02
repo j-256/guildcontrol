@@ -397,6 +397,7 @@ async function checkPackageAndLock() {
     prepack: "npm run config:schema:check && npm run metadata:check && npm run build",
     "probe:live": "node dist/bin.js doctor --online --json",
     "release:check": "node scripts/release-check.mjs",
+    "release:tag": "node scripts/create-release-tag.mjs",
     sbom: "node scripts/generate-sbom.mjs",
     "security:check": "npm audit --audit-level=moderate && npm audit signatures",
     test: "tsx --test test/*.test.ts",
@@ -1704,6 +1705,13 @@ async function checkAutomation(packageJson) {
   ]) {
     invariant(!documentationJob.includes(forbidden), `documentation verification contains forbidden deployment authority ${forbidden}`)
   }
+  const runtimeJob = ci.split("\n  release-runtime:\n")[1]?.split(/\n {2}[\w-]+:/u, 1)[0]
+  invariant(runtimeJob?.includes("name: Release runtime tests"), "CI must test the release runtime before tagging")
+  for (const line of release.split("\n").map(line => line.trim()).filter(line => line.startsWith('test "$(node --version)"') || line.startsWith('test "$(npm --version)"'))) {
+    invariant(runtimeJob.includes(line), "CI must verify the same toolchain as the release workflow")
+  }
+  invariant(runtimeJob.includes("- run: npm run test:coverage"), "CI must run release coverage before tagging")
+  invariant(gateJob.includes("needs.release-runtime.result") && gateJob.includes('test "$RELEASE_RUNTIME_RESULT" = success'), "CI gate must require release runtime tests")
   invariant(gateJob.includes("DOCUMENTATION_RESULT"), "CI gate does not require documentation verification")
   for (const required of [
     "name: Publish documentation portal",
