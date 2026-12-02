@@ -61,6 +61,7 @@ export function assertComparisonMatrix(markdown, operatorGuide) {
 }
 
 function assertOperatorRatings(operatorGuide, header, outcomes) {
+  const markerEnd = " -->"
   const seen = new Set()
   let columns
   const section = operatorGuide.split("## Feature comparison\n")[1]?.split("\n## ", 1)[0]
@@ -74,7 +75,9 @@ function assertOperatorRatings(operatorGuide, header, outcomes) {
       assert.ok(columns.length > 1 && new Set(columns).size === columns.length, "Public comparison needs distinct peer columns")
       continue
     }
-    const key = cells[0]?.match(/<!-- (.+?) -->$/u)?.[1]
+    const marker = cells[0]?.split("<!-- ")
+    assert.ok(marker?.length === 2 && marker[1].endsWith(markerEnd), "Expected one complete comparison outcome marker at the end of the cell")
+    const key = marker[1].slice(0, -markerEnd.length)
     const audited = outcomes.get(key)
     assert.ok(columns && audited && !seen.has(key), `Unknown or repeated public comparison outcome: ${key}`)
     seen.add(key)
