@@ -62,6 +62,10 @@ test("public comparison checks the exact peer release, task, and ratings against
   assert.throws(() => assertComparisonMatrix(audit, guide.replace("Unverified", "Partial")), /rating/u)
   assert.throws(() => assertComparisonMatrix(audit, guide.replace("Scoped reads", "Other task")), /outcome/u)
 
+  for (const malformed of ["<!-- Scoped reads", "<!-- Scoped reads --> extra", "<!-- Scoped reads --> <!-- Scoped reads -->", "<!-- Scoped\nreads -->"]) {
+    assert.throws(() => assertComparisonMatrix(audit, guide.replace("<!-- Scoped reads -->", malformed)), /outcome marker/u)
+  }
+
   const shared = comparisonMatrix(["| Scoped reads | Covered | Not demonstrated |"], ["| Scoped reads | Check how scope is diagnosed. |"])
   assert.throws(() => assertComparisonMatrix(shared, guide.replace("**Lead**", "Covered")), /public comparison TODO/u)
   assert.doesNotThrow(() => assertComparisonMatrix(shared, guide.replace("**Lead**", "Covered (TODO: check scope diagnostics)")))
