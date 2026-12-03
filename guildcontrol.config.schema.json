@@ -167,6 +167,10 @@
           "type": "boolean",
           "description": "Enable channel ordering changes policy"
         },
+        "guildChangeSets": {
+          "type": "boolean",
+          "description": "Allow reviewed placement and role overwrite change sets within both standalone scopes"
+        },
         "channelMoveSyncChanges": {
           "type": "boolean",
           "description": "Allow separately reviewed exact category moves with a captured complete destination permission policy, intersected with ordering and permission-sync authority"
@@ -3523,7 +3527,7 @@
         },
         "toolsets": {
           "minItems": 1,
-          "maxItems": 85,
+          "maxItems": 86,
           "type": "array",
           "items": {
             "type": "string",
@@ -3551,6 +3555,7 @@
               "channel-cloning",
               "channel-metadata",
               "channel-ordering",
+              "guild-change-sets",
               "channel-move-sync",
               "channel-type-conversion",
               "connector",

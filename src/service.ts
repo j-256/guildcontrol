@@ -1,3 +1,13 @@
+import { createHmac } from "node:crypto"
+import {
+  GuildChangeSetPlanner,
+  guildChangeSetChildEffect,
+  guildChangeSetChildRequest,
+  normalizeGuildChangeSetRequest,
+  type GuildChangeSetRequest,
+} from "./guild-change-set-plan.js"
+import { guildChangeSetView } from "./guild-change-set-view.js"
+import { GuildChangeSetService } from "./guild-change-set-service.js"
 import { normalizeWebhookThreadMessageChangeRequest, type WebhookThreadMessageChangeRequest } from "./webhook-thread-message-change.js"
 import { WebhookThreadMessageChangeService, webhookThreadMessageChangeVerificationKey, type WebhookThreadMessageChangeServiceOptions, type WebhookThreadExistingMessageAuditResult, type WebhookThreadMessageChangePlan, type WebhookThreadMessageChangeResult, type WebhookThreadMessageChangeVerificationResult } from "./webhook-thread-message-change-service.js"
 import { normalizeWebhookThreadPublicationRequest, normalizeWebhookThreadMessageLookupRequest, type WebhookThreadPublicationRequest, type WebhookThreadMessageLookupRequest } from "./webhook-thread-publication.js"
@@ -2071,6 +2081,7 @@ export class ConnectorService {
   readonly #threadDiscoveryService: ThreadDiscoveryService
   readonly #channelTypeConversionService: ChannelTypeConversionService
   readonly #channelMoveSyncService: ChannelMoveSyncService
+  readonly #guildChangeSetService: GuildChangeSetService
   readonly #channelOrderingService: ChannelOrderingService
   readonly #client: DiscordServiceClient
   readonly #config: ConnectorConfig
@@ -2969,6 +2980,55 @@ export class ConnectorService {
       policy: this.#policy,
       ...options.permissionOverwriteOptions,
     })
+    const changeSetProofKey = createHmac("sha256", options.config.token)
+      .update("guildcontrol/existing-guild-change-set/v1")
+      .digest()
+    this.#guildChangeSetService = new GuildChangeSetService({
+      planner: new GuildChangeSetPlanner({
+        client: this.#client,
+        layoutSource: gateway,
+        policy: this.#policy,
+        activityStore: this.#activityStore,
+        proofKey: changeSetProofKey,
+      }),
+      operationStore,
+      coordination: this.#writeCoordinator,
+      proofKey: changeSetProofKey,
+      authorize: async (applicationId, botId, request, requestOptions) => {
+        this.#policy.assertGuildChangeSetAllowed(request.guildId, request.channelId)
+        if (!applicationId || !botId || this.#config.expectedApplicationId !== applicationId
+          || this.#config.expectedBotId !== botId) {
+          throw new ConfigurationError("Guild change sets require pinned application and bot identities")
+        }
+        requestOptions.signal?.throwIfAborted()
+        const [application, bot] = await Promise.all([
+          this.#client.getCurrentApplication(requestOptions),
+          this.#client.getCurrentUser(requestOptions),
+        ])
+        assertCandidateApplicationBinding(application, applicationId, botId)
+        assertCandidateBotBinding(bot, botId)
+        this.#policy.assertGuildChangeSetAllowed(request.guildId, request.channelId)
+        requestOptions.signal?.throwIfAborted()
+      },
+      prepareChild: async (applicationId, botId, request, kind, requestOptions) => {
+        if (kind === "placement") {
+          const child = guildChangeSetChildRequest(request, "placement", changeSetProofKey)
+          const plan = await this.#channelOrderingService.plan(applicationId, botId, child, requestOptions)
+          return { digest: plan.digest, effect: guildChangeSetChildEffect("placement", plan) }
+        }
+        const child = guildChangeSetChildRequest(request, "access", changeSetProofKey)
+        const plan = await this.#permissionOverwriteService.plan(applicationId, botId, child, requestOptions)
+        return { digest: plan.digest, effect: guildChangeSetChildEffect("access", plan) }
+      },
+      dispatch: (applicationId, botId, request, kind, childDigest, requestOptions, beforeMutation) => {
+        if (kind === "placement") {
+          const child = guildChangeSetChildRequest(request, "placement", changeSetProofKey)
+          return this.#channelOrderingService.execute(applicationId, botId, child, childDigest, requestOptions, beforeMutation)
+        }
+        const child = guildChangeSetChildRequest(request, "access", changeSetProofKey)
+        return this.#permissionOverwriteService.execute(applicationId, botId, child, childDigest, requestOptions, beforeMutation)
+      },
+    })
     this.#forumPostService = new ForumPostService({
       activityStore: this.#activityStore,
       attachmentMaxBytes: options.config.attachmentMaxBytes,
@@ -3238,7 +3298,7 @@ export class ConnectorService {
         ],
         localFilesystemRequired: true,
         mode: "durable-exact-target",
-        resumableWorkflows: ["guild-scaffold"],
+        resumableWorkflows: ["guild-scaffold", "guild-change-set"],
         sharedStateRootRequired: true,
       },
     }
@@ -6814,6 +6874,22 @@ export class ConnectorService {
     return this.#coordinateWrite("channel-move-sync", normalized.operationKey, planDigest,
       [writeGuildCollectionTarget("channels", normalized.guildId), ...Array.from(channelIds, id => writeResourceTarget("channel", id))],
       () => this.#channelMoveSyncService.execute(applicationId, botId, captured, planDigest, capturedOptions))
+  }
+
+  planGuildChangeSet(input: GuildChangeSetRequest, options: RequestOptions = {}) {
+    const request = normalizeGuildChangeSetRequest(input)
+    return this.#guildChangeSetService.plan(
+      this.#config.expectedApplicationId ?? "", this.#config.expectedBotId ?? "",
+      request, captureNativeRequestOptions(options),
+    ).then(plan => guildChangeSetView(plan, request))
+  }
+
+  executeGuildChangeSet(input: GuildChangeSetRequest, digest: string, options: RequestOptions = {}) {
+    const request = normalizeGuildChangeSetRequest(input)
+    return this.#guildChangeSetService.execute(
+      this.#config.expectedApplicationId ?? "", this.#config.expectedBotId ?? "",
+      request, digest, captureNativeRequestOptions(options),
+    )
   }
 
   async executeChannelOrder(

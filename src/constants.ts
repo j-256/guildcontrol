@@ -100,6 +100,7 @@ export const MCP_TOOLSET_NAMES = [
   "channel-cloning",
   "channel-metadata",
   "channel-ordering",
+  "guild-change-sets",
   "channel-move-sync",
   "channel-type-conversion",
   "connector",
@@ -164,6 +165,7 @@ export const MCP_TOOLSET_NAMES = [
   "widget-settings",
 ] as const
 
+export const GUILD_CHANGE_SET_TOOLSETS = ["guild-change-sets", "channel-ordering", "permission-overwrites"] as const
 export type McpToolsetName = typeof MCP_TOOLSET_NAMES[number]
 
 export const GUILD_PROFILE_FIELDS = [

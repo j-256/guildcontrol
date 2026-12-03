@@ -13240,6 +13240,7 @@ export class DiscordClient {
         body: modifyGuildChannelPositionsBody(positions),
         diagnosticRoute: "/guilds/{guild.id}/channels",
         expectedSuccessStatus: 204,
+        requireEmptySuccessBody: true,
         suppressFailureCause: true,
       },
     )
@@ -17496,6 +17497,9 @@ export class DiscordClient {
         ...options,
         auditReason,
         automaticRateLimitRetry: false,
+        expectedSuccessStatus: 204,
+        requireEmptySuccessBody: true,
+        suppressFailureCause: true,
         body: {
           allow: input.allow,
           deny: input.deny,

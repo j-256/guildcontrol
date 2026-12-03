@@ -1372,6 +1372,7 @@ export class ChannelPermissionOverwriteService {
     request: NormalizedChannelPermissionOverwriteRequest,
     options: RequestOptions,
     allowCompletedReceipt = false,
+    observeUnchangedOverwrite = false,
   ): Promise<ChannelPermissionOverwriteStateEvidence & {
     action: ChannelPermissionOverwritePlan["action"]
     evaluatedPermissions: DiscordChannelPermissionName[]
@@ -1509,11 +1510,6 @@ export class ChannelPermissionOverwriteService {
       const outgoingBits = updated.allow | updated.deny
       const botBits = BigInt(completeBefore.effectivePermissions)
       const unavailable = outgoingBits & ~botBits
-      if (unavailable !== 0n) {
-        throw new ChannelPermissionOverwriteStateError(
-          `Discord connector bot cannot send overwrite permissions it does not currently hold: ${discordPermissionNames(unavailable).join(",") || unavailable.toString()}`,
-        )
-      }
       desiredOverwrite = updated.allow === 0n && updated.deny === 0n
         ? undefined
         : updated
@@ -1524,6 +1520,11 @@ export class ChannelPermissionOverwriteService {
         action = "none"
       } else {
         action = desiredOverwrite ? "put" : "delete"
+      }
+      if (unavailable !== 0n && !(observeUnchangedOverwrite && action === "none")) {
+        throw new ChannelPermissionOverwriteStateError(
+          `Discord connector bot cannot send overwrite permissions it does not currently hold: ${discordPermissionNames(unavailable).join(",") || unavailable.toString()}`,
+        )
       }
     }
 
@@ -1654,6 +1655,7 @@ export class ChannelPermissionOverwriteService {
     request: NormalizedChannelPermissionOverwriteRequest,
     options: RequestOptions,
     allowCompletedReceipt = false,
+    observeUnchangedOverwrite = false,
   ): Promise<BuiltChannelPermissionOverwritePlan> {
     assertSnowflake(applicationId, "Discord connector application ID")
     assertSnowflake(botId, "Discord connector bot ID")
@@ -1662,6 +1664,7 @@ export class ChannelPermissionOverwriteService {
       request,
       options,
       allowCompletedReceipt,
+      observeUnchangedOverwrite,
     )
     const impacts = state.evaluatedPermissions.map((permission) => ({
       after: permissionDecision(state.targetAccessAfter, permission),
@@ -1820,6 +1823,19 @@ export class ChannelPermissionOverwriteService {
     )
   }
 
+  // A verified deny can remove the bot's ability to send that same bit on a subsequent PUT
+  projectChangeSetAccess(
+    applicationId: string,
+    botId: string,
+    request: ChannelPermissionOverwriteRequest,
+    options: RequestOptions,
+  ): Promise<ChannelPermissionOverwritePlan> {
+    return this.#buildPlan(
+      applicationId, botId, normalizeChannelPermissionOverwriteRequest(request),
+      options, false, true,
+    ).then(({ plan }) => plan)
+  }
+
   reconcilePlan(
     applicationId: string,
     botId: string,
@@ -1841,6 +1857,7 @@ export class ChannelPermissionOverwriteService {
     request: ChannelPermissionOverwriteRequest,
     expectedDigest: string,
     options: RequestOptions = {},
+    beforeMutation?: () => Promise<void>,
   ): Promise<ChannelPermissionOverwriteResult> {
     const normalized = normalizeChannelPermissionOverwriteRequest(request)
     if (!REVIEWED_PLAN_DIGEST_PATTERN.test(expectedDigest)) {
@@ -1854,6 +1871,7 @@ export class ChannelPermissionOverwriteService {
         normalized,
         expectedDigest,
         options,
+        beforeMutation,
       ),
       () => new ChannelPermissionOverwriteExecutionError(
         "Discord channel permission change was blocked because a prior same-channel operation ended with an uncertain outcome",
@@ -1876,6 +1894,7 @@ export class ChannelPermissionOverwriteService {
     request: NormalizedChannelPermissionOverwriteRequest,
     expectedDigest: string,
     options: RequestOptions,
+    beforeMutation?: () => Promise<void>,
   ): Promise<ChannelPermissionOverwriteResult> {
     let built: BuiltChannelPermissionOverwritePlan
     try {
@@ -1970,11 +1989,17 @@ export class ChannelPermissionOverwriteService {
       )
     }
 
+    let mutationStarted = false
     let mutationCompleted = false
     let observedOverwrite: ChannelPermissionOverwriteView | null = null
     let overwriteSetMatched: boolean | null = null
     let targetMatched: boolean | null = null
     try {
+      if (beforeMutation) {
+        await beforeMutation()
+        options.signal?.throwIfAborted()
+      }
+      mutationStarted = true
       if (plan.action === "put") {
         const desired = state.desiredOverwrite as CanonicalOverwrite
         await this.#client.editChannelPermissionOverwrite(
@@ -2020,10 +2045,11 @@ export class ChannelPermissionOverwriteService {
       overwriteSetMatched = stableString(overwriteSnapshot(observed))
         === stableString(overwriteSnapshot(state.desiredOverwrites))
     } catch (error) {
-      const status = !mutationCompleted
+      const status = !mutationStarted || (!mutationCompleted
         && error instanceof DiscordApiError
         && error.status >= 400
         && error.status < 500
+        && (!beforeMutation || (error.status !== 408 && error.status !== 429)))
         ? "failed"
         : "uncertain"
       const errorCode = safeErrorCode(error)

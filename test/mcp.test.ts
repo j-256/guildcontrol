@@ -5,6 +5,8 @@ import type { InviteTargetUsersListResult, InviteTargetUsersJobStatusResult } fr
 import { normalizeListThreadsRequest, normalizeSearchThreadsRequest, parseThreadDiscoveryMetadataPage, parseThreadSearchResponse, projectThreadDiscoveryPage, projectThreadSearchPage, assertThreadDiscoveryContinuation } from "../src/thread-discovery.js"
 import { ThreadDiscoveryReadEvidenceError, type ListThreadDiscoveryRequest, type SearchThreadDiscoveryRequest, type ThreadDiscoveryListResult, type ThreadDiscoverySearchResult } from "../src/thread-discovery-service.js"
 import { normalizeChannelTypeConversionRequest, type ChannelTypeConversionPlan, type ChannelTypeConversionRequest } from "../src/channel-type-conversion-service.js"
+import { guildChangeSetChildEffect, guildChangeSetChildRequest, type GuildChangeSetRequest } from "../src/guild-change-set-plan.js"
+import { guildChangeSetView } from "../src/guild-change-set-view.js"
 import { normalizeChannelMoveSyncRequest, type ChannelMoveSyncPlan, type ChannelMoveSyncRequest } from "../src/channel-move-sync-service.js"
 import type { StageSelfAuditRequest, StageSelfAuditResult, StageSelfChangeRequest, StageSelfChangePlan } from "../src/stage-self-service.js"
 import { normalizeStageSelfSelection, compileStageSelfPostcondition } from "../src/stage-self.js"
@@ -9957,6 +9959,7 @@ function fixturePolicy(): PolicyDescription {
     channelTypeConversionsEnabled: false,
     channelTypeConversionGuildIds: [],
     channelTypeConversionChannelIds: [],
+    guildChangeSetsEnabled: false,
     channelMoveSyncChangesEnabled: false,
     channelMoveSyncCategoryIds: [],
     permissionSyncChannelIds: [],
@@ -10403,6 +10406,8 @@ function serviceFixture(overrides: {
   channelTypeConversionError?: Error
   channelTypeConversionPlanDigest?: string
   channelTypeConversionWriteRequired?: boolean
+  guildChangeSetExecutionStatus?: "paused" | "failed" | "uncertain" | "blocked"
+  guildChangeSetStatus?: "already-current" | "blocked"
   channelMoveSyncError?: Error
   channelMoveSyncPlanDigest?: string
   channelMoveSyncWriteRequired?: boolean
@@ -10738,6 +10743,7 @@ function serviceFixture(overrides: {
     channelTypeConversionPlan: 0,
     channelTypeConversionExecute: 0,
     channelMoveSyncPlan: 0,
+    guildChangeSetExecute: 0,
     channelMoveSyncExecute: 0,
     stageSelfGet: 0,
     stageSelfPlan: 0,
@@ -14287,6 +14293,30 @@ function serviceFixture(overrides: {
         webhookIdentitiesMatched: true, messageHistoryPreservationVerified: false, operationKeyHash: plan.operationKeyHash,
         planDigest, schemaVersion: 1, status: plan.writeRequired ? "completed" : "already-current" }
     },
+    async planGuildChangeSet(request) {
+      if (overrides.guildChangeSetStatus) return {
+        schemaVersion: 1, target: { guildId: request.guildId, channelId: request.channelId, anchorChannelId: request.anchorChannelId, destinationParentId: request.destinationParentId,
+          placement: request.placement, roleId: request.roleId, permission: request.permission, state: request.state },
+        operationKeyHash: operationKeyHash(request.operationKey), status: overrides.guildChangeSetStatus,
+        digest: null, blocker: overrides.guildChangeSetStatus === "blocked" ? "evidence-or-request-unavailable" : null, progress: [],
+      }
+      const key = new Uint8Array(32).fill(7)
+      const access = permissionOverwritePlan(guildChangeSetChildRequest(request, "access", key))
+      const placement = channelOrderingPlan(guildChangeSetChildRequest(request, "placement", key))
+      const state = { channelId: request.channelId, parentId: request.destinationParentId, roleId: request.roleId, permission: request.permission,
+        selectedOverwrite: null, targetAccess: access.targetAccess.impacts.map(({ permission, before }) => ({ permission, before })),
+        parentSynchronized: null, destinationSynchronized: null, topology: [],
+        coverage: { topologyCount: 0, modeledVisibleCount: 0, policyExcludedCount: 0, obfuscatedCount: 0, unsupportedCount: 0, unsupportedObfuscatedCount: 0 },
+        roleAuthority: { targetPermissions: "0", targetPosition: 1, botHighestPosition: 5, botGuildPermissions: "8" }, survivorProof: "private-survivor-proof" }
+      const kinds = request.state === "allow" ? ["placement", "access"] as const : ["access", "placement"] as const
+      return guildChangeSetView({ applicationId: APPLICATION_ID, botId: BOT_ID, guildId: request.guildId, before: state, intermediate: state, after: state,
+        steps: kinds.map(kind => ({ kind, writeRequired: true, effect: guildChangeSetChildEffect(kind, kind === "placement" ? placement : access) })),
+        digest: DIGEST, operationKeyHash: placement.operationKeyHash, status: "planned", blocker: null, progress: kinds.map(kind => ({ kind, status: "untouched" })) }, request)
+    },
+    async executeGuildChangeSet(request) {
+      calls.guildChangeSetExecute++
+      return { status: overrides.guildChangeSetExecutionStatus ?? "completed", operationKeyHash: operationKeyHash(request.operationKey), blocker: null, progress: [] }
+    },
     async planChannelMoveSync(request) {
       calls.channelMoveSyncPlan++
       return channelMoveSyncPlan(request, overrides.channelMoveSyncPlanDigest ?? DIGEST, overrides.channelMoveSyncWriteRequired ?? true)
@@ -14818,7 +14848,7 @@ function serviceFixture(overrides: {
           excludedWorkflows: ["ordinary-message-interactions"],
           localFilesystemRequired: true,
           mode: "durable-exact-target",
-          resumableWorkflows: ["guild-scaffold"],
+          resumableWorkflows: ["guild-scaffold", "guild-change-set"],
           sharedStateRootRequired: true,
         },
       }
@@ -16792,6 +16822,8 @@ test("MCP server advertises bounded tools with accurate write annotations", asyn
       "plan_guild_blueprint",
       "execute_guild_blueprint",
       "verify_guild_blueprint",
+      "plan_guild_change_set",
+      "execute_guild_change_set",
       "plan_guild_scaffold",
       "execute_guild_scaffold",
       "verify_guild_scaffold",
@@ -16850,6 +16882,12 @@ test("MCP server advertises bounded tools with accurate write annotations", asyn
       readOnlyHint: true,
     },
   )
+  assert.deepEqual(listedTool(result.tools, "plan_guild_change_set").annotations, {
+    destructiveHint: false, idempotentHint: true, openWorldHint: true, readOnlyHint: true,
+  })
+  assert.deepEqual(listedTool(result.tools, "execute_guild_change_set").annotations, {
+    destructiveHint: true, idempotentHint: false, openWorldHint: true, readOnlyHint: false,
+  })
   const deletion = result.tools.find((tool) => tool.name === "delete_messages")
   const messagePin = result.tools.find((tool) => tool.name === "execute_message_pin")
   const reactionModeration = result.tools.find((tool) => (
@@ -21267,7 +21305,7 @@ test("MCP status and safety resource disclose durable coordination boundaries", 
     excludedWorkflows: ["ordinary-message-interactions"],
     localFilesystemRequired: true,
     mode: "durable-exact-target",
-    resumableWorkflows: ["guild-scaffold"],
+    resumableWorkflows: ["guild-scaffold", "guild-change-set"],
     sharedStateRootRequired: true,
   })
   assert.deepEqual(status.applicationPosture, posture)
@@ -46303,4 +46341,100 @@ test("MCP hundred-member signed approval binds the final target and permits cano
   const accepted = await target.client.request({ method: "tools/call", params: { name: "execute_bulk_member_role_change", arguments: { ...input, userIds: [...users].reverse() }, inputResponses: responses, requestState: initial.requestState } }, specTypeSchemas.CallToolResult)
   assert.equal(structuredContent(accepted).status, "completed")
   assert.equal(target.calls.bulkMemberRoleExecute, 1)
+})
+
+
+function guildChangeSetInput(): GuildChangeSetRequest {
+  return { guildId: GUILD_ID, channelId: CHANNEL_ID, anchorChannelId: CHANNEL_ORDERING_MID_ID, destinationParentId: PARENT_ID, roleId: USER_ID,
+    permission: "SEND_MESSAGES", state: "deny", placement: "below", auditReason: AUDIT_REASON, operationKey: "change-set-mcp-test-key",
+    acknowledgePartialExecution: true, acknowledgeParentSyncChange: true }
+}
+
+test("MCP guild change set displays ordered review and rejects altered, unsigned or cancelled consent", async t => {
+  const fixture = await connectedModernStdioFixture(t)
+  const request = guildChangeSetInput()
+  const name = "execute_guild_change_set"
+  const initial = await fixture.client.request({ method: "tools/call", params: { name, arguments: { ...request } } }, withInputRequired(specTypeSchemas.CallToolResult), { allowInputRequired: true })
+  assert.equal(initial.resultType, "input_required")
+  for (const text of [GUILD_ID, CHANNEL_ID, PARENT_ID, USER_ID, CHANNEL_ORDERING_MID_ID, "Intermediate", "Step 1: access", "Step 2: placement", "SEND_MESSAGES", AUDIT_REASON, DIGEST]) {
+    assert.ok(JSON.stringify(initial).includes(text), text)
+  }
+  assert.ok(!JSON.stringify(initial).includes(request.operationKey))
+  assert.ok(!JSON.stringify(initial).includes("private-survivor-proof"))
+  assert.ok(typeof initial.requestState === "string")
+  assert.deepEqual(Object.keys(signedRequestStatePayload(initial.requestState)).sort(), ["action", "planDigest", "requestDigest"])
+  const approve = { confirm_guild_change_set: { action: "accept", content: { approve: true } } }
+  const call = (args: Record<string, unknown>, state: string | undefined, inputResponses: Record<string, unknown>) => fixture.client.request({
+    method: "tools/call", params: { name, arguments: args, ...(state ? { requestState: state } : {}), inputResponses },
+  }, specTypeSchemas.CallToolResult)
+  for (const altered of [{ roleId: BOT_ID }, { destinationParentId: null }, { placement: "above" }, { state: "allow" }, { permission: "VIEW_CHANNEL" },
+    { auditReason: "another rationale" }, { operationKey: "different-change-key" }, { planDigest: DIFFERENT_DIGEST }]) {
+    assert.equal(structuredContent(await call({ ...request, ...altered }, initial.requestState, approve)).status, "confirmation-invalid")
+  }
+  assert.equal(structuredContent(await call({ ...request }, undefined, approve)).status, "confirmation-invalid")
+  assert.equal(structuredContent(await call({ ...request }, initial.requestState, { confirm_guild_change_set: { action: "cancel" } })).status, "confirmation-declined")
+  assert.equal(fixture.calls.guildChangeSetExecute, 0)
+  assert.equal(structuredContent(await call({ ...request }, initial.requestState, approve)).status, "completed")
+  assert.equal(fixture.calls.guildChangeSetExecute, 1)
+})
+
+test("MCP guild change set legacy elicitation displays placement before expansion and respects decline", async t => {
+  const target = await connectedFixture(t, { elicitationHandler: async ({ params }) => {
+    assert.match(params.message, /Step 1: placement/u)
+    assert.match(params.message, /Step 2: access/u)
+    return { action: "decline" }
+  } })
+  const result = await target.client.callTool({ name: "execute_guild_change_set", arguments: { ...guildChangeSetInput(), state: "allow" } })
+  assert.equal(structuredContent(result).status, "confirmation-declined")
+  assert.equal(target.calls.guildChangeSetExecute, 0)
+})
+
+test("MCP guild change set registration respects standalone tool exposure", async t => {
+  for (const excluded of ["guild-change-sets", "channel-ordering", "permission-overwrites"]) {
+    const target = await connectedFixture(t, { configOverrides: { tools: { toolsets: MCP_TOOLSET_NAMES.filter(name => name !== excluded) } } })
+    const { tools } = await target.client.listTools()
+    assert.ok(!tools.some(tool => tool.name === "plan_guild_change_set" || tool.name === "execute_guild_change_set"))
+  }
+})
+
+
+test("MCP guild change set rejects stale digests and returns terminal observations without dispatch", async t => {
+  const name = "execute_guild_change_set"
+  const request = guildChangeSetInput()
+  const live = await connectedFixture(t)
+  const stale = await live.client.callTool({ name, arguments: { ...request, planDigest: DIFFERENT_DIGEST } })
+  assert.equal(structuredContent(stale).status, "plan-changed")
+  for (const overrides of [{ roleId: request.guildId }, { anchorChannelId: request.channelId }, { acknowledgeParentSyncChange: false }, { steps: [] }]) {
+    assert.equal((await live.client.callTool({ name, arguments: { ...request, ...overrides } })).isError, true)
+  }
+  assert.equal(live.calls.guildChangeSetExecute, 0)
+  for (const status of ["already-current", "blocked"] as const) {
+    const target = await connectedFixture(t, { serviceOverrides: { guildChangeSetStatus: status } })
+    const result = await target.client.callTool({ name, arguments: { ...request } })
+    assert.equal(structuredContent(result).status, status)
+    assert.equal(structuredContent(result).digest, null)
+    assert.equal(target.calls.guildChangeSetExecute, 0)
+  }
+})
+
+test("MCP guild change set observability counts blocked, failed and uncertain outcomes as errors and identifies safe pauses", async t => {
+  const request = guildChangeSetInput()
+  for (const [tool, status] of [
+    ["plan_guild_change_set", "blocked"], ["execute_guild_change_set", "blocked"],
+    ["execute_guild_change_set", "failed"], ["execute_guild_change_set", "uncertain"], ["execute_guild_change_set", "paused"],
+  ] as const) {
+    const target = await connectedFixture(t, {
+      serviceOverrides: tool === "plan_guild_change_set" ? { guildChangeSetStatus: status } : { guildChangeSetExecutionStatus: status },
+      elicitationHandler: async () => ({ action: "accept", content: { approve: true } }),
+    })
+    const result = await target.client.callTool({ name: tool, arguments: { ...request } })
+    assert.equal(structuredContent(result).status, status)
+    assert.equal(target.calls.guildChangeSetExecute, tool === "execute_guild_change_set" ? 1 : 0)
+    assert.equal(Boolean(result.isError), status !== "paused")
+    if (status === "paused") assert.match(JSON.stringify(result.content), /paused before dispatch/u)
+    const stats = structuredContent(await target.client.callTool({ name: "get_observability_status", arguments: {} }))
+    const operations = stats.operations as { mcpTools: { operation: string; outcomes: Record<string, number> }[] }
+    const entry = operations.mcpTools.find(row => row.operation === tool)
+    assert.equal(entry?.outcomes["tool-error"], status === "paused" ? 0 : 1)
+  }
 })

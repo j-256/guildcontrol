@@ -755,3 +755,9 @@ test("existing invite recipient write authority and even empty scopes stay outsi
   assert.doesNotThrow(() => profile({ capabilities: { inviteTargetChanges: false } }))
   for (const key of ["inviteTargetChangeGuildIds", "inviteTargetChangeChannelIds", "inviteTargetUserIds"]) for (const ids of [[], [GUILD_ID]]) assert.throws(() => profile({ capabilities: { inviteTargetChanges: false }, scopes: { [key]: ids } }), /outside portable profiles/u)
 })
+
+
+test("guild change set authority stays outside portable profiles", () => {
+  assert.throws(() => profile({ capabilities: { guildChangeSets: true } }), /outside portable profiles/u)
+  assert.doesNotThrow(() => profile({ capabilities: { guildChangeSets: false } }))
+})

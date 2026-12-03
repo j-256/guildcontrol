@@ -99,6 +99,15 @@ test("audited comparable releases are selectable with complete source-bound migr
   }
 })
 
+test("Cappyeo 0.34.1 existing-guild planning and apply map to fresh placement and access review", async () => {
+  const plan = await createMigrationPlan("cappyeo@0.34.1")
+  const group = plan.mappings.find(mapping => mapping.sourceTools.includes("guild_change_plan"))
+  assert.ok(group)
+  assert.equal(group.disposition, "review-required")
+  assert.deepEqual(group.sourceTools, ["guild_change_apply", "guild_change_plan"])
+  assert.deepEqual(group.targetTools, ["execute_guild_change_set", "plan_guild_change_set"])
+})
+
 test("migration preserves unsupported executor, authority, and Discord resource boundaries", async () => {
   const targetCatalog = await checkDiscordCatalog()
   const unsupported = new Map([

@@ -40,6 +40,8 @@ import { INVITE_TARGET_REPLACEMENT_LIMITS, normalizeInviteTargetManagementReques
 import { InviteTargetChangeExecutionError, InviteTargetChangePlanChangedError, type InviteTargetChangePlan, type InviteTargetChangeResult } from "./invite-target-change-service.js"
 import { normalizeListThreadsRequest, normalizeSearchThreadsRequest, THREAD_DISCOVERY_LIMITS, THREAD_DISCOVERY_ENUMS, type ListThreadsRequest, type SearchThreadsRequest } from "./thread-discovery.js"
 import { normalizeChannelTypeConversionRequest, type ChannelTypeConversionRequest, type ChannelTypeConversionPlan } from "./channel-type-conversion-service.js"
+import { guildChangeSetConfirmationMessage } from "./mcp-guild-change-set.js"
+import { normalizeGuildChangeSetRequest, type GuildChangeSetRequest } from "./guild-change-set-plan.js"
 import { normalizeChannelMoveSyncRequest, type ChannelMoveSyncRequest, type ChannelMoveSyncPlan } from "./channel-move-sync-service.js"
 import { normalizeStageSelfChangeRequest, type StageSelfChangeRequest, type StageSelfChangePlan } from "./stage-self-service.js"
 import { normalizeExactIsoTimestamp, EXACT_ISO_TIMESTAMP_LIMITS } from "./exact-iso-timestamp.js"
@@ -6368,6 +6370,37 @@ const channelTypeConversionConfirmationSchema = z.strictObject({ approve: z.bool
 const channelTypeConversionConfirmationRequestSchema = { properties: { approve: { description: "Set true only after reviewing the pinned identities, exact source/target type, publication effects, bounded observed thread/webhook proof, unknown remote followers/history, authority, reason, key hash and digest", title: "Approve channel type conversion", type: "boolean" as const } }, required: ["approve"], type: "object" as const }
 const channelTypeConversionRequestStateSchema = z.strictObject({ requestDigest: z.string().regex(OPERATION_KEY_HASH_PATTERN), operationKeyHash: z.string().regex(OPERATION_KEY_HASH_PATTERN), planDigest: z.string().regex(REVIEWED_PLAN_DIGEST_PATTERN) })
 
+const guildChangeSetFields = {
+  guildId: canonicalPositiveSnowflakeSchema,
+  channelId: canonicalPositiveSnowflakeSchema,
+  anchorChannelId: canonicalPositiveSnowflakeSchema,
+  destinationParentId: canonicalPositiveSnowflakeSchema.nullable(),
+  placement: z.enum(["above", "below"]),
+  roleId: canonicalPositiveSnowflakeSchema,
+  permission: z.enum(["VIEW_CHANNEL", "SEND_MESSAGES"]),
+  state: z.enum(["allow", "deny"]),
+  acknowledgePartialExecution: z.literal(true),
+  acknowledgeParentSyncChange: z.literal(true),
+  acknowledgeEveryone: z.literal(true).optional(),
+  auditReason: auditReasonSchema,
+  operationKey: oneShotOperationKeySchema,
+}
+const guildChangeSetPlanInputSchema = z.strictObject(guildChangeSetFields)
+const guildChangeSetExecuteInputSchema = guildChangeSetPlanInputSchema.extend({
+  planDigest: z.string().regex(REVIEWED_PLAN_DIGEST_PATTERN).optional(),
+})
+const guildChangeSetApprovalSchema = z.strictObject({ approve: z.literal(true) })
+const GUILD_CHANGE_SET_CONFIRMATION = "confirm_guild_change_set"
+const guildChangeSetStateSchema = z.strictObject({
+  action: z.literal(GUILD_CHANGE_SET_CONFIRMATION),
+  requestDigest: z.string().regex(REVIEWED_PLAN_DIGEST_PATTERN),
+  planDigest: z.string().regex(REVIEWED_PLAN_DIGEST_PATTERN),
+})
+function guildChangeSetRequest(input: z.infer<typeof guildChangeSetPlanInputSchema>): GuildChangeSetRequest {
+  const { acknowledgeEveryone, ...fields } = input
+  return normalizeGuildChangeSetRequest(acknowledgeEveryone ? { ...fields, acknowledgeEveryone } : fields)
+}
+
 const channelMoveSyncFields = {
   guildId: canonicalPositiveSnowflakeSchema,
   channelId: canonicalPositiveSnowflakeSchema,
@@ -12230,6 +12263,8 @@ export interface DiscordToolService {
   executeForumPost: ConnectorService["executeForumPost"]
   executeForumTagChange: ConnectorService["executeForumTagChange"]
   executeGuildBlueprint: ConnectorService["executeGuildBlueprint"]
+  planGuildChangeSet: ConnectorService["planGuildChangeSet"]
+  executeGuildChangeSet: ConnectorService["executeGuildChangeSet"]
   executeGuildScaffold: ConnectorService["executeGuildScaffold"]
   executeGuildExpressionChange: ConnectorService["executeGuildExpressionChange"]
   executeGuildIncidentActionChange: ConnectorService["executeGuildIncidentActionChange"]
@@ -23593,6 +23628,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     key: options.requestStateKey || randomBytes(REQUEST_BINDING_KEY_BYTES),
     ttlSeconds: options.requestStateTtlSeconds || REQUEST_STATE_TTL_SECONDS,
   })
+  const guildChangeSetBindingKey = randomBytes(REQUEST_BINDING_KEY_BYTES)
   const richFileStateKey = randomBytes(REQUEST_BINDING_KEY_BYTES)
   const applicationTagRequestKey = randomBytes(REQUEST_BINDING_KEY_BYTES)
   const applicationTagIdentity = Object.freeze({ applicationId: config.expectedApplicationId, botId: config.expectedBotId })
@@ -36567,6 +36603,85 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
         result,
         `Discord guild blueprint verification is ${result.status} in guild ${result.guildId}`,
       )
+    }, secrets, observability),
+  ))
+
+  trackCanonicalTool("plan_guild_change_set", () => server.registerTool(
+    "plan_guild_change_set",
+    {
+      annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
+      description: "Review exact text-channel placement relative to an anchor and one explicit role overwrite together. Displays ordered effects, intermediate access, synchronization, authority and checkpoint progress.",
+      inputSchema: guildChangeSetPlanInputSchema,
+      outputSchema: toolOutputSchema,
+      title: "Plan channel placement and role access",
+    },
+    safeToolHandler("plan_guild_change_set", async (input: z.infer<typeof guildChangeSetPlanInputSchema>, context) => {
+      const plan = await service.planGuildChangeSet(guildChangeSetRequest(input), { signal: context.mcpReq.signal })
+      return toolResult(plan, `Guild change set for channel ${input.channelId} is ${plan.status}`, { isError: plan.status === "blocked" })
+    }, secrets, observability),
+  ))
+
+  trackCanonicalTool("execute_guild_change_set", () => server.registerTool(
+    "execute_guild_change_set",
+    {
+      annotations: NON_IDEMPOTENT_DESTRUCTIVE_ANNOTATIONS,
+      description: "Execute the signed placement and access sequence after fresh review. Denies precede relocation and allows follow verified placement. A partial state can persist. Replan with the same request and operation key to inspect progress.",
+      inputSchema: guildChangeSetExecuteInputSchema,
+      outputSchema: toolOutputSchema,
+      title: "Execute reviewed channel placement and role access",
+    },
+    safeToolHandler("execute_guild_change_set", async (input: z.infer<typeof guildChangeSetExecuteInputSchema>, context) => {
+      const { planDigest: suppliedDigest, ...fields } = input
+      const request = guildChangeSetRequest(fields)
+      const requestDigest = `hmac-sha256:${createHmac("sha256", guildChangeSetBindingKey)
+        .update("guildcontrol-guild-change-set-confirmation.v1").update(stableString(request)).digest("hex")}`
+      const options = { signal: context.mcpReq.signal }
+      const state = context.mcpReq.requestState()
+      const responses = context.mcpReq.inputResponses
+      const outcome = (status: string, reason: string, isError = true) =>
+        toolResult({ schemaVersion: SCHEMA_VERSION, status, reason, guildId: request.guildId, channelId: request.channelId }, reason, { isError })
+      if (state !== undefined) {
+        const resolved = resolveSignedReviewedPlanDigest(state, suppliedDigest)
+        const parsed = guildChangeSetStateSchema.safeParse(state)
+        if (!resolved.matchesSignedState || !parsed.success || parsed.data.requestDigest !== requestDigest || parsed.data.planDigest !== resolved.planDigest) {
+          return outcome("confirmation-invalid", "Signed confirmation differs from the exact change set or reviewed digest")
+        }
+        const response = inputResponse(responses, GUILD_CHANGE_SET_CONFIRMATION)
+        if (response.kind === "elicit" && (response.action === "cancel" || response.action === "decline")) {
+          return outcome("confirmation-declined", `Guild change set confirmation returned ${response.action}`, false)
+        }
+        if (acceptedContent(responses, GUILD_CHANGE_SET_CONFIRMATION, guildChangeSetApprovalSchema)?.approve !== true) {
+          return outcome("confirmation-invalid", "Explicit approval of the displayed change sequence is required")
+        }
+        const result = await service.executeGuildChangeSet(request, resolved.planDigest, options)
+        const summary = result.status === "paused"
+          ? `Guild change set paused before dispatch in channel ${request.channelId}. Replan the same request and operation key for fresh review.`
+          : `Guild change set for channel ${request.channelId} is ${result.status}`
+        return toolResult({ ...result, schemaVersion: SCHEMA_VERSION }, summary, {
+          isError: result.status === "blocked" || result.status === "failed" || result.status === "uncertain",
+        })
+      }
+      if (responses !== undefined) return outcome("confirmation-invalid", "Guild change set approval requires signed request state")
+      const plan = await service.planGuildChangeSet(request, options)
+      if (suppliedDigest !== undefined && suppliedDigest !== plan.digest) {
+        return outcome("plan-changed", "Fresh guild change set evidence differs from the requested digest")
+      }
+      if (plan.status !== "planned" || !("steps" in plan)) return toolResult(plan, `Guild change set is ${plan.status}`, { isError: plan.status === "blocked" })
+      const planDigest = requireReviewedPlanDigest(plan.digest ?? undefined, "Runnable guild change set requires a fresh plan digest")
+      const message = guildChangeSetConfirmationMessage(plan, request)
+      const signed = await requestStateCodec.mint({ action: GUILD_CHANGE_SET_CONFIRMATION, requestDigest, planDigest }, context)
+      return inputRequired({
+        inputRequests: {
+          [GUILD_CHANGE_SET_CONFIRMATION]: inputRequired.elicit({
+            message,
+            requestedSchema: {
+              type: "object", required: ["approve"],
+              properties: { approve: { type: "boolean", title: "Approve the displayed steps and intermediate access" } },
+            },
+          }),
+        },
+        requestState: signed,
+      })
     }, secrets, observability),
   ))
 

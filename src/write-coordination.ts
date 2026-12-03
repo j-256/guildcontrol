@@ -1,3 +1,4 @@
+import { CHANGE_SET_KIND } from "./guild-change-set-receipt.js"
 import { captureWebhookThreadChangeReceipt, sameWebhookThreadChangeReceipt, webhookThreadChangeTargets, WEBHOOK_THREAD_CHANGE_KIND } from "./webhook-thread-message-change-proof.js"
 import { captureWebhookThreadValue } from "./webhook-thread-publication.js"
 import { captureWebhookThreadReceipt, sameWebhookThreadReceipt, webhookThreadTargets, WEBHOOK_THREAD_KIND } from "./webhook-thread-publication-proof.js"
@@ -122,6 +123,7 @@ export interface WriteCoordinationIntent {
 }
 
 export interface WriteCoordinationRunOptions {
+  beforeChangeSetReservation?: () => Promise<void>
   releasePendingOnVerifiedPause?: boolean
 }
 
@@ -1134,8 +1136,9 @@ function releasePendingOnVerifiedPause(
       typeof options !== "object"
       || Array.isArray(options)
       || Object.keys(options).some(
-        (key) => key !== "releasePendingOnVerifiedPause",
+        (key) => key !== "releasePendingOnVerifiedPause" && key !== "beforeChangeSetReservation",
       )
+      || options.beforeChangeSetReservation !== undefined && (intent.kind !== CHANGE_SET_KIND || typeof options.beforeChangeSetReservation !== "function")
       || (
         options.releasePendingOnVerifiedPause !== undefined
         && typeof options.releasePendingOnVerifiedPause !== "boolean"
@@ -1149,7 +1152,7 @@ function releasePendingOnVerifiedPause(
   const release = options?.releasePendingOnVerifiedPause === true
   if (
     release
-    && !["bulk-member-role-change", "guild-scaffold"].includes(intent.kind)
+    && !["bulk-member-role-change", "guild-scaffold", CHANGE_SET_KIND].includes(intent.kind)
   ) {
     throw new WriteCoordinationStateError(
       "Only resumable Discord frontier workflows may release a pending receipt after a verified pause",
@@ -2007,7 +2010,7 @@ export class FileWriteCoordinator implements WriteCoordinator {
         throw new WriteCoordinationQuarantinedError(incumbent.claimId)
       }
       const evidence = await this.#receiptEvidence(incumbent)
-      if (!safeRecoveryEvidence(evidence)) {
+      if (incumbent.kind === CHANGE_SET_KIND || !safeRecoveryEvidence(evidence)) {
         throw new WriteCoordinationQuarantinedError(incumbent.claimId)
       }
       await this.#retireOwnedClaim(incumbent)
@@ -2070,7 +2073,7 @@ export class FileWriteCoordinator implements WriteCoordinator {
       const receiptState = await this.#receiptEvidence(record)
       const state: WriteCoordinationClaimState = ownerState === "alive"
         ? "active"
-        : ownerState === "dead" && safeRecoveryEvidence(receiptState)
+        : ownerState === "dead" && record.kind !== CHANGE_SET_KIND && safeRecoveryEvidence(receiptState)
           ? "auto-reclaimable"
           : "review-required"
       return {
@@ -2306,6 +2309,13 @@ export class FileWriteCoordinator implements WriteCoordinator {
     ACTIVE_LOCAL_CLAIMS.set(activeKey, localDone)
     try {
       await this.#acquire(record)
+      if (intent.kind === CHANGE_SET_KIND && options?.beforeChangeSetReservation) {
+        try { await options.beforeChangeSetReservation() } catch (error) {
+          // Only the fresh admission check has run under this claim
+          await this.#retireOwnedClaim(record)
+          throw error
+        }
+      }
       if (requiresOutcomeGuard(record.kind)) await this.#armOutcomeGuard(record)
       let cancellation: WriteCoordinationStateError | undefined
       const gate: WebhookThreadReservationGate | undefined = selectedWebhookKind ? Object.freeze({ [WEBHOOK_GATE]: true as const }) : undefined
@@ -2346,7 +2356,7 @@ export class FileWriteCoordinator implements WriteCoordinator {
           throw error
         }
         const evidence = await this.#receiptEvidence(record)
-        if (!safeRecoveryEvidence(evidence)) {
+        if (record.kind === CHANGE_SET_KIND || !safeRecoveryEvidence(evidence)) {
           throw new WriteCoordinationQuarantinedError(record.claimId, { cause: error })
         }
         await this.#retireOwnedClaim(record)
@@ -2358,6 +2368,11 @@ export class FileWriteCoordinator implements WriteCoordinator {
         return result
       }
       const evidence = await this.#receiptEvidence(record)
+      if (record.kind === CHANGE_SET_KIND) {
+        const status = (result as {status?: unknown} | null)?.status
+        if (!(status === "completed" && evidence === "completed" || status === "failed" && evidence === "failed"
+          || releasePending && evidence === "pending" && isVerifiedPause(result))) throw new WriteCoordinationQuarantinedError(record.claimId)
+      }
       if (
         !safeRecoveryEvidence(evidence)
         && !(

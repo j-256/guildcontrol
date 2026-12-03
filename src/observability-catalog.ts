@@ -12,6 +12,8 @@ export const MCP_TOOL_RISK_CLASSES = Object.freeze({
   plan_channel_type_conversion: "discord-read",
   execute_channel_type_conversion: "destructive-write",
   plan_channel_move_sync: "discord-read",
+  execute_guild_change_set: "destructive-write",
+  plan_guild_change_set: "discord-read",
   execute_channel_move_sync: "destructive-write",
   get_current_stage_state: "discord-read",
   plan_current_stage_state_change: "discord-read",
