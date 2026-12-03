@@ -447,6 +447,7 @@ test("configuration strictly parses the MCP tool surface and risk-separated tool
     channelTypeConversionsEnabled: false,
     channelTypeConversionGuildIds: [],
     channelTypeConversionChannelIds: [],
+    guildChangeSetsEnabled: false,
     channelMoveSyncChangesEnabled: false,
     channelMoveSyncCategoryIds: [],
     permissionSyncChannelIds: [],
@@ -2054,6 +2055,7 @@ test("configuration and policy require an exact administration guild and protect
     channelTypeConversionsEnabled: false,
     channelTypeConversionGuildIds: [],
     channelTypeConversionChannelIds: [],
+    guildChangeSetsEnabled: false,
     channelMoveSyncChangesEnabled: false,
     channelMoveSyncCategoryIds: [],
     permissionSyncChannelIds: [],
@@ -6176,6 +6178,7 @@ test("scope policy enforces guild, read channel, and deletion channel allowlists
     channelTypeConversionsEnabled: false,
     channelTypeConversionGuildIds: [],
     channelTypeConversionChannelIds: [],
+    guildChangeSetsEnabled: false,
     channelMoveSyncChangesEnabled: false,
     channelMoveSyncCategoryIds: [],
     permissionSyncChannelIds: [],
@@ -7797,4 +7800,24 @@ test("invite replacement scopes cover disjoint full sets without expanding nativ
   const mutableUsers = new Set(ids), copied = new ScopePolicy({ ...loaded, inviteTargetUserIds: mutableUsers })
   mutableUsers.clear()
   assert.doesNotThrow(() => copied.assertInviteTargetReplacementUsersChangeAllowed([ids[0]!], [ids.at(-1)!]))
+})
+
+test("guild change sets intersect dedicated capability, exact standalone scopes and all toolsets", () => {
+  const capabilities = { guildChangeSets: true, permissionOverwrites: true, channelOrderingAudit: true, channelOrderingChanges: true }
+  const scopes = { channelOrderingGuildIds: [GUILD_ID], permissionOverwriteChannelIds: [CHANNEL_ID] }
+  const policy = new ScopePolicy(loadConnectorConfig({ token: TOKEN, capabilities, scopes }))
+  assert.equal(policy.describe().guildChangeSetsEnabled, true)
+  policy.assertGuildChangeSetAllowed(GUILD_ID, CHANNEL_ID)
+  assert.throws(() => policy.assertGuildChangeSetAllowed(OTHER_GUILD_ID, CHANNEL_ID), PolicyError)
+  assert.throws(() => policy.assertGuildChangeSetAllowed(GUILD_ID, OTHER_CHANNEL_ID), PolicyError)
+  for (const name of ["permissionOverwrites", "channelOrderingChanges", "channelOrderingAudit"] as const) {
+    assert.throws(() => loadConnectorConfig({ token: TOKEN, capabilities: { ...capabilities, [name]: false }, scopes }))
+  }
+  const disabled = new ScopePolicy(loadConnectorConfig({ token: TOKEN, capabilities: { ...capabilities, guildChangeSets: false }, scopes }))
+  assert.throws(() => disabled.assertGuildChangeSetAllowed(GUILD_ID, CHANNEL_ID), PolicyError)
+  for (const missing of ["guild-change-sets", "channel-ordering", "permission-overwrites"]) {
+    const partial = new ScopePolicy(loadConnectorConfig({ token: TOKEN, capabilities, scopes, tools: { toolsets: MCP_TOOLSET_NAMES.filter(name => name !== missing) } }))
+    assert.equal(partial.describe().guildChangeSetsEnabled, false)
+    assert.throws(() => partial.assertGuildChangeSetAllowed(GUILD_ID, CHANNEL_ID), PolicyError)
+  }
 })

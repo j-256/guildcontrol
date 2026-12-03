@@ -1911,6 +1911,7 @@ export class ChannelOrderingService {
     request: ChannelOrderingRequest,
     expectedDigest: string,
     options: RequestOptions = {},
+    beforeMutation?: () => Promise<void>,
   ): Promise<ChannelOrderingResult> {
     const normalized = normalizeChannelOrderingRequest(request)
     if (!REVIEWED_PLAN_DIGEST_PATTERN.test(expectedDigest)) {
@@ -1924,6 +1925,7 @@ export class ChannelOrderingService {
         normalized,
         expectedDigest,
         options,
+        beforeMutation,
       ),
       () => new ChannelOrderingExecutionError(
         "Discord channel ordering was blocked because a prior same-guild operation ended uncertain",
@@ -1946,6 +1948,7 @@ export class ChannelOrderingService {
     request: NormalizedChannelOrderingRequest,
     expectedDigest: string,
     options: RequestOptions,
+    beforeMutation?: () => Promise<void>,
   ): Promise<ChannelOrderingResult> {
     let built: BuiltChannelOrderingPlan
     try {
@@ -2068,6 +2071,10 @@ export class ChannelOrderingService {
         source: this.#layoutSource,
         timeoutMs: this.#verificationTimeoutMs,
       })
+      if (beforeMutation) {
+        await beforeMutation()
+        options.signal?.throwIfAborted()
+      }
       watch.arm()
       mutationStarted = true
       await this.#client.modifyGuildChannelPositions(
@@ -2105,6 +2112,7 @@ export class ChannelOrderingService {
         && error.status >= 400
         && error.status < 500
         && error.status !== 429
+        && (!beforeMutation || error.status !== 408)
       )
       const status = settled ? "failed" : "uncertain"
       const errorCode = safeErrorCode(error)

@@ -108,6 +108,7 @@ export interface ConnectorConfig {
   allowChannelMetadataChanges: boolean
   allowChannelOrderingAudit: boolean
   allowChannelOrderingChanges: boolean
+  allowGuildChangeSets: boolean
   allowChannelMoveSyncChanges: boolean
   allowThreadDiscovery: boolean
   allowThreadIndexedSearch: boolean
@@ -1180,6 +1181,10 @@ export function loadConnectorConfigDocument(
   if ((allowThreadDiscovery || allowThreadIndexedSearch) && (threadDiscoveryGuildIds.size === 0 || threadDiscoveryChannelIds.size === 0)) throw new ConfigurationError("Thread discovery and indexed search require $.scopes.threadDiscoveryGuildIds and $.scopes.threadDiscoveryChannelIds")
   const allowChannelTypeConversions = configCapability(document, "channelTypeConversions")
   if (allowChannelTypeConversions && (channelTypeConversionGuildIds.size === 0 || channelTypeConversionChannelIds.size === 0)) throw new ConfigurationError("$.capabilities.channelTypeConversions requires $.scopes.channelTypeConversionGuildIds and $.scopes.channelTypeConversionChannelIds")
+  const allowGuildChangeSets = configCapability(document, "guildChangeSets")
+  if (allowGuildChangeSets && (!allowChannelOrderingChanges || !configCapability(document, "permissionOverwrites") || channelOrderingGuildIds.size === 0 || permissionOverwriteChannelIds.size === 0)) {
+    throw new ConfigurationError("$.capabilities.guildChangeSets requires scoped channel ordering changes and permission overwrites")
+  }
   const allowChannelMoveSyncChanges = configCapability(document, "channelMoveSyncChanges")
   if (allowChannelMoveSyncChanges && !allowChannelOrderingChanges) throw new ConfigurationError("$.capabilities.channelMoveSyncChanges requires $.capabilities.channelOrderingChanges")
   if (allowChannelMoveSyncChanges && !allowPermissionSyncs) throw new ConfigurationError("$.capabilities.channelMoveSyncChanges requires $.capabilities.permissionSyncs")
@@ -1771,6 +1776,7 @@ export function loadConnectorConfigDocument(
     allowChannelMetadataChanges: configCapability(document, "channelMetadataChanges"),
     allowChannelOrderingAudit,
     allowChannelOrderingChanges,
+    allowGuildChangeSets,
     allowChannelMoveSyncChanges,
     allowThreadDiscovery,
     allowThreadIndexedSearch,

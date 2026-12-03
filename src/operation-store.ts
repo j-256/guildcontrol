@@ -1,3 +1,4 @@
+import { CHANGE_SET_KIND, CHANGE_SET_MARKER_KIND, captureGuildChangeSetReceipt, sameChangeSetIdentity, type GuildChangeSetReceipt } from "./guild-change-set-receipt.js"
 import { assertWebhookThreadChangeAdvance, captureWebhookThreadChangeReceipt, sameWebhookThreadChangeReceipt, WEBHOOK_THREAD_CHANGE_KIND, type WebhookThreadChangeReceipt } from "./webhook-thread-message-change-proof.js"
 import { assertWebhookThreadAdvance, captureWebhookThreadReceipt, sameWebhookThreadReceipt, WEBHOOK_THREAD_KIND, type WebhookThreadPublicationReceipt } from "./webhook-thread-publication-proof.js"
 import { captureGuildFeatureReceipt, type GuildFeatureOperationReceipt } from "./guild-feature-proof.js"
@@ -71,6 +72,8 @@ export const OPERATION_KINDS = [
   "guild-incident-action-change",
   "guild-profile-change",
   "guild-prune",
+  CHANGE_SET_KIND,
+  CHANGE_SET_MARKER_KIND,
   "guild-scaffold",
   "guild-settings-change",
   "guild-template-change",
@@ -132,7 +135,7 @@ export type GuildOperationKind = Exclude<
 >
 export type StandardGuildOperationKind = Exclude<
   GuildOperationKind,
-  "webhook-thread-message-change" | "webhook-thread-publication" | "guild-feature-change" | "automod-change" | "component-message" | "embed-message" | "guild-bot-profile-change" | "guild-media-change"
+  typeof CHANGE_SET_KIND | "webhook-thread-message-change" | "webhook-thread-publication" | "guild-feature-change" | "automod-change" | "component-message" | "embed-message" | "guild-bot-profile-change" | "guild-media-change"
 >
 export type OperationReceiptStatus = "completed" | "failed" | "pending" | "uncertain"
 export type OperationVerification = "drift" | "match" | null
@@ -231,6 +234,7 @@ export type OperationReceipt =
   | GuildMediaOperationReceipt
   | WebhookThreadChangeReceipt
   | WebhookThreadPublicationReceipt
+  | GuildChangeSetReceipt
   | GuildFeatureOperationReceipt
   | StandardOperationReceipt
 
@@ -605,6 +609,7 @@ function parseReceipt(value: unknown): OperationReceipt {
     || !version?.enumerable || !Object.hasOwn(version, "value") || typeof version.value !== "number") {
     throw new OperationStoreError("Discord operation receipt has an invalid shape")
   }
+  if (kind.value === CHANGE_SET_KIND) return captureGuildChangeSetReceipt(value)
   if (kind.value === WEBHOOK_THREAD_CHANGE_KIND) return captureWebhookThreadChangeReceipt(value)
   if (kind.value === WEBHOOK_THREAD_KIND) return captureWebhookThreadReceipt(value)
   if (kind.value === "guild-feature-change") return captureGuildFeatureReceipt(value)
@@ -1181,6 +1186,7 @@ function assertIdentity(
   }
   if (
     pending.status !== "pending"
+    || pending.kind === CHANGE_SET_KIND && (terminal.kind !== CHANGE_SET_KIND || !sameChangeSetIdentity(pending, terminal))
     || pending.kind === "guild-feature-change" && (terminal.kind !== pending.kind || pending.applicationId !== terminal.applicationId || pending.botId !== terminal.botId
       || pending.selectionMask !== terminal.selectionMask || pending.effectDigest !== terminal.effectDigest || pending.timestamp !== terminal.timestamp)
     || pending.activityId !== terminal.activityId
@@ -1207,6 +1213,8 @@ function assertIdentity(
 }
 
 function sameTerminal(left: OperationReceipt, right: OperationReceipt): boolean {
+  if (left.kind === CHANGE_SET_KIND) return right.kind === CHANGE_SET_KIND && sameChangeSetIdentity(left, right)
+    && left.status === right.status && left.verification === right.verification && left.error === right.error && left.outcomeProof === right.outcomeProof
   if (left.kind === WEBHOOK_THREAD_CHANGE_KIND) return right.kind === left.kind && sameWebhookThreadChangeReceipt(left, right)
   return (left.kind !== "guild-feature-change" || right.kind === left.kind && left.receiptProof === right.receiptProof && left.effectDigest === right.effectDigest
     && left.selectionMask === right.selectionMask && left.applicationId === right.applicationId && left.botId === right.botId && left.timestamp === right.timestamp)

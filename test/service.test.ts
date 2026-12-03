@@ -11929,7 +11929,7 @@ test("service verifies identity once and reports scope without message reads", a
     excludedWorkflows: ["ordinary-message-interactions"],
     localFilesystemRequired: true,
     mode: "durable-exact-target",
-    resumableWorkflows: ["guild-scaffold"],
+    resumableWorkflows: ["guild-scaffold", "guild-change-set"],
     sharedStateRootRequired: true,
   })
   assert.equal(guilds.guilds[0]?.id, GUILD_ID)

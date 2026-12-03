@@ -7,6 +7,7 @@ import { z } from "zod"
 import {
   CONNECTOR_LIMITS,
   MCP_ALWAYS_AVAILABLE_TOOL_NAMES,
+  GUILD_CHANGE_SET_TOOLSETS,
   MCP_TOOLSET_NAMES,
   MCP_TOOL_SURFACES,
   SCHEMA_VERSION,
@@ -80,6 +81,7 @@ export type McpToolWorkflow =
   | "channel-deletion"
   | "channel-metadata-change"
   | "voice-channel-status-change"
+  | "guild-change-set"
   | "channel-move-sync"
   | "channel-type-conversion"
   | "channel-ordering"
@@ -1394,6 +1396,14 @@ export const MCP_TOOL_CATALOG = Object.freeze({
     keywords: ["channel", "text", "announcement", "convert", "type", "publication", "execute"],
     toolset: "channel-type-conversion", workflow: "channel-type-conversion",
   },
+  plan_guild_change_set: {
+    keywords: ["channel", "placement", "overwrite", "access", "role", "plan"],
+    toolset: "guild-change-sets", workflow: "guild-change-set",
+  },
+  execute_guild_change_set: {
+    keywords: ["channel", "placement", "overwrite", "access", "role", "execute"],
+    toolset: "guild-change-sets", workflow: "guild-change-set",
+  },
   plan_channel_move_sync: {
     keywords: ["channel", "move", "category", "destination", "permissions", "sync", "review"],
     toolset: "channel-move-sync", workflow: "channel-move-sync",
@@ -2445,6 +2455,7 @@ export function mcpToolSelected(
   name: CanonicalMcpToolName,
   toolsets: ReadonlySet<McpToolsetName>,
 ): boolean {
+  if (MCP_TOOL_CATALOG[name].toolset === "guild-change-sets") return GUILD_CHANGE_SET_TOOLSETS.every(toolset => toolsets.has(toolset))
   return toolsets.has(MCP_TOOL_CATALOG[name].toolset)
 }
 

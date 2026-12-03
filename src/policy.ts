@@ -13,6 +13,7 @@ import {
   DISCORD_SNOWFLAKE_MAX,
   GATEWAY_DEFAULTS,
   MCP_READ_RESPONSE_DEFAULTS,
+  GUILD_CHANGE_SET_TOOLSETS,
   MCP_TOOLSET_NAMES,
   type McpToolsetName,
   type McpToolSurface,
@@ -292,6 +293,7 @@ export interface PolicyDescription {
   channelTypeConversionsEnabled: boolean
   channelTypeConversionGuildIds: string[]
   channelTypeConversionChannelIds: string[]
+  guildChangeSetsEnabled: boolean
   channelMoveSyncChangesEnabled: boolean
   channelMoveSyncCategoryIds: string[]
   permissionSyncChannelIds: string[]
@@ -534,6 +536,7 @@ export class ScopePolicy {
   readonly #allowChannelTypeConversions: boolean
   readonly #channelTypeConversionGuildIds: ReadonlySet<string>
   readonly #channelTypeConversionChannelIds: ReadonlySet<string>
+  readonly #allowGuildChangeSets: boolean
   readonly #allowChannelMoveSyncChanges: boolean
   readonly #channelMoveSyncCategoryIds: ReadonlySet<string>
   readonly #allowPermissionSyncs: boolean
@@ -861,6 +864,7 @@ export class ScopePolicy {
     | "allowChannelTypeConversions"
     | "channelTypeConversionGuildIds"
     | "channelTypeConversionChannelIds"
+    | "allowGuildChangeSets"
     | "allowChannelMoveSyncChanges"
     | "channelMoveSyncCategoryIds"
     | "allowPermissionSyncs"
@@ -1176,6 +1180,7 @@ export class ScopePolicy {
     this.#allowChannelTypeConversions = config.allowChannelTypeConversions ?? false
     this.#channelTypeConversionGuildIds = config.channelTypeConversionGuildIds ?? new Set()
     this.#channelTypeConversionChannelIds = config.channelTypeConversionChannelIds ?? new Set()
+    this.#allowGuildChangeSets = config.allowGuildChangeSets ?? false
     this.#allowChannelMoveSyncChanges = config.allowChannelMoveSyncChanges ?? false
     this.#channelMoveSyncCategoryIds = config.channelMoveSyncCategoryIds ?? new Set()
     this.#allowPermissionSyncs = config.allowPermissionSyncs ?? false
@@ -1758,6 +1763,9 @@ export class ScopePolicy {
       channelTypeConversionsEnabled: this.#allowChannelTypeConversions && this.#channelTypeConversionGuildIds.size > 0 && this.#channelTypeConversionChannelIds.size > 0,
       channelTypeConversionGuildIds: [...this.#channelTypeConversionGuildIds].sort(),
       channelTypeConversionChannelIds: [...this.#channelTypeConversionChannelIds].sort(),
+      guildChangeSetsEnabled: this.#allowGuildChangeSets && this.#allowChannelOrderingAudit && this.#allowChannelOrderingChanges
+        && this.#allowPermissionOverwrites && this.#channelOrderingGuildIds.size > 0 && this.#permissionOverwriteChannelIds.size > 0
+        && GUILD_CHANGE_SET_TOOLSETS.every(toolset => this.#mcpToolsets.has(toolset)),
       channelMoveSyncChangesEnabled: this.#allowChannelMoveSyncChanges && this.#allowChannelOrderingAudit && this.#allowChannelOrderingChanges && this.#allowPermissionSyncs && this.#channelOrderingGuildIds.size > 0 && this.#permissionSyncChannelIds.size > 0 && this.#channelMoveSyncCategoryIds.size > 0,
       channelMoveSyncCategoryIds: [...this.#channelMoveSyncCategoryIds].sort(),
       permissionSyncChannelIds: [...this.#permissionSyncChannelIds].sort(),
@@ -4043,6 +4051,16 @@ export class ScopePolicy {
     if (!this.#channelTypeConversionGuildIds.has(guildId) || !this.#channelTypeConversionChannelIds.has(channel.id)) throw new PolicyError("Discord channel is outside the exact type conversion guild/channel scope")
     if (channel.type !== DISCORD_CHANNEL_TYPES.text && channel.type !== DISCORD_CHANNEL_TYPES.announcement) throw new PolicyError("Discord channel type conversion accepts only existing text or announcement channels")
     return guildId
+  }
+
+  assertGuildChangeSetAllowed(guildId: string, channelId: string): void {
+    this.assertChannelOrderingChangeable(guildId)
+    if (!this.#allowGuildChangeSets || !GUILD_CHANGE_SET_TOOLSETS.every(toolset => this.#mcpToolsets.has(toolset))) {
+      throw new PolicyError("Guild change sets require dedicated authority and both standalone toolsets")
+    }
+    if (!this.#allowPermissionOverwrites || !this.#permissionOverwriteChannelIds.has(channelId) || !this.channelIdReadable(channelId)) {
+      throw new PolicyError("Guild change set channel is outside the permission overwrite scope")
+    }
   }
 
   assertChannelMoveSyncAllowed(channel: DiscordChannel, destination: DiscordChannel): string {

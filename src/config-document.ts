@@ -216,6 +216,7 @@ export const CONFIG_CAPABILITY_NAMES = Object.freeze([
   "channelMetadataChanges",
   "channelOrderingAudit",
   "channelOrderingChanges",
+  "guildChangeSets",
   "channelMoveSyncChanges",
   "channelTypeConversions",
   "threadDiscovery",
@@ -898,6 +899,7 @@ function capabilityDescription(documentKey: string): string {
   if (documentKey === "threadDiscovery") return "Allow finite combined active/archive thread metadata discovery within exact guild and parent scope, without message or member projection"
   if (documentKey === "threadIndexedSearch") return "Allow finite native indexed thread search with explicit incidental starter-content acknowledgement and optional authorized starter projection"
   if (documentKey === "channelTypeConversions") return "Allow separately reviewed existing text and announcement channel conversion with publication and unverified collateral review"
+  if (documentKey === "guildChangeSets") return "Allow reviewed placement and role overwrite change sets within both standalone scopes"
   if (documentKey === "channelMoveSyncChanges") return "Allow separately reviewed exact category moves with a captured complete destination permission policy, intersected with ordering and permission-sync authority"
   if (documentKey === "stageSelfAudit") return "Allow finite exact already-joined pinned-bot self Stage observations within member voice read scope"
   if (documentKey === "stageSelfChanges") return "Allow separately reviewed pinned-bot self Stage suppression and fixed request-to-speak state without other-member write authority"
