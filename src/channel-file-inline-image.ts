@@ -1,10 +1,35 @@
+import { canonicalAttachmentCdnUrl } from "./attachment-cdn.js"
 import { componentMediaFilename } from "./component-media-validation.js"
-import { captureGuildRichEmbedValue, GUILD_RICH_EMBED_LIMITS, type DiscordGuildRichEmbed } from "./guild-rich-embed.js"
+import {
+  captureGuildRichEmbedValue,
+  GUILD_RICH_EMBED_LIMITS,
+  snapshotGuildRichEmbedResponse,
+  type DiscordGuildRichEmbed,
+} from "./guild-rich-embed.js"
 
 export interface ChannelFileInlineImage {
   embedIndex: number
   filename: string
 }
+
+export const INLINE_UPLOAD_POSITIONS = ["image", "thumbnail", "authorIcon", "footerIcon"] as const
+export const MAX_INLINE_UPLOAD_BINDINGS = GUILD_RICH_EMBED_LIMITS.embeds * INLINE_UPLOAD_POSITIONS.length
+
+export interface EmbedInlineUpload extends ChannelFileInlineImage {
+  position: typeof INLINE_UPLOAD_POSITIONS[number]
+}
+
+export interface EmbedInlineUploadSelection {
+  inlineImage?: ChannelFileInlineImage
+  inlineUploads?: readonly EmbedInlineUpload[]
+}
+
+const INLINE_FIELDS = {
+  image: { row: "image", url: "url" },
+  thumbnail: { row: "thumbnail", url: "url" },
+  authorIcon: { row: "author", url: "icon_url" },
+  footerIcon: { row: "footer", url: "icon_url" },
+} as const
 
 const IMAGE_MIME = new Map([
   ["png", "image/png"], ["jpg", "image/jpeg"], ["jpeg", "image/jpeg"],
@@ -18,27 +43,92 @@ export function inlineImageMime(filename: string): string {
   return mime
 }
 
-export function composeChannelFileInlineImage(
-  value: unknown,
+export function embedInlineUploads(value: EmbedInlineUploadSelection): readonly EmbedInlineUpload[] {
+  return value.inlineUploads ?? (value.inlineImage ? [{ ...value.inlineImage, position: "image" }] : [])
+}
+
+export function composeEmbedInlineUploads(
+  value: EmbedInlineUploadSelection,
   embeds: readonly DiscordGuildRichEmbed[] | undefined,
   files: readonly { filename: string }[],
   content: string,
 ) {
-  const selected = captureGuildRichEmbedValue(value) as ChannelFileInlineImage
-  if (!selected || typeof selected !== "object" || Array.isArray(selected)
-    || Object.keys(selected).length !== 2 || !Object.hasOwn(selected, "filename") || !Object.hasOwn(selected, "embedIndex")
-    || !Number.isSafeInteger(selected.embedIndex) || selected.embedIndex < 0 || !embeds?.[selected.embedIndex]
-    || embeds[selected.embedIndex]!.image !== undefined) {
-    throw new RangeError("Inline image requires an exact authored embed without another main image")
+  const single = Object.hasOwn(value, "inlineImage")
+  const multiple = Object.hasOwn(value, "inlineUploads")
+  if (!single && !multiple) return undefined
+  if (single && multiple) throw new RangeError("Select either inlineImage or inlineUploads")
+  const captured: unknown = captureGuildRichEmbedValue(single ? [value.inlineImage] : value.inlineUploads)
+  if (!embeds || !Array.isArray(captured) || captured.length < 1 || captured.length > MAX_INLINE_UPLOAD_BINDINGS) {
+    throw new RangeError("Inline uploads require an authored embed and a bounded selection")
   }
-  const filename = componentMediaFilename(selected.filename, true)
-  inlineImageMime(filename)
-  if (!files.some(file => file.filename === filename)) throw new RangeError("Inline image requires an exact selected upload filename")
-  const wire = embeds.map((embed, index) => index === selected.embedIndex
-    ? { ...embed, image: { url: `attachment://${filename}` } }
-    : embed)
+  const wire = embeds.map(embed => ({ ...embed }))
+  const used = new Set<string>()
+  const selected = captured.map((input: unknown): EmbedInlineUpload => {
+    const binding = input as EmbedInlineUpload
+    const position = single ? "image" : binding?.position
+    if (!binding || typeof binding !== "object" || Array.isArray(binding)
+      || Object.keys(binding).length !== (single ? 2 : 3)
+      || !Object.hasOwn(binding, "filename") || !Object.hasOwn(binding, "embedIndex")
+      || (!single && !Object.hasOwn(binding, "position"))
+      || !INLINE_UPLOAD_POSITIONS.includes(position)
+      || !Number.isSafeInteger(binding.embedIndex) || binding.embedIndex < 0 || !wire[binding.embedIndex]) {
+      throw new RangeError("Inline upload requires an exact authored embed position")
+    }
+    const { row, url } = INLINE_FIELDS[position]
+    const key = `${binding.embedIndex}:${position}`
+    const embed = wire[binding.embedIndex]!
+    const field = embed[row] as Record<string, unknown> | undefined
+    if (used.has(key) || (field && Object.hasOwn(field, url)) || (url === "icon_url" && !field)) {
+      throw new RangeError("Inline upload position is duplicate, occupied, or missing author or footer text")
+    }
+    const filename = componentMediaFilename(binding.filename, true)
+    inlineImageMime(filename)
+    if (!files.some(file => file.filename === filename)) throw new RangeError("Inline upload requires an exact selected filename")
+    used.add(key)
+    Object.assign(embed, { [row]: { ...field, [url]: `attachment://${filename}` } })
+    return { embedIndex: binding.embedIndex, position, filename }
+  })
   if (Buffer.byteLength(JSON.stringify({ content, embeds: wire })) > GUILD_RICH_EMBED_LIMITS.requestBytes) {
-    throw new RangeError("Inline image exceeds the embed presentation byte limit")
+    throw new RangeError("Inline uploads exceed the embed presentation byte limit")
   }
-  return { selected: { embedIndex: selected.embedIndex, filename }, wire }
+  const selection: EmbedInlineUploadSelection = single
+    ? { inlineImage: { embedIndex: selected[0]!.embedIndex, filename: selected[0]!.filename } }
+    : { inlineUploads: selected }
+  return { selection, wire }
+}
+
+function responseRow(value: unknown): Record<string, unknown> {
+  if (!value || typeof value !== "object" || Array.isArray(value)) throw new RangeError("Inline embed evidence is invalid")
+  return value as Record<string, unknown>
+}
+
+export function stripVerifiedEmbedInlineUploads(
+  embeds: unknown[],
+  bindings: readonly EmbedInlineUpload[],
+  channelId: string,
+  attachments: ReadonlyMap<string, { id: string; url: unknown }>,
+): unknown[] {
+  if (bindings.length === 0) return embeds
+  const observed = captureGuildRichEmbedValue(embeds).map(embed => ({ ...responseRow(embed) }))
+  for (const binding of bindings) {
+    const { row, url } = INLINE_FIELDS[binding.position]
+    const embed = responseRow(observed[binding.embedIndex])
+    if (!Object.hasOwn(embed, row)) throw new RangeError("Inline embed upload evidence is missing")
+    const field = responseRow(embed[row])
+    const attachment = attachments.get(binding.filename)
+    if (!attachment || !Object.hasOwn(field, url)) throw new RangeError("Inline embed upload evidence is missing")
+    const canonicalUrl = canonicalAttachmentCdnUrl(attachment.url, channelId, attachment.id, binding.filename)
+    if (field[url] !== `attachment://${binding.filename}`) {
+      canonicalAttachmentCdnUrl(field[url], channelId, attachment.id, binding.filename)
+    }
+
+    // Validate Discord's media enrichment before removing it from the authored-layout comparison
+    snapshotGuildRichEmbedResponse([{ [row]: { ...field, [url]: canonicalUrl } }])
+    if (url === "url") delete embed[row]
+    else {
+      const { icon_url: _icon, proxy_icon_url: _proxy, ...authored } = field
+      embed[row] = authored
+    }
+  }
+  return observed
 }
