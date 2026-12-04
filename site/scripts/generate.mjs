@@ -754,7 +754,7 @@ Documentation: ${DOCUMENTATION_URL}/
 
 ## Safety constraints
 
-- The operator creates, installs, and controls the Discord bot
+- The operator installs a Discord bot they control
 - Keep tokens in a caller-owned environment or protected file, never a static host configuration
 - Keep initial setup read-only and never grant Administrator
 - A local policy, Discord permission, interactive approval, and reviewed plan are independent gates
