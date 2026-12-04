@@ -316,7 +316,7 @@ export function validateOciConfig(configDocument, expected) {
     "--optimize-for-size",
     "dist/cli.js",
   ])
-  assert.deepEqual(config?.Cmd, ["catalog"])
+  assert.deepEqual(config?.Cmd, ["catalog", "--demo"])
   invariant(Array.isArray(config.Env), "OCI image environment is invalid")
   invariant(
     config.Env.every((entry) => !SENSITIVE_NAME_PATTERN.test(entry.split("=", 1)[0] || "")),

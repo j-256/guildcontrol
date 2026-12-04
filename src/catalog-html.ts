@@ -4,6 +4,7 @@ import {
 } from "./catalog.js"
 import {
   CONNECTOR_NPM_PACKAGE,
+  MCP_DISCOVERY_SUMMARY,
   MCP_ALWAYS_AVAILABLE_TOOL_NAMES,
   SCHEMA_VERSION,
 } from "./constants.js"
@@ -451,6 +452,7 @@ export function renderDiscordCatalogHtml(snapshot: DiscordCatalogSnapshot): stri
     <p class="eyebrow">Credential-free release inspection</p>
     <h1>GuildControl MCP Contract Explorer</h1>
     <p class="lede">A self-contained view of the exact MCP contract negotiated from version ${escapeHtml(report.serverVersion)}. This artifact cannot execute a tool, contact Discord, read a credential, expose completion IDs, open the Gateway, export telemetry, or create an activity record.</p>
+    <p>${escapeHtml(MCP_DISCOVERY_SUMMARY)}</p>
     <a class="hero-link" href="#tour">Start the guided product tour</a>
     <div class="proof-strip" role="list" aria-label="Catalog summary">
       <div class="proof" role="listitem"><strong>${report.toolCount}</strong><span>Exact tools</span></div>
@@ -472,7 +474,7 @@ export function renderDiscordCatalogHtml(snapshot: DiscordCatalogSnapshot): stri
       ${tourMarkup}
     </section>
     <section id="tools">
-      <div class="section-head"><div><p class="eyebrow">Exact callable surface</p><h2>Tools</h2></div><p>Search names, permissions, intents, policy paths, and descriptions, then narrow by internal toolset, MCP risk class, access lifecycle, or complete reviewed workflow. Static setup metadata never claims target readiness.</p></div>
+      <div class="section-head"><div><p class="eyebrow">Exact callable surface</p><h2>Tools</h2></div><p>Filter the full catalog by toolset, risk, or workflow. On a configured server, progressive discovery reveals matching tools as you work. Static setup metadata never claims target readiness.</p></div>
       <div class="controls" role="group" aria-label="Tool filters">
         <label for="tool-search">Search<input id="tool-search" type="search" autocomplete="off" spellcheck="false" placeholder="Search tools and capabilities"></label>
         <label for="toolset-filter">Toolset<select id="toolset-filter"><option value="">All toolsets</option>${optionMarkup(toolsets)}</select></label>

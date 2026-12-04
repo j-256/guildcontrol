@@ -358,12 +358,8 @@ export const MCP_TOOL_CATALOG = Object.freeze({
     keywords: ["audio", "check", "permission", "play", "readiness", "sound", "soundboard", "voice"],
     toolset: "soundboard",
   },
-  add_reaction: {
-    keywords: ["emoji", "one reaction", "single reaction", "react", "reaction"],
-    toolset: "interactions",
-  },
   add_reactions: {
-    keywords: ["acknowledgement", "emoji", "menu", "multiple reactions", "react", "reaction", "set", "status"],
+    keywords: ["acknowledgement", "emoji", "menu", "one reaction", "single reaction", "multiple reactions", "react", "reaction", "set", "status"],
     toolset: "interactions",
   },
   analyze_community_activity: {
@@ -979,12 +975,8 @@ export const MCP_TOOL_CATALOG = Object.freeze({
     keywords: ["archive", "audit", "exact", "invitable", "lock", "metadata", "state", "thread"],
     toolset: "thread-governance",
   },
-  get_guild_emoji: {
-    keywords: ["emoji", "exact", "expression", "guild", "lookup"],
-    toolset: "guild-expressions",
-  },
-  get_guild_sticker: {
-    keywords: ["exact", "expression", "guild", "lookup", "sticker"],
+  get_guild_expression: {
+    keywords: ["emoji", "exact", "expression", "guild", "lookup", "sticker"],
     toolset: "guild-expressions",
   },
   get_guild_soundboard_sound: {
@@ -1233,16 +1225,12 @@ export const MCP_TOOL_CATALOG = Object.freeze({
     keywords: ["cursor", "export", "guild", "json export", "member directory", "role ids", "membership state"],
     toolset: "members",
   },
-  list_guild_members: {
-    keywords: ["browse", "cursor", "guild", "list", "member page", "user id"],
+  query_guild_members: {
+    keywords: ["browse", "cursor", "guild", "list", "member page", "user id", "search", "member", "nickname prefix", "username prefix"],
     toolset: "members",
   },
-  list_guild_emojis: {
-    keywords: ["emoji", "expression", "guild", "inventory", "list"],
-    toolset: "guild-expressions",
-  },
-  list_guild_stickers: {
-    keywords: ["expression", "guild", "inventory", "list", "sticker"],
+  list_guild_expressions: {
+    keywords: ["emoji", "expression", "guild", "inventory", "list", "sticker"],
     toolset: "guild-expressions",
   },
   list_default_soundboard_sounds: {
@@ -1767,10 +1755,6 @@ export const MCP_TOOL_CATALOG = Object.freeze({
   search_messages: {
     keywords: ["author", "content", "filter", "guild", "guild message", "message", "search"],
     toolset: "messages",
-  },
-  search_guild_members: {
-    keywords: ["member", "nickname prefix", "search", "username prefix"],
-    toolset: "members",
   },
   send_message: {
     keywords: ["create", "message", "reply", "send", "write"],
@@ -2791,8 +2775,15 @@ function matchResult(
 }
 
 const DISCOVERY_TOOL_ALIASES: ReadonlyMap<string, CanonicalMcpToolName> = new Map([
+  ["add_reaction", "add_reactions"],
+  ["list_guild_members", "query_guild_members"],
+  ["search_guild_members", "query_guild_members"],
+  ["list_guild_emojis", "list_guild_expressions"],
+  ["list_guild_stickers", "list_guild_expressions"],
+  ["get_guild_emoji", "get_guild_expression"],
+  ["get_guild_sticker", "get_guild_expression"],
   ["add_reaction_set", "add_reactions"],
-  ["add_single_reaction", "add_reaction"],
+  ["add_single_reaction", "add_reactions"],
   ["execute_guild_onboarding_change", "execute_onboarding_change"],
   ["execute_message_deletion", "delete_messages"],
   ["plan_guild_onboarding_change", "plan_onboarding_change"],
@@ -2911,15 +2902,21 @@ export function discoverDiscordTools(
   }
 }
 
+const WEBHOOK_ADMINISTRATION_PLANS = ["plan_webhook_creation", "plan_webhook_change"] as const
+
 export function compactFocusedDiscovery(
   result: ReturnType<typeof discoverDiscordTools>,
   catalog: DiscordToolDiscoveryCatalog,
 ) {
   const configuredNames = new Set(catalog.entries.map(({ name }) => name))
+  const administrationPlans = WEBHOOK_ADMINISTRATION_PLANS.filter(name => configuredNames.has(name))
   return {
     ...result,
     matches: result.matches.map(({ access, workflow, enabled, name, risk, summary, title, toolset }) => ({
       name, title, summary, toolset, risk, enabled,
+      ...(workflow === "webhook-creation" || workflow === "webhook-change" ? {
+        administrationPlans,
+      } : {}),
       role: access.guidance.workflowRole,
       review: reviewRequirement(access.stage),
       ...(workflow ? {

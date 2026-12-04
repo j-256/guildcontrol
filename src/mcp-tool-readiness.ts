@@ -883,10 +883,8 @@ const INTERACTION_TOKEN_TOOL_NAMES: ReadonlySet<McpToolName> = new Set([
 ])
 
 const GUILD_EXPRESSION_READ_TOOL_NAMES: ReadonlySet<McpToolName> = new Set([
-  "get_guild_emoji",
-  "get_guild_sticker",
-  "list_guild_emojis",
-  "list_guild_stickers",
+  "get_guild_expression",
+  "list_guild_expressions",
 ])
 
 const GUILD_SOUNDBOARD_READ_TOOL_NAMES: ReadonlySet<McpToolName> = new Set([
@@ -1224,7 +1222,7 @@ function exactRequirement(
       permissionMode: "conditional",
     })
   }
-  if (name === "add_reaction" || name === "add_reactions") {
+  if (name === "add_reactions") {
     return channel([
       "$.capabilities.interactions",
       "$.scopes.interactionChannelIds",

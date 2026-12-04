@@ -1155,9 +1155,9 @@ const discordReferenceInputSchema = z.strictObject({
     .describe("One complete canonical Discord jump link or official typed mention"),
 })
 const guildPageInputSchema = z.strictObject({
-  after: snowflakeSchema.optional(),
-  before: snowflakeSchema.optional(),
-  limit: z.number().int().min(1).max(DISCORD_LIMITS.currentUserGuilds).default(200),
+  after: snowflakeSchema.optional().describe("Return guilds after this guild ID. Use only one pagination direction."),
+  before: snowflakeSchema.optional().describe("Return guilds before this guild ID. Omit when using after."),
+  limit: z.number().int().min(1).max(DISCORD_LIMITS.currentUserGuilds).default(200).describe("Maximum guilds to request in this page before local scope filtering."),
 }).refine(
   ({ after, before }) => !(after && before),
   { message: "after and before are mutually exclusive" },
@@ -1174,9 +1174,9 @@ const channelInventoryInputSchema = z.strictObject({
   detail: z.enum(CHANNEL_INVENTORY_DETAILS)
     .optional()
     .describe("Projection for a first page; defaults to compact, while full returns every normalized field"),
-  guildId: snowflakeSchema,
+  guildId: snowflakeSchema.describe("Exact guild whose visible channels to list."),
   limit: z.number().int().min(1).max(CHANNEL_INVENTORY_LIMITS.page)
-    .default(CHANNEL_INVENTORY_LIMITS.pageDefault),
+    .default(CHANNEL_INVENTORY_LIMITS.pageDefault).describe("Maximum channels to include in this page."),
 })
 const roleInputSchema = z.strictObject({
   guildId: snowflakeSchema,
@@ -1186,15 +1186,15 @@ const guildMemberInputSchema = z.strictObject({
   guildId: snowflakeSchema,
   userId: snowflakeSchema,
 })
-const guildMemberListInputSchema = z.strictObject({
+const memberBrowseSelection = z.strictObject({
   afterUserId: snowflakeSchema.optional()
     .describe("Optional exact user ID cursor from nextAfterUserId"),
-  guildId: snowflakeSchema,
+  mode: z.literal("browse"),
   limit: z.number().int().min(1).max(MEMBER_DIRECTORY_LIMITS.listPage)
     .default(MEMBER_DIRECTORY_LIMITS.listPageDefault),
 })
-const guildMemberSearchInputSchema = z.strictObject({
-  guildId: snowflakeSchema,
+const memberPrefixSelection = z.strictObject({
+  mode: z.literal("prefix"),
   limit: z.number().int().min(1).max(MEMBER_DIRECTORY_LIMITS.searchPage)
     .default(MEMBER_DIRECTORY_LIMITS.searchPageDefault),
   query: z.string()
@@ -1207,6 +1207,10 @@ const guildMemberSearchInputSchema = z.strictObject({
       message: "query must not contain controls",
     })
     .describe("Literal username or nickname prefix"),
+})
+const guildMemberQueryInputSchema = z.strictObject({
+  guildId: snowflakeSchema,
+  selection: z.discriminatedUnion("mode", [memberBrowseSelection, memberPrefixSelection]),
 })
 const guildBanListInputSchema = z.strictObject({
   afterUserId: positiveSnowflakeSchema.optional()
@@ -4479,11 +4483,11 @@ const applicationRoleConnectionMetadataExecuteInputSchema = z.union([
   }),
 ])
 const guildExpressionListInputSchema = z.strictObject({
+  kind: z.enum(["emoji", "sticker"]),
   guildId: snowflakeSchema.describe("Exact guild-expression audit guild ID"),
 })
-const guildExpressionLookupInputSchema = z.strictObject({
+const guildExpressionLookupInputSchema = guildExpressionListInputSchema.extend({
   expressionId: snowflakeSchema.describe("Exact emoji or sticker ID"),
-  guildId: snowflakeSchema.describe("Exact guild-expression audit guild ID"),
 })
 const guildExpressionOperationKeySchema = z.string()
   .min(CONNECTOR_LIMITS.idempotencyKeyMinimumCharacters)
@@ -6504,18 +6508,18 @@ function guildChangeSetRequest(input: z.infer<typeof guildChangeSetPlanInputSche
 }
 
 const channelMoveSyncFields = {
-  guildId: canonicalPositiveSnowflakeSchema,
-  channelId: canonicalPositiveSnowflakeSchema,
-  destinationCategoryId: canonicalPositiveSnowflakeSchema,
-  acknowledgeReparenting: z.literal(true),
-  acknowledgeOverwriteReplacement: z.literal(true),
-  acknowledgeFutureParentPropagation: z.literal(true),
-  acknowledgeConcurrentPermissionChangesStopped: z.literal(true),
-  auditReason: auditReasonSchema,
+  guildId: canonicalPositiveSnowflakeSchema.describe("Exact guild containing both the existing channel and its destination."),
+  channelId: canonicalPositiveSnowflakeSchema.describe("Existing channel to move and synchronize."),
+  destinationCategoryId: canonicalPositiveSnowflakeSchema.describe("Existing category whose entire overwrite set will be copied to the channel."),
+  acknowledgeReparenting: z.literal(true).describe("Confirm the channel will move under the selected category."),
+  acknowledgeOverwriteReplacement: z.literal(true).describe("Confirm existing channel overwrites may be removed, including when the category has no overwrites."),
+  acknowledgeFutureParentPropagation: z.literal(true).describe("Confirm later category permission changes may propagate to the synced channel."),
+  acknowledgeConcurrentPermissionChangesStopped: z.literal(true).describe("Confirm other permission edits have stopped for the move."),
+  auditReason: auditReasonSchema.describe("Reason to send to the Discord audit log if the move is approved."),
   operationKey: oneShotOperationKeySchema,
 }
 const channelMoveSyncPlanInputSchema = z.strictObject(channelMoveSyncFields)
-const channelMoveSyncExecuteInputSchema = z.strictObject({ ...channelMoveSyncFields, planDigest: z.string().regex(REVIEWED_PLAN_DIGEST_PATTERN).optional() })
+const channelMoveSyncExecuteInputSchema = z.strictObject({ ...channelMoveSyncFields, planDigest: z.string().regex(REVIEWED_PLAN_DIGEST_PATTERN).optional().describe("Digest from plan_channel_move_sync. Omit to begin a fresh review.") })
 const channelMoveSyncConfirmationSchema = z.strictObject({ approve: z.boolean() })
 const channelMoveSyncConfirmationRequestSchema = { properties: { approve: { description: "Set true only after reviewing exact child/source/destination, complete copied policy and changes, structural access risks, capacity, authority, future parent propagation, position limits, reason, key hash and digest", title: "Approve channel move and permission sync", type: "boolean" as const } }, required: ["approve"], type: "object" as const }
 const channelMoveSyncRequestStateSchema = z.strictObject({ requestDigest: z.string().regex(OPERATION_KEY_HASH_PATTERN), operationKeyHash: z.string().regex(OPERATION_KEY_HASH_PATTERN), planDigest: z.string().regex(REVIEWED_PLAN_DIGEST_PATTERN) })
@@ -7007,11 +7011,11 @@ const guildScaffoldChannelSchema = z.strictObject({
   topic: channelTopicSchema.optional(),
 })
 const guildScaffoldFields = {
-  auditReason: auditReasonSchema,
+  auditReason: auditReasonSchema.describe("Reason to send to the Discord audit log for approved creations. Keep it unchanged when resuming."),
   channels: z.array(guildScaffoldChannelSchema)
     .max(CONNECTOR_LIMITS.scaffoldChannels)
-    .default([]),
-  guildId: snowflakeSchema,
+    .default([]).describe("New categories, text channels, and forums. Use parentKey to reference a category in this request."),
+  guildId: snowflakeSchema.describe("Exact guild authorized for this scaffold."),
   operationKey: z.string()
     .min(CONNECTOR_LIMITS.idempotencyKeyMinimumCharacters)
     .max(CONNECTOR_LIMITS.idempotencyKeyCharacters)
@@ -7019,11 +7023,11 @@ const guildScaffoldFields = {
     .describe("Stable scaffold operation key; keep unchanged across every reviewed resume"),
   roles: z.array(guildScaffoldRoleSchema)
     .max(CONNECTOR_LIMITS.scaffoldRoles)
-    .default([]),
+    .default([]).describe("New roles to create. Give each a unique scaffold key."),
   stepLimit: z.number().int()
     .min(1)
     .max(CONNECTOR_LIMITS.scaffoldStepLimit)
-    .default(CONNECTOR_LIMITS.scaffoldStepLimit),
+    .default(CONNECTOR_LIMITS.scaffoldStepLimit).describe("Maximum ready creation steps in one approval. A new category requires fresh review before its children."),
 }
 function guildScaffoldRules(
   input: { channels: readonly unknown[]; roles: readonly unknown[] },
@@ -7041,7 +7045,7 @@ const guildScaffoldPlanInputSchema = z.strictObject(guildScaffoldFields)
   .superRefine(guildScaffoldRules)
 const guildScaffoldExecuteInputSchema = z.strictObject({
   ...guildScaffoldFields,
-  planDigest: z.string().regex(REVIEWED_PLAN_DIGEST_PATTERN).optional(),
+  planDigest: z.string().regex(REVIEWED_PLAN_DIGEST_PATTERN).optional().describe("Digest of the reviewed plan. After a pause, omit the stale digest to request fresh review."),
 }).superRefine(guildScaffoldRules)
 const guildBlueprintExactChannelReferenceSchema = z.strictObject({
   channelId: positiveSnowflakeSchema,
@@ -12310,7 +12314,6 @@ export interface DiscordToolService {
   listThreadMembers: ConnectorService["listThreadMembers"]
   planBroadcastMessage: ConnectorService["planBroadcastMessage"]
   executeBroadcastMessage: ConnectorService["executeBroadcastMessage"]
-  addReaction: ConnectorService["addReaction"]
   addReactions: ConnectorService["addReactions"]
   checkSoundboardPlayback: ConnectorService["checkSoundboardPlayback"]
   analyzeCommunityActivity: ConnectorService["analyzeCommunityActivity"]
@@ -23707,11 +23710,6 @@ function assertSoundboardPlaybackGateway(
 }
 
 export function createGuildControlServer(options: GuildControlOptions = {}): McpServer {
-  if (options.catalogOnly === "demo") {
-    const demo = new McpServer(guildControlServerInfo(), { instructions: DEMO_INSTRUCTIONS })
-    registerCatalogDemo(demo)
-    return demo
-  }
   const environment = options.environment || process.env
   const config = options.config || loadConnectorConfig(environment)
   const safeToolHandler = createSafeToolHandler(config.mcpReadResponseMaxBytes, options.toolLifecycle)
@@ -23870,7 +23868,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     ? "This server uses a progressive exact-tool surface. Call discover_discord_tools with the desired capability, then refresh tools/list and call the newly advertised canonical tool. Never guess a hidden schema. Discovery cannot expand the configured toolsets."
     : "Canonical tools are advertised directly. discover_discord_tools provides bounded local capability search and never expands the configured toolsets."
   const documentationSearchInstructions = "For GuildControl policy, configuration, setup, or recovery questions, call search_guildcontrol_docs with the exact error text or a concise question before guessing a field or procedure. Documentation search reads only fixed packaged public files, contacts no service, and grants no authority."
-  const instructions = options.catalogOnly
+  const instructions = options.catalogOnly === "demo" ? [DEMO_INSTRUCTIONS] : options.catalogOnly
     ? [
       "This credential-free catalog advertises the exact production GuildControl MCP contract for inspection.",
       "Tool execution is disabled: every tools/call request returns the fixed CATALOG_ONLY result without validating tool arguments or contacting Discord.",
@@ -25025,53 +25023,25 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
       return toolResult(result, MEMBER_EXPORT_SUMMARY)
     }, secrets, observability, "guarded-read"),
   ))
-  trackCanonicalTool("list_guild_members", () => server.registerTool(
-    "list_guild_members",
-    {
+  trackCanonicalTool("query_guild_members", () => server.registerTool(
+    "query_guild_members", {
       annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
-      description: "Browse one ascending page of privacy-minimized guild members by user ID. Continue with nextAfterUserId when present. A full page can be the final page.",
-      inputSchema: guildMemberListInputSchema,
+      description: "Browse one privacy-minimized page in ascending user ID order or find members by a literal username or nickname prefix. Only browse mode accepts the prior nextAfterUserId cursor. Use export_guild_members for a verified JSON artifact.",
+      inputSchema: guildMemberQueryInputSchema,
       outputSchema: toolOutputSchema,
-      title: "Browse guild members by user ID",
+      title: "Browse guild members or find members by name prefix",
     },
-    safeToolHandler("list_guild_members", async (
-      input: z.infer<typeof guildMemberListInputSchema>,
-      context,
-    ) => {
-      const result = await service.listGuildMembers(input.guildId, {
-        ...(input.afterUserId ? { afterUserId: input.afterUserId } : {}),
-        limit: input.limit,
-        signal: context.mcpReq.signal,
+    safeToolHandler("query_guild_members", async ({ guildId, selection }: z.infer<typeof guildMemberQueryInputSchema>, context) => {
+      const options = { limit: selection.limit, signal: context.mcpReq.signal }
+      if (selection.mode === "prefix") {
+        const result = await service.searchGuildMembers(guildId, { ...options, query: selection.query })
+        return toolResult(result, `Discord returned ${result.members.length} privacy-minimized member-prefix matches from guild ${guildId}`)
+      }
+      const result = await service.listGuildMembers(guildId, {
+        ...options,
+        ...(selection.afterUserId ? { afterUserId: selection.afterUserId } : {}),
       })
-      return toolResult(
-        result,
-        `Discord returned ${result.members.length} privacy-minimized members from guild ${input.guildId}`,
-      )
-    }, secrets, observability),
-  ))
-
-  trackCanonicalTool("search_guild_members", () => server.registerTool(
-    "search_guild_members",
-    {
-      annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
-      description: "Find guild members by the start of a username or nickname. Results are bounded prefix matches. Review exact IDs before any write.",
-      inputSchema: guildMemberSearchInputSchema,
-      outputSchema: toolOutputSchema,
-      title: "Find guild members by name prefix",
-    },
-    safeToolHandler("search_guild_members", async (
-      input: z.infer<typeof guildMemberSearchInputSchema>,
-      context,
-    ) => {
-      const result = await service.searchGuildMembers(input.guildId, {
-        limit: input.limit,
-        query: input.query,
-        signal: context.mcpReq.signal,
-      })
-      return toolResult(
-        result,
-        `Discord returned ${result.members.length} privacy-minimized member-prefix matches from guild ${input.guildId}`,
-      )
+      return toolResult(result, `Discord returned ${result.members.length} privacy-minimized members from guild ${guildId}`)
     }, secrets, observability),
   ))
 
@@ -25704,7 +25674,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     {
       annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
       description: "Explain the authenticated connector bot's effective permissions for one permitted Discord channel or thread using arbitrary-width bitfields and the official overwrite order. Returns partial confidence instead of claiming access when Discord evidence is incomplete.",
-      inputSchema: z.strictObject({ channelId: snowflakeSchema }),
+      inputSchema: z.strictObject({ channelId: snowflakeSchema.describe("Exact channel or thread whose permissions to evaluate for the connector bot.") }),
       outputSchema: toolOutputSchema,
       title: "Explain Discord channel access",
     },
@@ -26589,27 +26559,27 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     }, secrets, observability),
   ))
 
-  trackCanonicalTool("list_guild_emojis", () => server.registerTool(
-    "list_guild_emojis",
+  trackCanonicalTool("list_guild_expressions", () => server.registerTool(
+    "list_guild_expressions",
     {
       annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
-      description: "List the complete bounded emoji inventory for one separately allowlisted Discord guild. Returns stable metadata and complete connector permission evidence while projecting out CDN URLs, image bytes, uploader profiles, and unknown raw fields. Nothing is persisted.",
+      description: "List the complete bounded emoji or sticker inventory for one separately allowlisted Discord guild. Returns stable metadata and complete connector permission evidence while projecting out CDN URLs, image bytes, uploader profiles, and unknown raw fields. Nothing is persisted.",
       inputSchema: guildExpressionListInputSchema,
       outputSchema: toolOutputSchema,
-      title: "List privacy-safe Discord guild emojis",
+      title: "List privacy-safe Discord guild emojis or stickers",
     },
-    safeToolHandler("list_guild_emojis", async (
+    safeToolHandler("list_guild_expressions", async (
       input: z.infer<typeof guildExpressionListInputSchema>,
       context,
     ) => {
       const result = await service.listGuildExpressions(
         input.guildId,
-        "emoji",
+        input.kind,
         { signal: context.mcpReq.signal },
       )
       return toolResult(
         result,
-        `Discord returned ${result.expressions.length} privacy-safe emojis from guild ${input.guildId}`,
+        `Discord returned ${result.expressions.length} privacy-safe ${input.kind} records from guild ${input.guildId}`,
       )
     }, secrets, observability),
   ))
@@ -26661,79 +26631,28 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     }, secrets, observability),
   ))
 
-  trackCanonicalTool("get_guild_emoji", () => server.registerTool(
-    "get_guild_emoji",
+  trackCanonicalTool("get_guild_expression", () => server.registerTool(
+    "get_guild_expression",
     {
       annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
-      description: "Get one exact Discord guild emoji through the complete bounded inventory of a separately allowlisted guild. Returns no CDN URL, image bytes, uploader profile, or unknown raw field and persists nothing.",
+      description: "Get one exact Discord guild emoji or sticker through the complete bounded inventory of a separately allowlisted guild. Returns no CDN URL, image bytes, uploader profile, or unknown raw field and persists nothing.",
       inputSchema: guildExpressionLookupInputSchema,
       outputSchema: toolOutputSchema,
-      title: "Get privacy-safe Discord guild emoji",
+      title: "Get privacy-safe Discord guild emoji or sticker",
     },
-    safeToolHandler("get_guild_emoji", async (
+    safeToolHandler("get_guild_expression", async (
       input: z.infer<typeof guildExpressionLookupInputSchema>,
       context,
     ) => {
       const result = await service.getGuildExpression(
         input.guildId,
-        "emoji",
+        input.kind,
         input.expressionId,
         { signal: context.mcpReq.signal },
       )
       return toolResult(
         result,
-        `Discord returned privacy-safe emoji ${input.expressionId} from guild ${input.guildId}`,
-      )
-    }, secrets, observability),
-  ))
-
-  trackCanonicalTool("list_guild_stickers", () => server.registerTool(
-    "list_guild_stickers",
-    {
-      annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
-      description: "List the complete bounded sticker inventory for one separately allowlisted Discord guild. Returns stable metadata and complete connector permission evidence while projecting out CDN URLs, image bytes, uploader profiles, and unknown raw fields. Nothing is persisted.",
-      inputSchema: guildExpressionListInputSchema,
-      outputSchema: toolOutputSchema,
-      title: "List privacy-safe Discord guild stickers",
-    },
-    safeToolHandler("list_guild_stickers", async (
-      input: z.infer<typeof guildExpressionListInputSchema>,
-      context,
-    ) => {
-      const result = await service.listGuildExpressions(
-        input.guildId,
-        "sticker",
-        { signal: context.mcpReq.signal },
-      )
-      return toolResult(
-        result,
-        `Discord returned ${result.expressions.length} privacy-safe stickers from guild ${input.guildId}`,
-      )
-    }, secrets, observability),
-  ))
-
-  trackCanonicalTool("get_guild_sticker", () => server.registerTool(
-    "get_guild_sticker",
-    {
-      annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
-      description: "Get one exact Discord guild sticker through the complete bounded inventory of a separately allowlisted guild. Returns no CDN URL, image bytes, uploader profile, or unknown raw field and persists nothing.",
-      inputSchema: guildExpressionLookupInputSchema,
-      outputSchema: toolOutputSchema,
-      title: "Get privacy-safe Discord guild sticker",
-    },
-    safeToolHandler("get_guild_sticker", async (
-      input: z.infer<typeof guildExpressionLookupInputSchema>,
-      context,
-    ) => {
-      const result = await service.getGuildExpression(
-        input.guildId,
-        "sticker",
-        input.expressionId,
-        { signal: context.mcpReq.signal },
-      )
-      return toolResult(
-        result,
-        `Discord returned privacy-safe sticker ${input.expressionId} from guild ${input.guildId}`,
+        `Discord returned privacy-safe ${input.kind} ${input.expressionId} from guild ${input.guildId}`,
       )
     }, secrets, observability),
   ))
@@ -27395,25 +27314,6 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     }, secrets, observability),
   ))
 
-  trackCanonicalTool("add_reaction", () => server.registerTool(
-    "add_reaction",
-    {
-      annotations: WRITE_ANNOTATIONS,
-      description: "Add one emoji reaction as the verified bot to one exact message in an allowlisted channel. Accepts Unicode or name:snowflake. Repeating the same reaction is idempotent.",
-      inputSchema: addReactionInputSchema,
-      outputSchema: toolOutputSchema,
-      title: "Add one bot reaction to a message",
-    },
-    safeToolHandler("add_reaction", async (input: z.infer<typeof addReactionInputSchema>, context) => {
-      const result = await service.addReaction(input, { signal: context.mcpReq.signal })
-      const state = result.status === "noop" ? "was already present" : "was added and verified"
-      return toolResult(
-        result,
-        `Discord own reaction ${state} on message ${result.messageId} in channel ${result.channelId}`,
-      )
-    }, secrets, observability),
-  ))
-
   trackCanonicalTool("add_reactions", () => server.registerTool(
     "add_reactions",
     {
@@ -27421,7 +27321,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
       description: `Idempotently add an ordered set of ${REACTION_LIMITS.addSetEmojisMinimum}-${REACTION_LIMITS.addSetEmojis} unique verified-bot reactions to one exact message in an explicitly allowlisted Discord channel. Validates the complete set before writing, stops at the first failure, and can be safely retried with the identical order.`,
       inputSchema: addReactionsInputSchema,
       outputSchema: toolOutputSchema,
-      title: "Add an ordered set of bot reactions to a message",
+      title: "Add one or more bot reactions to a message",
     },
     safeToolHandler("add_reactions", async (
       input: z.infer<typeof addReactionsInputSchema>,
@@ -36982,7 +36882,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "plan_guild_scaffold",
     {
       annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
-      description: "Prepare a process-bound reviewed plan for one bounded additive Discord guild scaffold of exact roles, categories, text channels, and forum channels. Verifies application and bot identity, dedicated guild scope, complete role evidence, channel collisions and capacity, permission subsets and hierarchy, durable content-free checkpoints, and exact parent dependencies without writing or persisting names or topics.",
+      description: "Preview the roles, categories, text channels, and forum channels to create in one guild. Checks permissions, capacity, naming collisions, and parent dependencies. Review the proposed steps before execute_guild_scaffold. Planning creates nothing.",
       inputSchema: guildScaffoldPlanInputSchema,
       outputSchema: toolOutputSchema,
       title: "Plan additive Discord guild scaffold",
@@ -37006,7 +36906,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "execute_guild_scaffold",
     {
       annotations: WRITE_ANNOTATIONS,
-      description: "Execute only the ready frontier of one exact reviewed additive Discord guild scaffold after a fresh matching plan and signed interactive approval. Each bounded role or channel step has a derived one-shot reservation, pending content-free audit, one non-retried mutation, exact readback, and durable checkpoint. New categories force a pause before child creation; a paused result gives a stable continuation that reuses the unchanged request and operation key through this same execute entry point while omitting the stale plan digest to obtain fresh review. The workflow never predicts child IDs, edits, deletes, reorders, assigns, publishes messages, or rolls back.",
+      description: "Create the roles and channels ready in a reviewed guild scaffold after signed approval. Each step runs once and records a verified checkpoint. Creating a category pauses the workflow before its children. To resume, keep the request and operation key and omit the stale plan digest for fresh review. Use verify_guild_scaffold to inspect progress.",
       inputSchema: guildScaffoldExecuteInputSchema,
       outputSchema: toolOutputSchema,
       title: "Execute reviewed Discord guild scaffold",
@@ -37151,7 +37051,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "verify_guild_scaffold",
     {
       annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
-      description: "Verify one exact caller-retained Discord guild scaffold request against fresh live roles and channels plus content-free durable receipts. Returns only identities, hashes, counts, step kinds, states, resource IDs, and a fresh keyed plan digest; it does not write, reserve an operation, append activity, or persist the scaffold graph, names, topics, permissions, audit reason, or raw operation key.",
+      description: "Check what a guild scaffold actually created. Supply the original request and operation key to compare live roles and channels with saved checkpoints. Returns step states and exact resource IDs. Verification never resumes a paused operation.",
       inputSchema: guildScaffoldPlanInputSchema,
       outputSchema: toolOutputSchema,
       title: "Verify Discord guild scaffold completion",
@@ -39127,7 +39027,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "plan_channel_move_sync",
     {
       annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
-      description: "Review one exact channel move to a separately scoped category and replacement with its complete captured permission policy, including an empty set. Intersects ordering and exact child sync authority with separate combined-operation consent, fresh pinned identity, complete Gateway/HTTP capacity/topology and current/source/destination/prospective permission proof. Shows every policy delta and structural access risk; no all-member access analysis or write. Numeric placement, raw rows, other metadata and native bulk lock_permissions are excluded.",
+      description: "Preview moving one guild channel and replacing its permission overwrites with the destination category's complete set, even when empty. Review the access changes before execute_channel_move_sync. The plan checks authority and channel topology. It does not calculate effective access for every member.",
       inputSchema: channelMoveSyncPlanInputSchema, outputSchema: toolOutputSchema, title: "Plan channel move and permission sync",
     },
     safeToolHandler("plan_channel_move_sync", async (input: z.infer<typeof channelMoveSyncPlanInputSchema>, context) => {
@@ -39139,7 +39039,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "execute_channel_move_sync",
     {
       annotations: DESTRUCTIVE_ANNOTATIONS,
-      description: "Execute one exact reviewed channel move and captured destination permission copy after signed approval, all explicit acknowledgements, full fresh identity/authority/policy/topology, shared guild/channel/category coordination, complete own pending proof and sticky request-bound Gateway watch. One non-retried PATCH carries only parent_id and permission_overwrites; a strict matching200 must precede independent policy/management/topology proof. Raw positions and survivors must remain unchanged under local acceptance. Any unexpected delta remains uncertain with no rescue, drift success, retry or rollback.",
+      description: "Move one guild channel and copy the destination category's reviewed permission overwrites after signed approval. Rechecks authority and topology before sending one request. Completion requires a matching response and independent readback. An unexpected change is reported as uncertain and is never retried automatically.",
       inputSchema: channelMoveSyncExecuteInputSchema, outputSchema: toolOutputSchema, title: "Execute reviewed channel move and permission sync",
     },
     safeToolHandler("execute_channel_move_sync", async (input: z.infer<typeof channelMoveSyncExecuteInputSchema>, context) => {
@@ -40164,7 +40064,9 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     }, secrets, observability),
   )
 
-  if (options.catalogOnly) {
+  if (options.catalogOnly === "demo") {
+    registerCatalogDemo(server)
+  } else if (options.catalogOnly) {
     server.server.setRequestHandler("tools/call", () => (
       server.server.projectCallToolResult(catalogOnlyResult(), undefined)
     ))

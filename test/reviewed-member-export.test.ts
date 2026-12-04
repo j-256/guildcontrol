@@ -235,7 +235,7 @@ test("identity preparation errors and mismatches fail privately before member re
 })
 
 test("export inherits member-directory readiness and reauthors only the audited member export", () => {
-  assert.deepEqual(mcpToolAccessEntry(TOOL).requirements, mcpToolAccessEntry("list_guild_members").requirements)
+  assert.deepEqual(mcpToolAccessEntry(TOOL).requirements, mcpToolAccessEntry("query_guild_members").requirements)
   const source = MIGRATION_SOURCE_DEFINITIONS.find((s) => s.id === "pr5ias@1.1.1")!
   const group = source.groups.find((g) => g.sourceNames?.includes("export_members"))
   assert.deepEqual(group?.targetTools, [TOOL])

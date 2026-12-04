@@ -217,7 +217,7 @@ const CAPPYEO_GROUPS = Object.freeze([
     outcome: "Emoji, sticker, and soundboard operations",
     recipes: [],
     sourceNames: ["emojis_create", "emojis_delete", "emojis_get", "emojis_list_guild", "emojis_modify", "soundboard_create_guild_sound", "soundboard_delete_guild_sound", "soundboard_get_guild_sound", "soundboard_list_default_sounds", "soundboard_list_guild_sounds", "soundboard_modify_guild_sound", "soundboard_send_sound", "stickers_create_guild_sticker", "stickers_delete_guild_sticker", "stickers_get", "stickers_get_guild_sticker", "stickers_list_guild", "stickers_modify_guild_sticker"],
-    targetTools: ["check_soundboard_playback", "execute_guild_expression_change", "execute_guild_soundboard_change", "get_guild_emoji", "get_guild_sticker", "list_default_soundboard_sounds", "list_guild_emojis", "list_guild_soundboard_sounds", "list_guild_stickers", "plan_guild_expression_change", "plan_guild_soundboard_change", "play_soundboard_sound"],
+    targetTools: ["check_soundboard_playback", "execute_guild_expression_change", "execute_guild_soundboard_change", "get_guild_expression", "list_default_soundboard_sounds", "list_guild_expressions", "list_guild_soundboard_sounds", "plan_guild_expression_change", "plan_guild_soundboard_change", "play_soundboard_sound"],
     trustChange: "Asset writes and playback gain exact source and target scope, review, replay safety, and readback.",
   },
   {
@@ -277,7 +277,7 @@ const CAPPYEO_GROUPS = Object.freeze([
     outcome: "Member inspection and administration",
     recipes: ["incident-response"],
     sourceNames: ["members_add_role", "members_ban", "members_bulk_add_role", "members_bulk_ban", "members_get", "members_get_ban", "members_get_current_user", "members_kick", "members_list", "members_list_bans", "members_modify", "members_modify_current", "members_remove_role", "members_search", "members_unban"],
-    targetTools: ["execute_bulk_guild_ban", "execute_bulk_member_role_change", "execute_guild_prune", "execute_member_moderation", "execute_member_nickname_change", "execute_member_role_change", "execute_member_voice_change", "get_guild_ban", "get_guild_member", "get_member_voice_state", "list_guild_bans", "list_guild_members", "plan_bulk_guild_ban", "plan_bulk_member_role_change", "plan_guild_prune", "plan_member_moderation", "plan_member_nickname_change", "plan_member_role_change", "plan_member_voice_change", "search_guild_members"],
+    targetTools: ["execute_bulk_guild_ban", "execute_bulk_member_role_change", "execute_guild_prune", "execute_member_moderation", "execute_member_nickname_change", "execute_member_role_change", "execute_member_voice_change", "get_guild_ban", "get_guild_member", "get_member_voice_state", "list_guild_bans", "query_guild_members", "plan_bulk_guild_ban", "plan_bulk_member_role_change", "plan_guild_prune", "plan_member_moderation", "plan_member_nickname_change", "plan_member_role_change", "plan_member_voice_change"],
     trustChange: "Immediate member mutations, including sequential bulk role grants, gain protected-user boundaries, complete hierarchy and permission-impact proof, review, durable per-member checkpoints, and exact readback.",
   },
   {
@@ -287,7 +287,7 @@ const CAPPYEO_GROUPS = Object.freeze([
     outcome: "Message, reaction, thread, pin, crosspost, and poll operations",
     recipes: ["channel-publisher", "message-channel"],
     sourceNames: ["messages_bulk_delete", "messages_compose", "messages_context", "messages_create_thread", "messages_crosspost", "messages_delete", "messages_edit", "messages_get", "messages_list_pins", "messages_pin", "messages_publish", "messages_read", "messages_search_recent", "messages_send", "messages_unpin", "messages_update", "polls_end", "polls_get_voters", "reactions_create", "reactions_delete_all", "reactions_delete_own", "reactions_delete_user", "reactions_list"],
-    targetTools: ["execute_broadcast_message", "plan_broadcast_message", "add_reaction", "add_reactions", "delete_messages", "edit_own_message", "execute_announcement_crosspost", "execute_attachment_message", "execute_component_message", "execute_embed_message", "execute_message_forward", "execute_message_pin", "execute_poll_creation", "execute_poll_end", "execute_reaction_moderation", "execute_thread_creation", "get_message", "get_poll", "list_message_pins", "list_message_reactions", "list_message_replies", "list_poll_answer_voters", "list_reaction_users", "plan_announcement_crosspost", "plan_attachment_message", "plan_component_message", "plan_embed_message", "plan_message_deletion", "plan_message_forward", "plan_message_pin", "plan_poll_creation", "plan_poll_end", "plan_reaction_moderation", "plan_thread_creation", "preview_component_layout", "read_messages", "recall_conversation", "remove_own_reaction", "search_messages", "send_message"],
+    targetTools: ["execute_broadcast_message", "plan_broadcast_message", "add_reactions", "delete_messages", "edit_own_message", "execute_announcement_crosspost", "execute_attachment_message", "execute_component_message", "execute_embed_message", "execute_message_forward", "execute_message_pin", "execute_poll_creation", "execute_poll_end", "execute_reaction_moderation", "execute_thread_creation", "get_message", "get_poll", "list_message_pins", "list_message_reactions", "list_message_replies", "list_poll_answer_voters", "list_reaction_users", "plan_announcement_crosspost", "plan_attachment_message", "plan_component_message", "plan_embed_message", "plan_message_deletion", "plan_message_forward", "plan_message_pin", "plan_poll_creation", "plan_poll_end", "plan_reaction_moderation", "plan_thread_creation", "preview_component_layout", "read_messages", "recall_conversation", "remove_own_reaction", "search_messages", "send_message"],
     trustChange: "Message writes add explicit mention policy, anti-spam controls, replay safety, and content-free receipts. Rich message reads add bounded untrusted Text Display and embed text alongside preserved structured fields; unsupported structures are explicit and attachment metadata omits delivery URLs.",
   },
   {
@@ -520,7 +520,7 @@ const ORYGN_GROUPS = Object.freeze([
     outcome: "Guild emojis, stickers and soundboard assets",
     recipes: [],
     sourceNames: ["create_emoji", "create_soundboard_sound", "create_sticker", "delete_emoji", "delete_soundboard_sound", "delete_sticker", "list_emojis", "list_soundboard_sounds", "list_stickers", "update_emoji", "update_soundboard_sound", "update_sticker"],
-    targetTools: ["execute_guild_expression_change", "execute_guild_soundboard_change", "get_guild_emoji", "get_guild_soundboard_sound", "get_guild_sticker", "list_guild_emojis", "list_guild_soundboard_sounds", "list_guild_stickers", "plan_guild_expression_change", "plan_guild_soundboard_change"],
+    targetTools: ["execute_guild_expression_change", "execute_guild_soundboard_change", "get_guild_expression", "get_guild_soundboard_sound", "list_guild_expressions", "list_guild_soundboard_sounds", "plan_guild_expression_change", "plan_guild_soundboard_change"],
     trustChange: "Use exact asset IDs and private local files with reviewed writes and exact readback. Soundboard asset tools do not imply playback equivalence",
   },
   {
@@ -590,7 +590,7 @@ const ORYGN_GROUPS = Object.freeze([
     outcome: "Member reads, moderation, nicknames, role assignment, voice and prune",
     recipes: ["incident-response"],
     sourceNames: ["ban_member", "bulk_ban", "disconnect_member", "kick_member", "list_bans", "prune_members", "remove_timeout", "timeout_member", "unban_member", "update_member"],
-    targetTools: ["execute_bulk_guild_ban", "execute_bulk_member_role_change", "execute_guild_prune", "execute_member_moderation", "execute_member_nickname_change", "execute_member_role_change", "execute_member_voice_change", "get_guild_ban", "get_guild_member", "get_member_voice_state", "list_guild_bans", "list_guild_members", "plan_bulk_guild_ban", "plan_bulk_member_role_change", "plan_guild_prune", "plan_member_moderation", "plan_member_nickname_change", "plan_member_role_change", "plan_member_voice_change", "search_guild_members"],
+    targetTools: ["execute_bulk_guild_ban", "execute_bulk_member_role_change", "execute_guild_prune", "execute_member_moderation", "execute_member_nickname_change", "execute_member_role_change", "execute_member_voice_change", "get_guild_ban", "get_guild_member", "get_member_voice_state", "list_guild_bans", "query_guild_members", "plan_bulk_guild_ban", "plan_bulk_member_role_change", "plan_guild_prune", "plan_member_moderation", "plan_member_nickname_change", "plan_member_role_change", "plan_member_voice_change"],
     trustChange: "Exact member IDs replace friendly resolution; protected-user rules, complete hierarchy, fresh signed review, one-shot coordination and exact readback apply",
   },
   {
@@ -600,7 +600,7 @@ const ORYGN_GROUPS = Object.freeze([
     outcome: "Messages, reactions, polls, pins, attachments, forwarding and crossposts",
     recipes: ["channel-publisher", "message-channel"],
     sourceNames: ["add_reactions", "bulk_delete_messages", "catch_up", "clear_reactions", "create_poll", "crosspost_message", "delete_message", "edit_message", "end_poll", "forward_message", "get_message", "get_poll_results", "get_reactions", "list_pinned_messages", "pin_message", "read_messages", "remove_reaction", "search_messages", "send_message", "unpin_message"],
-    targetTools: ["verify_component_message", "execute_broadcast_message", "plan_broadcast_message", "add_reaction", "add_reactions", "catch_up_messages", "compile_component_template", "delete_messages", "edit_own_message", "execute_announcement_crosspost", "execute_attachment_message", "execute_component_message", "execute_embed_message", "execute_message_forward", "execute_message_pin", "execute_poll_creation", "execute_poll_end", "execute_reaction_moderation", "execute_thread_creation", "get_message", "get_poll", "list_message_pins", "list_message_reactions", "list_message_replies", "list_poll_answer_voters", "list_reaction_users", "plan_announcement_crosspost", "plan_attachment_message", "plan_component_message", "plan_embed_message", "plan_message_deletion", "plan_message_forward", "plan_message_pin", "plan_poll_creation", "plan_poll_end", "plan_reaction_moderation", "plan_thread_creation", "preview_component_layout", "read_message_attachment", "read_messages", "recall_conversation", "remove_own_reaction", "search_messages", "send_message", "signal_command_processing"],
+    targetTools: ["verify_component_message", "execute_broadcast_message", "plan_broadcast_message", "add_reactions", "catch_up_messages", "compile_component_template", "delete_messages", "edit_own_message", "execute_announcement_crosspost", "execute_attachment_message", "execute_component_message", "execute_embed_message", "execute_message_forward", "execute_message_pin", "execute_poll_creation", "execute_poll_end", "execute_reaction_moderation", "execute_thread_creation", "get_message", "get_poll", "list_message_pins", "list_message_reactions", "list_message_replies", "list_poll_answer_voters", "list_reaction_users", "plan_announcement_crosspost", "plan_attachment_message", "plan_component_message", "plan_embed_message", "plan_message_deletion", "plan_message_forward", "plan_message_pin", "plan_poll_creation", "plan_poll_end", "plan_reaction_moderation", "plan_thread_creation", "preview_component_layout", "read_message_attachment", "read_messages", "recall_conversation", "remove_own_reaction", "search_messages", "send_message", "signal_command_processing"],
     trustChange: "Split rich source payloads by exact target domain; add mention allowlists, stable operation keys, anti-spam controls, private-file roots, reviewed destructive operations, content-free journals and independent readback",
   },
   {
@@ -640,7 +640,7 @@ const ORYGN_GROUPS = Object.freeze([
     outcome: "Guild, channel, role, member, permission and audit inspection",
     recipes: [],
     sourceNames: ["explain_permissions", "get_channel", "get_channel_permissions", "get_member", "get_member_permissions", "get_role_members", "get_server_overview", "list_channels", "list_members", "list_roles", "list_servers", "search_members"],
-    targetTools: ["audit_channel_role_access", "explain_channel_access", "explain_principal_permissions", "get_channel", "get_guild_member", "get_guild_profile", "get_role", "list_channel_permission_overwrites", "list_channels", "list_guild_audit_entries", "list_guild_members", "list_guilds", "list_roles", "search_guild_members"],
+    targetTools: ["audit_channel_role_access", "explain_channel_access", "explain_principal_permissions", "get_channel", "get_guild_member", "get_guild_profile", "get_role", "list_channel_permission_overwrites", "list_channels", "list_guild_audit_entries", "query_guild_members", "list_guilds", "list_roles"],
     trustChange: "Replace names and broad bot visibility with exact configured IDs, pinned bot identity, bounded projections and privacy omissions",
   },
   {
@@ -825,7 +825,7 @@ const PASYMPA_GROUPS = Object.freeze([
     outcome: "Member roles, nicknames, moderation, bulk bans, and pruning",
     recipes: ["incident-response"],
     sourceNames: ["discord_add_role", "discord_ban_member", "discord_bulk_ban", "discord_kick_member", "discord_list_bans", "discord_prune_members", "discord_remove_role", "discord_set_nickname", "discord_timeout_member", "discord_unban_member"],
-    targetTools: ["execute_bulk_guild_ban", "execute_bulk_member_role_change", "execute_guild_prune", "execute_member_moderation", "execute_member_nickname_change", "execute_member_role_change", "get_guild_ban", "get_guild_member", "list_guild_bans", "list_guild_members", "plan_bulk_guild_ban", "plan_bulk_member_role_change", "plan_guild_prune", "plan_member_moderation", "plan_member_nickname_change", "plan_member_role_change", "search_guild_members"],
+    targetTools: ["execute_bulk_guild_ban", "execute_bulk_member_role_change", "execute_guild_prune", "execute_member_moderation", "execute_member_nickname_change", "execute_member_role_change", "get_guild_ban", "get_guild_member", "list_guild_bans", "query_guild_members", "plan_bulk_guild_ban", "plan_bulk_member_role_change", "plan_guild_prune", "plan_member_moderation", "plan_member_nickname_change", "plan_member_role_change"],
     trustChange: "Protected-user, hierarchy, plan freshness, signed approval, and exact readback checks replace a shared write gate.",
   },
   {
@@ -845,7 +845,7 @@ const PASYMPA_GROUPS = Object.freeze([
     outcome: "Messages, search, attachments, embeds, reactions, pins, forwarding, crossposts, and threads",
     recipes: ["channel-publisher", "message-channel"],
     sourceNames: ["discord_add_reaction", "discord_bulk_delete_messages", "discord_create_thread", "discord_crosspost_message", "discord_delete_message", "discord_edit_embed", "discord_edit_message", "discord_fetch_pinned_messages", "discord_forward_message", "discord_get_message_attachments", "discord_get_reactions", "discord_list_channel_threads", "discord_pin_message", "discord_read_messages", "discord_remove_reactions", "discord_reply_message", "discord_search_guild_messages", "discord_search_messages", "discord_send_embed", "discord_send_message", "discord_send_multiple_embeds"],
-    targetTools: ["list_threads", "execute_broadcast_message", "plan_broadcast_message", "add_reaction", "add_reactions", "delete_messages", "edit_own_message", "execute_announcement_crosspost", "execute_embed_message", "execute_message_forward", "execute_message_pin", "execute_reaction_moderation", "execute_thread_creation", "get_message", "list_active_threads", "list_archived_threads", "list_message_pins", "list_message_reactions", "list_message_replies", "list_reaction_users", "plan_announcement_crosspost", "plan_embed_message", "plan_message_deletion", "plan_message_forward", "plan_message_pin", "plan_reaction_moderation", "plan_thread_creation", "read_message_attachment", "read_messages", "recall_conversation", "search_messages", "send_message", "verify_embed_message"],
+    targetTools: ["list_threads", "execute_broadcast_message", "plan_broadcast_message", "add_reactions", "delete_messages", "edit_own_message", "execute_announcement_crosspost", "execute_embed_message", "execute_message_forward", "execute_message_pin", "execute_reaction_moderation", "execute_thread_creation", "get_message", "list_active_threads", "list_archived_threads", "list_message_pins", "list_message_reactions", "list_message_replies", "list_reaction_users", "plan_announcement_crosspost", "plan_embed_message", "plan_message_deletion", "plan_message_forward", "plan_message_pin", "plan_reaction_moderation", "plan_thread_creation", "read_message_attachment", "read_messages", "recall_conversation", "search_messages", "send_message", "verify_embed_message"],
     trustChange: "Reads gain exact scope, pinned identity, privacy minimization, and transient attachment custody; writes add explicit mention handling, anti-spam controls, review where needed, and content-free receipts.",
   },
   {
@@ -875,7 +875,7 @@ const PASYMPA_GROUPS = Object.freeze([
     outcome: "Guild, channel, role, member, permission, and audit inspection",
     recipes: [],
     sourceNames: ["discord_audit_permissions", "discord_get_audit_log", "discord_get_channel_permissions", "discord_get_guild_info", "discord_get_member_info", "discord_get_role_members", "discord_list_channels", "discord_list_guilds", "discord_list_members", "discord_list_roles", "discord_search_members"],
-    targetTools: ["explain_channel_access", "get_channel", "get_guild_member", "get_guild_profile", "get_role", "list_channel_permission_overwrites", "list_channels", "list_guild_audit_entries", "list_guild_members", "list_guilds", "list_roles", "search_guild_members"],
+    targetTools: ["explain_channel_access", "get_channel", "get_guild_member", "get_guild_profile", "get_role", "list_channel_permission_overwrites", "list_channels", "list_guild_audit_entries", "query_guild_members", "list_guilds", "list_roles"],
     trustChange: "Reads are exact-scope, identity-bound, bounded, and privacy-projected.",
   },
   {
@@ -1092,7 +1092,7 @@ const PR5IAS_GROUPS = Object.freeze([
     outcome: "Guild, role, member, ban, audit, and permission inspection",
     recipes: [],
     sourceNames: ["audit_roles", "check_permissions", "get_audit_log", "get_member", "get_server", "list_bans", "list_members", "list_roles", "list_servers", "server_stats"],
-    targetTools: ["explain_channel_access", "explain_principal_permissions", "get_channel", "get_guild_member", "get_guild_profile", "get_role", "list_channels", "list_guild_audit_entries", "list_guild_bans", "list_guild_members", "list_guilds", "list_roles"],
+    targetTools: ["explain_channel_access", "explain_principal_permissions", "get_channel", "get_guild_member", "get_guild_profile", "get_role", "list_channels", "list_guild_audit_entries", "list_guild_bans", "query_guild_members", "list_guilds", "list_roles"],
     trustChange: "Direct source requests become exact-scope operations with fresh authority and review, signed confirmation where required, durable content-free coordination, and independent readback.",
   },
   {
@@ -1132,7 +1132,7 @@ const PR5IAS_GROUPS = Object.freeze([
     outcome: "Emoji, stickers, and soundboard inventory and changes",
     recipes: [],
     sourceNames: ["create_emoji", "create_sound", "create_sticker", "delete_emoji", "delete_sound", "delete_sticker", "list_emojis", "list_sounds"],
-    targetTools: ["execute_guild_expression_change", "execute_guild_soundboard_change", "list_guild_emojis", "list_guild_soundboard_sounds", "list_guild_stickers", "plan_guild_expression_change", "plan_guild_soundboard_change"],
+    targetTools: ["execute_guild_expression_change", "execute_guild_soundboard_change", "list_guild_expressions", "list_guild_soundboard_sounds", "plan_guild_expression_change", "plan_guild_soundboard_change"],
     trustChange: "Direct source requests become exact-scope operations with fresh authority and review, signed confirmation where required, durable content-free coordination, and independent readback.",
   },
   {
@@ -1252,7 +1252,7 @@ const PR5IAS_GROUPS = Object.freeze([
     outcome: "Message publication, changes, deletion, pins, reactions, and polls",
     recipes: ["channel-publisher", "message-channel"],
     sourceNames: ["delete_messages", "edit_message", "end_poll", "pin_message", "publish_message", "purge_messages", "react", "send_message"],
-    targetTools: ["plan_message_attachment_edit", "execute_message_attachment_edit", "execute_broadcast_message", "plan_broadcast_message", "add_reaction", "add_reactions", "delete_messages", "edit_own_message", "execute_announcement_crosspost", "execute_attachment_message", "execute_component_message", "execute_embed_message", "execute_message_pin", "execute_poll_creation", "execute_poll_end", "execute_reaction_moderation", "plan_announcement_crosspost", "plan_attachment_message", "plan_component_message", "plan_embed_message", "plan_message_deletion", "plan_message_pin", "plan_poll_creation", "plan_poll_end", "plan_reaction_moderation", "preview_component_layout", "remove_own_reaction", "send_message", "verify_embed_message"],
+    targetTools: ["plan_message_attachment_edit", "execute_message_attachment_edit", "execute_broadcast_message", "plan_broadcast_message", "add_reactions", "delete_messages", "edit_own_message", "execute_announcement_crosspost", "execute_attachment_message", "execute_component_message", "execute_embed_message", "execute_message_pin", "execute_poll_creation", "execute_poll_end", "execute_reaction_moderation", "plan_announcement_crosspost", "plan_attachment_message", "plan_component_message", "plan_embed_message", "plan_message_deletion", "plan_message_pin", "plan_poll_creation", "plan_poll_end", "plan_reaction_moderation", "preview_component_layout", "remove_own_reaction", "send_message", "verify_embed_message"],
     trustChange: "Direct source requests become exact-scope operations with fresh authority and review, signed confirmation where required, durable content-free coordination, and independent readback.",
   },
   {
@@ -1425,7 +1425,7 @@ const QUNGTAI_GROUPS = Object.freeze([
     outcome: "Member reads, moderation, nicknames, role assignment, voice and prune",
     recipes: ["incident-response"],
     sourceNames: ["discord_add_guild_member_role", "discord_ban_user_from_guild", "discord_bulk_ban_users_from_guild", "discord_delete_guild_member", "discord_delete_guild_member_role", "discord_get_guild_ban", "discord_get_guild_member", "discord_list_guild_bans", "discord_list_guild_members", "discord_preview_prune_guild", "discord_prune_guild", "discord_search_guild_members", "discord_unban_user_from_guild", "discord_update_guild_member", "discord_update_my_guild_member"],
-    targetTools: ["execute_bulk_guild_ban", "execute_bulk_member_role_change", "execute_guild_bot_profile_change", "execute_guild_prune", "execute_member_moderation", "execute_member_nickname_change", "execute_member_role_change", "execute_member_verification_change", "execute_member_voice_change", "get_guild_ban", "get_guild_bot_profile", "get_guild_member", "get_member_voice_state", "list_guild_bans", "list_guild_members", "plan_bulk_guild_ban", "plan_bulk_member_role_change", "plan_guild_bot_profile_change", "plan_guild_prune", "plan_member_moderation", "plan_member_nickname_change", "plan_member_role_change", "plan_member_verification_change", "plan_member_voice_change", "search_guild_members"],
+    targetTools: ["execute_bulk_guild_ban", "execute_bulk_member_role_change", "execute_guild_bot_profile_change", "execute_guild_prune", "execute_member_moderation", "execute_member_nickname_change", "execute_member_role_change", "execute_member_verification_change", "execute_member_voice_change", "get_guild_ban", "get_guild_bot_profile", "get_guild_member", "get_member_voice_state", "list_guild_bans", "query_guild_members", "plan_bulk_guild_ban", "plan_bulk_member_role_change", "plan_guild_bot_profile_change", "plan_guild_prune", "plan_member_moderation", "plan_member_nickname_change", "plan_member_role_change", "plan_member_verification_change", "plan_member_voice_change"],
     trustChange: "Exact member IDs replace friendly resolution; protected-user rules, complete hierarchy, fresh signed review, one-shot coordination and exact readback apply",
   },
   {
@@ -1435,7 +1435,7 @@ const QUNGTAI_GROUPS = Object.freeze([
     outcome: "Messages, reactions, polls, pins, attachments, forwarding and crossposts",
     recipes: ["channel-publisher", "message-channel"],
     sourceNames: ["discord_add_my_message_reaction", "discord_bulk_delete_messages", "discord_create_pin", "discord_crosspost_message", "discord_delete_all_message_reactions", "discord_delete_all_message_reactions_by_emoji", "discord_delete_message", "discord_delete_my_message_reaction", "discord_delete_pin", "discord_delete_user_message_reaction", "discord_edit_message", "discord_end_poll", "discord_get_message", "discord_list_message_reactions_by_emoji", "discord_list_messages", "discord_list_pins", "discord_list_poll_answer_voters", "discord_search_guild_messages", "discord_send_message"],
-    targetTools: ["plan_message_attachment_edit", "execute_message_attachment_edit", "execute_broadcast_message", "plan_broadcast_message", "add_reaction", "add_reactions", "catch_up_messages", "compile_component_template", "delete_messages", "edit_own_message", "execute_announcement_crosspost", "execute_attachment_message", "execute_component_message", "execute_embed_message", "execute_message_forward", "execute_message_pin", "execute_poll_creation", "execute_poll_end", "execute_reaction_moderation", "execute_thread_creation", "get_message", "get_poll", "list_message_pins", "list_message_reactions", "list_message_replies", "list_poll_answer_voters", "list_reaction_users", "plan_announcement_crosspost", "plan_attachment_message", "plan_component_message", "plan_embed_message", "plan_message_deletion", "plan_message_forward", "plan_message_pin", "plan_poll_creation", "plan_poll_end", "plan_reaction_moderation", "plan_thread_creation", "preview_component_layout", "read_message_attachment", "read_messages", "recall_conversation", "remove_own_reaction", "search_messages", "send_message", "signal_command_processing", "verify_embed_message"],
+    targetTools: ["plan_message_attachment_edit", "execute_message_attachment_edit", "execute_broadcast_message", "plan_broadcast_message", "add_reactions", "catch_up_messages", "compile_component_template", "delete_messages", "edit_own_message", "execute_announcement_crosspost", "execute_attachment_message", "execute_component_message", "execute_embed_message", "execute_message_forward", "execute_message_pin", "execute_poll_creation", "execute_poll_end", "execute_reaction_moderation", "execute_thread_creation", "get_message", "get_poll", "list_message_pins", "list_message_reactions", "list_message_replies", "list_poll_answer_voters", "list_reaction_users", "plan_announcement_crosspost", "plan_attachment_message", "plan_component_message", "plan_embed_message", "plan_message_deletion", "plan_message_forward", "plan_message_pin", "plan_poll_creation", "plan_poll_end", "plan_reaction_moderation", "plan_thread_creation", "preview_component_layout", "read_message_attachment", "read_messages", "recall_conversation", "remove_own_reaction", "search_messages", "send_message", "signal_command_processing", "verify_embed_message"],
     trustChange: "Split rich source payloads by exact target domain; add mention allowlists, stable operation keys, anti-spam controls, private-file roots, reviewed destructive operations, content-free journals and independent readback",
   },
   {
@@ -1465,7 +1465,7 @@ const QUNGTAI_GROUPS = Object.freeze([
     outcome: "Guild, channel, role, member, permission and audit inspection",
     recipes: [],
     sourceNames: ["discord_get_channel", "discord_get_guild_role", "discord_get_guild_role_member_counts", "discord_get_member_permissions", "discord_get_role_permissions", "discord_list_guild_channels", "discord_list_guild_roles", "discord_list_my_guilds"],
-    targetTools: ["audit_channel_role_access", "audit_role_order", "explain_channel_access", "explain_principal_permissions", "get_channel", "get_guild_member", "get_guild_profile", "get_role", "list_channel_permission_overwrites", "list_channels", "list_guild_audit_entries", "list_guild_members", "list_guilds", "list_roles", "search_guild_members"],
+    targetTools: ["audit_channel_role_access", "audit_role_order", "explain_channel_access", "explain_principal_permissions", "get_channel", "get_guild_member", "get_guild_profile", "get_role", "list_channel_permission_overwrites", "list_channels", "list_guild_audit_entries", "query_guild_members", "list_guilds", "list_roles"],
     trustChange: "Replace names and broad bot visibility with exact configured IDs, pinned bot identity, bounded projections and privacy omissions",
   },
   {
@@ -1558,7 +1558,7 @@ const STREAMCODE_GROUPS = Object.freeze([
     outcome: "Expression inspection",
     recipes: [],
     sourceNames: ["discord_list_emojis", "discord_list_stickers"],
-    targetTools: ["list_guild_emojis", "list_guild_stickers"],
+    targetTools: ["list_guild_expressions"],
     trustChange: "Only exact scoped metadata is exposed; assets are not downloaded",
   },
   {
@@ -1638,7 +1638,7 @@ const STREAMCODE_GROUPS = Object.freeze([
     outcome: "Members and bans",
     recipes: [],
     sourceNames: ["discord_list_bans", "discord_list_members", "discord_search_members"],
-    targetTools: ["get_guild_ban", "get_guild_member", "list_guild_bans", "list_guild_members", "search_guild_members"],
+    targetTools: ["get_guild_ban", "get_guild_member", "list_guild_bans", "query_guild_members"],
     trustChange: "Direct source requests become exact-scope operations with fresh authority and review, signed confirmation where required, durable content-free coordination, and independent readback.",
   },
   {
@@ -1688,7 +1688,7 @@ const STREAMCODE_GROUPS = Object.freeze([
     outcome: "Guild, channel, and role inspection",
     recipes: [],
     sourceNames: ["discord_get_channel", "discord_get_guild", "discord_get_role", "discord_list_channels", "discord_list_guilds", "discord_list_role_member_counts", "discord_list_roles"],
-    targetTools: ["get_channel", "get_guild_profile", "get_role", "list_channels", "list_guild_members", "list_guilds", "list_roles"],
+    targetTools: ["get_channel", "get_guild_profile", "get_role", "list_channels", "query_guild_members", "list_guilds", "list_roles"],
     trustChange: "Direct source requests become exact-scope operations with fresh authority and review, signed confirmation where required, durable content-free coordination, and independent readback.",
   },
   {

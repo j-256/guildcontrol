@@ -611,7 +611,6 @@ function toolService(
     listVoiceMembers: async () => { throw new Error("Unexpected finite voice read") },
     listThreadMembers: unexpected,
     messageNotificationAuthorization: unexpectedSync,
-    addReaction: unexpected,
     addReactions: unexpected,
     catchUpMessages: unexpected,
     checkSoundboardPlayback: unexpected,

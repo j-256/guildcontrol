@@ -10603,7 +10603,6 @@ function serviceFixture(overrides: {
   }
   const calls = {
     active: 0,
-    addReaction: 0,
     addReactions: 0,
     applicationCommandAudit: 0,
     applicationCommandDefinitionRead: 0,
@@ -13451,19 +13450,6 @@ function serviceFixture(overrides: {
         request,
         overrides.webhookCreationPlanDigest || DIGEST,
       )
-    },
-    async addReaction(input) {
-      if (overrides.interactionError) throw overrides.interactionError
-      calls.addReaction += 1
-      return {
-        activityId: "activity-reaction",
-        channelId: input.channelId,
-        guildId: GUILD_ID,
-        messageId: input.messageId,
-        schemaVersion: 1,
-        status: "completed",
-        url: `https://discord.com/channels/${GUILD_ID}/${input.channelId}/${input.messageId}`,
-      }
     },
     async addReactions(input) {
       if (overrides.interactionError) throw overrides.interactionError
@@ -16606,8 +16592,7 @@ test("MCP server advertises bounded tools with accurate write annotations", asyn
       "get_thread_state",
       "get_thread_membership",
       "export_guild_members",
-      "list_guild_members",
-      "search_guild_members",
+      "query_guild_members",
       "list_guild_bans",
       "get_guild_ban",
       "plan_invite_target_change",
@@ -16666,12 +16651,10 @@ test("MCP server advertises bounded tools with accurate write annotations", asyn
       "audit_guild_webhooks",
       "list_guild_integrations",
       "get_channel_webhook",
-      "list_guild_emojis",
+      "list_guild_expressions",
       "list_application_emojis",
       "get_application_emoji",
-      "get_guild_emoji",
-      "list_guild_stickers",
-      "get_guild_sticker",
+      "get_guild_expression",
       "list_default_soundboard_sounds",
       "list_guild_soundboard_sounds",
       "get_guild_soundboard_sound",
@@ -16689,7 +16672,6 @@ test("MCP server advertises bounded tools with accurate write annotations", asyn
       "send_coordination_note",
       "signal_command_processing",
       "edit_own_message",
-      "add_reaction",
       "add_reactions",
       "remove_own_reaction",
       "plan_reaction_moderation",
@@ -17299,12 +17281,10 @@ test("MCP server advertises bounded tools with accurate write annotations", asyn
     "get_guild_onboarding",
     "get_guild_widget_settings",
     "get_guild_settings",
-    "list_guild_emojis",
+    "list_guild_expressions",
     "list_application_emojis",
     "get_application_emoji",
-    "get_guild_emoji",
-    "list_guild_stickers",
-    "get_guild_sticker",
+    "get_guild_expression",
     "list_default_soundboard_sounds",
     "list_guild_soundboard_sounds",
     "get_guild_soundboard_sound",
@@ -17564,7 +17544,6 @@ test("MCP server advertises bounded tools with accurate write annotations", asyn
     readOnlyHint: true,
   })
   const send = result.tools.find((tool) => tool.name === "send_message")
-  const reaction = result.tools.find((tool) => tool.name === "add_reaction")
   const reactions = result.tools.find((tool) => tool.name === "add_reactions")
   const soundboardPlayback = result.tools.find((tool) => (
     tool.name === "play_soundboard_sound"
@@ -17572,7 +17551,7 @@ test("MCP server advertises bounded tools with accurate write annotations", asyn
   const coordinationSend = result.tools.find((tool) => (
     tool.name === "send_coordination_note"
   ))
-  for (const tool of [send, coordinationSend, reaction, reactions, soundboardPlayback]) {
+  for (const tool of [send, coordinationSend, reactions, soundboardPlayback]) {
     assert.deepEqual(tool?.annotations, {
       destructiveHint: false,
       idempotentHint: true,
@@ -18285,7 +18264,7 @@ test("MCP tool discovery routes representative goals and rejects unsupported wea
     { expected: ["recall_conversation"], first: "recall_conversation", query: "recall a vaguely remembered conversation" },
     { expected: ["read_message_attachment"], first: "read_message_attachment", query: "read an exact image attachment as native media" },
     { expected: ["explain_channel_access"], first: "explain_channel_access", query: "who can view this channel" },
-    { expected: ["search_guild_members"], first: "search_guild_members", query: "find a guild member by name" },
+    { expected: ["query_guild_members"], first: "query_guild_members", query: "find a guild member by name" },
     { expected: ["get_guild_ban"], first: "get_guild_ban", query: "inspect why a user is banned" },
     { expected: ["execute_direct_message_change"], first: "execute_direct_message_change", query: "send a private direct message" },
     { expected: ["execute_attachment_message"], first: "execute_attachment_message", query: "send a file attachment" },
@@ -18464,7 +18443,7 @@ test("progressive plain-message discovery excludes broader interaction workflows
   assert.equal((edit.matches as Array<{ name: string }>)[0]?.name, "edit_own_message")
   assert.deepEqual(edit.newlyEnabledToolNames, ["edit_own_message"])
 
-  for (const query of ["execute_component_message", "add_reaction", "get_message"]) {
+  for (const query of ["execute_component_message", "add_reactions", "get_message"]) {
     const unavailable = structuredContent(await client.callTool({
       arguments: { detail: "full", limit: 5, query },
       name: "discover_discord_tools",
@@ -20682,34 +20661,35 @@ test("MCP role reads expose complete inventory and exact lookup with snowflake v
 test("MCP member directory exposes bounded privacy-minimized exact, cursor, and prefix reads", async (context) => {
   const { calls, client } = await connectedFixture(context)
   const tools = (await client.listTools()).tools
-  const listTool = listedTool(tools, "list_guild_members")
-  const searchTool = listedTool(tools, "search_guild_members")
-
-  assert.equal(
-    (listTool.inputSchema.properties as Record<string, Record<string, unknown>>)
-      .limit?.maximum,
-    100,
-  )
-  assert.equal(
-    (searchTool.inputSchema.properties as Record<string, Record<string, unknown>>)
-      .limit?.maximum,
-    25,
-  )
+  const lookup = listedTool(tools, "query_guild_members")
+  const selectionSchema = lookup.inputSchema.properties?.selection as {
+    oneOf: Array<{ properties: { mode: { const: string }; limit: { maximum: number } } }>
+  }
+  assert.deepEqual(selectionSchema.oneOf.map(({ properties }) => [properties.mode.const, properties.limit.maximum]), [
+    ["browse", 100], ["prefix", 25],
+  ])
+  for (const selection of [
+    { mode: "browse", query: "rev" }, { mode: "prefix", afterUserId: USER_ID, query: "rev" },
+    { mode: "prefix", query: "rev", limit: 26 }, { mode: "browse", limit: 101 },
+  ]) {
+    const invalid = await client.callTool({ name: "query_guild_members", arguments: { guildId: GUILD_ID, selection } })
+    assert.equal(invalid.isError, true)
+  }
   const exact = await client.callTool({
     arguments: { guildId: GUILD_ID, userId: USER_ID },
     name: "get_guild_member",
   })
   const listed = await client.callTool({
-    arguments: { afterUserId: USER_ID, guildId: GUILD_ID, limit: 9 },
-    name: "list_guild_members",
+    arguments: { guildId: GUILD_ID, selection: { mode: "browse", afterUserId: USER_ID, limit: 9 } },
+    name: "query_guild_members",
   })
   const searched = await client.callTool({
-    arguments: { guildId: GUILD_ID, limit: 7, query: "rev" },
-    name: "search_guild_members",
+    arguments: { guildId: GUILD_ID, selection: { mode: "prefix", limit: 7, query: "rev" } },
+    name: "query_guild_members",
   })
   const invalid = await client.callTool({
-    arguments: { guildId: GUILD_ID, query: "r" },
-    name: "search_guild_members",
+    arguments: { guildId: GUILD_ID, selection: { mode: "prefix", query: "r" } },
+    name: "query_guild_members",
   })
 
   const member = structuredContent(exact).member as Record<string, unknown>
@@ -22276,10 +22256,10 @@ test("MCP interaction tools enforce bounded schemas and invoke classified servic
   const reacted = await client.callTool({
     arguments: {
       channelId: CHANNEL_ID,
-      emoji: "🔥",
+      emojis: ["🔥"],
       messageId: MESSAGE_ID,
     },
-    name: "add_reaction",
+    name: "add_reactions",
   })
   const reactedSet = await client.callTool({
     arguments: {
@@ -22315,7 +22295,7 @@ test("MCP interaction tools enforce bounded schemas and invoke classified servic
   const invalidReactionSet = await client.callTool({
     arguments: {
       channelId: CHANNEL_ID,
-      emojis: ["🔥"],
+      emojis: [],
       messageId: MESSAGE_ID,
     },
     name: "add_reactions",
@@ -22334,8 +22314,8 @@ test("MCP interaction tools enforce bounded schemas and invoke classified servic
   assert.equal(calls.send, 1)
   assert.equal(calls.signalProcessing, 1)
   assert.equal(calls.edit, 1)
-  assert.equal(calls.addReaction, 1)
-  assert.equal(calls.addReactions, 1)
+  assert.equal(structuredContent(reacted).requestedCount, 1)
+  assert.equal(calls.addReactions, 2)
   assert.equal(calls.removeOwnReaction, 1)
 })
 
@@ -33086,24 +33066,24 @@ test("MCP linked-role metadata execution exposes uncertainty and content-free co
 test("MCP guild expression reads expose only bounded privacy-safe evidence", async (context) => {
   const { calls, client } = await connectedFixture(context)
   const emojis = await client.callTool({
-    arguments: { guildId: GUILD_ID },
-    name: "list_guild_emojis",
+    arguments: { guildId: GUILD_ID, kind: "emoji" },
+    name: "list_guild_expressions",
   })
   const emoji = await client.callTool({
-    arguments: { expressionId: EMOJI_ID, guildId: GUILD_ID },
-    name: "get_guild_emoji",
+    arguments: { expressionId: EMOJI_ID, guildId: GUILD_ID, kind: "emoji" },
+    name: "get_guild_expression",
   })
   const stickers = await client.callTool({
-    arguments: { guildId: GUILD_ID },
-    name: "list_guild_stickers",
+    arguments: { guildId: GUILD_ID, kind: "sticker" },
+    name: "list_guild_expressions",
   })
   const sticker = await client.callTool({
-    arguments: { expressionId: STICKER_ID, guildId: GUILD_ID },
-    name: "get_guild_sticker",
+    arguments: { expressionId: STICKER_ID, guildId: GUILD_ID, kind: "sticker" },
+    name: "get_guild_expression",
   })
   const invalid = await client.callTool({
-    arguments: { expressionId: "invalid", guildId: GUILD_ID },
-    name: "get_guild_emoji",
+    arguments: { expressionId: "invalid", guildId: GUILD_ID, kind: "emoji" },
+    name: "get_guild_expression",
   })
 
   const listedEmoji = (

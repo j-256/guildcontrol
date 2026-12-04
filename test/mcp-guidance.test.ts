@@ -388,7 +388,6 @@ function guidanceService(options: {
     listVoiceMembers: unexpected,
     listThreadMembers: unexpected,
     messageNotificationAuthorization: unexpectedSync,
-    addReaction: unexpected,
     addReactions: unexpected,
     catchUpMessages: unexpected,
     checkSoundboardPlayback: unexpected,
@@ -5550,7 +5549,7 @@ test("MCP read prompts render bounded literal inputs without invoking services",
     limit: 7,
     query: "rev",
   })
-  assert.match(members, /Call search_guild_members exactly once/)
+  assert.match(members, /Call query_guild_members exactly once/)
   assert.match(members, /explicit exact-ID review/)
   assert.match(members, /Do not broaden the query/)
 

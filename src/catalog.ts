@@ -122,7 +122,6 @@ const CATALOG_DOCUMENT = createConnectorConfigDocument({
 const CATALOG_CONFIG = loadConnectorConfigDocument(CATALOG_DOCUMENT, CATALOG_ENVIRONMENT, {
   homeDirectory: CATALOG_HOME_DIRECTORY,
 })
-const CATALOG_POLICY = new ScopePolicy(CATALOG_CONFIG).describe()
 const EXPECTED_TOOL_NAMES = Object.freeze([
   ...selectedCanonicalMcpToolNames(new Set(MCP_TOOLSET_NAMES)),
   ...MCP_ALWAYS_AVAILABLE_TOOL_NAMES,
@@ -215,9 +214,10 @@ class CatalogOnlyError extends Error {
 }
 
 function catalogService(): DiscordToolService {
+  const policy = new ScopePolicy(CATALOG_CONFIG).describe()
   return new Proxy({} as DiscordToolService, {
     get(_target, property) {
-      if (property === "describePolicy") return () => CATALOG_POLICY
+      if (property === "describePolicy") return () => policy
       return () => {
         throw new CatalogOnlyError()
       }
@@ -490,7 +490,7 @@ function assertCatalogOnlyResult(result: CallToolResult): void {
 }
 
 export function createDiscordCatalogServer(options: Pick<DiscordCatalogRunOptions, "demo"> = {}): McpServer {
-  const server = createGuildControlServer({
+  return createGuildControlServer({
     catalogOnly: options.demo ? "demo" : true,
     config: CATALOG_CONFIG,
     environment: CATALOG_ENVIRONMENT,
@@ -498,7 +498,6 @@ export function createDiscordCatalogServer(options: Pick<DiscordCatalogRunOption
     observability: catalogObservability(),
     service: catalogService(),
   })
-  return server
 }
 
 export async function inspectDiscordCatalog(): Promise<DiscordCatalogSnapshot> {

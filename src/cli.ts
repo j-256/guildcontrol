@@ -116,6 +116,7 @@ import {
   DEFAULT_TOKEN_ENVIRONMENT_VARIABLE,
   DISCORD_SNOWFLAKE_MAX,
   DISCORD_SNOWFLAKE_PATTERN,
+  MCP_DISCOVERY_SUMMARY,
   DISCORD_TOKEN_ENVIRONMENT_PATTERN,
 } from "./constants.js"
 import {
@@ -2483,7 +2484,7 @@ function helpText(
     return `Usage: ${CONNECTOR_CLI_COMMAND} activity [--config FILE | --profile NAME] [--limit N] [--html FILE] [--json]\n\nReview bounded recent content-free write lifecycles together with durable coordination claims. The command resolves no credential, contacts no network or Discord endpoint, changes no activity or coordination state, and omits the local activity-file path. Optional HTML exclusively creates the requested private output file from the exact digest-bound report. Exit status is 0 when clear, 1 when evidence needs attention, and 2 on command failure.`
   }
   if (topic === "catalog") {
-    return `Usage: ${CONNECTOR_CLI_COMMAND} catalog [--check] [--json] [--html FILE]\n       ${CONNECTOR_CLI_COMMAND} catalog --demo\n\nUse --demo (-d) to run the offline channel visibility preview with a bundled sample guild. Plain catalog mode advertises the exact production MCP catalog with execution disabled. Add --check to verify and fingerprint the packaged contract; --json emits deterministic evidence and requires --check. Add --html FILE to perform the same check and exclusively write a standalone interactive contract explorer without replacing an existing file.`
+    return `Usage: ${CONNECTOR_CLI_COMMAND} catalog [--check] [--json] [--html FILE]\n       ${CONNECTOR_CLI_COMMAND} catalog --demo\n\nUse --demo (-d) to inspect every production tool and run the offline channel visibility preview with a bundled sample guild. Plain catalog mode advertises the exact production MCP catalog with execution disabled. Add --check to verify and fingerprint the packaged contract; --json emits deterministic evidence and requires --check. Add --html FILE to perform the same check and exclusively write a standalone interactive contract explorer without replacing an existing file.`
   }
   if (topic === "config") {
     return [
@@ -2699,6 +2700,7 @@ function renderCatalog(report: DiscordCatalogCheckReport): string {
     `Plan review app linkage: ${report.planReviewApp.linkedToolCount} model-visible plan tools`,
     "Plan review app authority: display-only, no external network, permissions, or server tools",
     `Tools: ${report.toolCount}`,
+    MCP_DISCOVERY_SUMMARY,
     `Toolsets: ${report.toolsetNames.length}`,
     `Access stages: ${accessStages}`,
     `Static requirement coverage: complete=${report.toolAccessManifest.requirementCoverage.complete}, unknown=${report.toolAccessManifest.requirementCoverage.unknownEntries}, target-access-proven=${report.toolAccessManifest.requirementCoverage.targetAccessProven}`,
@@ -2726,6 +2728,7 @@ function renderCatalogHtmlExport(report: DiscordCatalogHtmlExportReport): string
     `Format: ${report.format}`,
     `Contract digest: ${report.contractDigest}`,
     `Tools: ${report.toolCount}`,
+    MCP_DISCOVERY_SUMMARY,
     `Bytes: ${report.bytes}`,
     "Credentials required: no",
     "Discord execution: disabled",
@@ -2922,7 +2925,7 @@ function renderSetup(report: SetupReport): string {
   ]
   if (report.preset) {
     lines.push(
-      `Preset: ${report.preset.name} (${report.preset.toolNames.length} read-only tools; Gateway disabled)`,
+      `Preset: ${report.preset.name} (${report.preset.toolNames.length} read-only tools; Gateway disabled) ${MCP_DISCOVERY_SUMMARY}`,
     )
   }
   if (report.profile) {
@@ -2985,7 +2988,7 @@ function renderOnboard(
     `Verified bot: ${report.setup.botId}`,
     `Exact guild: ${report.install.guildId}`,
     `Policy: ${report.configFile} (${report.policyDisposition})`,
-    `MCP smoke test: ${report.smoke.transport} passed with ${report.smoke.toolCount} tools`,
+    `MCP smoke test: ${report.smoke.transport} passed with ${report.smoke.toolCount} tools. ${MCP_DISCOVERY_SUMMARY}`,
     `Private activation guide: ${guide.file}`,
     `Install page opened: ${browser.installOpened ? "yes" : "no"}`,
     `Activation guide opened: ${browser.guideOpened ? "yes" : "no"}`,
@@ -3343,6 +3346,7 @@ function renderPreset(preset: SetupPresetDescriptor): string {
     `  Privileged intents: ${privilegedIntents}`,
     `  Tool surface: ${preset.toolSurface}`,
     `  Toolsets: ${preset.toolsets.join(", ")}`,
+    `  ${MCP_DISCOVERY_SUMMARY}`,
     `  Tools (${preset.toolNames.length}): ${preset.toolNames.join(", ")}`,
     `  Risk classes: ${preset.riskClasses.join(", ")}`,
     "  Writes: disabled",
@@ -3449,6 +3453,7 @@ function renderRecipe(recipe: ConfigRecipeDescriptor): string {
     `  Privileged intents: ${privilegedIntents}`,
     `  Gateway evidence: ${gatewayEvidence}`,
     `  Toolsets: ${recipe.toolsets.join(", ")}`,
+    `  ${MCP_DISCOVERY_SUMMARY}`,
     `  Tools (${recipe.toolNames.length}): ${recipe.toolNames.join(", ")}`,
     `  Risk classes: ${recipe.riskClasses.join(", ")}`,
     recipe.writeCapable
@@ -3779,6 +3784,7 @@ function renderSmoke(report: SmokeReport): string {
     `Tool surface: ${report.toolSurface}`,
     `Toolsets: ${report.toolsets.join(", ")}`,
     `Tools: ${report.toolCount}`,
+    MCP_DISCOVERY_SUMMARY,
     `Read-only tools: ${report.readOnlyTools.join(", ")}`,
     `Write-capable tools: ${report.writeCapableTools.join(", ")}`,
     `Destructive subset: ${report.destructiveTools.join(", ")}`,

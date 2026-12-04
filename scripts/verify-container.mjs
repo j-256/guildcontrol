@@ -234,7 +234,7 @@ async function inspectImage(image, packageJson, revision) {
     "--optimize-for-size",
     "dist/cli.js",
   ])
-  assert.deepEqual(config.Cmd, ["catalog"])
+  assert.deepEqual(config.Cmd, ["catalog", "--demo"])
   assert.deepEqual(config.Env, EXPECTED_ENVIRONMENT)
   invariant(
     config.Env.every((entry) => !SENSITIVE_NAME_PATTERN.test(entry.split("=", 1)[0] || "")),
@@ -448,9 +448,9 @@ async function verifyBotInstallPlan(image) {
   )
 }
 
-async function verifyMcp(image, catalog) {
+async function connectCatalog(image, args = []) {
   const transport = new StdioClientTransport({
-    args: restrictedRunArguments(image),
+    args: restrictedRunArguments(image, args),
     command: "docker",
     env: dockerClientEnvironment(),
   })
@@ -458,8 +458,29 @@ async function verifyMcp(image, catalog) {
     { name: "container-catalog-verifier", version: "1.0.0" },
     { capabilities: {} },
   )
+  await client.connect(transport)
+  return client
+}
+
+async function verifyDefaultCatalog(image, catalog) {
+  const client = await connectCatalog(image)
   try {
-    await client.connect(transport)
+    const { DEMO_TOOL: sample } = await import("../dist/catalog-demo.js")
+    const expected = [...catalog.toolNames, sample]
+    const { tools } = await client.listTools()
+    assert.deepEqual(tools.map(tool => tool.name).sort(), expected.sort())
+    const preview = await client.callTool({ name: sample, arguments: {} })
+    assert.ok(!preview.isError && preview.structuredContent?.visibility?.length)
+    const guarded = await client.callTool({ name: "list_channels", arguments: {} })
+    assert.equal(guarded.structuredContent?.error?.code, "CATALOG_ONLY")
+  } finally {
+    await client.close()
+  }
+}
+
+async function verifyMcp(image, catalog) {
+  const client = await connectCatalog(image, ["catalog"])
+  try {
     const [tools, prompts, resources, templates] = await Promise.all([
       client.listTools(),
       client.listPrompts(),
@@ -556,6 +577,7 @@ try {
   const configuration = await verifyMountedConfiguration(image)
   await verifyBotInstallPlan(image)
   const catalog = await verifyCatalog(image)
+  await verifyDefaultCatalog(image, catalog.report)
   const mcp = await verifyMcp(image, catalog.report)
   const missingCredential = await verifyMissingCredentialFailure(image)
   const evidence = {

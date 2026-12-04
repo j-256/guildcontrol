@@ -7,7 +7,7 @@ import { DISCORD_PERMISSIONS, evaluatePrincipalPermissions } from "./permissions
 import type { DiscordChannel } from "./types.js"
 
 export const DEMO_TOOL = "demo_channel_visibility"
-export const DEMO_INSTRUCTIONS = `Run ${DEMO_TOOL} with empty arguments to preview who gains access when #staff inherits Community's permissions in a sample guild. This server uses bundled sample data. Run guildctl catalog to inspect the complete production contract.`
+export const DEMO_INSTRUCTIONS = `Browse every production GuildControl tool here, including its arguments and approval requirements. On a configured connection, focused and progressive discovery load tools on demand. Run ${DEMO_TOOL} with empty arguments to preview a channel move in a bundled sample guild. This is the only tool that runs in the Inspector. All production calls return CATALOG_ONLY.`
 
 const guildId = "100000000000000001"
 const ownerId = "100000000000000002"

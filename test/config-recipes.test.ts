@@ -266,7 +266,7 @@ test("configuration recipes expose frozen catalog-derived requirements", () => {
     messageWrites: "inherit",
     reads: "inherit",
   })
-  assert.equal(messageChannel.toolNames.includes("add_reaction"), false)
+  assert.equal(messageChannel.toolNames.includes("add_reactions"), false)
   assert.equal(messageChannel.toolNames.includes("get_message"), false)
   assert.equal(messageChannel.toolNames.includes("execute_component_message"), false)
   assert.equal(messageChannel.toolNames.includes("execute_embed_message"), false)
@@ -414,8 +414,7 @@ test("configuration recipes expose frozen catalog-derived requirements", () => {
         "discover_discord_tools",
         "export_guild_members",
         "get_guild_member",
-        "list_guild_members",
-        "search_guild_members",
+        "query_guild_members",
         "search_guildcontrol_docs",
       ],
       toolsets: ["members"],

@@ -2,6 +2,7 @@ import assert from "node:assert/strict"
 import { createHash } from "node:crypto"
 import {
   mkdtemp,
+  readFile,
   rm,
   stat,
 } from "node:fs/promises"
@@ -179,6 +180,13 @@ test("credential-free catalog exposes every exact production contract with compl
       client.listResourceTemplates(),
     ])
 
+    for (const source of ["README.md", "docs/reference.md", "site/src/content/docs/index.mdx"]) {
+      const document = await readFile(new URL(`../${source}`, import.meta.url), "utf8")
+      const claim = document.split("\n").find(line => line.includes("typed MCP tools"))
+      assert.ok(claim, `Missing catalog size in ${source}`)
+      assert.ok(claim.includes(`${tools.tools.length} typed MCP tools`), `Catalog size in ${source}`)
+      assert.match(claim, /progressive discovery/i)
+    }
     assert.deepEqual(sorted(tools.tools.map((tool) => tool.name)), EXPECTED_TOOL_NAMES)
     assert.deepEqual(sorted(prompts.prompts.map((prompt) => prompt.name)), EXPECTED_PROMPT_NAMES)
     assert.deepEqual(sorted(resources.resources.map((resource) => resource.uri)), EXPECTED_RESOURCE_URIS)

@@ -64,6 +64,7 @@ export type DiscordLocale = typeof DISCORD_LOCALES[number]
 
 export const MCP_DISCOVERY_TOOL_NAME = "discover_discord_tools"
 export const MCP_DOCUMENTATION_SEARCH_TOOL_NAME = "search_guildcontrol_docs"
+export const MCP_DISCOVERY_SUMMARY = "Progressive discovery loads configured tools on demand. New setups start with tool search and documentation, then show one selected tool at a time."
 export const MCP_ALWAYS_AVAILABLE_TOOL_NAMES = Object.freeze([
   MCP_DISCOVERY_TOOL_NAME,
   MCP_DOCUMENTATION_SEARCH_TOOL_NAME,
@@ -512,7 +513,7 @@ export const REACTION_TYPES = Object.freeze({
 
 export const REACTION_LIMITS = Object.freeze({
   addSetEmojis: 10,
-  addSetEmojisMinimum: 2,
+  addSetEmojisMinimum: 1,
   aggregatesPerMessage: 100,
   burstColorsPerReaction: 16,
   userPage: 100,
