@@ -127,7 +127,7 @@ export class GuildSecurityAuditService {
    const core = await Promise.all([read(() => guild(guildId, options)), read(() => roles(guildId, options))]); const g = record(core[0], ["id", "ownerId", "verificationLevel", "explicitContentFilter", "mfaLevel", "approximateMemberCount"])
    if (g.id !== guildId) fail(); const ownerId = id(g.ownerId), roleRows = roleEvidence(core[1], guildId), roleMap = new Map(roleRows.map(role => [role.id, role]))
    const nullableNumber = (value: unknown) => value === null ? null : integer(value)
-   const safety = { verificationLevel: nullableNumber(g.verificationLevel), explicitContentFilter: nullableNumber(g.explicitContentFilter), mfaLevel: nullableNumber(g.mfaLevel), approximateMemberCount: nullableNumber(g.approximateMemberCount) }
+   const safety = { membershipScreeningEnabled: typeof g.membershipScreeningEnabled === "boolean" ? g.membershipScreeningEnabled : null, verificationLevel: nullableNumber(g.verificationLevel), explicitContentFilter: nullableNumber(g.explicitContentFilter), mfaLevel: nullableNumber(g.mfaLevel), approximateMemberCount: nullableNumber(g.approximateMemberCount) }
    const bot: GuildSecurityAuditEvidence["bot"] = await optional(member ? (guildId, options) => member(guildId, actorId, options) : undefined, value => { const raw = record(value, ["user", "roles"]), u = record(raw.user, ["id", "bot"]); if (u.id !== actorId || u.bot !== true) fail(); const roleIds = uniqueIds(raw.roles, DISCORD_LIMITS.guildRoles); if (roleIds.some(id => !roleMap.has(id))) fail(); return { roleIds } })
    let effective: bigint | null = null
    if (actorId === ownerId) effective = ALL_KNOWN_PERMISSION_BITS

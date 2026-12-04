@@ -33,7 +33,7 @@ export interface GuildSecurityAuditEvidence {
   readonly guildId: string
   readonly ownerId: string
   readonly botId: string
-  readonly safety: { readonly verificationLevel: number | null; readonly explicitContentFilter: number | null; readonly mfaLevel: number | null; readonly approximateMemberCount: number | null }
+  readonly safety: { readonly membershipScreeningEnabled?: boolean | null; readonly verificationLevel: number | null; readonly explicitContentFilter: number | null; readonly mfaLevel: number | null; readonly approximateMemberCount: number | null }
   readonly roles: readonly GuildSecurityAuditRole[]
   readonly bot: GuildSecurityAuditSection<{ readonly roleIds: readonly string[] }>
   readonly channels: GuildSecurityAuditSection<{ readonly channels: readonly DiscordChannel[]; readonly coverage: GuildSecurityAuditChannelCoverage }>
@@ -46,7 +46,39 @@ export interface GuildSecurityAuditEvidence {
 export type GuildSecurityAuditTarget = { readonly kind: "role" | "channel" | "bot" | "webhook"; readonly id: string } | { readonly kind: "invite"; readonly reference: string }
 export interface GuildSecurityAuditFinding { readonly id: string; readonly code: GuildSecurityAuditFindingCode; readonly severity: GuildSecurityAuditSeverity; readonly summary: string; readonly remediation: string; readonly permissionNames: readonly DiscordPermissionName[]; readonly targets: readonly GuildSecurityAuditTarget[]; readonly metrics: Readonly<Partial<Record<GuildSecurityAuditMetricKey, number>>> }
 export interface GuildSecurityAuditCheck { readonly code: GuildSecurityAuditFindingCode; readonly state: "checked" | "partial" | "unavailable" | "not-applicable"; readonly reasonCodes: readonly GuildSecurityAuditReasonCode[] }
+export const GUILD_SETUP_GUIDANCE = {
+  rules: {
+    item: "rules-screening", state: "manual-check",
+    why: "When screening is enabled, new members must accept the rules before participating.",
+    settingsLocation: "Server Settings > Safety Setup > DM and Spam Protection",
+    auditVerification: "The guild feature flag reports whether membership screening is enabled. Review the agreement text and acceptance prompt in Discord.",
+  },
+  guide: {
+    item: "server-guide", state: "manual-check",
+    why: "The welcome sign, tasks, and resource pages help new members find their way.",
+    settingsLocation: "Server Settings > Onboarding > Server Guide",
+    auditVerification: "The optional onboarding read reports onboarding status. Preview the published guide and its contents in Discord.",
+  },
+  mfa: {
+    item: "moderator-2fa",
+    why: "Requiring two-factor authentication protects administrative actions.",
+    settingsLocation: "Server Settings > Safety Setup (server owner)",
+    auditVerification: "Rerun the audit to verify the guild's MFA requirement. Individual accounts' enrollment is private.",
+  },
+} as const
+
+function guildSetupReview(evidence: GuildSecurityAuditEvidence) {
+  const level = evidence.safety.mfaLevel
+  const state = level === 1 ? "enabled" : level === 0 ? "disabled" : "unknown"
+  return [
+    { ...GUILD_SETUP_GUIDANCE.rules, membershipScreeningEnabled: evidence.safety.membershipScreeningEnabled ?? null },
+    { ...GUILD_SETUP_GUIDANCE.guide, onboardingEnabled: evidence.onboarding.state === "unavailable" ? null : evidence.onboarding.data?.enabled ?? null },
+    { ...GUILD_SETUP_GUIDANCE.mfa, state },
+  ] as const
+}
+
 export interface GuildSecurityAuditEvaluation {
+  readonly setupReview: ReturnType<typeof guildSetupReview>
   readonly ruleVersion: typeof GUILD_SECURITY_AUDIT_RULE_VERSION
   readonly findings: readonly GuildSecurityAuditFinding[]
   readonly findingCounts: Readonly<Record<GuildSecurityAuditSeverity, number>>
@@ -263,7 +295,7 @@ export function evaluateGuildSecurityAudit(evidence: GuildSecurityAuditEvidence)
   for (const finding of findings) findingCounts[finding.severity]++
   const projected = [...checks.values()].map(check => ({ code: check.code, state: check.state, reasonCodes: [...check.reasons].sort() }))
   return {
-    ruleVersion: GUILD_SECURITY_AUDIT_RULE_VERSION, findings, findingCounts, checks: projected,
+    ruleVersion: GUILD_SECURITY_AUDIT_RULE_VERSION, findings, findingCounts, checks: projected, setupReview: guildSetupReview(evidence),
     coverage: { complete: projected.every(check => check.state === "checked" || check.state === "not-applicable"), checked: projected.filter(check => check.state === "checked").length, partial: projected.filter(check => check.state === "partial").length, unavailable: projected.filter(check => check.state === "unavailable").length, notApplicable: projected.filter(check => check.state === "not-applicable").length, channels: evidence.channels.data ? { ...evidence.channels.data.coverage } : null },
     warnings: GUILD_SECURITY_AUDIT_WARNINGS,
   }

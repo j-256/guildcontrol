@@ -11,6 +11,7 @@ export interface GuildSecurityEvidence {
   readonly ownerId: string
   readonly verificationLevel: number | null
   readonly explicitContentFilter: number | null
+  readonly membershipScreeningEnabled?: boolean
   readonly mfaLevel: number | null
   readonly approximateMemberCount: number | null
 }
@@ -80,7 +81,10 @@ export function projectGuildSecurityEvidence(value: unknown, expectedGuildId: st
   try {
     const guildId = canonicalGuildSecurityAuditId(expectedGuildId), raw = record(captureInviteTargetAuditValue(value))
     if (canonicalGuildSecurityAuditId(selected(raw, "id")) !== guildId) fail()
+    const features = selected(raw, "features")
+    const reportedFeatures = Array.isArray(features) && features.every(feature => typeof feature === "string")
     return Object.freeze({
+      ...(reportedFeatures ? { membershipScreeningEnabled: features.includes("MEMBER_VERIFICATION_GATE_ENABLED") } : {}),
       id: guildId,
       ownerId: canonicalGuildSecurityAuditId(selected(raw, "owner_id")),
       verificationLevel: scalar(raw, "verification_level"),

@@ -106,6 +106,10 @@ Use the exact command, arguments, credential reference, and approval settings fo
 
 Reload your host and [complete the first read](#complete-the-first-read). If you entered a temporary terminal credential, clear it once the host has its own protected source. Use `unset DISCORD_BOT_TOKEN` in Bash or `Remove-Item Env:DISCORD_BOT_TOKEN` in PowerShell.
 
+### Review server setup
+
+To check a server after installation, enable `capabilities.guildSecurityAudit` in your policy, include the guild in `readScope.guildIds` and `scopes.guildSecurityGuildIds`, and select the `permissions` toolset. Ask your MCP host to run `audit_guild_security` with that guild ID. Its `setupReview` shows the moderator 2FA requirement and directs you to the Rules Screening agreement and Server Guide preview in Discord. [Setup review results](reference.md#server-setup-review) and [operator controls](reference.md#server-administration-controls).
+
 ## Recovery ladder
 
 Use the row for the first step that failed. Substitute the policy path printed by onboarding for `./guildcontrol.json` if you used guided setup. These diagnostics perform local checks or reads.

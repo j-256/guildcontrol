@@ -23,6 +23,15 @@ function fixture(context: test.TestContext, expectedPath: string, handle: typeof
 }
 const guildPath = `/api/v10/guilds/${GUILD}?with_counts=true`, invitesPath = `/api/v10/guilds/${GUILD}/invites`
 
+test("screening evidence distinguishes an explicit feature inventory from missing or malformed features", async () => {
+  const native = await import("../src/guild-security-audit-native.js")
+  for (const [features, expected] of [[["COMMUNITY"], false], [["MEMBER_VERIFICATION_GATE_ENABLED"], true], [null, undefined], [["COMMUNITY", 1], undefined]] as const) {
+    const result = native.projectGuildSecurityEvidence({ ...guild(), features }, GUILD)
+    assert.equal(result.membershipScreeningEnabled, expected)
+    assert.equal(result.mfaLevel, 0)
+  }
+})
+
 test("guild security native reads exact counted guild evidence and minimizes immutable output", async context => {
   const f = fixture(context, guildPath, async () => response(guild()))
   assert.equal(typeof f.client.getGuildSecurityEvidence, "function", "The exact counted-guild security port must exist")

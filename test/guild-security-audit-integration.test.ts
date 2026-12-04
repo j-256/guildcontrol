@@ -32,12 +32,12 @@ test("native transport through facade collector evaluator and MCP projection rea
     let value: unknown
     if (route === "/applications/@me") value = { id: APP, bot: { id: BOT }, name: PRIVATE }
     else if (route === "/users/@me") value = { id: BOT, bot: true, username: PRIVATE }
-    else if (route === `/guilds/${GUILD}?with_counts=true`) value = { id: GUILD, owner_id: OWNER, verification_level: 2, explicit_content_filter: 2, mfa_level: 1, approximate_member_count: 20, name: PRIVATE }
+    else if (route === `/guilds/${GUILD}?with_counts=true`) value = { id: GUILD, owner_id: OWNER, verification_level: 2, explicit_content_filter: 2, features: ["COMMUNITY", "MEMBER_VERIFICATION_GATE_ENABLED", "WELCOME_SCREEN_ENABLED"], rules_channel_id: CHANNEL, welcome_screen: { description: PRIVATE }, mfa_level: 1, approximate_member_count: 20, name: PRIVATE }
     else if (route === `/guilds/${GUILD}/roles`) value = [{ id: GUILD, permissions: "0", position: 0, managed: false, name: "@everyone" }, { id: ROLE, permissions: String(DISCORD_PERMISSIONS.MANAGE_GUILD | DISCORD_PERMISSIONS.MANAGE_WEBHOOKS), position: 1, managed: true, tags: { bot_id: BOT }, name: PRIVATE }]
     else if (route === `/guilds/${GUILD}/members/${BOT}`) value = { user: { id: BOT, bot: true, username: PRIVATE }, roles: [ROLE] }
     else if (route === `/guilds/${GUILD}/channels`) value = [{ id: CHANNEL, guild_id: GUILD, type: 0, parent_id: null, position: 0, permission_overwrites: [], name: PRIVATE, topic: PRIVATE }]
     else if (route === `/guilds/${GUILD}/roles/member-counts`) value = { [ROLE]: 1 }
-    else if (route === `/guilds/${GUILD}/onboarding`) value = { guild_id: GUILD, enabled: false, mode: 0, prompts: [], default_channel_ids: [] }
+    else if (route === `/guilds/${GUILD}/onboarding`) value = { guild_id: GUILD, enabled: true, mode: 0, prompts: [{ id: "400000000000000001", type: 0, title: PRIVATE, single_select: false, required: false, in_onboarding: true, options: [] }], default_channel_ids: [CHANNEL] }
     else if (route === `/guilds/${GUILD}/invites`) value = [{ code: "private-invite-capability", guild: { id: GUILD }, channel: { id: CHANNEL }, roles: [], max_age: 0, max_uses: 0 }]
     else if (route === `/guilds/${GUILD}/webhooks`) value = [{ id: "500000000000000001", type: 1, guild_id: GUILD, channel_id: CHANNEL, application_id: null, name: PRIVATE, token: "private-webhook-capability" }]
     else if (route === `/guilds/${GUILD}/auto-moderation/rules`) value = []
@@ -49,7 +49,13 @@ test("native transport through facade collector evaluator and MCP projection rea
     const result = await service.auditGuildSecurity({ guildId: GUILD })
     assert.deepEqual(captureGuildSecurityAuditMcpResult(result, { applicationId: APP, botId: BOT, guildId: GUILD }), JSON.parse(JSON.stringify(result)))
     assert.equal(result.checks.find(check => check.code === "webhooks")?.state, "checked")
-    assert.equal(result.checks.find(check => check.code === "onboarding-power")?.state, "not-applicable")
+    assert.equal(result.checks.find(check => check.code === "onboarding-power")?.state, "checked")
+    const [rules, guide, mfa] = result.setupReview
+    assert.equal(rules.membershipScreeningEnabled, true)
+    assert.equal(rules.state, "manual-check")
+    assert.equal(guide.onboardingEnabled, true)
+    assert.equal(guide.state, "manual-check")
+    assert.equal(mfa.state, "enabled")
     assert.ok(result.findings.some(row => row.code === "invites-permanent"))
     assert.ok(result.findings.flatMap(row => row.targets).some(target => target.kind === "invite" && target.reference === expectedReference))
     assert.ok(result.findings.some(row => row.code === "webhooks"))
