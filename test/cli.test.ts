@@ -1,7 +1,8 @@
 import assert from "node:assert/strict"
 import { mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
-import { join } from "node:path"
+import { dirname, join } from "node:path"
+import { fileURLToPath } from "node:url"
 import test from "node:test"
 
 import {
@@ -2603,7 +2604,7 @@ test("CLI parser defaults to serve and strictly parses operator commands", () =>
   )
   assert.throws(
     () => parseCliArguments(["config", "migrate", "/configuration/discord.json"]),
-    /config requires apply, explain, init, plan, replace, show, validate, or workbench/,
+    /config requires apply, edit, explain, init, plan, replace, show, validate, or workbench/,
   )
   assert.throws(
     () => parseCliArguments(["migrate"]),
@@ -5206,6 +5207,37 @@ test("CLI exports a private configuration workbench without resolving secrets", 
   assert.doesNotMatch(textOutput.value(), new RegExp(TOKEN))
   assert.deepEqual(JSON.parse(jsonOutput.value()), configWorkbenchHtmlReport(html))
   assert.doesNotMatch(jsonOutput.value(), new RegExp(TOKEN))
+})
+
+test("config edit opens the private editor and reports its path for manual opening", async (context) => {
+  const directory = await mkdtemp(join(tmpdir(), "guildctl-edit-test-"))
+  context.after(() => rm(directory, { recursive: true, force: true }))
+  const file = join(await realpath(directory), "active policy.json")
+  await writeConnectorConfigDocumentFile(file, connectorProfile())
+  const active = await readFile(file, "utf8")
+  const output = outputStream()
+  const opened: string[] = []
+  const interaction = {
+    async openExternal(uri: string) {
+      const editor = fileURLToPath(uri)
+      opened.push(editor)
+      context.after(() => rm(dirname(editor), { recursive: true, force: true }))
+      assert.ok(output.value().includes(editor))
+      assert.match(await readFile(editor, "utf8"), /<h1>Configuration editor<\/h1>/)
+    },
+    async promptSecret() { return assert.fail("Unexpected credential prompt") },
+    async promptText() { return assert.fail("Unexpected confirmation prompt") },
+  }
+  const options = { args: ["config", "edit", file], environment: {}, interaction, stdout: output.stream }
+  assert.equal(await runCli(options), 0)
+  assert.equal(await runCli(options), 0)
+  assert.equal(opened.length, 2)
+  assert.notEqual(opened[0], opened[1])
+  assert.equal(await readFile(file, "utf8"), active)
+  assert.equal(await runCli({ ...options, args: ["config", "edit", join(directory, "missing.json")], stderr: outputStream().stream }), 2)
+  assert.equal(opened.length, 2)
+  assert.throws(() => parseCliArguments(["config", "edit"]), /requires a file path/)
+  assert.throws(() => parseCliArguments(["config", "edit", file, "extra"]), /Unknown option/)
 })
 
 test("CLI plans and applies one exact candidate configuration without resolving secrets", async (context) => {

@@ -1,7 +1,9 @@
 #!/usr/bin/env node
 
 import { existsSync } from "node:fs"
-import { dirname, resolve } from "node:path"
+import { mkdtemp, realpath, rmdir } from "node:fs/promises"
+import { tmpdir } from "node:os"
+import { dirname, join, resolve } from "node:path"
 import { pathToFileURL } from "node:url"
 
 import {
@@ -347,6 +349,7 @@ const CLI_COMMAND_ACTIONS = Object.freeze({
     "validate",
     "show",
     "explain",
+    "edit",
     "workbench",
     "plan",
     "replace",
@@ -444,6 +447,11 @@ export type ParsedCliArguments =
     command: "config"
     file: string
     json: boolean
+  }
+  | {
+    action: "edit"
+    command: "config"
+    file: string
   }
   | {
     action: "workbench"
@@ -1419,7 +1427,7 @@ function parseConfigCommand(
   const action = args[0]
   if (!action || !isCliCommandAction("config", action)) {
     throw new ConfigurationError(
-      "config requires apply, explain, init, plan, replace, show, validate, or workbench",
+      "config requires apply, edit, explain, init, plan, replace, show, validate, or workbench",
     )
   }
   if (action === "plan" || action === "replace" || action === "apply") {
@@ -1551,6 +1559,10 @@ function parseConfigCommand(
   const file = args[1]
   if (!file || file.startsWith("--")) {
     throw new ConfigurationError(`config ${action} requires a file path`)
+  }
+  if (action === "edit") {
+    parseBooleanOptions(args.slice(2), new Set())
+    return { action, command: "config", file }
   }
   if (action === "workbench") {
     let htmlFile: string | undefined
@@ -2277,6 +2289,10 @@ const CLI_ACTION_HELP: CliActionHelpCatalog = Object.freeze({
       description: "Explain the complete configuration contract or one exact dotted schema path without reading a policy, resolving a credential, contacting Discord, or changing state. Add --json for the equivalent structured report.",
       synopsis: "explain [PATH] [--json]",
     },
+    edit: {
+      description: "Open a private offline editor for one local policy in your browser. Export your changes as a separate candidate JSON file.",
+      synopsis: "edit FILE",
+    },
     workbench: {
       description: "Read one validated active policy and exclusively create a private standalone candidate editor at OUTPUT_FILE. The editor has no credential, network, Discord, active-file write, or approval authority and never replaces an existing output file.",
       synopsis: "workbench ACTIVE_FILE --html OUTPUT_FILE [--json]",
@@ -2417,10 +2433,11 @@ function shortOptionHelpText(
   topic: CliCommand | undefined,
   action?: CliCommandAction,
 ): string {
+  const helpOnly = ["Short options:", "  -h  --help"]
+  if (topic === "config" && action === "edit") return helpOnly.join("\n")
   if (topic === undefined) {
     return [
-      "Short options:",
-      "  -h  --help",
+      ...helpOnly,
       "  -v  --version (or --verbose for doctor)",
       "  -c  --config (or --check for catalog)",
       "  -j  --json",
@@ -2435,8 +2452,7 @@ function shortOptionHelpText(
       ? { "-j": "--json" }
       : CLI_SHORT_OPTION_ALIASES[topic]
   return [
-    "Short options:",
-    "  -h  --help",
+    ...helpOnly,
     ...Object.entries(aliases || {}).map(([shortName, longName]) => (
       `  ${shortName}  ${longName}`
     )),
@@ -2472,6 +2488,7 @@ function helpText(
       "  validate FILE [--json]",
       "  show FILE [--json]",
       "  explain [PATH] [--json]",
+      "  edit FILE",
       "  workbench ACTIVE_FILE --html OUTPUT_FILE [--json]",
       "  plan ACTIVE_FILE CANDIDATE_FILE [--json]",
       "  replace ACTIVE_FILE CANDIDATE_FILE [--accept-current-plan --confirm ACTIVE_NAME] [--json]",
@@ -4736,6 +4753,19 @@ export async function runCli(options: CliOptions = {}): Promise<number> {
         return CLI_EXIT_CODES.success
       }
       case "config": {
+        if (parsed.action === "edit") {
+          const directory = await mkdtemp(join(await realpath(tmpdir()), "guildctl-editor-"))
+          const file = join(directory, "editor.html")
+          try {
+            await dependencies.exportConfigWorkbenchHtml(parsed.file, file)
+          } catch (error) {
+            await rmdir(directory)
+            throw error
+          }
+          safeWrite(stdout, `Local configuration editor: ${file}\nOpen this file manually if the browser does not appear. Delete the temporary editor directory when finished.`, environment)
+          await (options.interaction || DEFAULT_CLI_INTERACTION).openExternal(pathToFileURL(file).href)
+          return CLI_EXIT_CODES.success
+        }
         if (parsed.action === "workbench") {
           const report = await dependencies.exportConfigWorkbenchHtml(
             parsed.file,

@@ -32,7 +32,7 @@ If your assistant lists channels from that server, your app has launched GuildCo
 
 ## Safety model
 
-Discord permissions set the outer limit. A local policy pins the bot's identity and narrows where it can act. One-to-one private messages require a separate, exact user allowlist.
+Discord permissions set the outer limit. A local policy pins the bot's identity and narrows where it can act. One-to-one private messages require a separate, exact user allowlist. Use `guildctl config edit FILE` to edit selections locally and export a candidate for review. [Configuration editor](docs/reference.md#offline-configuration-workbench)
 
 To send plain text with mentions suppressed, you approve the write in your app and GuildControl checks the destination against your policy. Destructive operations such as deleting a message, and administrative changes such as assigning a role, also require a fresh plan and signed interactive confirmation. GuildControl rechecks the plan before acting. If Discord may have accepted the change and its outcome is uncertain, the operator must reconcile it before retrying. [Safety and usability decisions](docs/safety-usability.md)
 
