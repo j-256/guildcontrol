@@ -701,6 +701,7 @@ import {
   selectedCanonicalMcpToolNames,
   type CanonicalMcpToolName,
 } from "./mcp-tool-catalog.js"
+import { everyonePermissionsInput } from "./everyone-permissions-service.js"
 import { discordMessageUrl, stableString } from "./normalize.js"
 import {
   MCP_TOOL_RISK_CLASSES,
@@ -12409,6 +12410,8 @@ export interface DiscordToolService {
   executeChannelPermissionSync: ConnectorService["executeChannelPermissionSync"]
   executeDirectMessageChange: ConnectorService["executeDirectMessageChange"]
   executeRoleCreation: ConnectorService["executeRoleCreation"]
+  executeEveryonePermissions?: ConnectorService["executeEveryonePermissions"]
+  planEveryonePermissions?: ConnectorService["planEveryonePermissions"]
   executeRoleConfiguration: ConnectorService["executeRoleConfiguration"]
   executeRoleDeletion: ConnectorService["executeRoleDeletion"]
   executeRoleOrder: ConnectorService["executeRoleOrder"]
@@ -38447,6 +38450,56 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
       })
     }, secrets, observability),
   ))
+
+  const everyoneExecuteInput = everyonePermissionsInput.extend({ planDigest: z.string().regex(REVIEWED_PLAN_DIGEST_PATTERN).optional() })
+  trackCanonicalTool("plan_everyone_permissions", () => server.registerTool("plan_everyone_permissions", {
+    annotations: READ_ONLY_EXTERNAL_ANNOTATIONS, inputSchema: everyonePermissionsInput, outputSchema: toolOutputSchema,
+    title: "Review guild-wide default permissions",
+    description: "Review named grants and revocations on the guild's default role, connector authority, and ordinary member access for each channel.",
+  }, safeToolHandler("plan_everyone_permissions", async (input: z.infer<typeof everyonePermissionsInput>, context) => {
+    const plan = await service.planEveryonePermissions!(input, { signal: context.mcpReq.signal })
+    return toolResult(plan, `Default permission review for guild ${plan.guildId}. Coverage is ${plan.coverage.status}.`)
+  }, secrets, observability)))
+  trackCanonicalTool("execute_everyone_permissions", () => server.registerTool("execute_everyone_permissions", {
+    annotations: NON_IDEMPOTENT_DESTRUCTIVE_ANNOTATIONS, inputSchema: everyoneExecuteInput, outputSchema: toolOutputSchema,
+    title: "Apply reviewed guild-wide default permissions",
+    description: "Apply the exact guild-wide baseline under signed confirmation, durable role and channel claims, one-shot reservation, pending audit, and independent readback.",
+  }, safeToolHandler("execute_everyone_permissions", async (input: z.infer<typeof everyoneExecuteInput>, context) => {
+    const { planDigest, ...request } = input
+    const action = "everyone-permissions"
+    const requestDigest = createHash("sha256").update(stableString({ action, request })).digest("hex")
+    const options = { signal: context.mcpReq.signal }
+    return runReviewedToolExecution({
+      plan: async () => {
+        const plan = await service.planEveryonePermissions!(request, options)
+        if (!plan.executable) throw new Error("Incomplete channel coverage prevents guild-wide execution")
+        return plan
+      },
+      execute: digest => service.executeEveryonePermissions!(request, digest, options),
+      planDigest, inputResponses: context.mcpReq.inputResponses, requestState: context.mcpReq.requestState(),
+      mintRequestState: payload => requestStateCodec.mint(payload, context),
+      requestStatePayload: { action, requestDigest },
+      validRequestState: (value, digest) => stableString(value) === stableString({ action, requestDigest, planDigest: digest }),
+      confirmation: {
+        key: "everyonePermissionsApproval",
+        message: plan => [
+          `Change @everyone for every member of guild ${plan.guildId} as bot ${plan.botId} (app ${plan.applicationId}).`,
+          `Grant ${plan.grantPermissions.join(", ") || "none"}. Revoke ${plan.revokePermissions.join(", ") || "none"}.`,
+          ...plan.channels.map(c => `Channel ${c.channelId}: gained ${c.after.filter(p => !c.before.includes(p)).join(", ") || "none"}, lost ${c.before.filter(p => !c.after.includes(p)).join(", ") || "none"}, shielded ${c.shieldedPermissions.join(", ") || "none"}.`),
+          plan.limitation, `Audit reason: ${JSON.stringify(plan.auditReason)}. Operation ${plan.operationKeyHash}. Plan ${plan.digest}.`,
+        ].join("\n"),
+        requestedSchema: { type: "object", properties: { approve: { type: "boolean", title: "Approve this guild-wide permission change" } }, required: ["approve"] },
+        approvalRequiredReason: "Guild-wide permission changes require explicit approval",
+        declinedReason: action => `Guild-wide permission confirmation: ${action}`,
+        invalidStateReason: "The signed approval does not match this guild-wide request",
+        missingStateReason: "Guild-wide permission confirmation requires signed state",
+      },
+      outcome: (digest, status, reason) => ({ schemaVersion: SCHEMA_VERSION, guildId: request.guildId, planDigest: digest, status, reason }),
+      planChanged: (plan, digest) => ({ result: { schemaVersion: SCHEMA_VERSION, status: "plan-changed", actualDigest: plan.digest, expectedDigest: digest }, summary: "The guild-wide permission review changed" }),
+      render: toolResult, summarizeExecution: result => `Guild-wide permission change ${result.status} for guild ${result.guildId}`,
+      summarizeNoWrite: () => "Guild-wide permissions already match",
+    })
+  }, secrets, observability)))
 
   trackCanonicalTool("plan_role_configuration", () => server.registerTool(
     "plan_role_configuration",

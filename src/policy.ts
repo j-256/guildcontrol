@@ -313,6 +313,8 @@ export interface PolicyDescription {
   readGuildScope: "all-visible" | "allowlist"
   roleCreationEnabled: boolean
   roleCreationGuildIds: string[]
+  everyonePermissionsEnabled: boolean
+  everyonePermissionGuildIds: string[]
   roleConfigurationEnabled: boolean
   roleConfigurationIds: string[]
   roleDeletionAuditEnabled: boolean
@@ -711,6 +713,8 @@ export class ScopePolicy {
   readonly #pollChannelIds: ReadonlySet<string>
   readonly #reactionChannelIds: ReadonlySet<string>
   readonly #roleCreationGuildIds: ReadonlySet<string>
+  readonly #everyonePermissionGuildIds: ReadonlySet<string>
+  readonly #allowEveryonePermissions: boolean
   readonly #roleConfigurationIds: ReadonlySet<string>
   readonly #roleDeletionIds: ReadonlySet<string>
   readonly #roleOrderingGuildIds: ReadonlySet<string>
@@ -1020,6 +1024,8 @@ export class ScopePolicy {
     | "pollChannelIds"
     | "reactionChannelIds"
     | "roleCreationGuildIds"
+    | "allowEveryonePermissions"
+    | "everyonePermissionGuildIds"
     | "roleConfigurationIds"
     | "roleDeletionIds"
     | "roleOrderingGuildIds"
@@ -1377,6 +1383,8 @@ export class ScopePolicy {
     this.#pollChannelIds = config.pollChannelIds ?? new Set()
     this.#reactionChannelIds = config.reactionChannelIds ?? new Set()
     this.#roleCreationGuildIds = config.roleCreationGuildIds ?? new Set()
+    this.#everyonePermissionGuildIds = config.everyonePermissionGuildIds ?? new Set()
+    this.#allowEveryonePermissions = config.allowEveryonePermissions === true && config.allowGateway === true
     this.#roleConfigurationIds = config.roleConfigurationIds ?? new Set()
     this.#roleDeletionIds = config.roleDeletionIds ?? new Set()
     this.#roleOrderingGuildIds = config.roleOrderingGuildIds ?? new Set()
@@ -1795,6 +1803,8 @@ export class ScopePolicy {
       roleCreationEnabled: this.#allowRoleCreation
         && this.#roleCreationGuildIds.size > 0,
       roleCreationGuildIds: [...this.#roleCreationGuildIds].sort(),
+      everyonePermissionsEnabled: this.#allowEveryonePermissions && this.#everyonePermissionGuildIds.size > 0,
+      everyonePermissionGuildIds: [...this.#everyonePermissionGuildIds].sort(),
       roleConfigurationEnabled: this.#allowRoleConfiguration
         && this.#roleConfigurationIds.size > 0,
       roleConfigurationIds: [...this.#roleConfigurationIds].sort(),
@@ -2795,6 +2805,13 @@ export class ScopePolicy {
     }
     if (!this.#roleCreationGuildIds.has(guildId)) {
       throw new PolicyError(`Discord guild ${guildId} is outside the role creation scope`)
+    }
+  }
+
+  assertEveryonePermissionsAllowed(guildId: string): void {
+    this.assertGuildAllowed(guildId)
+    if (!this.#allowEveryonePermissions || !this.#everyonePermissionGuildIds.has(guildId)) {
+      throw new PolicyError("Guild-wide default role permissions are disabled or outside the exact guild scope")
     }
   }
 

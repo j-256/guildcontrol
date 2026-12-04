@@ -486,7 +486,7 @@ function canonicalOverwrites(
   ))
 }
 
-function exactChannels(
+export function modeledRoleImpactChannels(
   channels: DiscordChannel[],
   guildId: string,
   roleIds: ReadonlySet<string>,
@@ -1184,7 +1184,7 @@ export class MemberRoleService {
         "Discord member-role changes require a standard non-managed role other than @everyone",
       )
     }
-    const channels = exactChannels(
+    const channels = modeledRoleImpactChannels(
       rawChannels,
       request.guildId,
       new Set(roles.map((role) => role.id)),

@@ -162,6 +162,7 @@ const REFERENCE_GROUPS = Object.freeze([
       "Reviewed forum-tag lifecycle",
       "Reviewed forum posts",
       "Role inventory and reviewed additive role creation",
+      "Guild-wide default permissions",
       "Reviewed exact role configuration",
       "Reviewed exact role retirement",
       "Reviewed exact relative role ordering",

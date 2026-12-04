@@ -2562,6 +2562,8 @@ function guidanceService(options: {
         readGuildScope: "allowlist",
         roleCreationEnabled: false,
         roleCreationGuildIds: [],
+        everyonePermissionsEnabled: false,
+        everyonePermissionGuildIds: [],
         roleConfigurationEnabled: false,
         roleConfigurationIds: [],
         roleDeletionAuditEnabled: false,

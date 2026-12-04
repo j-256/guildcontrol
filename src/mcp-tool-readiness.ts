@@ -690,6 +690,13 @@ const MCP_TOOLSET_REQUIREMENTS = Object.freeze({
     intents: [intent("MESSAGE_CONTENT", "required")],
     permissionMode: "conditional",
   }),
+  "everyone-permissions": guild([
+    CHANNEL_READ_SCOPE, "$.capabilities.everyonePermissions", "$.scopes.everyonePermissionGuildIds", GATEWAY_ENABLED,
+    "$.identity.applicationId", "$.identity.botId",
+  ], ["MANAGE_ROLES", "VIEW_CHANNEL"], {
+    conditions: [condition("every-direct-channel-must-be-inside-read-scope-and-visible", ["VIEW_CHANNEL"])],
+    hierarchy: "required", intents: [intent("GUILDS", "required")],
+  }),
   "role-configuration": guild([
     "$.capabilities.roleConfiguration",
     "$.scopes.roleConfigurationIds",

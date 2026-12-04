@@ -142,6 +142,7 @@ export const MCP_TOOLSET_NAMES = [
   "permissions",
   "pins",
   "polls",
+  "everyone-permissions",
   "role-configuration",
   "role-creation",
   "role-deletion",

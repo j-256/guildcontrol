@@ -115,6 +115,8 @@ export const MCP_TOOL_RISK_CLASSES = Object.freeze({
   execute_guild_application_command_change: "destructive-write",
   execute_global_application_command_change: "destructive-write",
   execute_role_creation: "administrative-write",
+  execute_everyone_permissions: "destructive-write",
+  plan_everyone_permissions: "discord-read",
   execute_role_configuration: "destructive-write",
   execute_role_deletion: "destructive-write",
   execute_role_order: "destructive-write",

@@ -388,6 +388,7 @@ import {
   GuildPruneService,
   normalizeGuildPruneRequest,
 } from "./guild-prune-service.js"
+import { EveryonePermissionsService, type EveryonePermissionsRequest } from "./everyone-permissions-service.js"
 import { readGuildSecurityAuditIdentity } from "./guild-security-audit-identity.js"
 import { captureGuildSecurityAuditRequest, captureGuildSecurityAuditRequestOptions, GuildSecurityAuditService, type GuildSecurityAuditResult } from "./guild-security-audit-service.js"
 import {
@@ -2142,6 +2143,7 @@ export class ConnectorService {
   readonly #pollService: PollService
   readonly #reactionService: ReactionService
   readonly #roleAdministrationService: RoleAdministrationService
+  readonly #everyonePermissions: EveryonePermissionsService
   readonly #roleConfigurationService: RoleConfigurationService
   readonly #roleDeletionService: RoleDeletionService
   readonly #roleOrderingService: RoleOrderingService
@@ -3119,6 +3121,10 @@ export class ConnectorService {
       operationStore,
       policy: this.#policy,
       ...options.roleAdministrationOptions,
+    })
+    this.#everyonePermissions = new EveryonePermissionsService({
+      activityStore: this.#activityStore, client: this.#client, layoutSource: gateway,
+      operationStore, policy: this.#policy, writeCoordinator: this.#writeCoordinator,
     })
     this.#roleConfigurationService = new RoleConfigurationService({
       activityStore: this.#activityStore,
@@ -6188,6 +6194,14 @@ export class ConnectorService {
   ): Promise<RoleCreationPlan> {
     const identity = await this.#verifyIdentity(options)
     return this.#roleAdministrationService.plan(identity.bot.id, request, options)
+  }
+
+  planEveryonePermissions(request: EveryonePermissionsRequest, options: RequestOptions = {}) {
+    return this.#everyonePermissions.plan(this.#config.expectedApplicationId ?? "", this.#config.expectedBotId ?? "", request, options)
+  }
+
+  executeEveryonePermissions(request: EveryonePermissionsRequest, digest: string, options: RequestOptions = {}) {
+    return this.#everyonePermissions.execute(this.#config.expectedApplicationId ?? "", this.#config.expectedBotId ?? "", request, digest, options)
   }
 
   async planRoleConfiguration(

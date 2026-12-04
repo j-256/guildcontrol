@@ -126,6 +126,7 @@ export type McpToolWorkflow =
   | "message-pin"
   | "native-interaction-command"
   | "role-creation"
+  | "everyone-permissions"
   | "role-configuration"
   | "role-deletion"
   | "role-ordering"
@@ -803,6 +804,14 @@ export const MCP_TOOL_CATALOG = Object.freeze({
     keywords: ["create", "execute", "permission", "role"],
     toolset: "role-creation",
     workflow: "role-creation",
+  },
+  execute_everyone_permissions: {
+    keywords: ["everyone", "baseline", "permissions", "guild-wide", "role", "execute"],
+    toolset: "everyone-permissions", workflow: "everyone-permissions",
+  },
+  plan_everyone_permissions: {
+    keywords: ["everyone", "baseline", "permissions", "guild-wide", "role", "review"],
+    toolset: "everyone-permissions", workflow: "everyone-permissions",
   },
   execute_role_configuration: {
     keywords: ["color", "configure", "emoji", "execute", "hoist", "icon", "image", "mentionable", "name", "permission", "role", "role permission"],
