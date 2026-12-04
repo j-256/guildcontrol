@@ -1050,6 +1050,14 @@ export const MCP_TOOL_CATALOG = Object.freeze({
     keywords: ["webhook","thread","message","read","exact"],
     toolset: "webhooks",
   },
+  plan_webhook_composition: {
+    keywords: ["attachment", "component", "embed", "poll", "plan", "send", "edit", "webhook"],
+    toolset: "webhooks",
+  },
+  execute_webhook_composition: {
+    keywords: ["attachment", "component", "embed", "execute", "poll", "send", "edit", "webhook"],
+    toolset: "webhooks",
+  },
   plan_webhook_thread_publication: {
     keywords: ["webhook","thread","post","forum","media","publish","reopen","plan"],
     toolset: "webhooks",

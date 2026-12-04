@@ -1,7 +1,9 @@
+import { WEBHOOK_COMPOSITION_USERNAME_CHARACTERS, type NormalizedWebhookComposition } from "./webhook-composition.js"
+import { WEBHOOK_COMPONENTS_V2_FLAG } from "./webhook-composition-message.js"
 import type { MessageAttachmentEditEmbedInput } from "./message-attachment-edit-presentation.js"
 import { composeEmbedInlineUploads, embedInlineUploads, inlineImageMime, type EmbedInlineUploadSelection } from "./channel-file-inline-image.js"
 import { projectWebhookThreadExistingMessage, webhookThreadEditBody, type WebhookThreadMessageEditInput } from "./webhook-thread-message-change.js"
-import { webhookThreadId, webhookThreadPublicationBody, projectWebhookPublicationMessage, projectWebhookPublicationThread, invalidWebhookThreadEvidence, type ExecuteWebhookThreadPublicationInput } from "./webhook-thread-publication.js"
+import { captureWebhookThreadValue, webhookThreadId, webhookThreadPublicationBody, projectWebhookPublicationMessage, projectWebhookPublicationThread, invalidWebhookThreadEvidence, type ExecuteWebhookThreadPublicationInput } from "./webhook-thread-publication.js"
 import { assertGuildFeatureId, guildFeatureBody, projectGuildFeatureEvidence, GUILD_FEATURE_LIMITS, type GuildFeatureGuildEvidence, type ModifyGuildFeaturesInput } from "./guild-features.js"
 import { SILENT_EMBED_PUBLICATION_LIMITS, captureSilentEmbedPublicationValue, captureSilentEmbedPublicationRequestOptions, canonicalSilentEmbedPublicationId } from "./silent-embed-publication.js"
 import { APPLICATION_TAG_LIMITS, normalizeApplicationTags, projectApplicationTagEvidence, type ApplicationTagEvidence } from "./application-tags.js"
@@ -157,6 +159,8 @@ import {
   type DiscordApplicationActivityInstance,
 } from "./application-activity-instance.js"
 import {
+  compileComponentLayout,
+  normalizeComponentLayout,
   assertCompiledComponentLayout,
   DISCORD_COMPONENT_TYPES,
   type DiscordStaticComponent,
@@ -1619,6 +1623,13 @@ export interface EditMessageAttachmentsInput extends MessageAttachmentEditEmbedI
   uploads: readonly EditMessageAttachmentUploadInput[]
   content?: string
 }
+export interface WebhookCompositionNativeInput extends EditMessageAttachmentsInput {
+  attachmentsSelected: boolean
+  components?: NonNullable<NormalizedWebhookComposition["components"]>
+  poll?: NonNullable<NormalizedWebhookComposition["poll"]>
+  username?: string
+}
+
 export const MESSAGE_ATTACHMENT_EDIT_TRANSPORT_LIMITS = Object.freeze({ responseBytes: 262_144, wireBytes: 12 * 1_024 * 1_024 })
 
 export const CHANNEL_FILE_MESSAGE_RESPONSE_LIMITS = Object.freeze({ messageBytes: 256 * 1_024 })
@@ -17152,6 +17163,7 @@ export class DiscordClient {
     const response = await this.#request<unknown>("get_webhook", route, {
       ...options,
       authentication: "none",
+      expectedSuccessStatus: 200,
       diagnosticRoute: "/webhooks/{webhook.id}/{webhook.token}",
       suppressFailureCause: true,
     })
@@ -17263,6 +17275,96 @@ export class DiscordClient {
         suppressFailureCause: true,
       },
     )
+  }
+
+  async readWebhookCompositionMessage(
+    webhookId: string, token: string, threadId: string | null, messageId: string, options: RequestOptions = {},
+  ): Promise<unknown> {
+    const route = webhookTokenRoute(webhookThreadId(webhookId), token) + `/messages/${webhookThreadId(messageId)}`
+    const query = threadId === null ? "" : `?thread_id=${webhookThreadId(threadId)}`
+    const captured = captureNativeRequestOptions(options)
+    return this.#request("get_webhook_message", route + query, {
+      ...captured, authentication: "none", automaticRateLimitRetry: false, expectedSuccessStatus: 200,
+      diagnosticRoute: WEBHOOK_THREAD_MESSAGE_DIAGNOSTIC_ROUTE, maxResponseBytes: MESSAGE_ATTACHMENT_EDIT_TRANSPORT_LIMITS.responseBytes,
+      suppressFailureCause: true,
+    })
+  }
+
+  async writeWebhookCompositionMessage(
+    webhookId: string, token: string, threadId: string | null, input: WebhookCompositionNativeInput,
+    messageId: string | null, options: RequestOptions = {},
+  ): Promise<unknown> {
+    const captured = captureAttachmentEditOptions(options)
+    const common = attachmentEditOwnData(input, ["retained", "uploads", "attachmentsSelected"],
+      ["content", "embeds", "inlineUploads", "components", "poll", "username"])
+    const edit = messageId !== null
+    const baseRoute = webhookTokenRoute(webhookThreadId(webhookId), token)
+    const route = edit ? baseRoute + `/messages/${webhookThreadId(messageId)}` : baseRoute
+    const query = new URLSearchParams()
+    if (!edit) query.set("wait", "true")
+    if (threadId !== null) query.set("thread_id", webhookThreadId(threadId))
+    const attachmentInput = {
+      retained: common.retained, uploads: common.uploads,
+      ...(Object.hasOwn(common, "content") ? { content: common.content } : {}),
+      ...(Object.hasOwn(common, "embeds") ? { embeds: common.embeds } : {}),
+      ...(Object.hasOwn(common, "inlineUploads") ? { inlineUploads: common.inlineUploads } : {}),
+    } as EditMessageAttachmentsInput
+    const snapshot = snapshotMessageAttachmentEdit(attachmentInput)
+    if (typeof common.attachmentsSelected !== "boolean" || !common.attachmentsSelected && snapshot.uploads.length
+      || !edit && snapshot.retained.length || edit && (Object.hasOwn(common, "username") || Object.hasOwn(common, "poll"))) {
+      throw new RangeError("Invalid Discord webhook composition")
+    }
+    const components = Object.hasOwn(common, "components") ? normalizeComponentLayout(captureWebhookThreadValue(common.components)) : undefined
+    if (components && (components.some(row => row.kind !== "text" && row.kind !== "separator")
+      || snapshot.uploads.length || snapshot.retained.length || snapshot.embeds !== undefined || snapshot.content !== undefined
+      || Object.hasOwn(common, "poll") || edit && common.attachmentsSelected)) throw new RangeError("Invalid Discord webhook component composition")
+    if (components) query.set("with_components", "true")
+    const username = Object.hasOwn(common, "username") ? common.username : undefined
+    if (Object.hasOwn(common, "username") && (typeof username !== "string" || !username
+      || username.trim() !== username || username.length > WEBHOOK_COMPOSITION_USERNAME_CHARACTERS || /[\p{Cc}\p{Cf}]/u.test(username))) {
+      throw new RangeError("Invalid Discord webhook display name")
+    }
+    const poll = Object.hasOwn(common, "poll") ? captureWebhookThreadValue(common.poll) as WebhookCompositionNativeInput["poll"] : undefined
+    if (Object.hasOwn(common, "poll") && (!poll || !Array.isArray(poll.answers) || poll.answers.some(answer => answer.customEmojiId !== null))) {
+      throw new RangeError("Invalid Discord webhook poll composition")
+    }
+    const payload = {
+      allowed_mentions: { parse: [], roles: [], users: [], replied_user: false },
+      ...(snapshot.content === undefined ? {} : { content: snapshot.content }),
+      ...(snapshot.embeds === undefined ? {} : { embeds: snapshot.embeds }),
+      ...(username === undefined ? {} : { username }),
+      ...(components ? { components: compileComponentLayout(components), flags: WEBHOOK_COMPONENTS_V2_FLAG } : {}),
+      ...(poll ? { poll: { question: { text: poll.question }, answers: poll.answers.map(answer => ({
+        poll_media: { text: answer.text, ...(answer.emoji === null ? {} : { emoji: { name: answer.emoji } }) },
+      })), duration: poll.durationHours, allow_multiselect: poll.allowMultiselect, layout_type: 1 } } : {}),
+      ...(common.attachmentsSelected && !components && (edit || snapshot.uploads.length) ? { attachments: [
+        ...snapshot.retained.map(row => ({ id: row.id })),
+        ...snapshot.uploads.map(row => ({ id: String(row.slot), filename: row.filename,
+          ...(Object.hasOwn(row, "description") ? { description: row.description } : {}) })),
+      ] } : {}),
+    }
+    const method = edit ? "PATCH" : "POST"
+    const parameters: RequestParameters = {
+      ...captured, authentication: "none", automaticRateLimitRetry: false, expectedSuccessStatus: 200,
+      diagnosticRoute: edit ? WEBHOOK_THREAD_MESSAGE_DIAGNOSTIC_ROUTE : "/webhooks/{webhook.id}/{webhook.token}",
+      maxResponseBytes: MESSAGE_ATTACHMENT_EDIT_TRANSPORT_LIMITS.responseBytes, suppressFailureCause: true,
+    }
+    if (snapshot.uploads.length === 0) parameters.body = payload
+    else {
+      const form = new FormData()
+      form.set("payload_json", JSON.stringify(payload))
+      const inline = new Set(snapshot.inlineUploads?.map(binding => binding.filename))
+      for (const file of snapshot.uploads) {
+        const type = inline.has(file.filename) ? inlineImageMime(file.filename) : ""
+        form.set(`files[${file.slot}]`, new Blob([file.bytes], { type }), file.filename)
+      }
+      const encoded = await ATTACHMENT_EDIT_ENCODE_MULTIPART.call(new Request(`${this.#apiBaseUrl}${route}`, { method, body: form }))
+      if (ATTACHMENT_EDIT_BLOB_SIZE.call(encoded) > MESSAGE_ATTACHMENT_EDIT_TRANSPORT_LIMITS.wireBytes) throw new RangeError("Discord webhook composition exceeds the wire limit")
+      parameters.multipartBody = encoded
+    }
+    assertAttachmentEditNotAborted(captured)
+    const suffix = query.size ? `?${query}` : ""
+    return this.#request(edit ? "modify_webhook_message" : "execute_webhook", route + suffix, parameters)
   }
 
   async getWebhookMessage(

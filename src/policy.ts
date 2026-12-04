@@ -4003,9 +4003,13 @@ export class ScopePolicy {
     }
   }
 
-  assertChannelWebhookMessageDeliverable(channel: DiscordChannel): string {
+  assertChannelWebhookMessageIdDeliverable(channelId: string): void {
     this.assertWebhookMessageDeliveryEnabled()
-    this.#assertWebhookMessageChannelId(channel.id)
+    this.#assertWebhookMessageChannelId(channelId)
+  }
+
+  assertChannelWebhookMessageDeliverable(channel: DiscordChannel): string {
+    this.assertChannelWebhookMessageIdDeliverable(channel.id)
     const guildId = this.assertChannelReadable(channel)
     if (!WEBHOOK_MESSAGE_CHANNEL_TYPES.has(channel.type)) {
       throw new PolicyError("Discord channel type does not support webhook message delivery")

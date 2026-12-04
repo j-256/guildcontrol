@@ -1,3 +1,6 @@
+import { WebhookCompositionService, type WebhookCompositionServiceOptions } from "./webhook-composition-service.js"
+import { webhookCompositionProofKey } from "./webhook-composition-proof.js"
+import type { WebhookCompositionRequest } from "./webhook-composition.js"
 import { createHmac } from "node:crypto"
 import {
   GuildChangeSetPlanner,
@@ -1187,6 +1190,8 @@ export interface DiscordServiceClient {
   editDirectRichEmbedMessage?: DiscordClient["editDirectRichEmbedMessage"]
   editDirectEmbedCaptionMessage?: DiscordClient["editDirectEmbedCaptionMessage"]
   executeWebhookThreadPublication?: DiscordClient["executeWebhookThreadPublication"]
+  readWebhookCompositionMessage?: DiscordClient["readWebhookCompositionMessage"]
+  writeWebhookCompositionMessage?: DiscordClient["writeWebhookCompositionMessage"]
   getWebhookThreadPublicationMessage?: DiscordClient["getWebhookThreadPublicationMessage"]
   getWebhookThreadPublicationThread?: DiscordClient["getWebhookThreadPublicationThread"]
   getWebhookThreadExistingMessage?: DiscordClient["getWebhookThreadExistingMessage"]
@@ -2155,6 +2160,7 @@ export class ConnectorService {
   readonly #webhookThreadPublicationService: WebhookThreadPublicationService | undefined
   readonly #webhookThreadMessageChangeService: WebhookThreadMessageChangeService | undefined
   readonly #webhookMessageService: WebhookMessageService | undefined
+  readonly #webhookCompositionService: WebhookCompositionService | undefined
   readonly #welcomeScreenService: WelcomeScreenService
   readonly #writeCoordinator: WriteCoordinator
   readonly #widgetSettingsService: WidgetSettingsService
@@ -2865,6 +2871,24 @@ export class ConnectorService {
           policy: this.#policy,
           ...options.webhookMessageOptions,
         })
+      : undefined
+    this.#webhookCompositionService = this.#webhookCredentialStore
+      && this.#client.readWebhookCompositionMessage && this.#client.writeWebhookCompositionMessage
+      && this.#client.getWebhookThreadPublicationThread
+      ? new WebhookCompositionService({
+        client: this.#client as WebhookCompositionServiceOptions["client"],
+        credentials: this.#webhookCredentialStore,
+        policy: this.#policy,
+        operations: operationStore,
+        activity: this.#activityStore,
+        coordination: this.#writeCoordinator,
+        limiter: interactionLimiter,
+        roots: options.config.attachmentRoots,
+        maxBytes: options.config.attachmentMaxBytes,
+        proofKey: webhookCompositionProofKey(options.config.token),
+        applicationId: options.config.expectedApplicationId ?? "",
+        botId: options.config.expectedBotId ?? "",
+      })
       : undefined
     this.#guildExpressionService = new GuildExpressionService({
       activityStore: this.#activityStore,
@@ -5328,6 +5352,16 @@ export class ConnectorService {
     this.#policy.assertWebhookMessageAuditEnabled()
     await this.#verifyIdentity(options)
     return this.#webhookMessages().get(request, options)
+  }
+
+  async planWebhookComposition(request: WebhookCompositionRequest, options: RequestOptions = {}) {
+    if (!this.#webhookCompositionService) throw new ConfigurationError("Reviewed webhook composition requires a private credential store and native routes")
+    return this.#webhookCompositionService.plan(request, options)
+  }
+
+  async executeWebhookComposition(request: WebhookCompositionRequest, digest: string, options: RequestOptions = {}) {
+    if (!this.#webhookCompositionService) throw new ConfigurationError("Reviewed webhook composition requires a private credential store and native routes")
+    return this.#webhookCompositionService.execute(request, digest, options)
   }
 
   async sendWebhookMessage(

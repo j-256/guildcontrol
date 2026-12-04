@@ -16714,6 +16714,8 @@ test("MCP server advertises bounded tools with accurate write annotations", asyn
       "plan_guild_template_change",
       "execute_guild_template_change",
       "get_webhook_thread_message",
+      "plan_webhook_composition",
+      "execute_webhook_composition",
       "plan_webhook_thread_publication",
       "verify_webhook_thread_publication",
       "execute_webhook_thread_publication",

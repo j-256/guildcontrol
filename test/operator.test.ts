@@ -6650,6 +6650,7 @@ test("MCP smoke negotiates the adapter, validates risk annotations, and calls st
     "execute_thread_change",
     "execute_voice_channel_status_change",
     "execute_webhook_change",
+    "execute_webhook_composition",
     "execute_webhook_creation",
     "execute_webhook_deletion",
     "execute_webhook_message_deletion",

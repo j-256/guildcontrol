@@ -1121,7 +1121,7 @@ export function pollNonce(channelId: string, operationKey: string): string {
     .slice(0, DISCORD_LIMITS.messageNonceCharacters)
 }
 
-function pollCreationMatches(
+export function pollCreationMatches(
   read: PollReadResult,
   request: NormalizedPollCreationRequest,
 ): { expiryMatched: boolean; matched: boolean } {

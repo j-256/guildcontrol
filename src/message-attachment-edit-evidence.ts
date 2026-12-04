@@ -133,7 +133,7 @@ interface ObservedState { view: Readonly<MessageAttachmentEditObservedView>; wit
 const SNAPSHOTS = new WeakMap<object, MessageState>(), TARGETS = new WeakMap<object, TargetState>(), OBSERVATIONS = new WeakMap<object, ObservedState>()
 function trusted<T>(map: WeakMap<object, T>, value: unknown): T { if (!value || typeof value !== "object") fail(); const result = map.get(value); if (!result) fail(); return result }
 function attachmentView(raw: Readonly<Data>): MessageAttachmentEditAttachmentView { return { id: raw.id as string, filename: raw.filename as string, sizeBytes: raw.size as number, descriptionPresent: Object.hasOwn(raw, "description") } }
-function attachmentEvidence(value: unknown): Readonly<Data> {
+export function snapshotAttachmentEditMetadata(value: unknown): Readonly<Data> {
   refuseInheritedSelections(value, ["id", "filename", "size", "url", "proxy_url", "description", "content_type", "placeholder", "placeholder_version", "title", "width", "height", "duration_secs", "ephemeral", "flags", "is_spoiler", "waveform", "clip_created_at", "clip_participants", "application"])
   const raw = record(value, ["id", "filename", "size", "url", "proxy_url"])
   canonicalMessageAttachmentEditId(raw.id)
@@ -174,7 +174,7 @@ function parseMessage(rawValue: unknown, expectedValue: { channelId: string; mes
   const mentions = array(raw.mentions).map(value => canonicalMessageAttachmentEditId(own(record(value), "id"))).sort(compareIds), roles = array(raw.mention_roles).map(canonicalMessageAttachmentEditId).sort(compareIds)
   if (new Set(mentions).size !== mentions.length || new Set(roles).size !== roles.length) fail()
   const rawAttachments = array(raw.attachments, MESSAGE_ATTACHMENT_EDIT_LIMITS.attachments)
-  const attachments = rawAttachments.map(attachmentEvidence).sort((a, b) => compareIds(a.id as string, b.id as string))
+  const attachments = rawAttachments.map(snapshotAttachmentEditMetadata).sort((a, b) => compareIds(a.id as string, b.id as string))
   if (new Set(attachments.map(row => row.id)).size !== attachments.length) fail()
   const presentation = reviewPresentation
     ? captureMessageAttachmentEditValue(observeEmbedUploadLayout(array(raw.embeds), expected.channelId as string,

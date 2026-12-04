@@ -16,14 +16,21 @@ function transport(input: PassThrough, output: PassThrough): Transport {
   }
   return value
 }
-export async function reviewedWebhookThreadProtocolFixture(context: TestContext, wrap?: (service: ConnectorService) => ConnectorService, overrides: Partial<ConnectorConfig> = {}) {
-  const f = await reviewedWebhookThreadFixture(context), input = new PassThrough(), output = new PassThrough(), config = { ...f.config, ...overrides }
-  const selected = Object.keys(overrides).length ? new ConnectorService({ config, client: f.options.client, activityStore: f.options.activityStore, operationStore: f.options.operationStore, writeCoordinator: f.options.writeCoordinator }) : f.service
-  const service = wrap ? wrap(selected) : selected
-  const server = runGuildControlServer({ config, service, stdin: input, stdout: output, stderr: { write: () => true }, requestStateKey: new Uint8Array(32).fill(83) })
+export async function connectReviewedWebhookClient(context: TestContext, config: ConnectorConfig, service: ConnectorService) {
+  const input = new PassThrough(), output = new PassThrough()
+  const diagnostics: string[] = []
+  const server = runGuildControlServer({ config, service, stdin: input, stdout: output, stderr: { write: (line: string) => { diagnostics.push(line); return true } }, requestStateKey: new Uint8Array(32).fill(83) })
   const client = new Client({ name: "webhook-thread-real-protocol", version: "1.0.0" }, { capabilities: { elicitation: {} }, versionNegotiation: { mode: { pin: "2026-07-28" } } })
   context.after(async () => { await client.close(); await server.close() })
-  await client.connect(transport(input, output))
+  try { await client.connect(transport(input, output)) }
+  catch (error) { throw new Error(diagnostics.join("\n"), { cause: error }) }
+  return client
+}
+export async function reviewedWebhookThreadProtocolFixture(context: TestContext, wrap?: (service: ConnectorService) => ConnectorService, overrides: Partial<ConnectorConfig> = {}) {
+  const f = await reviewedWebhookThreadFixture(context), config = { ...f.config, ...overrides }
+  const selected = Object.keys(overrides).length ? new ConnectorService({ config, client: f.options.client, activityStore: f.options.activityStore, operationStore: f.options.operationStore, writeCoordinator: f.options.writeCoordinator }) : f.service
+  const service = wrap ? wrap(selected) : selected
+  const client = await connectReviewedWebhookClient(context, config, service)
   return { ...f, config, service, client }
 }
 export function structured(result: unknown): Record<string, unknown> {
