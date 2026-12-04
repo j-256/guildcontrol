@@ -511,6 +511,7 @@ export class WebhookThreadPublicationService {
 
 interface Authority {
   token: string
+  webhook: Awaited<ReturnType<DiscordClient["getWebhookWithToken"]>>
   parent: Parameters<typeof evidence.permissions>[0]["parent"]
   principal: Parameters<typeof evidence.permissions>[0]
   parentDefaults: ReturnType<typeof defaults>
@@ -554,7 +555,7 @@ export async function readWebhookThreadAuthority(ctx: JoinedContext, check: Chec
   const authorityDigest = keyed(key, "authority", { ids, credential: keyed(key, "credential", token), hook: { type: hook.type, applicationId: hook.applicationId },
     ownerId: guild.owner_id, memberRoles: [...member.roles].sort(), roles: roles.map(({ id, permissions, position, managed }) => ({ id, permissions, position, managed })).sort((a,b) => a.id.localeCompare(b.id)),
     parentType: parent.type, overwrites, availableTags, parentDefaults, ...(parent.flags === undefined ? {} : { flags: parent.flags }) })
-  return { token, parent, parentDefaults, principal, availableTags, authorityDigest }
+  return { token, webhook: hook, parent, parentDefaults, principal, availableTags, authorityDigest }
 }
 export async function readJoinedWebhookThread(ctx: JoinedContext, check: Check, read: JoinedRead, authority: Authority, threadId: string, requireArchivedMembership: boolean) {
   const client = ctx.ports

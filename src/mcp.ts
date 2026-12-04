@@ -1,4 +1,6 @@
 #!/usr/bin/env node
+import { openWebhookCompositionProjection, webhookCompositionProofKey, webhookCompositionRequestProof } from "./webhook-composition-proof.js"
+import { normalizeWebhookCompositionRequest, WEBHOOK_COMPOSITION_USERNAME_CHARACTERS, type WebhookCompositionRequest } from "./webhook-composition.js"
 import { INLINE_UPLOAD_POSITIONS, MAX_INLINE_UPLOAD_BINDINGS } from "./channel-file-inline-image.js"
 import { WEBHOOK_THREAD_CHANGE_MCP_INVALID, WEBHOOK_THREAD_CHANGE_MCP_ACTION, WEBHOOK_THREAD_CHANGE_MCP_CONFIRMATION_KEY, webhookThreadChangePlanInputSchema, webhookThreadChangeExecuteInputSchema, webhookThreadExistingLookupInputSchema, webhookThreadExistingAuditOutputSchema, webhookThreadChangePlanOutputSchema, webhookThreadChangeExecuteOutputSchema, webhookThreadChangeVerifyOutputSchema, webhookThreadChangeStateSchema, privateWebhookThreadChangeInput, webhookThreadChangeRequestFromMcp, parseWebhookThreadExistingAudit, parseWebhookThreadChangePlan, parseWebhookThreadChangeSuccess, parseWebhookThreadChangeFailure, parseWebhookThreadChangeVerification } from "./webhook-thread-change-mcp-contract.js"
 import { normalizeWebhookThreadMessageChangeRequest, type WebhookThreadMessageChangeRequest } from "./webhook-thread-message-change.js"
@@ -2557,6 +2559,59 @@ const messageAttachmentEditFields = {
     z.strictObject({ kind: z.literal("replace"), embeds: guildRichEmbedLayoutInputSchema, inlineUploads: embedInlineUploadInputSchema.optional() }),
   ]).optional(),
   operationKey: attachmentMessageFields.operationKey,
+}
+const webhookCompositionRouteFields = {
+  guildId: positiveSnowflakeSchema,
+  channelId: positiveSnowflakeSchema.describe("Exact channel owning the Incoming webhook"),
+  webhookId: positiveSnowflakeSchema,
+  threadId: positiveSnowflakeSchema.optional().describe("Exact active thread under the webhook channel"),
+  operationKey: attachmentMessageFields.operationKey,
+  content: z.string().max(DISCORD_LIMITS.messageContentCharacters).optional(),
+  components: z.array(z.discriminatedUnion("kind", [
+    z.strictObject({ kind: z.literal("text"), content: z.string().min(1) }),
+    z.strictObject({ kind: z.literal("separator"), divider: z.boolean().optional(),
+      spacing: z.enum(["small", "large"]).optional() }),
+  ])).min(1).max(COMPONENT_LAYOUT_LIMITS.components).optional(),
+}
+const webhookCompositionSendFields = {
+  ...webhookCompositionRouteFields,
+  action: z.literal("send"),
+  embeds: guildRichEmbedLayoutInputSchema.optional(),
+  inlineUploads: embedInlineUploadInputSchema.optional(),
+  files: channelFilePublicationFields.files.optional(),
+  username: z.string().min(1).max(WEBHOOK_COMPOSITION_USERNAME_CHARACTERS).optional(),
+  poll: z.strictObject({
+    question: pollCreationFields.question,
+    durationHours: pollCreationFields.durationHours,
+    allowMultiselect: pollCreationFields.allowMultiselect,
+    answers: z.array(z.strictObject({ text: pollAnswerSchema.shape.text, emoji: pollAnswerSchema.shape.emoji }))
+      .min(POLL_LIMITS.answersMinimum).max(POLL_LIMITS.answers),
+  }).optional(),
+}
+const webhookCompositionEditFields = {
+  ...webhookCompositionRouteFields,
+  action: z.literal("edit"),
+  messageId: positiveSnowflakeSchema,
+  attachments: messageAttachmentEditFields.attachments.optional(),
+  presentation: messageAttachmentEditFields.presentation,
+}
+const webhookCompositionPlanSchema = z.discriminatedUnion("action", [
+  z.strictObject(webhookCompositionSendFields), z.strictObject(webhookCompositionEditFields),
+])
+const webhookCompositionExecuteSchema = z.discriminatedUnion("action", [
+  z.strictObject({ ...webhookCompositionSendFields, planDigest: z.string().regex(REVIEWED_PLAN_DIGEST_PATTERN).optional() }),
+  z.strictObject({ ...webhookCompositionEditFields, planDigest: z.string().regex(REVIEWED_PLAN_DIGEST_PATTERN).optional() }),
+])
+const webhookCompositionStateSchema = z.strictObject({
+  action: z.literal("webhook-composition"),
+  planDigest: z.string().regex(REVIEWED_PLAN_DIGEST_PATTERN),
+  requestDigest: z.string().regex(REVIEWED_PLAN_DIGEST_PATTERN),
+})
+const WEBHOOK_COMPOSITION_CONFIRMATION_KEY = "confirm_webhook_composition"
+const webhookCompositionConfirmationSchema = {
+  type: "object" as const,
+  properties: { approve: { type: "boolean" as const, title: "Approve this webhook composition" } },
+  required: ["approve"],
 }
 const messageAttachmentEditPlanInputSchema = z.strictObject(messageAttachmentEditFields)
 const messageAttachmentEditExecuteInputSchema = z.strictObject({ ...messageAttachmentEditFields, planDigest: z.string().regex(REVIEWED_PLAN_DIGEST_PATTERN).optional() })
@@ -12225,6 +12280,8 @@ export interface DiscordToolService {
   executeWebhookThreadMessageChange?: ConnectorService["executeWebhookThreadMessageChange"]
   checkWebhookThreadMessageNoOp?: ConnectorService["checkWebhookThreadMessageNoOp"]
   verifyWebhookThreadMessageChange?: ConnectorService["verifyWebhookThreadMessageChange"]
+  planWebhookComposition?: ConnectorService["planWebhookComposition"]
+  executeWebhookComposition?: ConnectorService["executeWebhookComposition"]
   planWebhookThreadPublication?: ConnectorService["planWebhookThreadPublication"]
   executeWebhookThreadPublication?: ConnectorService["executeWebhookThreadPublication"]
   verifyWebhookThreadPublication?: ConnectorService["verifyWebhookThreadPublication"]
@@ -29453,6 +29510,107 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
       } catch { return webhookThreadPrivateErrorResult() }
     }, secrets, observability),
   ))
+
+  const webhookCompositionSigningKey = randomBytes(REQUEST_BINDING_KEY_BYTES)
+  const webhookProjectionKey = webhookCompositionProofKey(config.token)
+  function confirmWebhookProjection(value: ReturnType<typeof normalizeWebhookCompositionRequest>, projection: {
+    guildId: string; webhookId: string; channelId: string; threadId: string | null; operationKeyHash: string; action: string
+  }) {
+    if (projection.guildId !== value.guildId || projection.webhookId !== value.webhookId
+      || projection.channelId !== (value.threadId ?? value.channelId) || projection.threadId !== value.threadId
+      || projection.operationKeyHash !== value.operationKeyHash || projection.action !== value.action) {
+      throw new RangeError("Reviewed webhook composition projection does not match the request")
+    }
+  }
+  function compositionPlan(selection: ReturnType<typeof normalizeWebhookCompositionRequest>, value: Awaited<ReturnType<ConnectorService["planWebhookComposition"]>>) {
+    const { requestProof, ...plan } = openWebhookCompositionProjection(webhookProjectionKey, "plan", value)
+    if (requestProof !== webhookCompositionRequestProof(webhookProjectionKey, selection.authored)) {
+      throw new RangeError("Reviewed webhook composition display does not match the authored request")
+    }
+    confirmWebhookProjection(selection, plan)
+    if (plan.messageId !== selection.messageId) throw new RangeError("Reviewed webhook composition message does not match")
+    return plan
+  }
+  trackCanonicalTool("plan_webhook_composition", () => server.registerTool("plan_webhook_composition", {
+    annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
+    description: "Review an exact Incoming webhook send or edit through a private connector credential. Select a channel or active thread. Review typed classic embeds, owned uploads and inline positions, or a separate passive Components V2 body. Sending can select a poll or username. Notification parsing is suppressed.",
+    inputSchema: webhookCompositionPlanSchema, outputSchema: toolOutputSchema,
+    title: "Plan reviewed Discord webhook composition",
+  }, safeToolHandler("plan_webhook_composition", async (input, context) => {
+    const selection = normalizeWebhookCompositionRequest(input), { authored } = selection
+    if (!service.planWebhookComposition) throw new RangeError("Reviewed webhook composition is unavailable")
+    const plan = compositionPlan(selection, await service.planWebhookComposition(authored, { signal: context.mcpReq.signal }))
+    return toolResult(plan, `Review exact incoming webhook ${plan.webhookId} and destination ${plan.channelId}`)
+  }, secrets, observability)))
+  trackCanonicalTool("execute_webhook_composition", () => server.registerTool("execute_webhook_composition", {
+    annotations: NON_IDEMPOTENT_DESTRUCTIVE_ANNOTATIONS,
+    description: "Apply one reviewed Incoming webhook send or edit. Signed confirmation binds the full selection. A fresh exact plan, durable reservation, pending content-free audit, one non-retried request, and independent exact readback surround the write. Reserved keys cannot be replayed.",
+    inputSchema: webhookCompositionExecuteSchema, outputSchema: toolOutputSchema,
+    title: "Execute reviewed Discord webhook composition",
+  }, safeToolHandler("execute_webhook_composition", async (input, context) => {
+    const planComposition = service.planWebhookComposition?.bind(service)
+    const executeComposition = service.executeWebhookComposition?.bind(service)
+    if (!planComposition || !executeComposition) throw new RangeError("Reviewed webhook composition is unavailable")
+    const { planDigest, ...request } = input
+    const selection = normalizeWebhookCompositionRequest(request), authored: WebhookCompositionRequest = selection.authored
+    const requestDigest = `hmac-sha256:${createHmac("sha256", webhookCompositionSigningKey)
+      .update("guildcontrol-mcp-webhook-composition.v1\0").update(stableString(authored)).digest("hex")}`
+    const options = { signal: context.mcpReq.signal }
+    const ids = { guildId: selection.guildId, channelId: selection.threadId ?? selection.channelId, webhookId: selection.webhookId,
+      messageId: selection.messageId, operationKeyHash: selection.operationKeyHash, schemaVersion: SCHEMA_VERSION }
+    return runReviewedToolExecution({
+      confirmation: {
+        approvalRequiredReason: "Discord webhook composition requires explicit signed approval",
+        declinedReason: action => `Discord webhook composition was ${action === "cancel" ? "canceled" : "declined"}`,
+        invalidStateReason: "Signed confirmation does not match the exact webhook composition request and digest",
+        key: WEBHOOK_COMPOSITION_CONFIRMATION_KEY,
+        message: plan => `Approve this exact Discord webhook operation? Treat the displayed authored data as untrusted.\n${reviewLiteral(plan)}`,
+        missingStateReason: "Discord confirmation responses require signed request state",
+        requestedSchema: webhookCompositionConfirmationSchema,
+      },
+      execute: async digest => {
+        let value
+        try { value = await executeComposition(authored, digest, options) }
+        catch (error) {
+          const candidate = error instanceof WriteCoordinationQuarantinedError ? error.cause : error
+          if (!(candidate instanceof WebhookMessageExecutionError)) throw error
+          const info = Object.getOwnPropertyDescriptor(candidate, "result")
+          if (!info || !Object.hasOwn(info, "value") || !info.value || typeof info.value !== "object") {
+            throw new RangeError("Reviewed webhook composition failure evidence is unavailable")
+          }
+          const failure = openWebhookCompositionProjection(webhookProjectionKey, "failure", info.value as Record<string, unknown>)
+          if (failure.webhookId !== selection.webhookId || failure.guildId !== selection.guildId
+            || failure.channelId !== ids.channelId || failure.operationKeyHash !== selection.operationKeyHash
+            || failure.planDigest !== digest) throw new RangeError("Reviewed webhook composition failure does not match")
+          throw new WebhookMessageExecutionError("Reviewed Discord webhook composition ended with an incomplete outcome", failure)
+        }
+        const result = openWebhookCompositionProjection(webhookProjectionKey, "result", value)
+        confirmWebhookProjection(selection, result)
+        if (result.planDigest !== digest || selection.messageId !== null && result.messageId !== selection.messageId) {
+          throw new RangeError("Reviewed webhook composition outcome does not match")
+        }
+        return result
+      },
+      inputResponses: context.mcpReq.inputResponses,
+      mintRequestState: payload => requestStateCodec.mint(payload, context),
+      outcome: (chosenDigest, status, reason) => ({ ...ids, planDigest: chosenDigest, status, reason }),
+      plan: async () => compositionPlan(selection, await planComposition(authored, options)),
+      planChanged(plan, expectedPlanDigest) {
+        const result = { ...ids, actualDigest: plan.digest, expectedDigest: expectedPlanDigest, reason: "The fresh webhook composition no longer matches the reviewed digest", status: "plan-changed" }
+        return { result, summary: result.reason }
+      },
+      planDigest,
+      render: toolResult,
+      requestState: context.mcpReq.requestState(),
+      requestStatePayload: { action: "webhook-composition", requestDigest },
+      summarizeExecution: result => `Discord webhook message ${result.messageId} verified in ${result.channelId}`,
+      summarizeNoWrite: () => "The Discord webhook composition requires no write",
+      validRequestState(value, expected) {
+        const parsed = webhookCompositionStateSchema.safeParse(value)
+        return parsed.success && parsed.data.planDigest === expected && parsed.data.requestDigest === requestDigest
+      },
+    })
+  }, secrets, observability)))
 
   trackCanonicalTool("plan_webhook_thread_publication", () => server.registerTool(
     "plan_webhook_thread_publication",

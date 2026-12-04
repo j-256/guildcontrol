@@ -993,6 +993,26 @@ function exactRequirement(
       intents: [],
     }
   }
+  if (name === "plan_webhook_composition" || name === "execute_webhook_composition") return {
+    authentication: "bot-and-stored-webhook-token",
+    targetScope: "webhook",
+    policyPaths: [GUILD_READ_SCOPE, CHANNEL_READ_SCOPE, "$.storage.webhookCredentialRoot", "$.identity.applicationId", "$.identity.botId"],
+    permissions: ["VIEW_CHANNEL", "READ_MESSAGE_HISTORY"],
+    conditionalPolicyPaths: [
+      { case: "direct channel send", policyPaths: ["$.capabilities.webhookMessageDelivery", "$.scopes.webhookMessageChannelIds"] },
+      { case: "direct channel edit", policyPaths: ["$.capabilities.webhookMessageAudit", "$.capabilities.webhookMessageChanges", "$.scopes.webhookMessageChannelIds"] },
+      { case: "existing active thread", policyPaths: ["$.capabilities.webhookThreadAudit", "$.scopes.webhookThreadGuildIds",
+        "$.scopes.webhookThreadParentChannelIds", "$.scopes.webhookThreadIds", "$.scopes.webhookThreadWebhookIds"] },
+      { case: "existing thread send", policyPaths: ["$.capabilities.webhookThreadPublications", "$.scopes.webhookPublicationThreadIds"] },
+      { case: "existing thread edit", policyPaths: ["$.capabilities.webhookThreadEdits", "$.scopes.webhookThreadEditIds"] },
+      { case: "new owned files", policyPaths: ["$.storage.attachmentRoots", "$.limits.attachmentMaxBytes"] },
+      { case: "authored HTTP(S) media", policyPaths: ["$.capabilities.embedMessages", "$.scopes.embedMessageOrigins"] },
+      { case: "classic send with a poll", policyPaths: ["$.capabilities.pollAudit", "$.capabilities.pollCreation", "$.scopes.pollChannelIds"] },
+    ],
+    conditions: [condition("direct-channel", ["SEND_MESSAGES"]), condition("existing-thread", ["SEND_MESSAGES_IN_THREADS"]),
+      condition("classic-send-with-poll", ["SEND_POLLS"])],
+    permissionMode: "conditional",
+  }
   if (name === "get_webhook_thread_message" || name === "plan_webhook_thread_publication" || name === "execute_webhook_thread_publication" || name === "verify_webhook_thread_publication") {
     const write = name === "plan_webhook_thread_publication" || name === "execute_webhook_thread_publication"
     return {
