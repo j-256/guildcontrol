@@ -5,7 +5,7 @@ Use this guide to list the channels your bot can see in one Discord server. Guid
 ## Before you begin
 
 - Install Node.js 22.15 or newer and choose a local stdio MCP host. You'll need **Manage Server** in the Discord server where you want to install the bot.
-- In the [Discord Developer Portal](https://discord.com/developers/applications), create an application and bot, enable Guild Install, and copy the Application ID. Keep Public Bot disabled if only you should install it. The recommended preset needs no privileged intents.
+- In the [Discord Developer Portal](https://discord.com/developers/applications), create an application and bot or reuse a bot you control. Enable Guild Install and copy the Application ID. Keep Public Bot disabled if only you should install it. The recommended preset needs no privileged intents.
 - Obtain the bot token and keep it in a protected secret source. Enable Developer Mode in the Discord client and copy the target Server ID. Setup discovers the bot user ID for you.
 
 ## Fast path: let `guildctl` carry the setup state

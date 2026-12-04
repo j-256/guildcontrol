@@ -18,7 +18,7 @@ You can also [inspect channel permissions](docs/reference.md#permission-explanat
 
 **Verify the connection, then enable your first write.** You'll need Node.js 22.15 or newer, an app that can launch local MCP servers over stdio, and the **Manage Server** permission in the target Discord server.
 
-1. Create an application and bot in the [Discord Developer Portal](https://discord.com/developers/applications). Enable Guild Install and copy the Application ID. In Discord, enable Developer Mode and copy your Server ID. Keep the bot token in a protected secret source.
+1. In the [Discord Developer Portal](https://discord.com/developers/applications), create an application and bot or reuse a bot you control. Enable Guild Install and copy the Application ID. In Discord, enable Developer Mode and copy your Server ID. Keep the bot token in a protected secret source.
 2. In an interactive terminal, run `npx guildctl`. Select the app you use and enter the two IDs. Review the **View Channel** permission requested by the `server-observer` preset. Confirm the server after installation and supply the token through the protected option you chose. This setup enables channel inventory and leaves message history and writes off.
 3. Open the private activation guide printed by the command. Follow its instructions to connect GuildControl and reload your app. A token entered at the hidden setup prompt lasts only for setup. The guide explains how to supply the token securely when your app launches GuildControl again.
 
