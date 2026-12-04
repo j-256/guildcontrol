@@ -1,3 +1,7 @@
+import { discordAttachmentPathId } from "./attachment-cdn.js"
+import { reviewGuildRichEmbedLayout, reviewGuildRichEmbedPresentation } from "./guild-rich-embed.js"
+import { compileAttachmentEditPresentation, type MessageAttachmentEditPresentation } from "./message-attachment-edit-presentation.js"
+import { composeEmbedInlineUploads } from "./channel-file-inline-image.js"
 import { randomUUID } from "node:crypto"
 import { isAbsolute } from "node:path"
 import { isDeepStrictEqual, types as utilTypes } from "node:util"
@@ -31,7 +35,7 @@ export interface MessageAttachmentEditPlan {
   application: { id: string; botId: string }
   channel: { guildId: string; id: string; parentId: string | null; type: number }
   message: Readonly<MessageAttachmentEditView>
-  target: { content: MessageAttachmentEditContent; retainedAttachmentIds: readonly string[]; removedAttachmentIds: readonly string[]; uploads: readonly (AttachmentFileReview & { slot: number; filename: string; description: string | null })[]; finalAttachmentCount: number }
+  target: { content: MessageAttachmentEditContent; presentation?: MessageAttachmentEditPresentation; retainedAttachmentIds: readonly string[]; removedAttachmentIds: readonly string[]; uploads: readonly (AttachmentFileReview & { slot: number; filename: string; description: string | null })[]; finalAttachmentCount: number }
   totalBytes: number
   maxBytes: number
   permission: { administrator: boolean; confidence: "complete"; effectivePermissionNames: DiscordPermissionName[]; effectivePermissions: string; permissionSourceChannelId: string; privateThreadAccess: "lookup-succeeded" | "not-applicable"; requiredPermissionNames: DiscordPermissionName[] }
@@ -49,13 +53,13 @@ export interface MessageAttachmentEditResult {
   attachments: readonly MessageAttachmentEditAttachmentView[]
   schemaVersion: number; status: "completed" | "already-current"; url: string
 }
-interface EditInput { retained: readonly { id: string }[]; uploads: readonly { slot: number; bytes: Uint8Array; filename: string; description?: string }[]; content?: string }
+type EditInput = Parameters<DiscordClient["editMessageAttachments"]>[2]
 export interface MessageAttachmentEditServiceOptions {
   client: Pick<DiscordClient, "getChannel" | "getGuild" | "getGuildMember" | "getGuildRoles" | "getThreadMember"> & Partial<Pick<DiscordClient, "getCurrentApplication" | "getCurrentUser">> & {
     getMessageForAttachmentEdit?: (channelId: string, messageId: string, options?: RequestOptions) => Promise<unknown>
     editMessageAttachments?: (channelId: string, messageId: string, input: EditInput, options?: RequestOptions) => Promise<unknown>
   }
-  policy: Pick<ScopePolicy, "assertMessageAttachmentEditAllowed" | "assertChannelReadable">
+  policy: Pick<ScopePolicy, "assertMessageAttachmentEditAllowed" | "assertChannelReadable"> & Partial<Pick<ScopePolicy, "assertChannelEmbedMessageAllowed" | "assertGuildRichEmbedOrigins">>
   activityStore: ActivityStore; operationStore: OperationStore
   attachmentRoots: readonly string[]; attachmentMaxBytes: number
   planKey?: Uint8Array; clock?: () => Date; randomId?: () => string
@@ -70,10 +74,11 @@ interface Ports {
   message: NonNullable<MessageAttachmentEditServiceOptions["client"]["getMessageForAttachmentEdit"]>
   edit: NonNullable<MessageAttachmentEditServiceOptions["client"]["editMessageAttachments"]>
   scope: (channel: DiscordChannel) => string; readScope: (channel: DiscordChannel) => string
+  rich?: { scope: (channel: DiscordChannel) => string; origins: (urls: readonly string[]) => void }
   get: OperationStore["get"]; reserve: OperationStore["reserve"]; finish: OperationStore["finish"]; append: ActivityStore["append"]
   limit?: InteractionLimiter["reserve"]
 }
-interface Authority { guildId: string; channel: DiscordChannel; parent: DiscordChannel | null; permission: BotChannelPermissionResult; required: DiscordPermissionName[]; witness: Data; timeout: string | null; privateThread: boolean }
+interface Authority { guildId: string; channel: DiscordChannel; parent: DiscordChannel | null; permission: BotChannelPermissionResult; required: DiscordPermissionName[]; witness: Data; timeout: string | null; privateThread: boolean; embedOrigins?: readonly string[] }
 interface Prepared { plan: MessageAttachmentEditPlan; authority: Authority; before: MessageAttachmentEditSnapshot; target: MessageAttachmentEditTarget; files: AttachmentFileSnapshot[] }
 const KIND = "message-attachment-edit"
 const MAX_PORT_PROTOTYPE_DEPTH = 16
@@ -178,12 +183,16 @@ export class MessageAttachmentEditService {
   }
   #now(): number { const result = TIME.call(this.#clock()); if (!Number.isFinite(result)) fail(); return result }
   #timestamp(): string { return ISO.call(this.#clock()) }
-  #ports(): Ports {
-    return { app: method(this.#client, "getCurrentApplication"), bot: method(this.#client, "getCurrentUser"), channel: method(this.#client, "getChannel"), guild: method(this.#client, "getGuild"), member: method(this.#client, "getGuildMember"), roles: method(this.#client, "getGuildRoles"), membership: method(this.#client, "getThreadMember"), message: method(this.#client, "getMessageForAttachmentEdit"), edit: method(this.#client, "editMessageAttachments"), scope: method(this.#policy, "assertMessageAttachmentEditAllowed"), readScope: method(this.#policy, "assertChannelReadable"), get: method(this.#store, "get"), reserve: method(this.#store, "reserve"), finish: method(this.#store, "finish"), append: method(this.#activity, "append"), ...(this.#limiter ? { limit: method<NonNullable<Ports["limit"]>>(this.#limiter, "reserve") } : {}) }
+  #ports(rich: boolean): Ports {
+    return { app: method(this.#client, "getCurrentApplication"), bot: method(this.#client, "getCurrentUser"), channel: method(this.#client, "getChannel"), guild: method(this.#client, "getGuild"), member: method(this.#client, "getGuildMember"), roles: method(this.#client, "getGuildRoles"), membership: method(this.#client, "getThreadMember"), message: method(this.#client, "getMessageForAttachmentEdit"), edit: method(this.#client, "editMessageAttachments"), scope: method(this.#policy, "assertMessageAttachmentEditAllowed"), readScope: method(this.#policy, "assertChannelReadable"),
+      ...(rich ? { rich: { scope: method<NonNullable<Ports["rich"]>["scope"]>(this.#policy, "assertChannelEmbedMessageAllowed"),
+        origins: method<NonNullable<Ports["rich"]>["origins"]>(this.#policy, "assertGuildRichEmbedOrigins") } } : {}), get: method(this.#store, "get"), reserve: method(this.#store, "reserve"), finish: method(this.#store, "finish"), append: method(this.#activity, "append"), ...(this.#limiter ? { limit: method<NonNullable<Ports["limit"]>>(this.#limiter, "reserve") } : {}) }
   }
   async #read<T>(operation: () => Promise<T>, options: RequestOptions): Promise<T> { abort(options); const value = captureMessageAttachmentEditValue(await operation()); abort(options); return value }
   #late(authority: Authority, ports: Ports, options: RequestOptions): void {
     if (ports.scope(authority.channel) !== authority.guildId || authority.parent && ports.readScope(authority.parent) !== authority.guildId || authority.timeout !== null && Date.parse(authority.timeout) > this.#now()) fail()
+    if (ports.rich && ports.rich.scope(authority.channel) !== authority.guildId) fail()
+    if (authority.embedOrigins?.length) ports.rich!.origins(authority.embedOrigins)
     abort(options)
   }
   async #authority(appId: string, botId: string, request: NormalizedMessageAttachmentEditRequest, options: RequestOptions, ports: Ports): Promise<Authority> {
@@ -193,7 +202,7 @@ export class MessageAttachmentEditService {
     const rawChannel = record(await this.#read(() => ports.channel(request.channelId, options), options), ["id", "guild_id", "type"])
     if (rawChannel.id !== request.channelId || !CHANNELS.has(rawChannel.type as number)) fail()
     const guildId = id(rawChannel.guild_id), channel = rawChannel as unknown as DiscordChannel
-    if (ports.scope(channel) !== guildId) fail()
+    if (ports.scope(channel) !== guildId || ports.rich && ports.rich.scope(channel) !== guildId) fail()
     let parent: DiscordChannel | null = null
     if (THREADS.has(channel.type)) {
       const parentId = id(Object.hasOwn(rawChannel, "parent_id") ? rawChannel.parent_id : null), metadata = record(rawChannel.thread_metadata, ["archived", "locked", "archive_timestamp", "auto_archive_duration"])
@@ -227,7 +236,7 @@ export class MessageAttachmentEditService {
     if (channel.type === DISCORD_CHANNEL_TYPES.privateThread && membership === null) fail()
     const permission = evaluateBotChannelPermissions({ botId, guildId, channel, permissionChannel: parent ?? channel, member: member as unknown as DiscordGuildMember, roles: roles as DiscordRole[] })
     const uploads = request.attachments.some(entry => entry.kind === "upload")
-    const required: DiscordPermissionName[] = ["VIEW_CHANNEL", "READ_MESSAGE_HISTORY", THREADS.has(channel.type) ? "SEND_MESSAGES_IN_THREADS" : "SEND_MESSAGES", ...(uploads ? ["ATTACH_FILES" as const] : [])]
+    const required: DiscordPermissionName[] = ["VIEW_CHANNEL", "READ_MESSAGE_HISTORY", THREADS.has(channel.type) ? "SEND_MESSAGES_IN_THREADS" : "SEND_MESSAGES", ...(uploads ? ["ATTACH_FILES" as const] : []), ...(ports.rich ? ["EMBED_LINKS" as const] : [])]
     const effective = permissionBits(permission.effectivePermissions)
     if (permission.confidence !== "complete" || permission.unknownPermissionBits !== "0" || !permission.administrator && required.some(name => (effective & DISCORD_PERMISSIONS[name]) !== DISCORD_PERMISSIONS[name])) fail()
     const witness = captureMessageAttachmentEditValue({ applicationId: appId, botId, channel: channelWitness(channel), parent: parent ? channelWitness(parent) : null, guild: { id: guildId, ownerId: guild.owner_id }, member: { id: botId, roles: [...memberRoles].sort(), timeout, pending: Object.hasOwn(member, "pending") ? { present: true, value: member.pending } : { present: false }, system: Object.hasOwn(memberUser, "system") ? { present: true, value: memberUser.system } : { present: false } }, roles: roleProof, membership, permission, required })
@@ -239,11 +248,29 @@ export class MessageAttachmentEditService {
   }
   async #prepare(appId: string, botId: string, request: NormalizedMessageAttachmentEditRequest, options: RequestOptions, ports: Ports): Promise<Prepared> {
     const authority = await this.#authority(appId, botId, request, options, ports)
-    const before = snapshotMessageAttachmentEdit(await this.#read(() => ports.message(request.channelId, request.messageId, options), options), { channelId: request.channelId, messageId: request.messageId, botId })
+    const before = snapshotMessageAttachmentEdit(await this.#read(() => ports.message(request.channelId, request.messageId, options), options), { channelId: request.channelId, messageId: request.messageId, botId }, Boolean(request.presentation))
     const witness = messageAttachmentEditWitness(before)
     if (Object.hasOwn(witness, "guild_id") && witness.guild_id !== authority.guildId) fail()
+    const current = messageAttachmentEditView(before)
+    const layout = request.presentation?.kind === "replace" ? request.presentation.layout
+      : request.presentation?.kind === "preserve" ? current.presentation?.layout : null
+    if (layout) {
+      const destinations = reviewGuildRichEmbedLayout(layout).destinations
+      if (request.presentation?.kind === "replace") {
+        const beforeIds = new Set(current.attachments.map(({ id }) => id))
+        if (destinations.some(({ field, url }) => field !== "titleUrl" && field !== "authorUrl"
+          && beforeIds.has(discordAttachmentPathId(url, request.channelId) ?? ""))) fail()
+      }
+      authority.embedOrigins = destinations.map(({ url }) => url)
+    }
     this.#late(authority, ports, options)
     const uploads = request.attachments.filter(entry => entry.kind === "upload"), files: AttachmentFileSnapshot[] = [], paths = new Set<string>()
+    if (request.presentation?.kind === "replace") {
+      const caption = request.content.kind === "replace" ? request.content.value : current.content
+      const embedInput = compileAttachmentEditPresentation(request.presentation)
+      reviewGuildRichEmbedPresentation(request.presentation.layout, caption)
+      composeEmbedInlineUploads(embedInput, embedInput.embeds, uploads, caption)
+    }
     let remaining = this.#max
     if (uploads.length && this.#roots.length === 0) fail()
     for (const upload of uploads) {
@@ -253,14 +280,14 @@ export class MessageAttachmentEditService {
       paths.add(file.review.canonicalPath); files.push(file); remaining -= file.review.sizeBytes
       abort(options)
     }
-    const target = deriveMessageAttachmentEditTarget(before, { retainedIds: request.attachments.filter(entry => entry.kind === "retain").map(entry => entry.attachmentId), uploads: uploads.map((upload, i) => ({ filename: upload.filename, sizeBytes: files[i]!.review.sizeBytes, description: upload.description })), content: request.content })
+    const target = deriveMessageAttachmentEditTarget(before, { retainedIds: request.attachments.filter(entry => entry.kind === "retain").map(entry => entry.attachmentId), uploads: uploads.map((upload, i) => ({ filename: upload.filename, sizeBytes: files[i]!.review.sizeBytes, description: upload.description })), content: request.content, ...(request.presentation ? { presentation: request.presentation } : {}) })
     const state = { authority, before, target, files }, view = messageAttachmentEditTargetView(target), digest = this.#digest(appId, botId, request, state)
-    const plan = captureMessageAttachmentEditValue<MessageAttachmentEditPlan>({ application: { id: appId, botId }, channel: { guildId: authority.guildId, id: request.channelId, parentId: authority.parent?.id ?? null, type: authority.channel.type }, message: messageAttachmentEditView(before), target: { content: view.content, retainedAttachmentIds: view.retainedAttachmentIds, removedAttachmentIds: view.removedAttachmentIds, uploads: view.uploads.map((upload, i) => ({ ...files[i]!.review, slot: upload.slot, filename: upload.filename, description: upload.description })), finalAttachmentCount: view.finalAttachmentCount }, totalBytes: this.#max - remaining, maxBytes: this.#max, permission: { administrator: authority.permission.administrator, confidence: "complete", effectivePermissionNames: authority.permission.effectivePermissionNames, effectivePermissions: authority.permission.effectivePermissions, permissionSourceChannelId: authority.permission.permissionSourceChannelId, privateThreadAccess: authority.privateThread ? "lookup-succeeded" : "not-applicable", requiredPermissionNames: authority.required }, operationKeyHash: request.operationKeyHash, digest, createdAt: this.#timestamp(), warnings: [...WARNINGS], schemaVersion: SCHEMA_VERSION, writeRequired: view.writeRequired, status: view.writeRequired ? "planned" : "already-current" })
+    const plan = captureMessageAttachmentEditValue<MessageAttachmentEditPlan>({ application: { id: appId, botId }, channel: { guildId: authority.guildId, id: request.channelId, parentId: authority.parent?.id ?? null, type: authority.channel.type }, message: current, target: { content: view.content, ...(view.presentation ? { presentation: view.presentation } : {}), retainedAttachmentIds: view.retainedAttachmentIds, removedAttachmentIds: view.removedAttachmentIds, uploads: view.uploads.map((upload, i) => ({ ...files[i]!.review, slot: upload.slot, filename: upload.filename, description: upload.description })), finalAttachmentCount: view.finalAttachmentCount }, totalBytes: this.#max - remaining, maxBytes: this.#max, permission: { administrator: authority.permission.administrator, confidence: "complete", effectivePermissionNames: authority.permission.effectivePermissionNames, effectivePermissions: authority.permission.effectivePermissions, permissionSourceChannelId: authority.permission.permissionSourceChannelId, privateThreadAccess: authority.privateThread ? "lookup-succeeded" : "not-applicable", requiredPermissionNames: authority.required }, operationKeyHash: request.operationKeyHash, digest, createdAt: this.#timestamp(), warnings: [...WARNINGS], schemaVersion: SCHEMA_VERSION, writeRequired: view.writeRequired, status: view.writeRequired ? "planned" : "already-current" })
     return { ...state, plan }
   }
   #begin(appId: string, botId: string, input: MessageAttachmentEditRequest, options: RequestOptions) {
     id(appId); id(botId)
-    const request = normalizeMessageAttachmentEditRequest(input), captured = captureMessageAttachmentEditRequestOptions(options), ports = this.#ports()
+    const request = normalizeMessageAttachmentEditRequest(input), captured = captureMessageAttachmentEditRequestOptions(options), ports = this.#ports(Boolean(request.presentation))
     abort(captured); return { request, options: captured, ports }
   }
   async #stored(hash: string, ports: Ports): Promise<unknown> { const value = await ports.get(KIND, hash); return value === undefined ? undefined : captureMessageAttachmentEditValue(value) }
@@ -311,7 +338,7 @@ export class MessageAttachmentEditService {
       const fresh = await this.#prepare(appId, botId, request, options, ports)
       if (fresh.plan.digest !== expected) throw admit(admitted, new MessageAttachmentEditPlanChangedError(expected, fresh.plan.digest))
       const selected = messageAttachmentEditTargetView(fresh.target)
-      const edit: EditInput = { retained: selected.retainedAttachmentIds.map(id => ({ id })), uploads: selected.uploads.map((upload, i) => ({ slot: upload.slot, filename: upload.filename, ...(upload.description === null ? {} : { description: upload.description }), bytes: new Uint8Array(fresh.files[i]!.bytes) })), ...(request.content.kind === "replace" ? { content: request.content.value } : {}) }
+      const edit: EditInput = { retained: selected.retainedAttachmentIds.map(id => ({ id })), uploads: selected.uploads.map((upload, i) => ({ slot: upload.slot, filename: upload.filename, ...(upload.description === null ? {} : { description: upload.description }), bytes: new Uint8Array(fresh.files[i]!.bytes) })), ...(request.content.kind === "replace" ? { content: request.content.value } : {}), ...compileAttachmentEditPresentation(request.presentation) }
       await ownPending()
       this.#late(fresh.authority, ports, options)
       if (this.#digest(appId, botId, request, fresh) !== expected || this.#proof(appId, botId, request, pending) !== proof) fail()
@@ -322,6 +349,7 @@ export class MessageAttachmentEditService {
       if (!isDeepStrictEqual(postAuthority.witness, fresh.authority.witness)) fail()
       const readback = matchMessageAttachmentEditResponse(await this.#read(() => ports.message(request.channelId, request.messageId, options), options), fresh.before, fresh.target)
       if (!isDeepStrictEqual(messageAttachmentEditObservedWitness(observed), messageAttachmentEditObservedWitness(readback))) fail()
+      this.#late(fresh.authority, ports, options)
       this.#late(postAuthority, ports, options)
     } catch (error) {
       const provider = api(error), definite = !dispatched || !acknowledged && provider !== null && provider.status >= 400 && provider.status < 500 && provider.status !== 408 && provider.status !== 429

@@ -1,11 +1,27 @@
+import { URL as NativeURL } from "node:url"
 import { DIRECT_RICH_EMBED_LIMITS } from "./direct-rich-embed.js"
 
 const CDN_PREFIX = "https://cdn.discordapp.com/attachments/"
 
 function invalid(): never { throw new RangeError("Discord attachment CDN evidence is invalid") }
 
+function attachmentCdnLocation(channelId: string, id: string, name: string): string {
+  return CDN_PREFIX + channelId + "/" + id + "/" + encodeURIComponent(name)
+}
+
+export function discordAttachmentPathId(value: string, channelId: string): string | undefined {
+  try {
+    const url = new NativeURL(value)
+    if (url.origin !== "https://cdn.discordapp.com" && url.origin !== "https://media.discordapp.net") return undefined
+    const segments = url.pathname.split("/").slice(1, 4).map(segment => decodeURIComponent(segment))
+    const [collection, channel, attachment] = segments
+    if (collection === "attachments" && channel === channelId && attachment) return attachment
+  } catch {
+    return undefined
+  }
+}
 export function canonicalAttachmentCdnUrl(value: unknown, channelId: string, id: string, name: string): string {
-  const base = CDN_PREFIX + channelId + "/" + id + "/" + encodeURIComponent(name)
+  const base = attachmentCdnLocation(channelId, id, name)
   if (typeof value !== "string" || value.length > DIRECT_RICH_EMBED_LIMITS.urlCharacters) invalid()
   if (value === base) return base
   if (!value.startsWith(base + "?")) invalid()

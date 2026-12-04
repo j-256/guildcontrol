@@ -899,7 +899,16 @@ function exactRequirement(
     "$.storage.attachmentRoots", "$.limits.attachmentMaxBytes",
     "$.limits.interactionMaxWritesPerMinute", "$.limits.interactionMinWriteIntervalMs",
   ], ["VIEW_CHANNEL", "READ_MESSAGE_HISTORY"], {
-    conditions: [condition("direct-channel", ["SEND_MESSAGES"]), condition("thread-channel", ["SEND_MESSAGES_IN_THREADS"]), condition("new-local-files", ["ATTACH_FILES"])],
+    conditionalPolicyPaths: [
+      { case: "presentation is selected", policyPaths: ["$.capabilities.embedMessages", "$.scopes.embedMessageChannelIds"] },
+      { case: "the preserved or replacement layout has authored HTTP(S) destinations", policyPaths: ["$.scopes.embedMessageOrigins"] },
+    ],
+    conditions: [
+      condition("direct-channel", ["SEND_MESSAGES"]),
+      condition("thread-channel", ["SEND_MESSAGES_IN_THREADS"]),
+      condition("new-local-files", ["ATTACH_FILES"]),
+      condition("selected-embed-presentation", ["EMBED_LINKS"]),
+    ],
     permissionMode: "conditional",
   })
   if (name === "plan_invite_target_change" || name === "execute_invite_target_change") return channel(["$.capabilities.inviteTargetChanges", "$.scopes.inviteTargetChangeGuildIds", "$.scopes.inviteTargetChangeChannelIds", "$.scopes.inviteTargetUserIds", "$.capabilities.inviteRoleAssignment", "$.scopes.inviteRoleIds"], [], { conditions: [condition("local-guild-inventory-resolution", ["MANAGE_GUILD"]), condition("authenticated-role-grants", ["MANAGE_ROLES"])], hierarchy: "conditional", intents: [intent("GUILDS", "conditional")], permissionMode: "conditional" })

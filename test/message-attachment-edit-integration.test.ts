@@ -23,7 +23,7 @@ const NEW = "400000000000000003"
 const NOW = "2026-11-23T10:00:00.000Z"
 const BASE = DISCORD_PERMISSIONS.VIEW_CHANNEL | DISCORD_PERMISSIONS.READ_MESSAGE_HISTORY | DISCORD_PERMISSIONS.SEND_MESSAGES | DISCORD_PERMISSIONS.ATTACH_FILES
 const file = (id: string, filename: string, size = 7) => ({ id, filename, size, url: `https://cdn.discordapp.com/attachments/${CHANNEL}/${id}/${filename}`, proxy_url: `https://media.discordapp.net/attachments/${CHANNEL}/${id}/${filename}` })
-async function fixture(context: test.TestContext, mode?: "bad-response" | "bad-readback" | "rate-limit" | "deny-pending" | "mutate-input") {
+async function fixture(context: test.TestContext, mode?: "bad-response" | "bad-readback" | "rate-limit" | "deny-pending" | "mutate-input" | "rich-drift" | "rich-missing-scope" | "rich-missing-origin" | "rich-wrong-inline" | "rich-read-failed") {
   const root = await realpath(await mkdtemp(join(tmpdir(), "guildcontrol-attachment-edit-integration-")))
   context.after(() => rm(root, { recursive: true, force: true }))
   const filePath = join(root, "private-source.txt")
@@ -32,7 +32,7 @@ async function fixture(context: test.TestContext, mode?: "bad-response" | "bad-r
   const coordinator = new FileWriteCoordinator(join(root, "coordination"), store)
   const activityPath = join(root, "activity.jsonl")
   const log = new JsonlActivityLog(activityPath)
-  let permissions = BASE
+  let permissions = BASE | DISCORD_PERMISSIONS.EMBED_LINKS
   let patches = 0
   let reads = 0
   let claims = 0
@@ -63,10 +63,22 @@ async function fixture(context: test.TestContext, mode?: "bad-response" | "bad-r
         assert.ok(upload)
         return { ...file(NEW, item.filename!, upload.size), ...(item.description === undefined ? {} : { description: item.description }) }
       })
-      message = { ...message, attachments: attachments.reverse(), ...(Object.hasOwn(payload, "content") ? { content: payload.content, mention_everyone: false, mentions: [], mention_roles: [] } : {}), edited_timestamp: "2026-11-23T10:00:01.000Z" }
+      const embeds = (payload.embeds as { title: string; image?: { url: string } }[] | undefined)?.map(embed => {
+        if (!embed.image?.url.startsWith("attachment://")) return embed
+        const selected = attachments.find(attachment => `attachment://${attachment.filename}` === embed.image!.url)!
+        return { ...embed, image: { url: selected.url } }
+      })
+      message = { ...message, attachments: attachments.reverse(), ...(embeds === undefined ? {} : { embeds }), ...(Object.hasOwn(payload, "content") ? { content: payload.content, mention_everyone: false, mentions: [], mention_roles: [] } : {}), edited_timestamp: "2026-11-23T10:00:01.000Z" }
       return json(mode === "bad-response" ? { id: MESSAGE } : message)
     }
-    if (path === `/channels/${CHANNEL}/messages/${MESSAGE}` && init?.method === "GET") { reads += 1; if (patches > 0) postPatchReads += 1; return json(mode === "bad-readback" && patches > 0 ? { ...message, attachments: [] } : message) }
+    if (path === `/channels/${CHANNEL}/messages/${MESSAGE}` && init?.method === "GET") {
+      reads += 1
+      if (patches > 0) postPatchReads += 1
+      if (mode === "bad-readback" && patches > 0) return json({ ...message, attachments: [] })
+      if (mode === "rich-read-failed" && patches > 0) return json({ code: 0, message: "private provider response" }, 503)
+      if (mode === "rich-wrong-inline" && patches > 0) return json({ ...message, embeds: [{ title: "Revised", image: { url: file(KEEP, "kept.txt").url } }] })
+      return json(message)
+    }
     throw new Error("Unexpected synthetic route")
   } })
   const request = { channelId: CHANNEL, messageId: MESSAGE, attachments: [{ kind: "retain" as const, attachmentId: KEEP }], operationKey: "message-attachment-edit-real-0001" }
@@ -74,12 +86,19 @@ async function fixture(context: test.TestContext, mode?: "bad-response" | "bad-r
   coordinator.run = async function<T>(intent: Parameters<FileWriteCoordinator["run"]>[0], operation: () => Promise<T>, options?: Parameters<FileWriteCoordinator["run"]>[2]) {
     claims += 1
     assert.deepEqual(intent.targets, [{ kind: "channel", id: CHANNEL }, { kind: "message", id: MESSAGE }])
+    if (mode === "rich-drift") message = { ...message, embeds: [{ title: "Externally changed" }] }
     if (mode === "mutate-input") { request.channelId = "200000000000000002"; request.attachments[0]!.attachmentId = REMOVE; request.operationKey = "changed-operation-key-0002" }
     return coordinate(intent, operation, options)
   }
-  const config = loadFixtureConfig({ token: "synthetic-test-token", readScope: { channelIds: [CHANNEL] }, capabilities: { messageAttachmentEditing: true }, scopes: { messageAttachmentEditChannelIds: [CHANNEL] }, storage: { attachmentRoots: [root] }, limits: { interactionMinWriteIntervalMs: 0 } })
+  const config = loadFixtureConfig({ token: "synthetic-test-token", readScope: { channelIds: [CHANNEL] }, capabilities: { messageAttachmentEditing: true, embedMessages: mode !== "rich-missing-scope" }, scopes: { messageAttachmentEditChannelIds: [CHANNEL], embedMessageChannelIds: [CHANNEL], embedMessageOrigins: mode === "rich-missing-origin" ? [] : ["https://cdn.discordapp.com", "https://example.invalid"] }, storage: { attachmentRoots: [root] }, limits: { interactionMinWriteIntervalMs: 0 } })
   const service = new ConnectorService({ config, client, activityStore: activity, operationStore: store, writeCoordinator: coordinator, messageAttachmentEditOptions: { clock: () => new Date(NOW), planKey: new Uint8Array(32).fill(9) } })
-  return { root, filePath, service, request, store, coordinator, activityPath, seen, counters: () => ({ patches, reads, claims, postPatchReads }), setMessage: (value: Record<string, unknown>) => { message = { ...message, ...value } } }
+  const restart = () => {
+    const operationStore = new FileOperationStore(join(root, "operations"))
+    return new ConnectorService({ config, client, activityStore: activity, operationStore,
+      writeCoordinator: new FileWriteCoordinator(join(root, "coordination"), operationStore),
+      messageAttachmentEditOptions: { clock: () => new Date(NOW), planKey: new Uint8Array(32).fill(9) } })
+  }
+  return { root, filePath, service, request, store, coordinator, activityPath, seen, restart, counters: () => ({ patches, reads, claims, postPatchReads }), setMessage: (value: Record<string, unknown>) => { message = { ...message, ...value } } }
 }
 
 async function assertPrivateRecords(root: string): Promise<void> {
@@ -87,7 +106,7 @@ async function assertPrivateRecords(root: string): Promise<void> {
     for (const entry of await readdir(path, { withFileTypes: true })) {
       const child = join(path, entry.name)
       if (entry.isDirectory()) await walk(child)
-      else if (entry.name !== "private-source.txt") assert.doesNotMatch(await readFile(child, "utf8"), /private existing|private upload|private bot|private everyone|private guild|kept\.txt|removed\.txt|selected\.txt|filePath|filename|description|proxy_url|https:\/\/|attachments"/u)
+      else if (entry.name !== "private-source.txt") assert.doesNotMatch(await readFile(child, "utf8"), /private existing|private upload|private bot|private everyone|private guild|kept\.txt|removed\.txt|selected\.txt|old\.png|revised\.png|filePath|filename|description|proxy_url|https:\/\/|attachments"/u)
     }
   }
   await walk(root)
@@ -167,4 +186,85 @@ test("attachment edit facade rejects a non-string digest without invoking coerci
   await assert.rejects(f.service.executeMessageAttachmentEdit(f.request, { toString() { callbacks += 1; return "invalid" } } as never), /digest/u)
   assert.equal(callbacks, 0)
   assert.deepEqual(f.counters(), { patches: 0, reads: 0, claims: 0, postPatchReads: 0 })
+})
+
+test("rich attachment edit retains the PDF and replaces the selected inline upload", async context => {
+  for (const mode of [undefined, "rich-wrong-inline", "rich-read-failed", "rich-drift"] as const) await context.test(mode ?? "replacement", async child => {
+    const f = await fixture(child, mode)
+    f.setMessage({ attachments: [file(KEEP, "kept.txt"), file(REMOVE, "old.png")],
+      embeds: [{ title: "Before", image: { url: file(REMOVE, "old.png").url } }] })
+    const request = { ...f.request, attachments: [...f.request.attachments,
+      { kind: "upload" as const, filePath: f.filePath, filename: "revised.png" }],
+      presentation: { kind: "replace" as const, embeds: [{ title: "Revised" }],
+        inlineUploads: [{ embedIndex: 0, position: "image" as const, filename: "revised.png" }] } }
+    const plan = await f.service.planMessageAttachmentEdit(request)
+    assert.deepEqual(plan.message.presentation?.inlineUploads.map(binding => binding.attachmentId), [REMOVE])
+    assert.deepEqual(plan.target.removedAttachmentIds, [REMOVE])
+    assert.equal(plan.target.presentation?.kind, "replace")
+    assert.deepEqual(captureMessageAttachmentEditMcpPlan(plan, { request, applicationId: APP, botId: BOT, maximumBytes: 10_485_760 }), plan)
+    const execute = () => f.service.executeMessageAttachmentEdit(request, plan.digest)
+    if (mode) await assert.rejects(execute)
+    else assert.equal((await execute()).status, "completed")
+    assert.equal(f.counters().patches, mode === "rich-drift" ? 0 : 1)
+    if (mode !== "rich-drift") {
+      assert.deepEqual(f.seen[0]?.embeds, [{ title: "Revised", image: { url: "attachment://revised.png" } }])
+      await assert.rejects(execute)
+      await assert.rejects(f.restart().executeMessageAttachmentEdit(request, plan.digest))
+      assert.equal(f.counters().patches, 1)
+      assert.equal((await f.store.get("message-attachment-edit", operationKeyHash(request.operationKey)))?.status,
+        mode ? "uncertain" : "completed")
+    }
+    await assertPrivateRecords(f.root)
+  })
+})
+
+test("rich attachment edit preserves or clears presentation only when explicitly selected", async context => {
+  for (const action of ["preserve", "clear", "remove-reference", "omit"] as const) await context.test(action, async child => {
+    const f = await fixture(child)
+    f.setMessage({ attachments: [file(KEEP, "kept.txt"), file(REMOVE, "old.png")],
+      embeds: [{ title: "Before", image: { url: file(REMOVE, "old.png").url } }] })
+    const request = action === "omit" ? f.request : { ...f.request,
+      ...(action === "preserve" ? { attachments: [{ kind: "retain" as const, attachmentId: REMOVE }] } : {}),
+      presentation: { kind: action === "clear" ? "clear" as const : "preserve" as const } }
+    if (action === "omit" || action === "remove-reference") {
+      await assert.rejects(f.service.planMessageAttachmentEdit(request))
+      assert.equal(f.counters().patches, 0)
+    } else {
+      const plan = await f.service.planMessageAttachmentEdit(request)
+      assert.equal((await f.service.executeMessageAttachmentEdit(request, plan.digest)).status, "completed")
+      if (action === "preserve") assert.ok(!Object.hasOwn(f.seen[0]!, "embeds"))
+      else assert.deepEqual(f.seen[0]?.embeds, [])
+    }
+  })
+})
+
+test("rich attachment edits require independent embed and external origin authority", async context => {
+  for (const mode of ["rich-missing-scope", "rich-missing-origin"] as const) await context.test(mode, async child => {
+    const f = await fixture(child, mode)
+    const request = { ...f.request, presentation: { kind: "replace" as const,
+      embeds: [{ title: "Revised", imageUrl: "https://example.invalid/graphic.png" }] } }
+    await assert.rejects(f.service.planMessageAttachmentEdit(request))
+    assert.equal(f.counters().patches, 0)
+  })
+})
+
+test("rich replacement rejects authored media aliases of retained or removed current attachments", async context => {
+  const f = await fixture(context)
+  f.setMessage({ attachments: [file(KEEP, "kept.png"), file(REMOVE, "removed.png")] })
+  for (const [id, name] of [[KEEP, "kept.png"], [REMOVE, "removed.png"]] as const) {
+    const imageUrl = `${file(id, name).url}?ex=abcdef12&is=abcdef11&hm=${"a".repeat(64)}`
+    const request = { ...f.request, presentation: { kind: "replace" as const, embeds: [{ title: "Replacement", imageUrl }] } }
+    await assert.rejects(f.service.planMessageAttachmentEdit(request))
+  }
+  assert.equal(f.counters().patches, 0)
+})
+
+test("preserving a rich layout refuses noncanonical aliases of its authenticated attachment", async context => {
+  const f = await fixture(context)
+  const image = file(REMOVE, "old.png")
+  for (const url of [`${image.url}#preview`, image.proxy_url, image.url.replace("/old.png", "/%6Fld.png")]) {
+    f.setMessage({ attachments: [file(KEEP, "kept.txt"), image], embeds: [{ title: "Before", image: { url } }] })
+    await assert.rejects(f.service.planMessageAttachmentEdit({ ...f.request, presentation: { kind: "preserve" } }))
+  }
+  assert.equal(f.counters().patches, 0)
 })
