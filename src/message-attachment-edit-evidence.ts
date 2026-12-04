@@ -1,5 +1,11 @@
 import { isDeepStrictEqual, types as utilTypes } from "node:util"
 import { basename, isAbsolute, resolve } from "node:path"
+import { INLINE_UPLOAD_POSITIONS, observeEmbedUploadLayout, type ObservedEmbedUploadLayout } from "./channel-file-inline-image.js"
+import {
+  normalizeAttachmentEditPresentation,
+  type MessageAttachmentEditPresentation,
+  type MessageAttachmentEditPresentationInput,
+} from "./message-attachment-edit-presentation.js"
 import { captureChannelMoveSyncData } from "./channel-move-sync.js"
 import { CONNECTOR_LIMITS, DISCORD_LIMITS, DISCORD_SNOWFLAKE_MAX } from "./constants.js"
 import { normalizeExactIsoTimestamp } from "./exact-iso-timestamp.js"
@@ -35,15 +41,15 @@ export function canonicalMessageAttachmentEditId(value: unknown): string {
   return value
 }
 export type MessageAttachmentEditEntry = { readonly kind: "retain"; readonly attachmentId: string } | { readonly kind: "upload"; readonly filePath: string; readonly filename?: string; readonly description?: string }
-export interface MessageAttachmentEditRequest { readonly channelId: string; readonly messageId: string; readonly attachments: readonly MessageAttachmentEditEntry[]; readonly content?: string; readonly operationKey: string }
+export interface MessageAttachmentEditRequest { readonly channelId: string; readonly messageId: string; readonly attachments: readonly MessageAttachmentEditEntry[]; readonly content?: string; readonly presentation?: MessageAttachmentEditPresentationInput; readonly operationKey: string }
 export type MessageAttachmentEditContent = { readonly kind: "preserve" } | { readonly kind: "replace"; readonly value: string }
 export type NormalizedMessageAttachmentEditEntry = { readonly kind: "retain"; readonly attachmentId: string } | { readonly kind: "upload"; readonly filePath: string; readonly filename: string; readonly description: string | null }
-export interface NormalizedMessageAttachmentEditRequest { readonly channelId: string; readonly messageId: string; readonly attachments: readonly NormalizedMessageAttachmentEditEntry[]; readonly content: MessageAttachmentEditContent; readonly operationKeyHash: string }
+export interface NormalizedMessageAttachmentEditRequest { readonly channelId: string; readonly messageId: string; readonly attachments: readonly NormalizedMessageAttachmentEditEntry[]; readonly content: MessageAttachmentEditContent; readonly presentation?: MessageAttachmentEditPresentation; readonly operationKeyHash: string }
 export interface MessageAttachmentEditAttachmentView { readonly id: string; readonly filename: string; readonly sizeBytes: number; readonly descriptionPresent: boolean }
-export interface MessageAttachmentEditView { readonly id: string; readonly channelId: string; readonly content: string; readonly pinned: boolean; readonly attachments: readonly MessageAttachmentEditAttachmentView[] }
+export interface MessageAttachmentEditView { readonly id: string; readonly channelId: string; readonly content: string; readonly pinned: boolean; readonly attachments: readonly MessageAttachmentEditAttachmentView[]; readonly presentation?: ObservedEmbedUploadLayout }
 export interface MessageAttachmentEditUpload { readonly filename: string; readonly sizeBytes: number; readonly description: string | null }
-export interface MessageAttachmentEditTargetSelection { readonly retainedIds: readonly string[]; readonly uploads: readonly MessageAttachmentEditUpload[]; readonly content: MessageAttachmentEditContent }
-export interface MessageAttachmentEditTargetView { readonly retainedAttachmentIds: readonly string[]; readonly removedAttachmentIds: readonly string[]; readonly uploads: readonly (MessageAttachmentEditUpload & { readonly slot: number })[]; readonly content: MessageAttachmentEditContent; readonly finalAttachmentCount: number; readonly writeRequired: boolean }
+export interface MessageAttachmentEditTargetSelection { readonly retainedIds: readonly string[]; readonly uploads: readonly MessageAttachmentEditUpload[]; readonly content: MessageAttachmentEditContent; readonly presentation?: MessageAttachmentEditPresentation }
+export interface MessageAttachmentEditTargetView { readonly retainedAttachmentIds: readonly string[]; readonly removedAttachmentIds: readonly string[]; readonly uploads: readonly (MessageAttachmentEditUpload & { readonly slot: number })[]; readonly content: MessageAttachmentEditContent; readonly presentation?: MessageAttachmentEditPresentation; readonly finalAttachmentCount: number; readonly writeRequired: boolean }
 export interface MessageAttachmentEditObservedView { readonly id: string; readonly attachments: readonly MessageAttachmentEditAttachmentView[] }
 declare const SNAPSHOT: unique symbol
 declare const TARGET: unique symbol
@@ -87,8 +93,8 @@ function refuseInheritedSelections(value: unknown, keys: readonly string[]): voi
   for (const key of keys) if (!Object.hasOwn(value, key) && key in value) fail()
 }
 function normalizeRequest(raw: unknown): { captured: Readonly<MessageAttachmentEditRequest>; normalized: Readonly<NormalizedMessageAttachmentEditRequest> } {
-  refuseInheritedSelections(raw, ["channelId", "messageId", "attachments", "content", "operationKey"])
-  const value = record(captureMessageAttachmentEditData(raw), ["channelId", "messageId", "attachments", "operationKey"], ["content"])
+  refuseInheritedSelections(raw, ["channelId", "messageId", "attachments", "content", "presentation", "operationKey"])
+  const value = record(captureMessageAttachmentEditData(raw), ["channelId", "messageId", "attachments", "operationKey"], ["content", "presentation"])
   const channelId = canonicalMessageAttachmentEditId(value.channelId), messageId = canonicalMessageAttachmentEditId(value.messageId)
   const entries = array(value.attachments, MESSAGE_ATTACHMENT_EDIT_LIMITS.attachments)
   const ids = new Set<string>(), paths = new Set<string>(), names = new Set<string>()
@@ -114,7 +120,10 @@ function normalizeRequest(raw: unknown): { captured: Readonly<MessageAttachmentE
   const content: MessageAttachmentEditContent = Object.hasOwn(value, "content") ? { kind: "replace", value: text(value.content, DISCORD_LIMITS.messageContentCharacters) } : { kind: "preserve" }
   if (typeof value.operationKey !== "string") fail()
   const keyHash = operationKeyHash(value.operationKey)
-  return { captured: freeze(value as unknown as MessageAttachmentEditRequest), normalized: freeze({ channelId, messageId, attachments, content, operationKeyHash: keyHash }) }
+  const presentation = Object.hasOwn(value, "presentation")
+    ? normalizeAttachmentEditPresentation(value.presentation, attachments.filter(row => row.kind === "upload"), content.kind === "replace" ? content.value : "")
+    : undefined
+  return { captured: freeze(value as unknown as MessageAttachmentEditRequest), normalized: freeze({ channelId, messageId, attachments, content, ...(presentation ? { presentation } : {}), operationKeyHash: keyHash }) }
 }
 export function captureMessageAttachmentEditRequest(raw: unknown): Readonly<MessageAttachmentEditRequest> { try { return normalizeRequest(raw).captured } catch { fail() } }
 export function normalizeMessageAttachmentEditRequest(raw: unknown): Readonly<NormalizedMessageAttachmentEditRequest> { try { return normalizeRequest(raw).normalized } catch { fail() } }
@@ -146,7 +155,7 @@ function attachmentEvidence(value: unknown): Readonly<Data> {
 }
 const MESSAGE_REQUIRED = Object.freeze(["id", "channel_id", "author", "type", "content", "timestamp", "edited_timestamp", "flags", "pinned", "tts", "mention_everyone", "mentions", "mention_roles", "attachments", "embeds", "components"])
 const MESSAGE_FORBIDDEN = Object.freeze(["message_reference", "referenced_message", "poll", "webhook_id", "interaction", "interaction_metadata", "application", "application_id", "call", "activity", "thread", "role_subscription_data", "purchase_notification", "shared_client_theme", "resolved", "lobby_member", "actor", "mention_channels"])
-function parseMessage(rawValue: unknown, expectedValue: { channelId: string; messageId: string; botId: string }): MessageState {
+function parseMessage(rawValue: unknown, expectedValue: { channelId: string; messageId: string; botId: string }, reviewPresentation: boolean): MessageState {
   const expected = record(captureMessageAttachmentEditData(expectedValue), ["channelId", "messageId", "botId"], [])
   for (const field of ["channelId", "messageId", "botId"]) canonicalMessageAttachmentEditId(expected[field])
   const raw = record(captureMessageAttachmentEditData(rawValue), MESSAGE_REQUIRED)
@@ -159,22 +168,30 @@ function parseMessage(rawValue: unknown, expectedValue: { channelId: string; mes
   if (Object.hasOwn(raw, "guild_id")) canonicalMessageAttachmentEditId(raw.guild_id)
   const content = text(raw.content, DISCORD_LIMITS.messageContentCharacters)
   const timestamp = normalizeExactIsoTimestamp(raw.timestamp), editedTimestamp = raw.edited_timestamp === null ? null : normalizeExactIsoTimestamp(raw.edited_timestamp)
-  for (const key of ["embeds", "components"]) if (array(raw[key]).length) fail()
+  if (array(raw.components).length || !reviewPresentation && array(raw.embeds).length) fail()
   for (const key of ["stickers", "sticker_items", "message_snapshots"]) if (Object.hasOwn(raw, key) && array(raw[key]).length) fail()
   for (const key of MESSAGE_FORBIDDEN) if (Object.hasOwn(raw, key)) fail()
   const mentions = array(raw.mentions).map(value => canonicalMessageAttachmentEditId(own(record(value), "id"))).sort(compareIds), roles = array(raw.mention_roles).map(canonicalMessageAttachmentEditId).sort(compareIds)
   if (new Set(mentions).size !== mentions.length || new Set(roles).size !== roles.length) fail()
-  const attachments = array(raw.attachments, MESSAGE_ATTACHMENT_EDIT_LIMITS.attachments).map(attachmentEvidence).sort((a, b) => compareIds(a.id as string, b.id as string))
+  const rawAttachments = array(raw.attachments, MESSAGE_ATTACHMENT_EDIT_LIMITS.attachments)
+  const attachments = rawAttachments.map(attachmentEvidence).sort((a, b) => compareIds(a.id as string, b.id as string))
   if (new Set(attachments.map(row => row.id)).size !== attachments.length) fail()
+  const presentation = reviewPresentation
+    ? captureMessageAttachmentEditValue(observeEmbedUploadLayout(array(raw.embeds), expected.channelId as string,
+      rawAttachments.map(value => {
+        const attachment = record(value)
+        return { id: attachment.id as string, filename: attachment.filename as string, url: attachment.url }
+      })))
+    : undefined
   const stable: Data = {}
   const excluded = new Set(["author", "mentions", "mention_roles", "attachments", "timestamp", "edited_timestamp", "reactions", "nonce"])
-  for (const [key, value] of Object.entries(raw)) if (!excluded.has(key)) Object.defineProperty(stable, key, { value, enumerable: true })
-  const complete = { ...stable, author: { id: expected.botId, bot: true }, mentions, mention_roles: roles, timestamp, attachments }
-  const view = { id: raw.id as string, channelId: raw.channel_id as string, content, pinned: raw.pinned as boolean, attachments: attachments.map(attachmentView) }
+  for (const [key, value] of Object.entries(raw)) if (!excluded.has(key) && !(presentation && key === "embeds")) Object.defineProperty(stable, key, { value, enumerable: true })
+  const complete = { ...stable, author: { id: expected.botId, bot: true }, mentions, mention_roles: roles, timestamp, attachments, ...(presentation ? { presentation } : {}) }
+  const view = { id: raw.id as string, channelId: raw.channel_id as string, content, pinned: raw.pinned as boolean, attachments: attachments.map(attachmentView), ...(presentation ? { presentation } : {}) }
   return { expected: freeze(expected as unknown as MessageState["expected"]), view: freeze(view), stable: freeze(complete), witness: freeze({ ...complete, edited_timestamp: editedTimestamp }), attachments }
 }
-export function snapshotMessageAttachmentEdit(raw: unknown, expected: { channelId: string; messageId: string; botId: string }): MessageAttachmentEditSnapshot {
-  try { const state = parseMessage(raw, expected), handle = Object.freeze({}) as MessageAttachmentEditSnapshot; SNAPSHOTS.set(handle, state); return handle } catch { fail() }
+export function snapshotMessageAttachmentEdit(raw: unknown, expected: { channelId: string; messageId: string; botId: string }, reviewPresentation = false): MessageAttachmentEditSnapshot {
+  try { const state = parseMessage(raw, expected, reviewPresentation), handle = Object.freeze({}) as MessageAttachmentEditSnapshot; SNAPSHOTS.set(handle, state); return handle } catch { fail() }
 }
 export function messageAttachmentEditView(snapshot: MessageAttachmentEditSnapshot): Readonly<MessageAttachmentEditView> { return trusted(SNAPSHOTS, snapshot).view }
 export function messageAttachmentEditWitness(snapshot: MessageAttachmentEditSnapshot): Readonly<Data> { return trusted(SNAPSHOTS, snapshot).witness }
@@ -187,7 +204,7 @@ function normalizeContent(value: unknown): MessageAttachmentEditContent {
 }
 export function deriveMessageAttachmentEditTarget(before: MessageAttachmentEditSnapshot, selection: MessageAttachmentEditTargetSelection): MessageAttachmentEditTarget {
   try {
-    const state = trusted(SNAPSHOTS, before), raw = record(captureMessageAttachmentEditData(selection), ["retainedIds", "uploads", "content"], [])
+    const state = trusted(SNAPSHOTS, before), raw = record(captureMessageAttachmentEditData(selection), ["retainedIds", "uploads", "content"], ["presentation"])
     const retainedIds = array(raw.retainedIds, MESSAGE_ATTACHMENT_EDIT_LIMITS.attachments).map(canonicalMessageAttachmentEditId).sort(compareIds)
     const currentIds = new Set(state.attachments.map(row => row.id as string)), retained = new Set(retainedIds)
     if (retained.size !== retainedIds.length || retainedIds.some(id => !currentIds.has(id))) fail()
@@ -204,11 +221,17 @@ export function deriveMessageAttachmentEditTarget(before: MessageAttachmentEditS
       return { slot: slot++, filename, sizeBytes, description }
     })
     const content = normalizeContent(raw.content), effectiveContent = content.kind === "preserve" ? state.view.content : content.value
+    const presentation = raw.presentation as MessageAttachmentEditPresentation | undefined
+    if (Boolean(presentation) !== Boolean(state.view.presentation)) fail()
+    const currentPresentation = state.view.presentation
+    if (presentation?.kind === "preserve" && currentPresentation?.inlineUploads.some(row => !retained.has(row.attachmentId))) fail()
     const finalAttachmentCount = retainedIds.length + uploads.length
-    if (finalAttachmentCount > MESSAGE_ATTACHMENT_EDIT_LIMITS.attachments || !effectiveContent.length && !finalAttachmentCount) fail()
+    const hasEmbeds = presentation?.kind === "replace" || presentation?.kind === "preserve" && currentPresentation?.layout
+    if (finalAttachmentCount > MESSAGE_ATTACHMENT_EDIT_LIMITS.attachments || !effectiveContent.length && !finalAttachmentCount && !hasEmbeds) fail()
+    const embedsChange = presentation?.kind === "replace" || presentation?.kind === "clear" && currentPresentation?.layout !== null
     const mentionChange = content.kind === "replace" && ((state.stable.mentions as readonly unknown[]).length > 0 || (state.stable.mention_roles as readonly unknown[]).length > 0 || state.stable.mention_everyone === true)
-    const removedAttachmentIds = [...currentIds].filter(id => !retained.has(id)).sort(compareIds), writeRequired = uploads.length > 0 || removedAttachmentIds.length > 0 || effectiveContent !== state.view.content || mentionChange
-    const view = freeze({ retainedAttachmentIds: retainedIds, removedAttachmentIds, uploads, content, finalAttachmentCount, writeRequired })
+    const removedAttachmentIds = [...currentIds].filter(id => !retained.has(id)).sort(compareIds), writeRequired = uploads.length > 0 || removedAttachmentIds.length > 0 || effectiveContent !== state.view.content || mentionChange || embedsChange
+    const view = freeze({ retainedAttachmentIds: retainedIds, removedAttachmentIds, uploads, content, ...(presentation ? { presentation } : {}), finalAttachmentCount, writeRequired })
     const handle = Object.freeze({}) as MessageAttachmentEditTarget
     TARGETS.set(handle, { before, view, witness: freeze({ ...view, effectiveContent }), content: effectiveContent })
     return handle
@@ -220,7 +243,7 @@ export function matchMessageAttachmentEditResponse(raw: unknown, before: Message
   try {
     const old = trusted(SNAPSHOTS, before), selected = trusted(TARGETS, target)
     if (selected.before !== before) fail()
-    const next = parseMessage(raw, old.expected), retained = new Set(selected.view.retainedAttachmentIds), oldIds = new Set(old.attachments.map(row => row.id))
+    const next = parseMessage(raw, old.expected, Boolean(selected.view.presentation)), retained = new Set(selected.view.retainedAttachmentIds), oldIds = new Set(old.attachments.map(row => row.id))
     if (next.attachments.length !== selected.view.finalAttachmentCount || next.view.content !== selected.content) fail()
     for (const id of selected.view.retainedAttachmentIds) if (!isDeepStrictEqual(old.attachments.find(row => row.id === id), next.attachments.find(row => row.id === id))) fail()
     if (selected.view.removedAttachmentIds.some(id => next.attachments.some(row => row.id === id))) fail()
@@ -234,6 +257,17 @@ export function matchMessageAttachmentEditResponse(raw: unknown, before: Message
     }
     const expected: Data = { ...old.stable, content: selected.content, attachments: next.attachments }
     if (selected.view.content.kind === "replace") Object.assign(expected, { mentions: [], mention_roles: [], mention_everyone: false })
+    const presentation = selected.view.presentation
+    if (presentation?.kind === "clear") expected.presentation = { layout: null, inlineUploads: [] }
+    if (presentation?.kind === "replace") {
+      expected.presentation = {
+        layout: presentation.layout,
+        inlineUploads: (presentation.inlineUploads ?? []).map(binding => ({
+          ...binding, attachmentId: fresh.find(row => row.filename === binding.filename)!.id,
+        })).sort((left, right) => left.embedIndex - right.embedIndex
+          || INLINE_UPLOAD_POSITIONS.indexOf(left.position) - INLINE_UPLOAD_POSITIONS.indexOf(right.position)),
+      }
+    }
     if (!isDeepStrictEqual(expected, next.stable)) fail()
     const handle = Object.freeze({}) as MessageAttachmentEditObserved
     OBSERVATIONS.set(handle, { view: freeze({ id: next.view.id, attachments: next.view.attachments }), witness: next.stable })

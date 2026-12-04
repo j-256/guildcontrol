@@ -1,3 +1,4 @@
+import type { MessageAttachmentEditEmbedInput } from "./message-attachment-edit-presentation.js"
 import { composeEmbedInlineUploads, embedInlineUploads, inlineImageMime, type EmbedInlineUploadSelection } from "./channel-file-inline-image.js"
 import { projectWebhookThreadExistingMessage, webhookThreadEditBody, type WebhookThreadMessageEditInput } from "./webhook-thread-message-change.js"
 import { webhookThreadId, webhookThreadPublicationBody, projectWebhookPublicationMessage, projectWebhookPublicationThread, invalidWebhookThreadEvidence, type ExecuteWebhookThreadPublicationInput } from "./webhook-thread-publication.js"
@@ -1613,7 +1614,7 @@ export interface CreateChannelFileMessageInput extends EmbedInlineUploadSelectio
 
 export interface RetainedMessageAttachmentInput { id: string }
 export interface EditMessageAttachmentUploadInput { slot: number; bytes: Uint8Array; filename: string; description?: string }
-export interface EditMessageAttachmentsInput {
+export interface EditMessageAttachmentsInput extends MessageAttachmentEditEmbedInput {
   retained: readonly RetainedMessageAttachmentInput[]
   uploads: readonly EditMessageAttachmentUploadInput[]
   content?: string
@@ -8502,10 +8503,12 @@ function snapshotMessageAttachmentEdit(value: EditMessageAttachmentsInput, descr
   retained: readonly Readonly<RetainedMessageAttachmentInput>[]
   uploads: readonly { slot: number; bytes: Uint8Array<ArrayBuffer>; filename: string; description?: string }[]
   content?: string
+  embeds?: readonly DiscordGuildRichEmbed[]
+  inlineUploads?: readonly import("./channel-file-inline-image.js").EmbedInlineUpload[]
 } {
   try {
     assertAttachmentEditSerialization()
-    const input = attachmentEditOwnData(value, ["retained", "uploads"], ["content"])
+    const input = attachmentEditOwnData(value, ["retained", "uploads"], ["content", "embeds", "inlineUploads"])
     const retained = attachmentEditArray(input.retained).map(value => {
       const item = attachmentEditOwnData(value, ["id"])
       assertCanonicalPositiveSnowflake(item.id as string, "Discord retained attachment ID")
@@ -8548,7 +8551,15 @@ function snapshotMessageAttachmentEdit(value: EditMessageAttachmentsInput, descr
       if (typeof input.content !== "string" || input.content.length > DISCORD_LIMITS.messageContentCharacters || CHANNEL_FILE_MESSAGE_CONTROL_PATTERN.test(input.content)) throw new RangeError()
       encodeURIComponent(input.content)
     }
-    return Object.freeze({ retained: Object.freeze(retained), uploads: Object.freeze(uploads), ...(Object.hasOwn(input, "content") ? { content: input.content as string } : {}) })
+    const embeds = Object.hasOwn(input, "embeds") ? captureGuildRichEmbedValue(input.embeds) : undefined
+    if (Object.hasOwn(input, "embeds") && (!Array.isArray(embeds) || embeds.length !== 0)) assertCompiledGuildRichEmbedLayout(embeds)
+    const inline = composeEmbedInlineUploads(input, embeds as readonly DiscordGuildRichEmbed[] | undefined, uploads, (input.content ?? "") as string)
+    return Object.freeze({
+      retained: Object.freeze(retained), uploads: Object.freeze(uploads),
+      ...(Object.hasOwn(input, "content") ? { content: input.content as string } : {}),
+      ...(embeds === undefined ? {} : { embeds: inline?.wire ?? embeds as readonly DiscordGuildRichEmbed[] }),
+      ...(inline?.selection.inlineUploads ? { inlineUploads: inline.selection.inlineUploads } : {}),
+    })
   } catch { throw new RangeError("Discord message attachment edit input is invalid") }
 }
 function captureAttachmentEditOptions(value: RequestOptions): Readonly<RequestOptions> {
@@ -18577,6 +18588,7 @@ export class DiscordClient {
         ...(Object.hasOwn(item, "description") ? { description: item.description } : {}),
       }))],
       ...(Object.hasOwn(snapshot, "content") ? { content: snapshot.content } : {}),
+      ...(snapshot.embeds === undefined ? {} : { embeds: snapshot.embeds }),
     }
     const parameters: RequestParameters = Object.assign(Object.create(null) as RequestParameters, {
       ...capturedOptions,
@@ -18595,7 +18607,11 @@ export class DiscordClient {
       try {
         const form = new FormData()
         form.set("payload_json", JSON.stringify(payload))
-        for (const file of snapshot.uploads) form.set(`files[${file.slot}]`, new Blob([file.bytes]), file.filename)
+        const inline = new Set(snapshot.inlineUploads?.map(binding => binding.filename))
+        for (const file of snapshot.uploads) {
+          const type = inline.has(file.filename) ? inlineImageMime(file.filename) : ""
+          form.set(`files[${file.slot}]`, new Blob([file.bytes], { type }), file.filename)
+        }
         const request = new Request(`${this.#apiBaseUrl}${route}`, Object.assign(Object.create(null) as RequestInit, { method: "PATCH", body: form }))
         const encoded = await ATTACHMENT_EDIT_ENCODE_MULTIPART.call(request)
         assertAttachmentEditNotAborted(capturedOptions)

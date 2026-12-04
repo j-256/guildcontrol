@@ -529,7 +529,7 @@ test("audited local-file collection migration retains partial publication bounda
     assert.match(mapping.instruction, /optional authored embeds/u)
     assert.match(mapping.instruction, /inlineUploads with the zero-based embedIndex, position \(image, thumbnail, authorIcon, or footerIcon\), and exact upload filename/u)
     assert.match(mapping.instruction, /CDN byte integrity and rendering remain unclaimed/u)
-    assert.match(mapping.instruction, /editing, retention/u)
+    assert.match(mapping.instruction, /attachment-edit workflow for eligible owned messages and retention/u)
   }
 })
 

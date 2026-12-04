@@ -33,7 +33,7 @@ function streamTransport(input: PassThrough, output: PassThrough): Transport {
   return transport
 }
 
-async function fixture(context: test.TestContext, noWrite = false, tamper?: "plan-extra" | "plan-target" | "result-extra" | "result-target" | "failure-extra" | "failure-target" | "failure-valid" | "failure-getter" | "failure-proof" | "failure-proof-unack" | "plan-config-pins") {
+async function fixture(context: test.TestContext, noWrite = false, tamper?: "plan-extra" | "plan-target" | "result-extra" | "result-target" | "failure-extra" | "failure-target" | "failure-valid" | "failure-getter" | "failure-proof" | "failure-proof-unack" | "plan-config-pins", rich = false) {
   const calls = { plan: 0, execute: 0 }
   let getterCalls = 0
   const result = { applicationId: "900000000000000001", botId: "900000000000000002", guildId: "100000000000000001", activityId: noWrite ? null : "attachment-edit-activity", attachments: [{ id: ATTACHMENT, filename: "private-file.txt", sizeBytes: 7, descriptionPresent: false }], url: `https://discord.com/channels/100000000000000001/${CHANNEL}/${MESSAGE}`, status: noWrite ? "already-current" : "completed", channelId: CHANNEL, messageId: MESSAGE, operationKeyHash: operationKeyHash(request.operationKey), planDigest: DIGEST, schemaVersion: 1 }
@@ -44,6 +44,10 @@ async function fixture(context: test.TestContext, noWrite = false, tamper?: "pla
     if (tamper === "plan-config-pins") { config.expectedApplicationId = "900000000000000003"; return { ...structuredClone(plan), application: { ...plan.application, id: "900000000000000003" } } }
     if (tamper === "plan-extra") return { ...structuredClone(plan), rawProviderBody: "private unexpected provider body" }
     if (tamper === "plan-target") return { ...structuredClone(plan), message: { ...plan.message, id: "300000000000000002" } }
+    if (rich) return { ...structuredClone(plan),
+      message: { ...plan.message, presentation: { layout: null, inlineUploads: [] } },
+      target: { ...plan.target, presentation: { kind: "clear" } },
+    }
     return structuredClone(plan)
   }, async executeMessageAttachmentEdit() {
     calls.execute += 1
@@ -205,4 +209,26 @@ test("attachment edit MCP captures pinned identities before an awaited plan", as
   const response = await f.client.callTool({ name: "plan_message_attachment_edit", arguments: request })
   assert.equal(response.isError, true)
   assert.doesNotMatch(JSON.stringify(response), /900000000000000003/u)
+})
+
+test("attachment edit signed review binds explicit presentation and refuses changed intent", async context => {
+  const f = await fixture(context, false, undefined, true)
+  const selected = { ...request, presentation: { kind: "clear" } }
+  const first = await invoke(f.client, selected)
+  assert.equal(first.resultType, "input_required", JSON.stringify(first))
+  assert.match(JSON.stringify(first), /Embed presentation selection.*clear/u)
+  const requestState = stateOf(first)
+  const payload = JSON.parse(Buffer.from(requestState.split(".")[1]!, "base64url").toString("utf8")).p
+  assert.deepEqual(Object.keys(payload).sort(), ["action", "planDigest", "requestDigest"])
+  for (const changed of [request, { ...request, presentation: { kind: "preserve" } },
+    { ...request, presentation: { kind: "replace", embeds: [{ title: "Replacement" }] } }]) {
+    const rejected = await invoke(f.client, changed, requestState, { action: "accept", content: { approve: true } })
+    assert.equal(content(rejected).status, "confirmation-invalid")
+  }
+  const canceled = await invoke(f.client, selected, requestState, { action: "cancel" })
+  assert.equal(content(canceled).status, "confirmation-declined")
+  assert.equal(f.calls.execute, 0)
+  const accepted = await invoke(f.client, selected, requestState, { action: "accept", content: { approve: true } })
+  assert.equal(content(accepted).status, "completed")
+  assert.equal(f.calls.execute, 1)
 })

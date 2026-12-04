@@ -16,7 +16,8 @@ for (const [source, name] of [["pr5ias@1.1.1", "edit_message"], ["qungtai@0.2.0"
     assert.match(mapping.instruction, /messageAttachmentEditChannelIds/u)
     assert.match(mapping.instruction, /caption omission preserves/u)
     assert.match(mapping.instruction, /legacy plaintext.*outside durable coordination/u)
-    assert.match(mapping.instruction, /rich composition.*remain unfinished/u)
+    assert.match(mapping.instruction, /presentation.kind preserve, replace, or clear/u)
+    assert.match(mapping.instruction, /components, flags, polls.*remain unfinished/u)
     assert.match(mapping.instruction, /CDN byte integrity.*unverified/u)
   })
 }

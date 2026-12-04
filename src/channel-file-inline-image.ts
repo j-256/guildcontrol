@@ -1,7 +1,9 @@
-import { canonicalAttachmentCdnUrl } from "./attachment-cdn.js"
+import { canonicalAttachmentCdnUrl, discordAttachmentPathId } from "./attachment-cdn.js"
 import { componentMediaFilename } from "./component-media-validation.js"
 import {
   captureGuildRichEmbedValue,
+  guildRichEmbedResponseView,
+  type NormalizedGuildRichEmbedLayout,
   GUILD_RICH_EMBED_LIMITS,
   snapshotGuildRichEmbedResponse,
   type DiscordGuildRichEmbed,
@@ -131,4 +133,50 @@ export function stripVerifiedEmbedInlineUploads(
     }
   }
   return observed
+}
+
+export interface ObservedEmbedInlineUpload extends EmbedInlineUpload {
+  attachmentId: string
+}
+
+export interface ObservedEmbedUploadLayout {
+  layout: NormalizedGuildRichEmbedLayout | null
+  inlineUploads: readonly ObservedEmbedInlineUpload[]
+}
+
+export function observeEmbedUploadLayout(
+  embeds: unknown[],
+  channelId: string,
+  attachments: readonly { id: string; url: unknown; filename: string }[],
+): ObservedEmbedUploadLayout {
+  if (embeds.length === 0) return { layout: null, inlineUploads: [] }
+  if (embeds.length > GUILD_RICH_EMBED_LIMITS.embeds) throw new RangeError("Inline embed evidence exceeds the embed limit")
+  const captured = captureGuildRichEmbedValue(embeds)
+  const inlineUploads: ObservedEmbedInlineUpload[] = []
+  const selected = new Map<string, { id: string; url: unknown }>()
+  for (const [embedIndex, input] of captured.entries()) {
+    const embed = responseRow(input)
+    for (const position of INLINE_UPLOAD_POSITIONS) {
+      const { row, url } = INLINE_FIELDS[position]
+      if (!Object.hasOwn(embed, row)) continue
+      const field = responseRow(embed[row])
+      const link = Object.hasOwn(field, url) ? field[url] : undefined
+      if (typeof link !== "string") continue
+      const referencedId = discordAttachmentPathId(link, channelId)
+      const matches = attachments.filter(({ id, filename }) =>
+        referencedId === id || link === `attachment://${filename}`)
+      if (matches.length === 0) continue
+      if (matches.length !== 1) throw new RangeError("Inline embed attachment identity is ambiguous")
+      const { id, filename, url: attachmentUrl } = matches[0]!
+      if (selected.has(filename) && selected.get(filename)!.id !== id) {
+        throw new RangeError("Inline embed attachment identity is ambiguous")
+      }
+      const portable = componentMediaFilename(filename, true)
+      inlineImageMime(portable)
+      inlineUploads.push({ embedIndex, position, filename: portable, attachmentId: id })
+      selected.set(filename, { id, url: attachmentUrl })
+    }
+  }
+  const snapshot = snapshotGuildRichEmbedResponse(stripVerifiedEmbedInlineUploads(captured, inlineUploads, channelId, selected))
+  return { layout: guildRichEmbedResponseView(snapshot).layout, inlineUploads }
 }
