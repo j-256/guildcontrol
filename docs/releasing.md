@@ -289,7 +289,7 @@ Approve the `release` environment only after reviewing the recovery commit, audi
 
 Build the release source with `npm ci --ignore-scripts` and `npm run build`. Set the Glama Dockerfile command to `["mcp-proxy", "--", "node", "dist/bin.js", "catalog", "--demo"]`. Leave the startup environment schema empty (`{"type":"object","properties":{}}`) and placeholder values at `{}`. Verify the built commit matches the release tag.
 
-In the Inspector, run `demo_channel_visibility` with empty arguments. Confirm that `@everyone` gains access, then select **Staff archive** and confirm that the role still lacks access. The production tool schemas should also appear, and calling `list_channels` should return `CATALOG_ONLY`. Use plain `catalog --check` for the production contract fingerprint.
+In the Inspector, run `demo_channel_visibility` with empty arguments. Confirm that `@everyone` gains access, then select **Staff archive** and confirm that the role still lacks access. Confirm the Inspector lists only `demo_channel_visibility`. A direct call to `list_channels` should return `CATALOG_ONLY`. Use plain `catalog --check` for the production contract fingerprint.
 
 ## Independent verification
 

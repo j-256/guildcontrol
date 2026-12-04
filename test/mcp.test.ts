@@ -16275,12 +16275,14 @@ async function connectedModernStdioFixture(
   serviceOverrides?: Parameters<typeof serviceFixture>[0],
   observability?: OperationalObserver,
   clientMessages?: unknown[],
+  configOverrides?: Parameters<typeof loadFixtureConfig>[0],
 ) {
   const serviceData = serviceFixture(serviceOverrides)
   const serverInput = new PassThrough()
   const serverOutput = new PassThrough()
   const handle = runGuildControlServer({
     config: loadFixtureConfig({
+      ...configOverrides,
       token: TOKEN,
     }),
     environment: {
@@ -23443,6 +23445,49 @@ test("MCP deletion signed state rejects changed reason, key, and target", async 
     assert.equal(result.isError, true)
   }
   assert.equal(fixture.calls.delete, 0)
+})
+
+test("MCP focused reselection preserves a signed deletion review without granting a hidden call", async (context) => {
+  const { client, calls } = await connectedModernStdioFixture(context, undefined, undefined, undefined, {
+    tools: { surface: "focused", toolsets: ["deletion"] },
+  })
+  const select = async (query: string) => {
+    const result = await client.callTool({ arguments: { query }, name: "discover_discord_tools" })
+    assert.equal(structuredContent(result).selectedToolName, query)
+  }
+  const request = {
+    arguments: {
+      auditReason: AUDIT_REASON,
+      channelId: CHANNEL_ID,
+      messageIds: [MESSAGE_ID],
+      operationKey: OPERATION_KEY,
+      planDigest: DIGEST,
+    },
+    name: "delete_messages",
+  }
+  await select(request.name)
+  const initial = await client.request(
+    { method: "tools/call", params: request },
+    withInputRequired(specTypeSchemas.CallToolResult),
+    { allowInputRequired: true },
+  )
+  assert.equal(initial.resultType, "input_required")
+  assert.equal(typeof initial.requestState, "string")
+  const resume = () => client.request({
+    method: "tools/call",
+    params: {
+      ...request,
+      requestState: initial.requestState,
+      inputResponses: { confirm_deletion: { action: "accept", content: { approve: true } } },
+    },
+  }, specTypeSchemas.CallToolResult)
+
+  await select("plan_message_deletion")
+  await assert.rejects(resume, /delete_messages disabled/)
+  assert.equal(calls.delete, 0)
+  await select(request.name)
+  assert.equal((await resume()).isError, undefined)
+  assert.equal(calls.delete, 1)
 })
 
 test("MCP deletion exposes uncertain and one-shot conflict outcomes safely", async (context) => {

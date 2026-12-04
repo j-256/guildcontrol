@@ -101,6 +101,7 @@ import {
 } from "./service.js"
 import {
   applySetupPreset,
+  setupPresetToolSurface,
   type SetupPresetDescriptor,
   type SetupPresetSelection,
 } from "./setup-presets.js"
@@ -4333,7 +4334,7 @@ export async function prepareSetup(
       guildIds: appliedPreset.policy.guildIds,
       name: configName,
       toolsets: appliedPreset.policy.toolsets,
-      toolSurface: appliedPreset.policy.toolSurface,
+      toolSurface: setupPresetToolSurface(portableConfig?.tools.surface),
     })
     if (
       options.reuseExistingConfig
@@ -4585,11 +4586,11 @@ async function inspectSmokeClient(
     throw new Error("MCP smoke check found an invalid negotiated server identity")
   }
   let listed = await client.listTools()
-  if (config.mcpToolSurface === "progressive") {
+  if (config.mcpToolSurface !== "full") {
     assertExactCatalog(
       listed.tools.map(({ name }) => name),
       MCP_ALWAYS_AVAILABLE_TOOL_NAMES,
-      "initial progressive tool",
+      "initial tool",
     )
   }
   const discoveryProbe = await client.callTool({
@@ -4617,8 +4618,30 @@ async function inspectSmokeClient(
     }
     listed = await client.listTools(undefined, { cacheMode: "refresh" })
   }
+  const checkedTools = [...listed.tools]
+  if (config.mcpToolSurface === "focused") {
+    // Leave the verified connector status tool selected for the live identity check
+    const statusTool = "get_connector_status"
+    const names: typeof selectedToolNames = selectedToolNames.filter((name) => name !== statusTool)
+    if (selectedToolNames.includes(statusTool)) names.push(statusTool)
+    for (const name of names) {
+      const selection = await client.callTool({
+        arguments: { query: name },
+        name: MCP_DISCOVERY_TOOL_NAME,
+      })
+      const content = objectValue(selection.structuredContent)
+      if (selection.isError || content?.status !== "ok" || content.selectedToolName !== name || content.refreshToolsList !== true) {
+        throw new Error(`MCP smoke check could not select ${name}`)
+      }
+      const active = await client.listTools(undefined, { cacheMode: "refresh" })
+      assertExactCatalog(active.tools.map((tool) => tool.name), [...MCP_ALWAYS_AVAILABLE_TOOL_NAMES, name], "focused tool")
+      const selected = active.tools.find((tool) => tool.name === name)
+      if (!selected) throw new Error(`MCP smoke check did not find selected tool ${name}`)
+      checkedTools.push(selected)
+    }
+  }
   assertExactCatalog(
-    listed.tools.map(({ name }) => name),
+    checkedTools.map(({ name }) => name),
     expectedToolNames,
     "tool",
   )
@@ -4642,7 +4665,7 @@ async function inspectSmokeClient(
     Object.values(MCP_RESOURCE_TEMPLATE_URIS),
     "resource-template",
   )
-  if (listed.tools.some((tool) => (
+  if (checkedTools.some((tool) => (
     typeof tool.annotations?.destructiveHint !== "boolean"
     || typeof tool.annotations.idempotentHint !== "boolean"
     || typeof tool.annotations.openWorldHint !== "boolean"
@@ -4650,7 +4673,7 @@ async function inspectSmokeClient(
   ))) {
     throw new Error("MCP smoke check found a tool without complete risk annotations")
   }
-  if (listed.tools.some((tool) => (
+  if (checkedTools.some((tool) => (
     tool.annotations?.destructiveHint === true
     && tool.annotations.readOnlyHint === true
   ))) {
@@ -4664,7 +4687,7 @@ async function inspectSmokeClient(
     "execute_poll_end",
   ] as const) {
     if (!selectedToolNames.includes(name)) continue
-    const tool = listed.tools.find((entry) => entry.name === name)
+    const tool = checkedTools.find((entry) => entry.name === name)
     if (
       !tool
       || tool.annotations?.destructiveHint !== true
@@ -4676,7 +4699,7 @@ async function inspectSmokeClient(
     }
   }
   if (selectedToolNames.includes("execute_channel_creation")) {
-    const tool = listed.tools.find((entry) => (
+    const tool = checkedTools.find((entry) => (
       entry.name === "execute_channel_creation"
     ))
     if (
@@ -4690,7 +4713,7 @@ async function inspectSmokeClient(
     }
   }
   if (selectedToolNames.includes("execute_role_creation")) {
-    const tool = listed.tools.find((entry) => (
+    const tool = checkedTools.find((entry) => (
       entry.name === "execute_role_creation"
     ))
     if (
@@ -4704,7 +4727,7 @@ async function inspectSmokeClient(
     }
   }
   if (selectedToolNames.includes("execute_attachment_message")) {
-    const tool = listed.tools.find((entry) => (
+    const tool = checkedTools.find((entry) => (
       entry.name === "execute_attachment_message"
     ))
     if (
@@ -4718,7 +4741,7 @@ async function inspectSmokeClient(
     }
   }
   if (selectedToolNames.includes("execute_component_message")) {
-    const tool = listed.tools.find((entry) => (
+    const tool = checkedTools.find((entry) => (
       entry.name === "execute_component_message"
     ))
     if (
@@ -4732,7 +4755,7 @@ async function inspectSmokeClient(
     }
   }
   if (selectedToolNames.includes("execute_embed_message")) {
-    const tool = listed.tools.find((entry) => (
+    const tool = checkedTools.find((entry) => (
       entry.name === "execute_embed_message"
     ))
     if (
@@ -4746,7 +4769,7 @@ async function inspectSmokeClient(
     }
   }
   if (selectedToolNames.includes("execute_forum_post")) {
-    const tool = listed.tools.find((entry) => (
+    const tool = checkedTools.find((entry) => (
       entry.name === "execute_forum_post"
     ))
     if (
@@ -4760,7 +4783,7 @@ async function inspectSmokeClient(
     }
   }
   if (selectedToolNames.includes("execute_thread_creation")) {
-    const tool = listed.tools.find((entry) => (
+    const tool = checkedTools.find((entry) => (
       entry.name === "execute_thread_creation"
     ))
     if (
@@ -4774,7 +4797,7 @@ async function inspectSmokeClient(
     }
   }
   if (selectedToolNames.includes("execute_poll_creation")) {
-    const tool = listed.tools.find((entry) => (
+    const tool = checkedTools.find((entry) => (
       entry.name === "execute_poll_creation"
     ))
     if (
@@ -4797,7 +4820,7 @@ async function inspectSmokeClient(
   ] as const
   for (const [name, destructiveHint, idempotentHint] of interactionAnnotations) {
     if (!selectedToolNames.includes(name)) continue
-    const tool = listed.tools.find((entry) => entry.name === name)
+    const tool = checkedTools.find((entry) => entry.name === name)
     if (
       !tool
       || tool.annotations?.destructiveHint !== destructiveHint
@@ -4926,7 +4949,7 @@ async function inspectSmokeClient(
     applicationId,
     botId,
     configuredGuildCount: configuredGuildIds.length,
-    destructiveTools: listed.tools
+    destructiveTools: checkedTools
       .filter((tool) => tool.annotations?.destructiveHint === true)
       .map((tool) => tool.name)
       .sort(),
@@ -4935,7 +4958,7 @@ async function inspectSmokeClient(
     missingConfiguredGuildCount: missingConfiguredGuildIds.length,
     promptNames: promptNames.sort(),
     protocolVersion,
-    readOnlyTools: listed.tools
+    readOnlyTools: checkedTools
       .filter((tool) => tool.annotations?.readOnlyHint === true)
       .map((tool) => tool.name)
       .sort(),
@@ -4945,12 +4968,12 @@ async function inspectSmokeClient(
     serverName: server.name,
     serverVersion: server.version,
     status: "ok",
-    toolCount: listed.tools.length,
+    toolCount: checkedTools.length,
     toolsets: selectedMcpToolsets(config.mcpToolsets),
     toolSurface: config.mcpToolSurface,
     transport,
     unexpectedGuildCount: unexpectedGuildIds.length,
-    writeCapableTools: listed.tools
+    writeCapableTools: checkedTools
       .filter((tool) => tool.annotations?.readOnlyHint === false)
       .map((tool) => tool.name)
       .sort(),

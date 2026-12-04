@@ -137,6 +137,7 @@ export type McpToolWorkflow =
   | "stage-instance-change"
   | "thread-creation"
   | "thread-governance-change"
+  | "webhook-composition"
   | "webhook-deletion"
   | "webhook-message-deletion"
   | "webhook-change"
@@ -358,11 +359,11 @@ export const MCP_TOOL_CATALOG = Object.freeze({
     toolset: "soundboard",
   },
   add_reaction: {
-    keywords: ["emoji", "react", "reaction"],
+    keywords: ["emoji", "one reaction", "single reaction", "react", "reaction"],
     toolset: "interactions",
   },
   add_reactions: {
-    keywords: ["acknowledgement", "emoji", "menu", "multiple", "react", "reaction", "set", "status"],
+    keywords: ["acknowledgement", "emoji", "menu", "multiple reactions", "react", "reaction", "set", "status"],
     toolset: "interactions",
   },
   analyze_community_activity: {
@@ -991,7 +992,7 @@ export const MCP_TOOL_CATALOG = Object.freeze({
     toolset: "soundboard",
   },
   get_connector_status: {
-    keywords: ["application", "bot", "identity", "scope", "status"],
+    keywords: ["application", "bot identity", "scope", "status", "verify bot identity"],
     toolset: "connector",
   },
   get_direct_message: {
@@ -1071,10 +1072,12 @@ export const MCP_TOOL_CATALOG = Object.freeze({
   plan_webhook_composition: {
     keywords: ["attachment", "component", "embed", "poll", "plan", "send", "edit", "webhook"],
     toolset: "webhooks",
+    workflow: "webhook-composition",
   },
   execute_webhook_composition: {
     keywords: ["attachment", "component", "embed", "execute", "poll", "send", "edit", "webhook"],
     toolset: "webhooks",
+    workflow: "webhook-composition",
   },
   plan_webhook_thread_publication: {
     keywords: ["webhook","thread","post","forum","media","publish","reopen","plan"],
@@ -1227,11 +1230,11 @@ export const MCP_TOOL_CATALOG = Object.freeze({
     toolset: "integrations",
   },
   export_guild_members: {
-    keywords: ["cursor", "directory", "export", "guild", "id", "json", "member", "role", "state"],
+    keywords: ["cursor", "export", "guild", "json export", "member directory", "role ids", "membership state"],
     toolset: "members",
   },
   list_guild_members: {
-    keywords: ["cursor", "directory", "guild", "list", "member", "user"],
+    keywords: ["browse", "cursor", "guild", "list", "member page", "user id"],
     toolset: "members",
   },
   list_guild_emojis: {
@@ -1766,7 +1769,7 @@ export const MCP_TOOL_CATALOG = Object.freeze({
     toolset: "messages",
   },
   search_guild_members: {
-    keywords: ["directory", "member", "nickname", "prefix", "search", "username"],
+    keywords: ["member", "nickname prefix", "search", "username prefix"],
     toolset: "members",
   },
   send_message: {
@@ -2364,6 +2367,7 @@ interface SearchTerm {
 
 interface SearchScore {
   matchedTerms: number
+  specificTerms: number
   score: number
   totalTerms: number
 }
@@ -2527,7 +2531,7 @@ export function createDiscordToolDiscoveryCatalog(
     }
   })
   entries.sort((left, right) => left.name.localeCompare(right.name))
-  if (surface === "progressive") {
+  if (surface !== "full") {
     for (const entry of entries) entry.handle.disable()
   }
   return { entries, surface }
@@ -2636,10 +2640,11 @@ function scoreTool(
   query: string,
   terms: readonly SearchTerm[],
 ): SearchScore {
-  if (query === "") return { matchedTerms: 0, score: 1, totalTerms: 0 }
+  if (query === "") return { matchedTerms: 0, specificTerms: 0, score: 1, totalTerms: 0 }
   if (entry.normalizedName === query) {
     return {
       matchedTerms: terms.length,
+      specificTerms: terms.length,
       score: SEARCH_EXACT_SCORE,
       totalTerms: terms.length,
     }
@@ -2647,6 +2652,7 @@ function scoreTool(
   const fields = weightedSearchFields(entry)
   let score = 0
   let matchedTerms = 0
+  let specificTerms = 0
   if (entry.normalizedName.startsWith(query)) score += SEARCH_NAME_PREFIX_SCORE
   if (entry.normalizedTitle.startsWith(query)) score += SEARCH_TITLE_PREFIX_SCORE
   for (const term of terms) {
@@ -2658,6 +2664,7 @@ function scoreTool(
     )
     if (termScore > 0) {
       matchedTerms += 1
+      if (termScore >= SEARCH_FIELD_WEIGHTS.keywords.term) specificTerms += 1
       score += termScore
     }
   }
@@ -2673,7 +2680,7 @@ function scoreTool(
     )
   }
   score += matchedTerms * SEARCH_MATCHED_TERM_BONUS
-  return { matchedTerms, score, totalTerms: terms.length }
+  return { matchedTerms, specificTerms, score, totalTerms: terms.length }
 }
 
 function qualifiesSearchScore(result: SearchScore): boolean {
@@ -2783,6 +2790,35 @@ function matchResult(
   }
 }
 
+const DISCOVERY_TOOL_ALIASES: ReadonlyMap<string, CanonicalMcpToolName> = new Map([
+  ["add_reaction_set", "add_reactions"],
+  ["add_single_reaction", "add_reaction"],
+  ["execute_guild_onboarding_change", "execute_onboarding_change"],
+  ["execute_message_deletion", "delete_messages"],
+  ["plan_guild_onboarding_change", "plan_onboarding_change"],
+])
+
+function focusedWorkflowMatches(ranked: readonly RankedSearchTool[]) {
+  const seen = new Set<string>()
+  return ranked.filter(({ entry }) => {
+    const { workflow } = entry
+    const { stage } = entry.access
+    if (!workflow || (stage !== "review-plan" && stage !== "review-execute" && stage !== "receipt-verify")) return true
+    if (seen.has(workflow)) return false
+    seen.add(workflow)
+    return true
+  })
+}
+
+function focusDiscordTool(entries: readonly SearchableMcpTool[], selected: SearchableMcpTool) {
+  for (const entry of entries) {
+    if (entry !== selected && entry.handle.enabled) entry.handle.disable()
+  }
+  if (selected.handle.enabled) return []
+  selected.handle.enable()
+  return [selected.name]
+}
+
 export function discoverDiscordTools(
   input: DiscoverDiscordToolsInput,
   catalog: DiscordToolDiscoveryCatalog,
@@ -2793,7 +2829,11 @@ export function discoverDiscordTools(
     : prepared.units.flatMap((unit) => unit.kind === "unknown" ? [{ variants: [] }]
       : unit.kind === "literal" && SEARCH_STOP_WORDS.has(unit.value) ? []
         : [{ variants: searchTermVariants(unit.value) }])
-  const hasFilters = Boolean(input.query || input.risk || input.toolset)
+  const focused = catalog.surface === "focused"
+  const hasFilters = input.query !== undefined || Boolean(input.risk || input.toolset)
+  const literal = input.query?.trim().toLowerCase() ?? ""
+  const alias = DISCOVERY_TOOL_ALIASES.get(literal)
+  const exactName = alias ?? (Object.hasOwn(MCP_TOOL_CATALOG, literal) ? literal : undefined)
   const eligibleEntries = catalog.entries
     .filter((entry) => !input.toolset || entry.toolset === input.toolset)
     .filter((entry) => !input.risk || entry.risk === input.risk)
@@ -2801,17 +2841,37 @@ export function discoverDiscordTools(
   const exactEntry = query === "" || prepared.mode === "unrecognized"
     ? undefined
     : eligibleEntries.find((entry) => (
-        entry.normalizedName === query
+        exactName ? entry.name === exactName : !focused && entry.normalizedName === query
       ))
-  const directRanked: RankedSearchTool[] = hasFilters && prepared.mode !== "unrecognized"
+  const [, phaseVerb, phaseOutcome] = focused ? /^(plan|preview|review|execute|verify) (.+)$/.exec(query) ?? [] : []
+  const phase = phaseVerb === "preview" || phaseVerb === "review" ? "plan" : phaseVerb
+  const evidenceOnly = phase === "plan" || phase === "verify"
+  const workflowQuery = (phaseOutcome ?? query).replace(/^the /, "").replace(/ plan$/, "").replaceAll(" ", "-")
+  const verifyExactWorkflow = phase === "verify" && eligibleEntries.some((entry) => entry.workflow === workflowQuery)
+  const workflowRank = ({ entry }: RankedSearchTool) => entry.workflow === workflowQuery
+    ? 1 + Number(entry.access.guidance.workflowRole === phase)
+    : 0
+  const directRanked: RankedSearchTool[] = hasFilters && prepared.mode !== "unrecognized" && !exactName
     ? eligibleEntries
+        .filter((entry) => {
+          if (verifyExactWorkflow) return entry.workflow === workflowQuery && entry.access.stage === "receipt-verify"
+          if (phase === "verify" && entry.access.stage === "review-plan") return false
+          return !evidenceOnly || entry.annotations.readOnlyHint
+        })
         .map((entry) => ({ entry, result: scoreTool(entry, query, terms) }))
         .filter(({ result }) => qualifiesSearchScore(result))
     : []
-  const ranked = (query === ""
+  const ranked = (query === "" || evidenceOnly
     ? directRanked
     : promoteReviewedEntryPoints(eligibleEntries, directRanked)
   ).sort((left, right) => {
+    if (focused) {
+      const workflowDifference = workflowRank(right) - workflowRank(left)
+      if (workflowDifference !== 0) return workflowDifference
+      if (right.result.specificTerms !== left.result.specificTerms) {
+        return right.result.specificTerms - left.result.specificTerms
+      }
+    }
     const scoreDifference = right.result.score - left.result.score
     if (scoreDifference !== 0) return scoreDifference
     if (query !== "") {
@@ -2821,21 +2881,21 @@ export function discoverDiscordTools(
     }
     return left.entry.name.localeCompare(right.entry.name)
   })
+  const matches = focused ? focusedWorkflowMatches(ranked) : ranked
   const selected = exactEntry
     ? [exactEntry]
-    : ranked.slice(0, input.limit).map(({ entry }) => entry)
+    : matches.slice(0, input.limit).map(({ entry }) => entry)
   const exact = exactEntry !== undefined
-  const activationNames = workflowNames(catalog.entries, selected)
-  const newlyEnabledToolNames: CanonicalMcpToolName[] = []
+  const newlyEnabledToolNames = focused && exactEntry ? focusDiscordTool(catalog.entries, exactEntry) : []
   if (catalog.surface === "progressive") {
-    for (const name of activationNames) {
+    for (const name of workflowNames(catalog.entries, selected)) {
       const entry = catalog.entries.find((candidate) => candidate.name === name)
       if (!entry || entry.handle.enabled) continue
       entry.handle.enable()
       newlyEnabledToolNames.push(name)
     }
   }
-  const includeAllContracts = input.detail === "full" || exact
+  const includeAllContracts = input.detail === "full" || (!focused && exact)
   return {
     detail: input.detail as McpDiscoveryDetail,
     matches: selected.map((entry) => matchResult(entry, includeAllContracts)),
@@ -2845,7 +2905,31 @@ export function discoverDiscordTools(
     schemaVersion: SCHEMA_VERSION,
     status: "ok" as const,
     surface: catalog.surface,
-    toolsets: toolsetSummaries(catalog.entries),
-    totalMatches: exact ? 1 : ranked.length,
+    ...(focused && exactEntry ? { selectedToolName: exactEntry.name } : {}),
+    toolsets: focused && hasFilters ? [] : toolsetSummaries(catalog.entries),
+    totalMatches: exact ? 1 : matches.length,
+  }
+}
+
+export function compactFocusedDiscovery(
+  result: ReturnType<typeof discoverDiscordTools>,
+  catalog: DiscordToolDiscoveryCatalog,
+) {
+  const configuredNames = new Set(catalog.entries.map(({ name }) => name))
+  return {
+    ...result,
+    matches: result.matches.map(({ access, workflow, enabled, name, risk, summary, title, toolset }) => ({
+      name, title, summary, toolset, risk, enabled,
+      role: access.guidance.workflowRole,
+      review: reviewRequirement(access.stage),
+      ...(workflow ? {
+        workflow,
+        companions: {
+          plan: access.companions.plan.filter((tool) => tool !== name && configuredNames.has(tool)),
+          execute: access.companions.execute.filter((tool) => tool !== name && configuredNames.has(tool)),
+          verify: access.companions.verify.filter((tool) => tool !== name && configuredNames.has(tool)),
+        },
+      } : {}),
+    })),
   }
 }

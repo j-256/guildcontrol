@@ -42,7 +42,7 @@ import {
   resolveProfileDirectory,
   type ProfileLocationOptions,
 } from "./profile.js"
-import { getSetupPreset } from "./setup-presets.js"
+import { getSetupPreset, setupPresetToolSurface } from "./setup-presets.js"
 
 export const ONBOARD_REPORT_FORMAT = "guildcontrol.onboard.v1"
 export const ONBOARD_REPORT_SCHEMA_VERSION = 1
@@ -386,7 +386,7 @@ export function assertReusableOnboardPolicy(
     guildIds: [install.guildId],
     name: normalizeConfigName(basename(configFile, extname(configFile))),
     toolsets: preset.toolsets,
-    toolSurface: preset.toolSurface,
+    toolSurface: setupPresetToolSurface(document.tools.surface),
   })
   if (stableString(document) !== stableString(expected)) {
     throw new ConfigurationError(REUSABLE_POLICY_MISMATCH_MESSAGE)

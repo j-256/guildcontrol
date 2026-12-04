@@ -696,6 +696,7 @@ import {
 import { runReviewedToolExecution } from "./mcp-reviewed-execution.js"
 import {
   createDiscordToolDiscoveryCatalog,
+  compactFocusedDiscovery,
   discoverDiscordTools,
   discoverDiscordToolsInputSchema,
   mcpToolSelected,
@@ -23706,6 +23707,11 @@ function assertSoundboardPlaybackGateway(
 }
 
 export function createGuildControlServer(options: GuildControlOptions = {}): McpServer {
+  if (options.catalogOnly === "demo") {
+    const demo = new McpServer(guildControlServerInfo(), { instructions: DEMO_INSTRUCTIONS })
+    registerCatalogDemo(demo)
+    return demo
+  }
   const environment = options.environment || process.env
   const config = options.config || loadConnectorConfig(environment)
   const safeToolHandler = createSafeToolHandler(config.mcpReadResponseMaxBytes, options.toolLifecycle)
@@ -23866,15 +23872,20 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
   const documentationSearchInstructions = "For GuildControl policy, configuration, setup, or recovery questions, call search_guildcontrol_docs with the exact error text or a concise question before guessing a field or procedure. Documentation search reads only fixed packaged public files, contacts no service, and grants no authority."
   const instructions = options.catalogOnly
     ? [
-      ...(options.catalogOnly === "demo" ? [DEMO_INSTRUCTIONS] : [
-        "This credential-free catalog advertises the exact production GuildControl MCP contract for inspection.",
-        "Tool execution is disabled: every tools/call request returns the fixed CATALOG_ONLY result without validating tool arguments or contacting Discord.",
-      ]),
+      "This credential-free catalog advertises the exact production GuildControl MCP contract for inspection.",
+      "Tool execution is disabled: every tools/call request returns the fixed CATALOG_ONLY result without validating tool arguments or contacting Discord.",
       "Policy-completion routes remain registered for exact contract inspection but return no identifiers in this catalog.",
       "Static local guidance remains readable, prompts remain locally renderable, and live resources cannot access Discord or local activity.",
       "Use the operational serve command with explicit credential and policy configuration to execute tools.",
     ]
-    : [
+    : config.mcpToolSurface === "focused"
+      ? [
+        MCP_OPERATIONAL_INSTRUCTION_PREAMBLE,
+        "Use discover_discord_tools to search for the desired Discord outcome. Search one exact returned tool name to select its original schema, replacing the previous selection. When refreshToolsList is true, refresh tools/list before calling the selected tool.",
+        "Review the selected schema and required acknowledgements. A plan previews exact evidence, execution requires its own authorization and signed confirmation when reviewed, and a dedicated verify tool checks a prior receipt. Discovery grants no execution authority.",
+        documentationSearchInstructions,
+      ]
+      : [
       MCP_OPERATIONAL_INSTRUCTION_PREAMBLE,
       "Use MCP completion for eligible exact-ID resource and prompt arguments; suggestions are local, prefix-only, bounded, and drawn only from already-exposed domain-specific policy arrays.",
       "parse_discord_reference extracts exact IDs from one complete canonical Discord jump link or typed mention without contacting Discord. Its local policy projection is not Discord authorization, and every downstream tool still enforces its own schema and policy.",
@@ -24991,8 +25002,8 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
   trackCanonicalTool("export_guild_members", () => server.registerTool(
     "export_guild_members", {
       annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
-      description: "Export a bounded member-directory observation as caller-retained JSON. Returns user IDs, role IDs, and reported membership state. Inspect coverage and explicitly continue from the last exported ID. Requires the Guild Members intent.",
-      inputSchema: memberExportInputSchema, outputSchema: memberExportOutputSchema, title: "Export Discord guild members",
+      description: "Export a bounded guild member directory as caller-retained JSON with user IDs, role IDs, and membership state. Check the reported coverage and continue from the last exported ID. Requires the Guild Members intent.",
+      inputSchema: memberExportInputSchema, outputSchema: memberExportOutputSchema, title: "Export guild member directory as JSON",
     },
     safeToolHandler("export_guild_members", async (input: z.infer<typeof memberExportInputSchema>, context, register) => {
       const request = normalizeMemberExportRequest(input)
@@ -25018,10 +25029,10 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "list_guild_members",
     {
       annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
-      description: "List one bounded ascending page of privacy-minimized members from a separately gated Discord guild. Continue only with the returned nextAfterUserId cursor; a full page does not prove that another page exists.",
+      description: "Browse one ascending page of privacy-minimized guild members by user ID. Continue with nextAfterUserId when present. A full page can be the final page.",
       inputSchema: guildMemberListInputSchema,
       outputSchema: toolOutputSchema,
-      title: "List privacy-safe Discord guild members",
+      title: "Browse guild members by user ID",
     },
     safeToolHandler("list_guild_members", async (
       input: z.infer<typeof guildMemberListInputSchema>,
@@ -25043,10 +25054,10 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "search_guild_members",
     {
       annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
-      description: "Run one bounded Discord username-or-nickname prefix search inside a separately gated guild. Results are privacy-minimized, are not fuzzy or exhaustive, and must not be treated as write targets without exact-ID review.",
+      description: "Find guild members by the start of a username or nickname. Results are bounded prefix matches. Review exact IDs before any write.",
       inputSchema: guildMemberSearchInputSchema,
       outputSchema: toolOutputSchema,
-      title: "Search privacy-safe Discord guild members",
+      title: "Find guild members by name prefix",
     },
     safeToolHandler("search_guild_members", async (
       input: z.infer<typeof guildMemberSearchInputSchema>,
@@ -27388,10 +27399,10 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "add_reaction",
     {
       annotations: WRITE_ANNOTATIONS,
-      description: "Idempotently add the verified bot's own single Unicode or name:snowflake reaction to one exact message in an explicitly allowlisted Discord channel.",
+      description: "Add one emoji reaction as the verified bot to one exact message in an allowlisted channel. Accepts Unicode or name:snowflake. Repeating the same reaction is idempotent.",
       inputSchema: addReactionInputSchema,
       outputSchema: toolOutputSchema,
-      title: "Add own Discord reaction",
+      title: "Add one bot reaction to a message",
     },
     safeToolHandler("add_reaction", async (input: z.infer<typeof addReactionInputSchema>, context) => {
       const result = await service.addReaction(input, { signal: context.mcpReq.signal })
@@ -27410,7 +27421,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
       description: `Idempotently add an ordered set of ${REACTION_LIMITS.addSetEmojisMinimum}-${REACTION_LIMITS.addSetEmojis} unique verified-bot reactions to one exact message in an explicitly allowlisted Discord channel. Validates the complete set before writing, stops at the first failure, and can be safely retried with the identical order.`,
       inputSchema: addReactionsInputSchema,
       outputSchema: toolOutputSchema,
-      title: "Add own Discord reactions",
+      title: "Add an ordered set of bot reactions to a message",
     },
     safeToolHandler("add_reactions", async (
       input: z.infer<typeof addReactionsInputSchema>,
@@ -27950,7 +27961,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
       description: "Prepare a process-bound keyed plan for one to 100 exact allowlisted Discord messages. Verifies application and bot identity, guild and channel ownership, optional thread membership, exact content-bearing snapshots, authorship-sensitive permissions, an age-safe execution strategy, and a unique one-shot operation key without writing or persisting Discord content.",
       inputSchema: deletionPlanInputSchema,
       outputSchema: toolOutputSchema,
-      title: "Plan Discord message deletion",
+      title: "Plan exact Discord message deletion",
     },
     safeToolHandler("plan_message_deletion", async (input: z.infer<typeof deletionPlanInputSchema>, context) => {
       const request = deletionRequest(input)
@@ -27969,7 +27980,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
       description: "Permanently delete only the exact messages in a matching reviewed plan after signed interactive confirmation, durable per-message coordination, one-shot reservation, pending content-free activity, non-retried age-safe execution, and exact 404 readback for every target.",
       inputSchema: deleteInputSchema,
       outputSchema: toolOutputSchema,
-      title: "Delete reviewed Discord messages",
+      title: "Execute reviewed Discord message deletion",
     },
     safeToolHandler("delete_messages", async (input: z.infer<typeof deleteInputSchema>, context) => {
       const request = deletionRequest(input)
@@ -29553,7 +29564,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
     description: "Review an exact Incoming webhook send or edit through a private connector credential. Select a channel or active thread. Review typed classic embeds, owned uploads and inline positions, or a separate passive Components V2 body. Sending can select a poll or username. Notification parsing is suppressed.",
     inputSchema: webhookCompositionPlanSchema, outputSchema: toolOutputSchema,
-    title: "Plan reviewed Discord webhook composition",
+    title: "Plan sending or editing rich content via an Incoming webhook",
   }, safeToolHandler("plan_webhook_composition", async (input, context) => {
     const selection = normalizeWebhookCompositionRequest(input), { authored } = selection
     if (!service.planWebhookComposition) throw new RangeError("Reviewed webhook composition is unavailable")
@@ -29564,7 +29575,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     annotations: NON_IDEMPOTENT_DESTRUCTIVE_ANNOTATIONS,
     description: "Apply one reviewed Incoming webhook send or edit. Signed confirmation binds the full selection. A fresh exact plan, durable reservation, pending content-free audit, one non-retried request, and independent exact readback surround the write. Reserved keys cannot be replayed.",
     inputSchema: webhookCompositionExecuteSchema, outputSchema: toolOutputSchema,
-    title: "Execute reviewed Discord webhook composition",
+    title: "Execute reviewed sending or editing of webhook content",
   }, safeToolHandler("execute_webhook_composition", async (input, context) => {
     const planComposition = service.planWebhookComposition?.bind(service)
     const executeComposition = service.executeWebhookComposition?.bind(service)
@@ -29913,7 +29924,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
       description: "Prepare a process-bound keyed plan to permanently delete one exact message authored by one privately managed Incoming webhook. Verifies credential-to-webhook identity, direct scoped channel identity, exact transient message content and metadata, the privacy boundary, a transient local review reason, and a unique one-shot operation key without writing or persisting message content.",
       inputSchema: webhookMessageDeletionPlanInputSchema,
       outputSchema: toolOutputSchema,
-      title: "Plan Discord webhook message deletion",
+      title: "Plan deletion of one message owned by a stored webhook",
     },
     safeToolHandler("plan_webhook_message_deletion", async (
       input: z.infer<typeof webhookMessageDeletionPlanInputSchema>,
@@ -29937,7 +29948,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
       description: "Permanently delete one exact privately credentialed Discord webhook message after a fresh matching content-bearing plan, signed interactive approval, durable webhook and message exclusion, a unique one-shot operation-key reservation, pending content-free activity, one non-retried mutation, and exact absence readback while confirming that the webhook credential remains valid. Credentials, credential paths, execution URLs, review reasons, and message content never enter durable records.",
       inputSchema: webhookMessageDeletionExecuteInputSchema,
       outputSchema: toolOutputSchema,
-      title: "Execute reviewed Discord webhook message deletion",
+      title: "Execute reviewed deletion of one stored-webhook message",
     },
     safeToolHandler("execute_webhook_message_deletion", async (
       input: z.infer<typeof webhookMessageDeletionExecuteInputSchema>,
@@ -30071,7 +30082,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
       description: "Prepare a process-bound keyed plan to create one Incoming webhook in a separately allowlisted direct guild channel. Reviews verified identity, the complete credential-redacted channel inventory, capacity, VIEW_CHANNEL and MANAGE_WEBHOOKS evidence, durable bearer-capability risks, privacy omissions, and a unique one-shot operation key without writing or exposing a credential. Explicit avatar selection uses the independent webhookAvatars capability and owned webhookAvatarRoots for a local static image or clear. It repeats full post-pending authority and file review, proves its own reservation last, and requires metadata-only response/readback agreement; no remote image, retry, rollback or per-message override is added.",
       inputSchema: webhookCreationPlanInputSchema,
       outputSchema: toolOutputSchema,
-      title: "Plan Discord webhook creation",
+      title: "Plan creation of an Incoming webhook",
     },
     safeToolHandler("plan_webhook_creation", async (
       input: z.infer<typeof webhookCreationPlanInputSchema>,
@@ -30095,7 +30106,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
       description: "Create one reviewed Discord Incoming webhook after a fresh matching plan, signed interactive approval, durable channel and guild-inventory exclusion, one-shot records, one non-retried mutation, strict response projection inside the REST boundary, exclusive exact-ID credential custody, and exact full-inventory readback. The created token, credential path, and execution URL never enter MCP data, diagnostics, logs, observability, or lifecycle records. Explicit avatar selection uses the independent webhookAvatars capability and owned webhookAvatarRoots for a local static image or clear. It repeats full post-pending authority and file review, proves its own reservation last, and requires metadata-only response/readback agreement; no remote image, retry, rollback or per-message override is added.",
       inputSchema: webhookCreationExecuteInputSchema,
       outputSchema: toolOutputSchema,
-      title: "Execute reviewed Discord webhook creation",
+      title: "Execute reviewed creation of an Incoming webhook",
     },
     safeToolHandler("execute_webhook_creation", async (
       input: z.infer<typeof webhookCreationExecuteInputSchema>,
@@ -30228,7 +30239,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
       description: "Prepare a process-bound keyed plan to rename or move one exact Incoming webhook between separately allowlisted direct channels in the same guild. Reviews verified identity, exact current and desired metadata, complete credential-redacted source and destination inventories, capacity, VIEW_CHANNEL and MANAGE_WEBHOOKS evidence, bearer-capability consequences, privacy omissions, and a unique one-shot operation key without writing. Explicit avatar selection uses the independent webhookAvatars capability and owned webhookAvatarRoots for a local static image or clear. It repeats full post-pending authority and file review, proves its own reservation last, and requires metadata-only response/readback agreement; no remote image, retry, rollback or per-message override is added.",
       inputSchema: webhookChangePlanInputSchema,
       outputSchema: toolOutputSchema,
-      title: "Plan Discord webhook change",
+      title: "Plan rename or move of an Incoming webhook",
     },
     safeToolHandler("plan_webhook_change", async (
       input: z.infer<typeof webhookChangePlanInputSchema>,
@@ -30254,7 +30265,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
       description: "Rename or move one reviewed Discord Incoming webhook after a fresh matching plan, signed interactive approval when a write is needed, durable source, target, destination, and guild-inventory exclusion, one-shot records, one non-retried mutation, strict credential-free response validation, and exact source and destination inventory readback. Explicit avatar selection uses the independent webhookAvatars capability and owned webhookAvatarRoots for a local static image or clear. It repeats full post-pending authority and file review, proves its own reservation last, and requires metadata-only response/readback agreement; no remote image, retry, rollback or per-message override is added.",
       inputSchema: webhookChangeExecuteInputSchema,
       outputSchema: toolOutputSchema,
-      title: "Execute reviewed Discord webhook change",
+      title: "Execute reviewed rename or move of an Incoming webhook",
     },
     safeToolHandler("execute_webhook_change", async (
       input: z.infer<typeof webhookChangeExecuteInputSchema>,
@@ -31247,7 +31258,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
       description: "Prepare a process-bound keyed plan for one complete Discord guild onboarding replacement. Verifies pinned identity, exact guild features and bot membership, complete bounded roles, continuity-stable channel evidence, trusted visible overwrites, emojis, current onboarding, MANAGE_GUILD and MANAGE_ROLES authority, zero-authority self-assignable roles, @everyone-visible channels, conservative enablement constraints, the COMMUNITY feature when enabling, exact current ID ownership, future-field safety, and a unique one-shot operation key without writing or persisting Discord content. Any role reference is unsafe when an obfuscated channel's overwrites are unavailable, while role-free replacements remain reviewable.",
       inputSchema: onboardingPlanInputSchema,
       outputSchema: toolOutputSchema,
-      title: "Plan reviewed Discord onboarding replacement",
+      title: "Plan guild onboarding replacement",
     },
     safeToolHandler("plan_onboarding_change", async (
       input: z.infer<typeof onboardingPlanInputSchema>,
@@ -31271,7 +31282,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
       description: "Replace one guild's complete Discord onboarding configuration only after a fresh matching plan and signed interactive approval. A real change reserves the one-shot operation key, records pending content-free evidence, sends one non-retried PUT with transport-only prompt placeholders, validates authoritative response IDs, and performs a fresh full readback. Valid divergence is reported as drift; ambiguous dispatch or evidence permanently blocks later same-guild writes in this process.",
       inputSchema: onboardingExecuteInputSchema,
       outputSchema: toolOutputSchema,
-      title: "Execute reviewed Discord onboarding replacement",
+      title: "Execute reviewed guild onboarding replacement",
     },
     safeToolHandler("execute_onboarding_change", async (
       input: z.infer<typeof onboardingExecuteInputSchema>,
@@ -40098,7 +40109,9 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     MCP_DISCOVERY_TOOL_NAME,
     {
       annotations: READ_ONLY_LOCAL_ANNOTATIONS,
-      description: "Search the configured GuildControl MCP tool catalog by English or curated Vietnamese, Korean, Japanese, Chinese, Spanish, French, German or Portuguese intent, capability, toolset, or exact risk. Curated lexical evidence is advisory and does not establish general translation or language identification. Unrecognized queries return no matches; omitted queries can browse an explicit filter. Recognized curated read-only intent restricts direct matches, while complete configured workflow companions can include another risk class. Reviewed workflows lead with the execute entry point because it prepares fresh evidence and requests signed review internally; exact tool-name searches remain exact. Results explain impact, workflow role, review requirements, companions, and the preferred next tool. In progressive mode, matching configured tools and their complete configured workflow companions become visible through a standard tools/list_changed notification with their original schemas and annotations. Discovery never contacts Discord, persists queries, grants execution authority or expands configured toolsets.",
+      description: config.mcpToolSurface === "focused"
+        ? "Find a configured Discord capability by outcome, risk, or toolset. Results show one choice per reviewed workflow with its available phases. Search one exact tool name to select that tool and replace the previous selection. Refresh tools/list when requested. Use full detail for the complete contract. Discovery is local and grants no authority."
+        : "Search configured Discord capabilities by English or supported multilingual intent, toolset, or risk. Exact names identify one tool. Outcome results recommend an entry point and identify its review companions. Progressive mode also exposes matching canonical tools and their configured workflow companions. Discovery is local and grants no authority.",
       inputSchema: discoverDiscordToolsInputSchema,
       outputSchema: toolOutputSchema,
       title: "Discover Discord tools",
@@ -40113,10 +40126,15 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
         ...input,
         ...(input.query ? { query: safeQuery } : {}),
       }, discoveryCatalog)
-      const summary = result.refreshToolsList
-        ? `Enabled ${result.newlyEnabledToolNames.length} exact Discord tools; refresh tools/list before calling one`
-        : `Discord tool discovery returned ${result.matches.length} of ${result.totalMatches} matches`
-      return toolResult(result, summary)
+      const summary = result.selectedToolName
+        ? `Selected ${result.selectedToolName}${result.refreshToolsList ? ". Refresh tools/list before calling it" : ""}`
+        : result.refreshToolsList
+          ? `Enabled ${result.newlyEnabledToolNames.length} exact Discord tools. Refresh tools/list before calling one`
+          : `Discord tool discovery returned ${result.matches.length} of ${result.totalMatches} matches`
+      const content = config.mcpToolSurface === "focused" && input.detail === "compact"
+        ? compactFocusedDiscovery(result, discoveryCatalog)
+        : result
+      return toolResult(content, summary)
     }, secrets, observability),
   )
 
@@ -40146,9 +40164,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     }, secrets, observability),
   )
 
-  if (options.catalogOnly === "demo") {
-    registerCatalogDemo(server)
-  } else if (options.catalogOnly) {
+  if (options.catalogOnly) {
     server.server.setRequestHandler("tools/call", () => (
       server.server.projectCallToolResult(catalogOnlyResult(), undefined)
     ))

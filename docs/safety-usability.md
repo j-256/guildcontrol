@@ -136,13 +136,13 @@ The reviewed exception binds the exact target channel or thread, visible mention
 
 ## Progressive discovery reduces catalog load but never authorizes a tool
 
-**Threat.** A very large initial tool catalog burdens operators and models, but treating a hidden tool as a security boundary would be unsafe because discovery state is presentation, not authorization.
+**Threat.** A large tool catalog burdens operators and models. Treating tool visibility as an authorization boundary can hide the need for runtime approval and exact policy checks.
 
-**Decision.** Generated policies use `tools.surface: "progressive"`. The always-visible discovery tool accepts ordinary outcome language and returns compact workflow guidance with impact, risk tier, policy requirements, Discord permissions, review requirements, companion tools, and a preferred next action. Revealing a match enables only the same canonical registration already allowed by `tools.toolsets` and emits the standard list-change notification.
+**Decision.** New setup uses `tools.surface: "focused"`. Outcome searches group reviewed phases into one result. Searching again for an exact configured name advertises that canonical tool and replaces the previous selection. The server emits the standard list-change notification.
 
-**Usability treatment.** Reviewed workflows identify the execute tool as the normal entry point. Exact-name searches retain complete schemas, while ordinary outcome searches rank likely workflows and their audit, preview, plan, execute, or verify companions. Packaged documentation search remains available without a credential or Discord request.
+**Usability treatment.** Focused search identifies plan, execute, and receipt-verification phases. The canonical tool retains its own schema, risk annotations, and approval identity. Packaged documentation search remains available throughout.
 
-**Residual risk and recovery.** Some hosts do not refresh tool lists reliably. Use `tools.surface: "full"` for those hosts. Full mode increases presentation size but does not widen policy or Discord authority.
+**Residual risk and recovery.** Use `tools.surface: "full"` for hosts with a fixed tool list. Use `progressive` when a refresh-capable host needs several tools visible together. All surfaces enforce the same policy and Discord authority checks.
 
 ## Reviewed execution starts with intent, not an internal digest
 
@@ -256,7 +256,7 @@ Collapsing one gate because another exists would create a confused-deputy path. 
 
 ## Choosing modes by operating environment
 
-For a human-supervised local setup, use progressive discovery, integrated configuration or recipe review, execute-first MCP review, and `reviewed` mentions only where occasional notifications are expected. Use parent-thread inheritance only for the exact message workflows that should follow active conversations.
+For a human-supervised local setup, use focused discovery, integrated configuration or recipe review, execute-first MCP review, and `reviewed` mentions only where occasional notifications are expected. Use parent-thread inheritance only for the exact message workflows that should follow active conversations.
 
 For unattended automation, prefer explicit exact read allowlists, full or progressive discovery according to host support, detached plan and digest-bound execution where an independent review system exists, `allowlist` or `disabled` mentions, exact thread scope, and caller-retained operation keys.
 

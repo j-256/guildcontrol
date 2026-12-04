@@ -70,11 +70,13 @@ export const MCP_ALWAYS_AVAILABLE_TOOL_NAMES = Object.freeze([
 ] as const)
 
 export const MCP_TOOL_SURFACES = [
+  "focused",
   "full",
   "progressive",
 ] as const
 
 export type McpToolSurface = typeof MCP_TOOL_SURFACES[number]
+export const DEFAULT_SETUP_TOOL_SURFACE = "focused" satisfies McpToolSurface
 
 export const MCP_TOOLSET_NAMES = [
   "broadcast-messages",

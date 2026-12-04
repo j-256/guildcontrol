@@ -353,7 +353,7 @@ test("configuration init creates a read-only preset and enforces required channe
     messageWrites: "exact",
     reads: "inherit",
   })
-  assert.equal(observer.document.tools.surface, "progressive")
+  assert.equal(observer.document.tools.surface, "focused")
   assert.equal(JSON.stringify(observer).includes(TOKEN), false)
 
   const fileCredential = await initializeConnectorConfigFile({
