@@ -4,6 +4,8 @@
 
 Give your AI assistant a specific job in Discord. Let it publish release notes in one channel on one server, or review who would gain or lose access before moving a channel into a staff category. GuildControl runs locally through a bot you control and works with MCP hosts such as Claude Code and Codex.
 
+**Try it before installing a bot.** Who would gain access if `#staff` inherited the Community category's permissions? In [GuildControl on Glama](https://glama.ai/mcp/servers/j-256/guildcontrol), open the Inspector, leave the environment empty, and run `demo_channel_visibility` with its defaults. Then switch the destination to **Staff archive** and compare. The preview uses an invented guild. [Run the sample locally or connect your own server](docs/getting-started.md#try-the-sample-guild)
+
 ## What you can change
 
 | Task | How it works |

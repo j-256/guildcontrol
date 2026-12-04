@@ -285,6 +285,12 @@ The protected recovery job checks that its execution ref is a distinct recovery 
 
 Approve the `release` environment only after reviewing the recovery commit, audit tag, original release tag and commit, failed run ID and logs, retained artifact, and repository-level immutable-Releases setting. If the prior evidence is unavailable or fails any binding, or if public state is mutable or mismatched, do not weaken recovery validation. Publish a corrected semantic version instead.
 
+## Glama Inspector demo
+
+Build the release source with `npm ci --ignore-scripts` and `npm run build`. Set the Glama Dockerfile command to `["mcp-proxy", "--", "node", "dist/bin.js", "catalog", "--demo"]`. Leave the startup environment schema empty (`{"type":"object","properties":{}}`) and placeholder values at `{}`. Verify the built commit matches the release tag.
+
+In the Inspector, run `demo_channel_visibility` with empty arguments. Confirm that `@everyone` gains access, then select **Staff archive** and confirm that the role still lacks access. The production tool schemas should also appear, and calling `list_channels` should return `CATALOG_ONLY`. Use plain `catalog --check` for the production contract fingerprint.
+
 ## Independent verification
 
 Verify the immutable GitHub Release, download its exact assets, verify each local asset against GitHub's Release attestation, and check the checksum manifest:

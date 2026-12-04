@@ -199,6 +199,7 @@ export interface DiscordCatalogSnapshot {
 }
 
 export interface DiscordCatalogRunOptions {
+  demo?: boolean
   stderr?: Pick<NodeJS.WriteStream, "write">
   stdin?: Readable
   stdout?: Writable
@@ -488,9 +489,9 @@ function assertCatalogOnlyResult(result: CallToolResult): void {
   )
 }
 
-export function createDiscordCatalogServer(): McpServer {
+export function createDiscordCatalogServer(options: Pick<DiscordCatalogRunOptions, "demo"> = {}): McpServer {
   const server = createGuildControlServer({
-    catalogOnly: true,
+    catalogOnly: options.demo ? "demo" : true,
     config: CATALOG_CONFIG,
     environment: CATALOG_ENVIRONMENT,
     gateway: catalogGateway(),
@@ -814,7 +815,7 @@ export async function checkDiscordCatalog(): Promise<DiscordCatalogCheckReport> 
 
 export function runGuildControlCatalog(options: DiscordCatalogRunOptions = {}) {
   const stderr = options.stderr || process.stderr
-  const handle = serveStdio(createDiscordCatalogServer, {
+  const handle = serveStdio(() => createDiscordCatalogServer(options), {
     onerror() {
       stderr.write("[mcp] Catalog transport error\n")
     },
@@ -823,6 +824,7 @@ export function runGuildControlCatalog(options: DiscordCatalogRunOptions = {}) {
       options.stdout || process.stdout,
     ),
   })
-  stderr.write("[mcp] GuildControl MCP credential-free catalog stdio server ready\n")
+  const mode = options.demo ? "catalog with sample guild" : "catalog"
+  stderr.write(`[mcp] GuildControl MCP credential-free ${mode} stdio server ready\n`)
   return handle
 }
