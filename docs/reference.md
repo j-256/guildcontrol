@@ -4048,7 +4048,24 @@ The existing `plan_attachment_message` and `execute_attachment_message` tools ac
 
 `limits.attachmentMaxBytes` is a local policy ceiling bounded by 10 MiB. In the collection branch it limits the combined selected bytes, rather than multiplying the allowance per file. This conservative envelope is distinct from Discord's documented default per-file allowance and whole-request limit. Upload names retain the local filename bound; compatibility-normalized lowercase filename collisions and duplicate canonical paths are refused. A filename prefix can affect Discord presentation, but GuildControl does not certify its rendering. The upload has no caller-selected MIME type, spoiler flag, attachment title, component, sticker, poll, or arbitrary attachment ID.
 
-To send an announcement with embeds and multiple files, include both `files` and `embeds` in the same request. The embeds use the [guild rich embed layout](#guild-rich-embed-links-and-media), including title and author links, images, thumbnails, and footer icons. Enable `capabilities.embedMessages` and `scopes.embedMessageChannelIds` for the same effective target, grant `Embed Links`, and allow each authored HTTP(S) destination in `scopes.embedMessageOrigins`. Attachments are available as files on the message. Embed media that references an uploaded file through `attachment://` is unsupported.
+To send an announcement with embeds and multiple files, include both `files` and `embeds` in the same request. The embeds use the [guild rich embed layout](#guild-rich-embed-links-and-media), including title and author links, images, thumbnails, and footer icons. Enable `capabilities.embedMessages` and `scopes.embedMessageChannelIds` for the same effective target, grant `Embed Links`, and allow each authored HTTP(S) destination in `scopes.embedMessageOrigins`. To display one uploaded image inside an embed, set `inlineImage.embedIndex` to its zero-based position and `inlineImage.filename` to the exact upload name. Supply a valid embed and omit its `imageUrl`. The selected filename must begin with an ASCII letter or digit and contain only letters, digits, dots, underscores, or hyphens. Supported extensions are JPG, JPEG, PNG, GIF, and WebP. The upload reference requires no external origin entry.
+
+For example, place a diagram and release notes in a configured attachment root and use the following `plan_attachment_message` request.
+
+```json
+{
+  "channelId": "200000000000000001",
+  "operationKey": "release-announcement-milestone-01",
+  "embeds": [{ "title": "Release overview" }],
+  "files": [
+    { "filePath": "/srv/announcements/diagram.png", "description": "Diagram of the new layout" },
+    { "filePath": "/srv/announcements/notes.pdf" }
+  ],
+  "inlineImage": { "embedIndex": 0, "filename": "diagram.png" }
+}
+```
+
+Replace the example channel ID and paths with your own. Review the diagram's filename and embed position, then execute the same request with the plan digest. GuildControl sends the diagram as the main image and the PDF as another attachment. In both Discord observations it checks the image against the selected attachment's channel, ID, and filename. Missing or inconsistent evidence leaves the send uncertain. This check uses returned metadata and does not establish client rendering or image byte integrity.
 
 1. Place the intended files inside a dedicated configured root, each owned by the connector user with one hard link.
 2. Call `plan_attachment_message` with one exact channel, the selected request shape and a unique operation key.
@@ -4066,7 +4083,7 @@ The legacy single-file branch retains its existing reply and notification policy
 
 Operation receipts and activity omit raw keys, paths, filenames, descriptions, captions, embeds, embed URLs, bytes, digests of file content, and attachment URLs. Reserved keys remain spent after failure or uncertainty. Collection ambiguity, malformed success, mismatched readback, numeric HTTP 408 or 429, and post-dispatch recording failures require operator review; no rollback or automatic replay occurs. The standard receipt can be completed before terminal activity recording, so a terminal activity failure can leave a completed receipt and released coordinator claim. This is not a new durable outcome guard or permission to repeat a write. A fresh independent intent needs a new reviewed operation key.
 
-Discord's [file-upload reference](https://docs.discord.com/developers/reference#uploading-files) and [Create Message reference](https://docs.discord.com/developers/resources/message#create-message), checked on 2026-11-17, document multipart slots, attachment metadata, nonce behavior and request limits. Offline multipart serialization establishes the selected local envelope's headroom; live Unicode filename handling, preview generation and target upload entitlement remain unverified. Remote files, inline embed attachment references, rich attachment edits, multi-file private messages, and larger upload allowances remain separate gaps. Ordinary existing-message attachment sets use the [separate reviewed edit workflow](#reviewed-existing-message-attachment-edits).
+Discord's [file-upload reference](https://docs.discord.com/developers/reference#uploading-files) and [Create Message reference](https://docs.discord.com/developers/resources/message#create-message), checked on 2026-11-17, document multipart slots, attachment metadata, nonce behavior and request limits. Offline multipart serialization establishes the selected local envelope's headroom; live Unicode filename handling, preview generation and target upload entitlement remain unverified. Remote files, multiple inline images, uploaded thumbnails and icons, rich attachment edits, multi-file private messages, and larger upload allowances remain separate gaps. Ordinary existing-message attachment sets use the [separate reviewed edit workflow](#reviewed-existing-message-attachment-edits).
 
 ## Reviewed existing-message attachment edits
 

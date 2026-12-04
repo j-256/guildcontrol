@@ -235,13 +235,14 @@ test("provider local identities require each independent source, own required ev
     bad([{ ...file, file: { ...image, ...field } }])
   }
   for (const field of [{ flags: 1 }, { ephemeral: true }, { is_spoiler: "yes" }, { flags: 8, is_spoiler: false }, { description: null }, { width: -1 }, { application: {} }, { clip_participants: [] }, { unknown: 1 }]) bad([file], [{ ...meta, ...field }])
-  for (const url of [cdn + "#", cdn + "?", cdn + "?ex=00000001", cdn + "?ex=00000001&is=00000002&hm=" + sig, cdn + "?ex=0001&is=0000&hm=" + sig, signed + "&hm=" + sig, signed.replace("hm=", "h%6d="), signed.replace(sig, "A".repeat(64)), cdn.replace("cdn.discordapp.com", "cdn.discordapp.com:443"), cdn.replace("cdn.", "user@cdn."), cdn.replace("/100/", "/101/"), cdn.replace("/201/", "/202/"), cdn.replace("/attachments/", "/other/../attachments/"), cdn.replace("review.png", "%72eview.png"), cdn.replace("review.png", "review.png%2f"), cdn.replace("cdn.", "evil."), cdn.replace("https:", "http:"), "attachment://other.png"]) {
+  for (const url of [cdn + "#", cdn + "?", cdn + "?ex=00000001", cdn + "?ex=00000001&is=00000002&hm=" + sig, cdn + "?ex=0001&is=0000&hm=" + sig, signed + "&&", signed + "&hm=" + sig, signed.replace("hm=", "h%6d="), signed.replace(sig, "A".repeat(64)), cdn.replace("cdn.discordapp.com", "cdn.discordapp.com:443"), cdn.replace("cdn.", "user@cdn."), cdn.replace("/100/", "/101/"), cdn.replace("/201/", "/202/"), cdn.replace("/attachments/", "/other/../attachments/"), cdn.replace("review.png", "%72eview.png"), cdn.replace("review.png", "review.png%2f"), cdn.replace("cdn.", "evil."), cdn.replace("https:", "http:"), "attachment://other.png"]) {
     bad([{ ...file, file: { ...image, url } }])
     bad([file], [{ ...meta, url }])
   }
   bad([file], [{ ...meta, url: "attachment://review.png" }])
   const rotated = cdn + "?is=00000003&ex=00000004&hm=" + "e".repeat(64)
   const snap = (url: string) => snapshotComponentMediaResponse([{ ...file, file: { ...image, url } }], [{ ...meta, url }], "100")
+  assert.deepEqual(componentMediaResponseWitness(snap(signed + "&")), componentMediaResponseWitness(snap(signed)))
   assert.deepEqual(componentMediaResponseWitness(snap(rotated)), componentMediaResponseWitness(snap(signed)))
   const good = snapshotComponentMediaResponse([{ ...file, file: { ...image, url: "attachment://review.png" }, name: null, size: null }, gallery], [meta], "100")
   assert.deepEqual(componentMediaResponseView(good).occurrences.map(item => item.attachmentId), ["201", "201"])

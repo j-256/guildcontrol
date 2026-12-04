@@ -527,7 +527,7 @@ test("audited local-file collection migration retains partial publication bounda
     assert.match(mapping.instruction, /fresh bytes after pending audit/u)
     assert.match(mapping.instruction, /suppresses notifications and creates no reply/u)
     assert.match(mapping.instruction, /optional authored embeds/u)
-    assert.match(mapping.instruction, /Inline attachment references/u)
+    assert.match(mapping.instruction, /inlineImage to its zero-based embedIndex and exact upload filename/u)
     assert.match(mapping.instruction, /CDN byte integrity and rendering remain unclaimed/u)
     assert.match(mapping.instruction, /editing, retention/u)
   }

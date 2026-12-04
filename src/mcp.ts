@@ -2496,13 +2496,26 @@ const channelFilePublicationFields = {
   })).min(1).max(DISCORD_LIMITS.channelMessageFiles),
   operationKey: attachmentMessageFields.operationKey,
 }
+const channelFileInlineImageFields = {
+  ...channelFilePublicationFields,
+  embeds: guildRichEmbedLayoutInputSchema,
+  inlineImage: z.strictObject({
+    embedIndex: z.number().int().min(0).max(GUILD_RICH_EMBED_LIMITS.embeds - 1),
+    filename: attachmentFilenameSchema.regex(/^[A-Za-z0-9][A-Za-z0-9._-]*\.(?:[Pp][Nn][Gg]|[Jj][Pp][Ee]?[Gg]|[Gg][Ii][Ff]|[Ww][Ee][Bb][Pp])$/u),
+  }).describe("Display this exact selected upload in the zero-based authored embed without an imageUrl"),
+}
 const attachmentMessagePlanInputSchema = z.union([
   z.strictObject(channelFilePublicationFields),
+  z.strictObject(channelFileInlineImageFields),
   z.strictObject(attachmentMessageFields).superRefine(attachmentMessageRules),
 ])
 const attachmentMessageExecuteInputSchema = z.union([
   z.strictObject({
     ...channelFilePublicationFields,
+    planDigest: z.string().regex(REVIEWED_PLAN_DIGEST_PATTERN).optional(),
+  }),
+  z.strictObject({
+    ...channelFileInlineImageFields,
     planDigest: z.string().regex(REVIEWED_PLAN_DIGEST_PATTERN).optional(),
   }),
   z.strictObject({
@@ -22715,6 +22728,7 @@ function attachmentMessageRequest(
     return {
       channelId: input.channelId,
       ...(input.content === undefined ? {} : { content: input.content }),
+      ...("inlineImage" in input ? { inlineImage: input.inlineImage } : {}),
       ...(input.embeds === undefined ? {} : { embeds: input.embeds as NonNullable<ChannelFilePublicationRequest["embeds"]> }),
       files: input.files.map(file => ({
         filePath: file.filePath,
@@ -22795,6 +22809,7 @@ function attachmentMessageConfirmationMessage(
         `Stable bounded read: ${file.stableRead}`,
       ]),
       `Message content: ${JSON.stringify(plan.target.content)}`,
+      ...(plan.target.inlineImage ? [`Inline image for embed index ${plan.target.inlineImage.embedIndex}: ${JSON.stringify(plan.target.inlineImage.filename)}`] : []),
       ...(plan.target.embeds ? [`Authored embeds: ${JSON.stringify(plan.target.embeds)}`] : []),
       "All notification parsing is suppressed; this files branch creates no reply",
       `Required bot permissions: ${plan.permission.requiredPermissionNames.join(", ")}`,
@@ -36213,8 +36228,9 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
         return toolResult(result, result.reason, { isError: true })
       }
       if ("files" in request && request.embeds) {
-        const { embedLayout } = normalizeChannelFilePublicationRequest(request)
-        if ("file" in plan || stableString(plan.target.embeds) !== stableString(embedLayout?.embeds)) {
+        const { embedLayout, inlineImage } = normalizeChannelFilePublicationRequest(request)
+        if ("file" in plan || stableString(plan.target.embeds) !== stableString(embedLayout?.embeds)
+          || stableString(plan.target.inlineImage ?? null) !== stableString(inlineImage ?? null)) {
           throw new RangeError("Discord attachment confirmation is missing the exact authored embeds")
         }
       }

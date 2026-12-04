@@ -1,3 +1,4 @@
+import { composeChannelFileInlineImage, inlineImageMime, type ChannelFileInlineImage } from "./channel-file-inline-image.js"
 import { projectWebhookThreadExistingMessage, webhookThreadEditBody, type WebhookThreadMessageEditInput } from "./webhook-thread-message-change.js"
 import { webhookThreadId, webhookThreadPublicationBody, projectWebhookPublicationMessage, projectWebhookPublicationThread, invalidWebhookThreadEvidence, type ExecuteWebhookThreadPublicationInput } from "./webhook-thread-publication.js"
 import { assertGuildFeatureId, guildFeatureBody, projectGuildFeatureEvidence, GUILD_FEATURE_LIMITS, type GuildFeatureGuildEvidence, type ModifyGuildFeaturesInput } from "./guild-features.js"
@@ -1604,6 +1605,7 @@ export interface PollVoterPageOptions extends RequestOptions {
 }
 
 export interface CreateChannelFileMessageInput {
+  inlineImage?: ChannelFileInlineImage
   content?: string
   embeds?: readonly DiscordGuildRichEmbed[]
   files: readonly { bytes: Uint8Array; filename: string; description?: string }[]
@@ -8399,7 +8401,7 @@ function snapshotChannelFileMessageInput(value: CreateChannelFileMessageInput): 
       }
       return result
     }
-    const input = ownData(value, ["files", "nonce"], ["content", "embeds"])
+    const input = ownData(value, ["files", "nonce"], ["content", "embeds", "inlineImage"])
     if (utilTypes.isProxy(input.files) || !Array.isArray(input.files) || Object.getPrototypeOf(input.files) !== Array.prototype) throw new RangeError()
     const length = Object.getOwnPropertyDescriptor(input.files, "length")?.value as unknown
     if (typeof length !== "number" || !Number.isSafeInteger(length) || length < 1
@@ -8450,11 +8452,15 @@ function snapshotChannelFileMessageInput(value: CreateChannelFileMessageInput): 
     }
     const embeds = Object.hasOwn(input, "embeds") ? captureGuildRichEmbedValue(input.embeds) : undefined
     if (Object.hasOwn(input, "embeds")) assertCompiledGuildRichEmbedLayout(embeds)
+    const inline = Object.hasOwn(input, "inlineImage")
+      ? composeChannelFileInlineImage(input.inlineImage, embeds as readonly DiscordGuildRichEmbed[] | undefined, files, (content ?? "") as string)
+      : undefined
     return {
       files,
       nonce: input.nonce,
+      ...(inline ? { inlineImage: inline.selected } : {}),
       ...(content ? { content: content as string } : {}),
-      ...(embeds === undefined ? {} : { embeds: embeds as readonly DiscordGuildRichEmbed[] }),
+      ...(embeds === undefined ? {} : { embeds: inline?.wire ?? embeds as readonly DiscordGuildRichEmbed[] }),
     }
   } catch {
     throw new RangeError("Discord channel file message input is invalid")
@@ -18516,7 +18522,10 @@ export class DiscordClient {
     }
     const form = new FormData()
     form.set("payload_json", JSON.stringify(payload))
-    for (const [index, file] of snapshot.files.entries()) form.set(`files[${index}]`, new Blob([file.bytes]), file.filename)
+    for (const [index, file] of snapshot.files.entries()) {
+      const type = snapshot.inlineImage?.filename === file.filename ? inlineImageMime(file.filename) : ""
+      form.set(`files[${index}]`, new Blob([file.bytes], { type }), file.filename)
+    }
     return this.#request("create_channel_file_message", `/channels/${channelId}/messages`, {
       ...options,
       automaticRateLimitRetry: false,
