@@ -42,7 +42,7 @@ const DISCORD_COORDINATION_LIFECYCLE = Object.freeze([
   Object.freeze({
     outcome: "claim-or-signal",
     rule: "Use one conventional own reaction as a visible aggregate signal, never as authenticated identity or authorization",
-    tools: Object.freeze(["add_reaction", "add_reactions"]),
+    tools: Object.freeze(["add_reactions"]),
   }),
   Object.freeze({
     outcome: "respond",
@@ -67,7 +67,7 @@ const DISCORD_COORDINATION_LIFECYCLE = Object.freeze([
   Object.freeze({
     outcome: "close-or-escalate",
     rule: "Post an attributed exact reply and add one optional aggregate status signal; notify only deliberately configured exact users",
-    tools: Object.freeze(["send_message", "add_reaction"]),
+    tools: Object.freeze(["send_message", "add_reactions"]),
   }),
 ])
 

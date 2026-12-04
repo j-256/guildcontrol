@@ -224,13 +224,8 @@ test("tool discovery normalizes safe variants while rejecting weak multi-term ma
   assert.deepEqual(weak.matches, [])
 })
 
-test("tool discovery distinguishes one reaction from an additive reaction set", () => {
+test("tool discovery finds the shared reaction tool for an additive reaction set", () => {
   const catalog = createDiscordToolDiscoveryCatalog([
-    trackedTool({
-      description: "Add one own Discord reaction",
-      name: "add_reaction",
-      title: "Add one reaction",
-    }),
     trackedTool({
       description: "Add an ordered unique set of own Discord reactions",
       name: "add_reactions",
@@ -333,7 +328,7 @@ test("tool access manifest classifies every tool and binds reviewed companions",
     manifest.entries.length,
     Object.keys(MCP_TOOL_CATALOG).length + MCP_ALWAYS_AVAILABLE_TOOL_NAMES.length,
   )
-  assert.equal(manifest.entries[0]?.name, "add_reaction")
+  assert.equal(manifest.entries[0]?.name, "add_reactions")
   assert.equal(
     manifest.entries.some(({ name }) => name === MCP_DISCOVERY_TOOL_NAME),
     true,
@@ -755,15 +750,11 @@ test("tool readiness distinguishes static setup, credentials, and live proof", (
     ["$.readScope.channelIds", "$.readScope.guildIds"],
   )
   assert.deepEqual(
-    byName.get("add_reaction")?.requirements.discord.conditions,
+    byName.get("add_reactions")?.requirements.discord.conditions,
     [{
       case: "reaction-not-already-present",
       permissions: ["ADD_REACTIONS"],
     }],
-  )
-  assert.deepEqual(
-    byName.get("add_reactions")?.requirements,
-    byName.get("add_reaction")?.requirements,
   )
   assert.deepEqual(
     byName.get("list_archived_threads")?.requirements.discord,

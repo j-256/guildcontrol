@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto"
 
-import { CONNECTOR_VERSION } from "./constants.js"
+import { CONNECTOR_VERSION, MCP_DISCOVERY_SUMMARY } from "./constants.js"
 import { ConfigurationError } from "./errors.js"
 import {
   resolveExclusivePrivateFile,
@@ -307,6 +307,7 @@ export function renderOnboardHtml(value: OnboardReport): string {
       <div class="proof" role="listitem"><strong>stdio passed</strong><span>${report.smoke.toolCount} tools negotiated</span></div>
       <div class="proof" role="listitem"><strong>Read only</strong><span>Server observer preset</span></div>
     </div>
+    <p>${escapeHtml(MCP_DISCOVERY_SUMMARY)}</p>
     <p class="meta"><strong>Evidence digest:</strong> <code>${escapeHtml(report.onboardDigest)}</code></p>
   </header>
   <div class="rail-wrap">

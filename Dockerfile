@@ -37,4 +37,4 @@ COPY --chown=node:node docs/comparison.md docs/getting-started.md docs/limitatio
 
 USER node
 ENTRYPOINT ["node", "--optimize-for-size", "dist/cli.js"]
-CMD ["catalog"]
+CMD ["catalog", "--demo"]

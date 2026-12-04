@@ -50,6 +50,7 @@ import {
   DISCORD_SNOWFLAKE_PATTERN,
   DISCORD_TOKEN_ENVIRONMENT_PATTERN,
   MCP_ALWAYS_AVAILABLE_TOOL_NAMES,
+  MCP_DISCOVERY_SUMMARY,
   MCP_DISCOVERY_TOOL_NAME,
   MCP_TOOLSET_NAMES,
   type McpToolsetName,
@@ -1527,7 +1528,7 @@ export async function diagnoseConnector(
     checks.push(check(
       DOCTOR_CHECK_IDS.toolSurface,
       "pass",
-      `MCP tool surface is ${config.mcpToolSurface} with ${config.mcpToolsets.size} of ${MCP_TOOLSET_NAMES.length} risk-separated toolsets and ${selectedCanonicalMcpToolNames(config.mcpToolsets).length} canonical tools`,
+      `MCP tool surface is ${config.mcpToolSurface} with ${config.mcpToolsets.size} of ${MCP_TOOLSET_NAMES.length} risk-separated toolsets and ${selectedCanonicalMcpToolNames(config.mcpToolsets).length} canonical tools. ${MCP_DISCOVERY_SUMMARY}`,
     ))
     const toolAccessManifest = createMcpToolAccessManifest(config.mcpToolsets)
     const toolAccessStages = Object.entries(toolAccessManifest.stageCounts)
@@ -4813,7 +4814,6 @@ async function inspectSmokeClient(
   const interactionAnnotations = [
     ["send_message", false, true],
     ["signal_command_processing", false, false],
-    ["add_reaction", false, true],
     ["add_reactions", false, true],
     ["edit_own_message", true, true],
     ["remove_own_reaction", true, true],

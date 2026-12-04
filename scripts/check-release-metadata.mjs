@@ -1278,7 +1278,7 @@ async function checkContainerSource(packageJson) {
     "COPY --chown=node:node docs/comparison.md docs/getting-started.md docs/limitations.md docs/migration.md docs/reference.md docs/releasing.md docs/safety-usability.md ./docs/",
     "USER node",
     "ENTRYPOINT [\"node\", \"--optimize-for-size\", \"dist/cli.js\"]",
-    "CMD [\"catalog\"]",
+    "CMD [\"catalog\", \"--demo\"]",
   ]) {
     invariant(dockerfile.includes(required), `Dockerfile is missing ${required}`)
   }

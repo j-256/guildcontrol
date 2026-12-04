@@ -41,14 +41,14 @@ const query = z.string().min(1).max(CANDIDATE_LIMITS.query).regex(/^(?!\s*[#@]*[
   utf16Bound(CANDIDATE_LIMITS.query),
 )
 export const guildResourceCandidateInputSchema = z.strictObject({
-  guildId: id,
+  guildId: id.describe("Exact guild to search for candidate IDs."),
   query: query.describe("The connector trims and applies NFC normalization. Non-ID member prefixes must have at least two UTF-16 code units after normalization and removal of leading sigils."),
   kinds: z.array(z.enum(RESOURCE_KINDS)).min(1).max(RESOURCE_KINDS.length).refine(unique).meta({
     uniqueItems: true,
-  }).optional(),
-  limit: z.number().int().min(1).max(CANDIDATE_LIMITS.output).optional(),
-  memberLimit: memberLimit.optional(),
-  parentChannelIds: parentIds.optional(),
+  }).optional().describe("Resource kinds to include. Defaults to channels and roles."),
+  limit: z.number().int().min(1).max(CANDIDATE_LIMITS.output).optional().describe("Maximum candidates to return across the selected kinds."),
+  memberLimit: memberLimit.optional().describe("Bound on the member lookup window. Supply only when searching members."),
+  parentChannelIds: parentIds.optional().describe("Exact parent channels to search for active threads. Supply only when searching threads."),
 }).refine((input) => {
   try {
     normalizeFindGuildResourcesRequest(input)

@@ -6,7 +6,7 @@ Use this guide to list the channels your bot can see in one Discord server. Guid
 
 Open [GuildControl on Glama](https://glama.ai/mcp/servers/j-256/guildcontrol) in the Inspector with the environment fields empty. In **Tools**, select `demo_channel_visibility` and run it with `{}`. In the sample, syncing `#staff` to **Community** lets members with only `@everyone` see the channel. Staff retain access. Choose **Staff archive** to see which rule keeps the channel private, or switch the channel to `#welcome` to see who would lose access.
 
-To run the same preview locally, launch `guildctl catalog --demo` in a stdio MCP host. The sample runs offline. Launch `guildctl catalog` to inspect the complete production contract. To inspect your own Discord server, follow the setup below. For a live move preview, see [reviewed channel move and destination permission sync](reference.md#reviewed-channel-move-and-destination-permission-sync).
+To run the same preview locally, launch `guildctl catalog --demo` in a stdio MCP host. Every production tool is listed with its schema and approval annotations. For an example of reviewed server setup, inspect `list_channels`, then `plan_guild_scaffold`, `execute_guild_scaffold`, and `verify_guild_scaffold`. They show how to inventory a server, review proposed roles and channels, approve creation, and check the result. Only the sample executes in the Inspector. Launch `guildctl catalog` to inspect the complete production contract. To inspect your own Discord server, follow the setup below. For a live move preview, see [reviewed channel move and destination permission sync](reference.md#reviewed-channel-move-and-destination-permission-sync).
 
 ## Before you begin
 

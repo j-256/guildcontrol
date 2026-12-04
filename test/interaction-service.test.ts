@@ -1357,7 +1357,7 @@ test("reaction validates one emoji, verifies the target, and journals no emoji c
 
 test("reaction sets validate every logical emoji before reading or writing", async () => {
   for (const emojis of [
-    ["🔥"],
+    [],
     Array.from({ length: REACTION_LIMITS.addSetEmojis + 1 }, () => "🔥"),
     ["🔥", "not-an-emoji"],
     ["🔥", "🔥"],

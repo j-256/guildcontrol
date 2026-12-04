@@ -109,7 +109,7 @@ function validConfig(): object {
     architecture: "amd64",
     config: {
       ArgsEscaped: true,
-      Cmd: ["catalog"],
+      Cmd: ["catalog", "--demo"],
       Entrypoint: [
         "node",
         "--optimize-for-size",

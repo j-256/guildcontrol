@@ -11,7 +11,7 @@ const TOKEN = "INDEPENDENT_MCP_SECRET_CANARY_000000000000"
 const DISCOVERY = "discover_discord_tools"
 const INITIAL_TOOLS = [DISCOVERY, "search_guildcontrol_docs"]
 
-type Discovery = { matches: Array<{ name: string; risk: string; toolset: string; role?: string; review?: string; companions?: Record<string, string[]>; annotations?: Record<string, unknown>; inputSchema?: Record<string, unknown> }>; newlyEnabledToolNames: string[]; totalMatches: number; refreshToolsList: boolean; queryEvidence?: Record<string, unknown> }
+type Discovery = { matches: Array<{ name: string; risk: string; toolset: string; role?: string; review?: string; administrationPlans?: string[]; companions?: Record<string, string[]>; annotations?: Record<string, unknown>; inputSchema?: Record<string, unknown> }>; newlyEnabledToolNames: string[]; totalMatches: number; refreshToolsList: boolean; queryEvidence?: Record<string, unknown> }
 
 function stdioTransport(input: PassThrough, output: PassThrough): Transport {
   const buffer = new ReadBuffer()
@@ -332,10 +332,10 @@ test("focused MCP discovery distinguishes webhook and member outcomes", async co
     ["rename a webhook", "execute_webhook_change"],
     ["send an embed with a webhook", "execute_webhook_composition"],
     ["delete a webhook message", "execute_webhook_message_deletion"],
-    ["search members by username prefix", "search_guild_members"],
-    ["browse a page of guild members", "list_guild_members"],
+    ["search members by username prefix", "query_guild_members"],
+    ["browse a page of guild members", "query_guild_members"],
     ["export members to JSON with role IDs", "export_guild_members"],
-    ["add one reaction to a message", "add_reaction"],
+    ["add one reaction to a message", "add_reactions"],
     ["add multiple reactions to a message", "add_reactions"],
     ["delete messages", "delete_messages"],
     ["execute the message deletion plan", "delete_messages"],
@@ -349,6 +349,19 @@ test("focused MCP discovery distinguishes webhook and member outcomes", async co
     const result = await focused.discover({ query, limit: 1 })
     assert.equal(result.matches[0]?.name, expected, query)
     assert.equal(result.refreshToolsList, false, query)
+  }
+  const administration = await focused.discover({ query: "preview the webhook rename", limit: 1 })
+  assert.deepEqual(administration.matches[0]?.administrationPlans, ["plan_webhook_creation", "plan_webhook_change"])
+  const publishing = await focused.discover({ query: "review webhook composition", limit: 1 })
+  assert.equal(publishing.matches[0]?.administrationPlans, undefined)
+  for (const [oldName, replacement] of [
+    ["add_reaction", "add_reactions"], ["search_guild_members", "query_guild_members"],
+  ]) {
+    const selected = await focused.discover({ query: oldName })
+    assert.equal(selected.matches[0]?.name, replacement)
+    const advertised = await focused.client.listTools(undefined, { cacheMode: "refresh" })
+    assert.ok(advertised.tools.some(tool => tool.name === replacement))
+    assert.ok(!advertised.tools.some(tool => tool.name === oldName))
   }
   const noVerifier = await focused.discover({ query: "verify message deletion" })
   assert.deepEqual(noVerifier.matches, [])

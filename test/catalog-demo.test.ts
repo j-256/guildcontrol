@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import test from "node:test"
 import { Client, InMemoryTransport } from "@modelcontextprotocol/client"
-import { createDiscordCatalogServer } from "../src/catalog.js"
+import { createDiscordCatalogServer, inspectDiscordCatalog } from "../src/catalog.js"
 import { parseCliArguments } from "../src/cli.js"
 
 const demoTool = "demo_channel_visibility"
@@ -21,7 +21,7 @@ test("demo launch is exclusive to the interactive catalog", () => {
   }
 })
 
-test("catalog demo advertises only the offline visibility sample", async () => {
+test("catalog demo advertises every production contract and the offline visibility sample", async () => {
   const server = createDiscordCatalogServer({ demo: true })
   const client = new Client({ name: "sample-visitor", version: "1" })
   const [visitor, host] = InMemoryTransport.createLinkedPair()
@@ -30,7 +30,12 @@ test("catalog demo advertises only the offline visibility sample", async () => {
     await client.connect(visitor)
     assert.match(client.getInstructions() ?? "", /demo_channel_visibility/)
     const { tools } = await client.listTools()
-    assert.deepEqual(tools.map(tool => tool.name), [demoTool])
+    const production = await inspectDiscordCatalog()
+    const advertised = new Map(tools.map(tool => [tool.name, tool]))
+    assert.equal(tools.length, production.tools.length + 1)
+    for (const tool of production.tools) {
+      assert.deepEqual(advertised.get(tool.name), tool, tool.name)
+    }
     const sample = tools.find(tool => tool.name === demoTool)
     assert.equal(sample?.annotations?.readOnlyHint, true)
     assert.equal(sample?.annotations?.openWorldHint, false)
@@ -58,7 +63,7 @@ test("catalog demo advertises only the offline visibility sample", async () => {
     for (const args of [{ destination: "elsewhere" }, { guildId: "unexpected" }]) {
       assert.equal((await run(args)).isError, true)
     }
-    for (const name of ["list_channels", "execute_channel_move_sync", "unknown_tool"]) {
+    for (const name of [...tools.filter(tool => tool.name !== demoTool).map(tool => tool.name), "unknown_tool"]) {
       const result = await client.callTool({ name, arguments: {} })
       assert.equal(result.isError, true)
       assert.match(JSON.stringify(result.structuredContent), /CATALOG_ONLY/)
