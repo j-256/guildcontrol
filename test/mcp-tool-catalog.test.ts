@@ -894,6 +894,7 @@ test("attachment publication readiness distinguishes own-message reads from exte
   assert.deepEqual(requirement.configuration.conditionalPolicyPaths, [
     { case: "embeds is provided", policyPaths: ["$.capabilities.embedMessages", "$.scopes.embedMessageChannelIds"] },
     { case: "authored embeds include HTTP(S) destinations", policyPaths: ["$.scopes.embedMessageOrigins"] },
+    { case: "an exact user or reply-author notification is selected", policyPaths: ["$.notifications.userMentions", "$.scopes.mentionUserIds"] },
   ])
   assert.ok(requirement.discord.conditions.some(value =>
     value.case === "authored-embeds" && value.permissions.includes("EMBED_LINKS"),

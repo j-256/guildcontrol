@@ -253,6 +253,10 @@ const MCP_TOOLSET_REQUIREMENTS = Object.freeze({
         case: "authored embeds include HTTP(S) destinations",
         policyPaths: ["$.scopes.embedMessageOrigins"],
       },
+      {
+        case: "an exact user or reply-author notification is selected",
+        policyPaths: ["$.notifications.userMentions", "$.scopes.mentionUserIds"],
+      },
     ],
     conditions: [
       condition("direct-channel", ["SEND_MESSAGES"]),

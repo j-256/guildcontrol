@@ -1,3 +1,7 @@
+import {
+  canonicalChannelFileRecipientId, channelFileAddressingReviewProof, channelFileNotificationReview, checkChannelFileReplyReference,
+  normalizeChannelFileAddressing, projectChannelFileReply, type ChannelFileAddressing, type ChannelFileReply,
+} from "./channel-file-addressing.js"
 import { createHash, randomUUID } from "node:crypto"
 import { MAX_INLINE_UPLOAD_BINDINGS, composeEmbedInlineUploads, embedInlineUploads, stripVerifiedEmbedInlineUploads, type EmbedInlineUploadSelection } from "./channel-file-inline-image.js"
 import { basename, isAbsolute, resolve } from "node:path"
@@ -99,7 +103,7 @@ const MENTION_POLICY = Object.freeze({
   repliedUser: false as const,
 })
 
-export interface ChannelFilePublicationRequest extends EmbedInlineUploadSelection {
+export interface ChannelFilePublicationRequest extends EmbedInlineUploadSelection, ChannelFileAddressing {
   channelId: string
   files: readonly {
     filePath: string
@@ -110,7 +114,7 @@ export interface ChannelFilePublicationRequest extends EmbedInlineUploadSelectio
   embeds?: readonly GuildRichEmbedInput[]
   operationKey: string
 }
-export interface NormalizedChannelFilePublicationRequest extends EmbedInlineUploadSelection {
+export interface NormalizedChannelFilePublicationRequest extends EmbedInlineUploadSelection, ChannelFileAddressing {
   mode: "files"
   channelId: string
   files: { filePath: string; filename: string; description: string | null }[]
@@ -135,7 +139,10 @@ export interface ChannelFilePublicationPlan {
   })[]
   totalBytes: number
   maxBytes: number
-  mentionPolicy: typeof MENTION_POLICY
+  mentionPolicy: ReturnType<typeof channelFileNotificationReview>["allowed"]
+  reply?: ChannelFileReply
+  notificationAuthorization?: ReturnType<typeof channelFileNotificationReview>["authorization"]
+  addressingReviewProof?: string
   operationKeyHash: string
   permission: {
     administrator: boolean
@@ -196,6 +203,7 @@ export interface ChannelFilePublicationServiceOptions {
   limiter: InteractionLimiter
   operationStore: OperationStore
   planKey?: Uint8Array
+  addressingReviewKey?: Uint8Array
   policy: ScopePolicy
   randomId?: () => string
 }
@@ -207,6 +215,8 @@ interface State {
   authority: unknown
   permission: BotChannelPermissionResult
   required: DiscordPermissionName[]
+  reply?: ChannelFileReply
+  notification?: ReturnType<typeof channelFileNotificationReview>
 }
 class EvidenceError extends Error {
   override name = "AttachmentMessageStateError"
@@ -360,7 +370,7 @@ function checkAbort(options: RequestOptions): void {
 async function readProvider<T>(
   read: () => Promise<T>,
   options: RequestOptions,
-  reason: "identity" | "authority",
+  reason: "identity" | "authority" | "message",
 ): Promise<T> {
   checkAbort(options)
   try {
@@ -416,7 +426,7 @@ export function normalizeChannelFilePublicationRequest(
     !value ||
     typeof value !== "object" ||
     Array.isArray(value) ||
-    !exact(value, ["channelId", "files", "operationKey"], ["content", "embeds", "inlineImage", "inlineUploads"])
+    !exact(value, ["channelId", "files", "operationKey"], ["content", "embeds", "inlineImage", "inlineUploads", "replyToMessageId", "notifyReplyAuthor", "notifyUserIds"])
   )
     throw new RangeError(
       "Channel file request requires exact channel files and operation key",
@@ -496,6 +506,7 @@ export function normalizeChannelFilePublicationRequest(
     content,
     ...(embedLayout ? { embedLayout } : {}),
     ...inline?.selection,
+    ...normalizeChannelFileAddressing(value, content ?? ""),
     operationKeyHash: operationKeyHash(value.operationKey as string),
   }
 }
@@ -676,7 +687,7 @@ function observedMessage(
     author.id !== botId ||
     author.bot !== true ||
     (author.system !== undefined && author.system !== false) ||
-    raw.type !== 0 ||
+    raw.type !== (state.reply ? 19 : 0) ||
     raw.content !== (request.content ?? "") ||
     raw.flags !== 0 ||
     raw.pinned !== false ||
@@ -689,8 +700,16 @@ function observedMessage(
     )
   )
     throw new EvidenceError("message")
-  for (const key of ["mentions", "mention_roles", "components"]) {
-    dense(raw[key], 0)
+  dense(raw.mention_roles, 0)
+  dense(raw.components, 0)
+  try {
+    checkChannelFileReplyReference(raw, state.reply)
+    const expected = state.notification?.observedUserIds ?? []
+    dense(raw.mentions, expected.length, expected.length)
+    const mentioned = raw.mentions.map(value => canonicalChannelFileRecipientId(ownRecord(value, ["id"]).id)).sort()
+    if (!isDeepStrictEqual(mentioned, expected)) throw new EvidenceError("message")
+  } catch {
+    throw new EvidenceError("message")
   }
   dense(raw.embeds, EMBED_LAYOUT_LIMITS.embeds)
   if (
@@ -702,8 +721,6 @@ function observedMessage(
   )
     throw new EvidenceError("message")
   for (const key of [
-    "message_reference",
-    "referenced_message",
     "poll",
     "call",
     "activity",
@@ -996,6 +1013,18 @@ export class ChannelFilePublicationService {
         ))
     )
       throw new EvidenceError("authority")
+    let reply: ChannelFileReply | undefined
+    if (request.replyToMessageId) {
+      const raw = await readProvider(
+        () => client.getChannelFileMessage!(request.channelId, request.replyToMessageId!, options),
+        options, "message",
+      )
+      reply = projectChannelFileReply(ownRecord(raw, ["id", "channel_id", "type", "author"]),
+        request.channelId, guildId, request.replyToMessageId)
+    }
+    const notification = request.replyToMessageId || request.notifyUserIds?.length
+      ? channelFileNotificationReview(request, policy, reply)
+      : undefined
     if (this.#options.attachmentRoots.length === 0)
       throw new EvidenceError("files")
     const files: AttachmentFileSnapshot[] = []
@@ -1049,6 +1078,8 @@ export class ChannelFilePublicationService {
         : null,
       permission,
       required,
+      ...(reply ? { reply } : {}),
+      ...(notification ? { notification } : {}),
     }
     const state: State = {
       guildId,
@@ -1058,7 +1089,10 @@ export class ChannelFilePublicationService {
       permission,
       required,
       authority,
+      ...(reply ? { reply } : {}),
+      ...(notification ? { notification } : {}),
     }
+    const mentionPolicy = notification?.allowed ?? MENTION_POLICY
     const digest = reviewedPlanDigest(this.#key, {
       domain: "guildcontrol-channel-file-publication.v1",
       request,
@@ -1070,7 +1104,7 @@ export class ChannelFilePublicationService {
       })),
       maxBytes: this.#options.attachmentMaxBytes,
       roots: this.#options.attachmentRoots,
-      mentionPolicy: MENTION_POLICY,
+      mentionPolicy,
     })
     const plan: ChannelFilePublicationPlan = {
       mode: "files",
@@ -1090,7 +1124,9 @@ export class ChannelFilePublicationService {
       })),
       totalBytes: this.#options.attachmentMaxBytes - remaining,
       maxBytes: this.#options.attachmentMaxBytes,
-      mentionPolicy: MENTION_POLICY,
+      mentionPolicy,
+      ...(reply ? { reply } : {}),
+      ...(notification ? { notificationAuthorization: notification.authorization } : {}),
       operationKeyHash: request.operationKeyHash,
       permission: {
         administrator: permission.administrator,
@@ -1110,7 +1146,10 @@ export class ChannelFilePublicationService {
       warnings: [
         "One ordered multipart upload discloses the reviewed owned local bytes and selected metadata to Discord",
         "File paths, upload names, descriptions, caption and file digests remain transient and are never persisted",
-        "All mentions are suppressed; no reply or notification audience is selected",
+        ...(notification ? [
+          "Only the selected visible user mentions and optionally the exact reply author may be notified",
+          "Discord response metadata does not prove notification delivery",
+        ] : ["All mentions are suppressed; no reply or notification audience is selected"]),
         ...(request.embedLayout ? [
           "The authored embeds and their destinations are disclosed to Discord and channel viewers",
           "Discord may fetch reviewed media URLs. Exact authored fields are verified in both observations, while rendering and remote media bytes are unverified",
@@ -1121,6 +1160,11 @@ export class ChannelFilePublicationService {
       ],
       schemaVersion: SCHEMA_VERSION,
       status: "planned",
+    }
+    if (notification) {
+      const key = this.#options.addressingReviewKey
+      if (!key) throw new EvidenceError("authority")
+      plan.addressingReviewProof = channelFileAddressingReviewProof(key, request, plan)
     }
     return { plan, state }
   }
@@ -1294,12 +1338,11 @@ export class ChannelFilePublicationService {
         }) !== proof
       )
         throw new EvidenceError("receipt")
-      if (request.embedLayout) {
-        const { policy } = this.#options
-        if (policy.assertChannelAttachmentAllowed(fresh.state.channel) !== fresh.state.guildId)
-          throw new EvidenceError("authority")
-        assertEmbedPolicy(policy, fresh.state.channel, fresh.state.guildId, request.embedLayout)
-      }
+      const { policy } = this.#options
+      if (policy.assertChannelAttachmentAllowed(fresh.state.channel) !== fresh.state.guildId) throw new EvidenceError("authority")
+      if (request.embedLayout) assertEmbedPolicy(policy, fresh.state.channel, fresh.state.guildId, request.embedLayout)
+      if (fresh.state.notification && !isDeepStrictEqual(fresh.state.notification,
+        channelFileNotificationReview(request, policy, fresh.state.reply))) throw new EvidenceError("authority")
       checkAbort(captured)
       const nonce = createHash("sha256")
         .update("guildcontrol-channel-file-publication-nonce.v1\0")
@@ -1323,6 +1366,9 @@ export class ChannelFilePublicationService {
           ...(embeds === undefined ? {} : { embeds }),
           ...(request.inlineImage ? { inlineImage: request.inlineImage } : {}),
           ...(request.inlineUploads ? { inlineUploads: request.inlineUploads } : {}),
+          ...(fresh.state.reply ? { reply: { guildId: fresh.state.guildId, messageId: fresh.state.reply.messageId } } : {}),
+          ...(request.notifyUserIds ? { notifyUserIds: request.notifyUserIds } : {}),
+          ...(request.notifyReplyAuthor ? { notifyReplyAuthor: true } : {}),
           files: request.files.map((file, i) => ({
             filename: file.filename,
             ...(file.description === null

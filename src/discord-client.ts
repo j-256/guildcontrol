@@ -1,3 +1,4 @@
+import { canonicalChannelFileRecipientId, normalizeChannelFileAddressing } from "./channel-file-addressing.js"
 import { WEBHOOK_COMPOSITION_USERNAME_CHARACTERS, type NormalizedWebhookComposition } from "./webhook-composition.js"
 import { WEBHOOK_COMPONENTS_V2_FLAG } from "./webhook-composition-message.js"
 import type { MessageAttachmentEditEmbedInput } from "./message-attachment-edit-presentation.js"
@@ -1614,6 +1615,9 @@ export interface CreateChannelFileMessageInput extends EmbedInlineUploadSelectio
   embeds?: readonly DiscordGuildRichEmbed[]
   files: readonly { bytes: Uint8Array; filename: string; description?: string }[]
   nonce: string
+  reply?: { guildId: string; messageId: string }
+  notifyUserIds?: readonly string[]
+  notifyReplyAuthor?: boolean
 }
 
 export interface RetainedMessageAttachmentInput { id: string }
@@ -8412,7 +8416,7 @@ function snapshotChannelFileMessageInput(value: CreateChannelFileMessageInput): 
       }
       return result
     }
-    const input = ownData(value, ["files", "nonce"], ["content", "embeds", "inlineImage", "inlineUploads"])
+    const input = ownData(value, ["files", "nonce"], ["content", "embeds", "inlineImage", "inlineUploads", "reply", "notifyUserIds", "notifyReplyAuthor"])
     if (utilTypes.isProxy(input.files) || !Array.isArray(input.files) || Object.getPrototypeOf(input.files) !== Array.prototype) throw new RangeError()
     const length = Object.getOwnPropertyDescriptor(input.files, "length")?.value as unknown
     if (typeof length !== "number" || !Number.isSafeInteger(length) || length < 1
@@ -8464,8 +8468,21 @@ function snapshotChannelFileMessageInput(value: CreateChannelFileMessageInput): 
     const embeds = Object.hasOwn(input, "embeds") ? captureGuildRichEmbedValue(input.embeds) : undefined
     if (Object.hasOwn(input, "embeds")) assertCompiledGuildRichEmbedLayout(embeds)
     const inline = composeEmbedInlineUploads(input, embeds as readonly DiscordGuildRichEmbed[] | undefined, files, (content ?? "") as string)
+    let reply: CreateChannelFileMessageInput["reply"]
+    if (Object.hasOwn(input, "reply")) {
+      const target = ownData(input.reply, ["guildId", "messageId"], [])
+      reply = { guildId: canonicalChannelFileRecipientId(target.guildId), messageId: canonicalChannelFileRecipientId(target.messageId) }
+    }
+    const addressing = normalizeChannelFileAddressing({
+      ...(reply ? { replyToMessageId: reply.messageId } : {}),
+      ...(Object.hasOwn(input, "notifyUserIds") ? { notifyUserIds: captureGuildRichEmbedValue(input.notifyUserIds) } : {}),
+      ...(Object.hasOwn(input, "notifyReplyAuthor") ? { notifyReplyAuthor: input.notifyReplyAuthor } : {}),
+    }, (content ?? "") as string)
     return {
       files,
+      ...(reply ? { reply } : {}),
+      ...(addressing.notifyUserIds ? { notifyUserIds: addressing.notifyUserIds } : {}),
+      ...(addressing.notifyReplyAuthor ? { notifyReplyAuthor: true } : {}),
       nonce: input.nonce,
       ...inline?.selection,
       ...(content ? { content: content as string } : {}),
@@ -18620,7 +18637,11 @@ export class DiscordClient {
     assertCanonicalPositiveSnowflake(channelId, "Discord channel file message channel ID")
     const snapshot = snapshotChannelFileMessageInput(input)
     const payload = {
-      allowed_mentions: { parse: [], roles: [], users: [], replied_user: false },
+      allowed_mentions: { parse: [], roles: [], users: snapshot.notifyUserIds ?? [], replied_user: snapshot.notifyReplyAuthor === true },
+      ...(snapshot.reply ? { message_reference: {
+        type: DISCORD_MESSAGE_REFERENCE_TYPES.default, channel_id: channelId, guild_id: snapshot.reply.guildId,
+        message_id: snapshot.reply.messageId, fail_if_not_exists: true,
+      } } : {}),
       attachments: snapshot.files.map((file, index) => ({ id: String(index), filename: file.filename,
         ...(file.description === undefined ? {} : { description: file.description }) })),
       ...(snapshot.content === undefined ? {} : { content: snapshot.content }),
