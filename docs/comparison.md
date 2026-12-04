@@ -2,6 +2,16 @@
 
 Choose GuildControl when you want your AI assistant to manage a Discord server through a bot you own, and you want to see what a change will do before you approve it. You set the channels where the bot can act and the changes it can make. For the writes below, GuildControl checks the result against what you approved.
 
+## Choose a local or hosted connection
+
+With GuildControl, you run a bot you control and can allow your assistant to post only in one server's `#announcements` channel. If you prefer to add a hosted MCP URL and sign in with Discord, Bond for Discord 1.97.0 offers that setup. Bond documents that each connection covers every server where you can act through Bond and that it checks your permissions on each call. [GuildControl setup](getting-started.md) · [Bond Registry entry](https://registry.modelcontextprotocol.io/v0.1/servers/io.github.Nirlep5252%2Fbond-discord-mcp/versions/1.97.0) · [Bond sign-in and access](https://www.bondbot.gg/mcp)
+
+## Move a channel into a staff category
+
+GuildControl and Cappyeo 0.32.0 can both move a channel and apply the destination category's permissions in one request. With GuildControl, you first choose whether to keep the channel's existing permissions or adopt the staff category's. If you adopt them, the plan shows which role and member permissions will change and checks that the bot can still manage the channel afterward. After a move with permission sync, GuildControl reads back both the channel and category to verify the permissions match. [Move and sync permissions](reference.md#reviewed-channel-move-and-destination-permission-sync) · [Move and keep permissions](reference.md#reviewed-exact-relative-channel-placement) · [Cappyeo channel modifier](https://github.com/cappyeo/discord-mcp/blob/v0.32.0/packages/mcp-core/src/tools/channels/modify.ts)
+
+When one role needs an exception, GuildControl can place an existing text channel beside an exact anchor and change one role's viewing or posting overwrite in a single review. A deny runs before placement. An allow waits for verified placement. The review shows the state between writes, which may persist if execution stops. Cappyeo 0.34.1 accepts a wider set of channel, role, position and overwrite edits in a single plan. [GuildControl change sets](reference.md#reviewed-existing-guild-change-sets) · [Cappyeo 0.34.1 planner](https://github.com/cappyeo/discord-mcp/blob/v0.34.1/packages/mcp-core/src/tools/guild/change_plan.ts)
+
 ## Feature comparison
 
 The table compares GuildControl from this source revision with two general-purpose Discord MCP servers. **Lead** means the audit found the strongest public evidence for that particular outcome among the releases it scored.
@@ -53,12 +63,6 @@ The table compares GuildControl from this source revision with two general-purpo
 ## Publish an announcement
 
 Suppose you're posting release notes with a diagram and a PDF. Select the diagram as the embed's main image and attach the PDF alongside it. GuildControl shows the destination, embed position, and local filenames together for approval. It sends one message and checks that both Discord observations associate the image with the selected upload. Forum opening posts also support local files. [Announcement attachments](reference.md#reviewed-local-file-attachment-messages) · [Forum posts](reference.md#reviewed-forum-posts)
-
-## Move a channel into a staff category
-
-GuildControl and Cappyeo 0.32.0 can both move a channel and apply the destination category's permissions in one request. With GuildControl, you first choose whether to keep the channel's existing permissions or adopt the staff category's. If you adopt them, the plan shows which role and member permissions will change and checks that the bot can still manage the channel afterward. After a move with permission sync, GuildControl reads back both the channel and category to verify the permissions match. [Move and sync permissions](reference.md#reviewed-channel-move-and-destination-permission-sync) · [Move and keep permissions](reference.md#reviewed-exact-relative-channel-placement) · [Cappyeo channel modifier](https://github.com/cappyeo/discord-mcp/blob/v0.32.0/packages/mcp-core/src/tools/channels/modify.ts)
-
-When one role needs an exception, GuildControl can place an existing text channel beside an exact anchor and change one role's viewing or posting overwrite in a single review. A deny runs before placement. An allow waits for verified placement. The review shows the state between writes, which may persist if execution stops. Cappyeo 0.34.1 accepts a wider set of channel, role, position and overwrite edits in a single plan. [GuildControl change sets](reference.md#reviewed-existing-guild-change-sets) · [Cappyeo 0.34.1 planner](https://github.com/cappyeo/discord-mcp/blob/v0.34.1/packages/mcp-core/src/tools/guild/change_plan.ts)
 
 ## Give a role to a group
 

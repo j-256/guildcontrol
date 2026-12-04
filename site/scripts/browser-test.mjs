@@ -163,7 +163,7 @@ async function main() {
 
       reportProgress("checking primary navigation")
       await page.goto(`${BASE_URL}/`, { waitUntil: "networkidle" })
-      assert.equal(await page.getByRole("link", { name: "Get a verified read" }).count(), 1)
+      assert.equal(await page.getByRole("link", { name: "Connect your bot", exact: true }).count(), 1)
       assert.equal(await page.getByRole("link", { name: "Switch from another Discord MCP" }).count(), 1)
       assert.equal(await page.getByRole("link", { name: "Take the verified product tour" }).count(), 1)
       const releaseIdentity = await page.locator(".release-context code").innerText()
@@ -172,7 +172,11 @@ async function main() {
       assert.match(releaseContext, /not affiliated with or endorsed by Discord Inc\./u)
       await page.keyboard.press("Tab")
       assert.equal(await page.locator(":focus").innerText(), "Skip to content")
-      await page.getByRole("link", { name: "Get a verified read" }).click()
+      await page.getByRole("link", { name: "See a change before you approve it" }).click()
+      await page.waitForURL(`${BASE_URL}/generated/contract-explorer.html#tour-tab-review`)
+      await page.getByRole("tabpanel", { name: "Step 5: Review" }).getByRole("heading", { name: "Produce a complete change plan" }).waitFor()
+      await page.goBack()
+      await page.getByRole("link", { name: "Connect your bot", exact: true }).click()
       await page.waitForURL(`${BASE_URL}/start/getting-started/`)
       assert.equal(await page.getByRole("heading", { level: 1 }).innerText(), "Getting started: first verified Discord read")
 

@@ -1,26 +1,22 @@
 ---
 title: GuildControl MCP
-description: Discord server management with scoped access, reviewed changes, and verified outcomes
+description: Give your AI assistant access to selected Discord channels and review permission changes before they take effect.
 template: splash
 editUrl: https://github.com/j-256/guildcontrol/edit/main/site/src/content/docs/index.mdx
 hero:
   title: GuildControl MCP
-  tagline: Discord server management with scoped access, reviewed changes, and verified outcomes.
+  tagline: Give your AI assistant a specific job in Discord. Let it post release notes in one channel on one server, or review who would gain or lose access before moving a channel. GuildControl runs locally through a bot you control.
   actions:
-    - text: Get a verified read
-      link: /start/getting-started/
+    - text: See a change before you approve it
+      link: /generated/contract-explorer.html#tour-tab-review
       icon: right-arrow
       variant: primary
-    - text: Check fit first
-      link: /understand/boundaries/
+    - text: Connect your bot
+      link: /start/getting-started/
       icon: open-book
 ---
 
 import { Aside, Card, CardGrid, LinkCard } from '@astrojs/starlight/components';
-
-GuildControl is a Discord server management tool for your MCP host. Inspect server structure and permissions, manage roles and membership, publish messages, and make deliberate administrative changes through an operator-owned bot. Exact scope, reviewed changes, privacy-minimized reads, and explicit outcome verification help you understand what will change and what happened.
-
-The bot provides Discord API access under permissions you control. GuildControl runs locally and connects your chosen MCP host to typed management tools, with credentials and policy under your ownership.
 
 ## Understand, manage, and verify
 
@@ -41,7 +37,7 @@ The bot provides Discord API access under permissions you control. GuildControl 
 
 <Aside type="tip" title="The safest useful start">
 
-Create an owner-managed bot, grant only the read permission selected by a preset, verify one guild, and complete one host-side channel inventory. Write workflows remain off until you deliberately add one.
+Create a bot or reuse one you control. Start by listing the channels it can see on one server. Enable posting when you have chosen a destination.
 
 </Aside>
 
@@ -49,7 +45,7 @@ Create an owner-managed bot, grant only the read permission selected by a preset
 npx guildctl
 ```
 
-The host-first guide carries the Application ID, exact guild, least-privilege install, token custody, verified policy, real stdio smoke test, selected host handoff, and first read as one fail-closed flow. It changes no host configuration and keeps the token out of its policy, report, guide, and arguments.
+Guided setup checks the bot and server, then shows you how to connect your MCP host and try the first read.
 
 ## Management you can review
 
@@ -71,7 +67,7 @@ The host-first guide carries the Application ID, exact guild, least-privilege in
 ## From install to verified outcome
 
 <ol class="proof-flow" aria-label="Verified setup flow">
-  <li><strong>Create</strong><span>Make a Discord application and bot you control</span></li>
+  <li><strong>Choose a bot</strong><span>Open its application in the Discord Developer Portal</span></li>
   <li><strong>Guide</strong><span>Run <code>npx guildctl</code> and choose the MCP host first</span></li>
   <li><strong>Confirm</strong><span>Install the minimum grant and type the exact guild ID</span></li>
   <li><strong>Prove</strong><span>Verify identity, policy, installation, and the real stdio path</span></li>

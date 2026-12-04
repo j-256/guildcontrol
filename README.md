@@ -2,13 +2,13 @@
 
 <img src="https://raw.githubusercontent.com/j-256/guildcontrol/v2.6.0/assets/guildcontrol-icon.png" alt="GuildControl MCP" width="128">
 
-GuildControl lets your AI assistant publish messages and administer a Discord server through a bot you own. Connect it to the app or agent harness you already use, such as Claude Code or Codex. You choose where the bot can act and which changes it can make.
+Give your AI assistant a specific job in Discord. Let it publish release notes in one channel on one server, or review who would gain or lose access before moving a channel into a staff category. GuildControl runs locally through a bot you control and works with MCP hosts such as Claude Code and Codex.
 
 ## What you can change
 
 | Task | How it works |
 | --- | --- |
-| Post a release announcement | Give your assistant the destination channel ID and the text to send. Enable the `message-channel` recipe for that destination, then approve the send in your app. [Send a first message](docs/getting-started.md#send-a-first-message) |
+| Post a release announcement | Allow posting only in `#announcements` on your release server. You approve each send in your app. [Send a first message](docs/getting-started.md#send-a-first-message) |
 | Open a feedback forum | Choose the server, parent category, and forum name. Review the proposed forum settings in your app and approve the plan. [Create a channel](docs/reference.md#reviewed-additive-channel-creation) |
 | Give a member a role | Review which guild and channel permissions the member would gain or lose. Confirm the exact member and role before GuildControl applies the change. [Assign or remove a role](docs/reference.md#reviewed-member-role-changes) |
 
