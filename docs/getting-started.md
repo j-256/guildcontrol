@@ -2,6 +2,12 @@
 
 Use this guide to list the channels your bot can see in one Discord server. Guided setup is read-only and gives you a private set of instructions for your MCP host. If you're replacing an existing connector, start with the [migration guide](migration.md). For host support and token custody, see [product boundaries and host compatibility](limitations.md).
 
+## Try the sample guild
+
+Open [GuildControl on Glama](https://glama.ai/mcp/servers/j-256/guildcontrol) in the Inspector with the environment fields empty. In **Tools**, select `demo_channel_visibility` and run it with `{}`. In the sample, syncing `#staff` to **Community** lets members with only `@everyone` see the channel. Staff retain access. Choose **Staff archive** to see which rule keeps the channel private, or switch the channel to `#welcome` to see who would lose access.
+
+To run the same preview locally, launch `guildctl catalog --demo` in a stdio MCP host. The sample runs offline and the remaining tool definitions are available for inspection. To inspect your own Discord server, follow the setup below. For a live move preview, see [reviewed channel move and destination permission sync](reference.md#reviewed-channel-move-and-destination-permission-sync).
+
 ## Before you begin
 
 - Install Node.js 22.15 or newer and choose a local stdio MCP host. You'll need **Manage Server** in the Discord server where you want to install the bot.

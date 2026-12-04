@@ -299,6 +299,7 @@ const CLI_SHORT_OPTION_ALIASES: Readonly<
   }),
   catalog: Object.freeze({
     "-c": "--check",
+    "-d": "--demo",
     "-j": "--json",
   }),
   config: Object.freeze({ "-j": "--json" }),
@@ -395,7 +396,7 @@ export type ParsedCliArguments =
     limit: number
     profileName?: string
   }
-  | { check: boolean; command: "catalog"; htmlFile?: string; json: boolean }
+  | { check: boolean; command: "catalog"; demo?: true; htmlFile?: string; json: boolean }
   | {
     action: "apply"
     candidateFile: string
@@ -713,6 +714,7 @@ export interface CliDependencies {
   ): HostChangeApplyReport
   applyConfigChange(options: ConfigChangeApplyOptions): Promise<ConfigChangeApplyReport>
   catalog(options: {
+    demo?: true
     stderr: Pick<NodeJS.WriteStream, "write">
   }): unknown
   checkCatalog(): Promise<DiscordCatalogCheckReport>
@@ -2210,6 +2212,10 @@ export function parseCliArguments(args: readonly string[]): ParsedCliArguments {
   }
   if (command === "activity") return parseActivityCommand(rest)
   if (command === "catalog") {
+    if (rest.includes("--demo")) {
+      if (rest.length !== 1) throw new ConfigurationError("catalog --demo must be used alone")
+      return { check: false, command, demo: true, json: false }
+    }
     let check = false
     let htmlFile: string | undefined
     let json = false
@@ -2477,7 +2483,7 @@ function helpText(
     return `Usage: ${CONNECTOR_CLI_COMMAND} activity [--config FILE | --profile NAME] [--limit N] [--html FILE] [--json]\n\nReview bounded recent content-free write lifecycles together with durable coordination claims. The command resolves no credential, contacts no network or Discord endpoint, changes no activity or coordination state, and omits the local activity-file path. Optional HTML exclusively creates the requested private output file from the exact digest-bound report. Exit status is 0 when clear, 1 when evidence needs attention, and 2 on command failure.`
   }
   if (topic === "catalog") {
-    return `Usage: ${CONNECTOR_CLI_COMMAND} catalog [--check] [--json] [--html FILE]\n\nAdvertise the exact production MCP catalog without credentials or execution. Add --check to verify and fingerprint the packaged contract; --json emits deterministic evidence and requires --check. Add --html FILE to perform the same check and exclusively write a standalone interactive contract explorer without replacing an existing file.`
+    return `Usage: ${CONNECTOR_CLI_COMMAND} catalog [--check] [--json] [--html FILE]\n       ${CONNECTOR_CLI_COMMAND} catalog --demo\n\nUse --demo (-d) to add a runnable channel visibility preview using a bundled sample guild. Plain catalog mode advertises the exact production MCP catalog with execution disabled. Add --check to verify and fingerprint the packaged contract; --json emits deterministic evidence and requires --check. Add --html FILE to perform the same check and exclusively write a standalone interactive contract explorer without replacing an existing file.`
   }
   if (topic === "config") {
     return [
@@ -2644,7 +2650,7 @@ function helpText(
     "",
     "Commands:",
     "  activity  Review content-free write outcomes and durable claims",
-    "  catalog  Inspect or verify the credential-free, execution-disabled MCP contract",
+    "  catalog  Inspect the MCP contract or run the credential-free sample with --demo",
     "  config   Create, validate, inspect, and review one non-secret policy file",
     "  coordination  Inspect or resolve one policy's durable reviewed-write claims",
     "  serve    Run the stdio MCP server with a selected policy (non-interactive default)",
@@ -4721,7 +4727,7 @@ export async function runCli(options: CliOptions = {}): Promise<number> {
           return CLI_EXIT_CODES.success
         }
         if (!parsed.check) {
-          dependencies.catalog({ stderr })
+          dependencies.catalog({ ...(parsed.demo ? { demo: true } : {}), stderr })
           return CLI_EXIT_CODES.success
         }
         const report = await dependencies.checkCatalog()

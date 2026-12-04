@@ -8,7 +8,7 @@ export const CATALOG_ONLY_MESSAGE = "Tool execution is disabled in credential-fr
 export const CATALOG_ONLY_RECOVERY = "Use guildctl serve with credentialed configuration to execute tools"
 export const CATALOG_ONLY_STATUS = "catalog-only"
 
-export function catalogOnlyResult(): CallToolResult {
+export function catalogOnlyResult(recoveryHint: string = CATALOG_ONLY_RECOVERY): CallToolResult {
   return withContentFreeToolReceipt({
     content: [{
       text: CATALOG_ONLY_MESSAGE,
@@ -19,7 +19,7 @@ export function catalogOnlyResult(): CallToolResult {
       error: {
         category: "client",
         code: CATALOG_ONLY_ERROR_CODE,
-        recoveryHint: CATALOG_ONLY_RECOVERY,
+        recoveryHint,
         retriable: false,
       },
       schemaVersion: SCHEMA_VERSION,

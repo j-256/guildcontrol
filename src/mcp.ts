@@ -260,6 +260,7 @@ import {
   type ChannelPermissionOverwriteRequest,
   type ChannelPermissionSyncRequest,
 } from "./channel-permission-overwrite-service.js"
+import { DEMO_INSTRUCTIONS, registerCatalogDemo } from "./catalog-demo.js"
 import { catalogOnlyResult } from "./catalog-contract.js"
 import { MCP_RESOURCE_URIS } from "./mcp-guidance-catalog.js"
 import { MCP_OPERATIONAL_INSTRUCTION_PREAMBLE } from "./mcp-instructions.js"
@@ -12604,7 +12605,7 @@ export interface DiscordToolService {
 }
 
 export interface GuildControlOptions {
-  catalogOnly?: boolean
+  catalogOnly?: boolean | "demo"
   toolLifecycle?: Pick<StdioLifecycle, "runTool">
   config?: ConnectorConfig
   environment?: NodeJS.ProcessEnv
@@ -23865,8 +23866,10 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
   const documentationSearchInstructions = "For GuildControl policy, configuration, setup, or recovery questions, call search_guildcontrol_docs with the exact error text or a concise question before guessing a field or procedure. Documentation search reads only fixed packaged public files, contacts no service, and grants no authority."
   const instructions = options.catalogOnly
     ? [
-      "This credential-free catalog advertises the exact production GuildControl MCP contract for inspection.",
-      "Tool execution is disabled: every tools/call request returns the fixed CATALOG_ONLY result without validating tool arguments or contacting Discord.",
+      ...(options.catalogOnly === "demo" ? [DEMO_INSTRUCTIONS] : [
+        "This credential-free catalog advertises the exact production GuildControl MCP contract for inspection.",
+        "Tool execution is disabled: every tools/call request returns the fixed CATALOG_ONLY result without validating tool arguments or contacting Discord.",
+      ]),
       "Policy-completion routes remain registered for exact contract inspection but return no identifiers in this catalog.",
       "Static local guidance remains readable, prompts remain locally renderable, and live resources cannot access Discord or local activity.",
       "Use the operational serve command with explicit credential and policy configuration to execute tools.",
@@ -40143,7 +40146,9 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     }, secrets, observability),
   )
 
-  if (options.catalogOnly) {
+  if (options.catalogOnly === "demo") {
+    registerCatalogDemo(server)
+  } else if (options.catalogOnly) {
     server.server.setRequestHandler("tools/call", () => (
       server.server.projectCallToolResult(catalogOnlyResult(), undefined)
     ))
