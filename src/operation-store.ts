@@ -97,6 +97,7 @@ export const OPERATION_KINDS = [
   "poll-end",
   "reaction-moderation",
   "role-creation",
+  "everyone-permissions",
   "role-configuration",
   "role-deletion",
   "role-ordering",

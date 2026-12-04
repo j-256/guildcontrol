@@ -178,6 +178,7 @@ export interface ConnectorConfig {
   allowReactionModeration: boolean
   allowReactionUserAudit: boolean
   allowRoleCreation: boolean
+  allowEveryonePermissions: boolean
   allowRoleConfiguration: boolean
   allowRoleDeletionAudit: boolean
   allowRoleDeletions: boolean
@@ -331,6 +332,7 @@ export interface ConnectorConfig {
   pinChannelIds: ReadonlySet<string>
   pollChannelIds: ReadonlySet<string>
   reactionChannelIds: ReadonlySet<string>
+  everyonePermissionGuildIds: ReadonlySet<string>
   roleCreationGuildIds: ReadonlySet<string>
   roleConfigurationIds: ReadonlySet<string>
   roleDeletionIds: ReadonlySet<string>
@@ -793,6 +795,11 @@ export function loadConnectorConfigDocument(
     CONNECTOR_LIMITS.nativeInteractionUserAllowlist,
   )
   const protectedUserIds = configScope(document, "protectedUserIds", CONNECTOR_LIMITS.protectedUserAllowlist)
+  const everyonePermissionGuildIds = configScope(document, "everyonePermissionGuildIds")
+  const allowEveryonePermissions = configCapability(document, "everyonePermissions")
+  if (allowEveryonePermissions && (!document.gateway.enabled || everyonePermissionGuildIds.size === 0)) {
+    throw new ConfigurationError("$.capabilities.everyonePermissions requires Gateway and exact $.scopes.everyonePermissionGuildIds")
+  }
   const roleCreationGuildIds = configScope(document, "roleCreationGuildIds")
   const roleConfigurationIds = configScope(
     document,
@@ -945,6 +952,7 @@ export function loadConnectorConfigDocument(
     [configPolicyPath("broadcastNotificationGuildIds"), broadcastNotificationGuildIds],
     [configPolicyPath("threadGuildIds"), threadGuildIds],
     [configPolicyPath("voiceDirectoryGuildIds"), voiceDirectoryGuildIds],
+    [configPolicyPath("everyonePermissionGuildIds"), everyonePermissionGuildIds],
     [configPolicyPath("roleCreationGuildIds"), roleCreationGuildIds],
     [configPolicyPath("roleOrderingGuildIds"), roleOrderingGuildIds],
     [configPolicyPath("scheduledEventGuildIds"), scheduledEventGuildIds],
@@ -1847,6 +1855,7 @@ export function loadConnectorConfigDocument(
     allowReactionModeration,
     allowReactionUserAudit,
     allowRoleCreation: configCapability(document, "roleCreation"),
+    allowEveryonePermissions,
     allowRoleConfiguration: configCapability(document, "roleConfiguration"),
     allowRoleDeletionAudit,
     allowRoleDeletions,
@@ -2064,6 +2073,7 @@ export function loadConnectorConfigDocument(
     pinChannelIds,
     pollChannelIds,
     reactionChannelIds,
+    everyonePermissionGuildIds,
     roleCreationGuildIds,
     roleConfigurationIds,
     roleDeletionIds,

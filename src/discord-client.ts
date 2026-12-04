@@ -11264,6 +11264,27 @@ function activeMetadataFields(body: unknown, keys: readonly string[]): Record<st
   return fields
 }
 
+type EveryonePermissionsClient = Pick<DiscordClient, "getCurrentApplication" | "getCurrentUser" | "getGuild" | "getGuildMember" | "getGuildRoles" | "getGuildChannels" | "getGuildRole" | "modifyGuildRole">
+
+export function everyonePermissionsEvidenceClient(client: EveryonePermissionsClient): EveryonePermissionsClient {
+  function strict(options: RequestOptions = {}, maxResponseBytes: number = GUILD_OVERVIEW_LIMITS.guildResponseBytes): RequestParameters {
+    return {
+      ...captureNativeRequestOptions(options), automaticRateLimitRetry: false, expectedSuccessStatus: 200,
+      maxResponseBytes, projectStrictGuildRead: parseGuildOverviewJson, suppressFailureCause: true,
+    }
+  }
+  return {
+    getCurrentApplication: options => client.getCurrentApplication(strict(options)),
+    getCurrentUser: options => client.getCurrentUser(strict(options)),
+    getGuild: (guildId, options) => client.getGuild(guildId, strict(options)),
+    getGuildMember: (guildId, botId, options) => client.getGuildMember(guildId, botId, strict(options)),
+    getGuildRoles: (guildId, options) => client.getGuildRoles(guildId, strict(options, GUILD_OVERVIEW_LIMITS.roleResponseBytes)),
+    getGuildChannels: (guildId, options) => client.getGuildChannels(guildId, strict(options, GUILD_OVERVIEW_LIMITS.channelResponseBytes)),
+    getGuildRole: (guildId, roleId, options) => client.getGuildRole(guildId, roleId, strict(options)),
+    modifyGuildRole: (guildId, roleId, input, reason, options) => client.modifyGuildRole(guildId, roleId, input, reason, strict(options)),
+  }
+}
+
 export class DiscordClient {
   readonly #guildMediaPreservationKey = randomBytes(GUILD_MEDIA_PRESERVATION_KEY_BYTES)
   readonly #guildBotProfilePreservationKey = randomBytes(GUILD_BOT_PROFILE_PRESERVATION_KEY_BYTES)

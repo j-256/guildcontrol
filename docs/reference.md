@@ -3603,6 +3603,14 @@ Inside one connector process, executions for the same guild and normalized logic
 
 After the POST, the connector validates the returned role identity and performs an exact role GET. A matching readback returns `completed`; a safe identity with server-adjusted properties returns `completed-with-drift` and the observed role. Known Discord 4xx rejections before a role ID is known are `failed`; transport failures, Discord 5xx responses, or failed exact verification are `uncertain`. The connector never automatically retries the POST and never deletes a newly created role as compensation. See Discord's [role resource reference](https://docs.discord.com/developers/topics/permissions#role-object) and [create guild role reference](https://docs.discord.com/developers/resources/guild#create-guild-role).
 
+## Guild-wide default permissions
+
+Every member inherits the guild's `@everyone` role. Select the `everyone-permissions` toolset and enable `gateway.enabled`, `capabilities.everyonePermissions`, and an exact guild ID in `scopes.everyonePermissionGuildIds`. The bot needs Manage Roles above the default role, authority for every grant, and visibility into every direct channel. The configured channel read scope must cover that inventory.
+
+Call `plan_everyone_permissions` with the exact guild ID, named `grantPermissions` or `revokePermissions`, an audit reason, a fresh operation key, and `acknowledgeGuildWideChange: true`. Compare the ordinary member's effective permissions before and after in each channel. An overwrite can shield a channel from the change. Additional roles, member overwrites, and thread membership can change one person's result. Hidden or unsupported evidence prevents execution.
+
+Use `execute_everyone_permissions` with the same request and reviewed digest. After host and interactive approval, GuildControl rechecks the evidence, sends one permissions-only PATCH, and compares the returned role and independent role readback with the expected full role. Inspect uncertain outcomes in Discord before another operation. [Discord permission hierarchy](https://docs.discord.com/developers/topics/permissions#permission-hierarchy) and [Modify Guild Role](https://docs.discord.com/developers/resources/guild#modify-guild-role).
+
 ## Reviewed exact role configuration
 
 Role configuration has no immediate-call path and is independent of role reads, creation, assignment, scaffolds, and channel overwrites. Set `capabilities.roleConfiguration: true` and list every eligible standard role by its exact ID in `scopes.roleConfigurationIds`. The configured list is an explicit role boundary inside the existing exact guild read scope. `@everyone` and managed roles are always rejected even if their IDs are configured. Grant `Manage Roles` only in the selected guilds, keep the connector's highest role strictly above every selected role, and do not grant `Administrator`.

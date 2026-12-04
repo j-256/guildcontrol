@@ -511,8 +511,9 @@ function directMessageReceiptMatchesClaim(value: unknown, claim: WriteClaimRecor
     && (receipt.action === "reply" ? receipt.replyToMessageId === message.id : receipt.messageId === message.id)
 }
 const OUTCOME_GUARD_FILE = "guard.json"
-const MAX_CLAIM_BYTES = 16_384
-const MAX_RESOLUTION_BYTES = 32_768
+// A guild-wide baseline claim can include one target for every direct channel
+const MAX_CLAIM_BYTES = 65_536
+const MAX_RESOLUTION_BYTES = 131_072
 const MAX_INVITE_TARGET_CHANGE_TARGETS = INVITE_LIMITS.roleIds + 2
 const MAX_INVITE_CREATION_TARGETS = INVITE_LIMITS.roleIds + 3
 const MAX_TARGETS = 8
@@ -710,6 +711,9 @@ function normalizeTargets(
   } else if (kind === "guild-prune") {
     maximum = CONNECTOR_LIMITS.guildPruneIncludeRoles + 2
     minimum = 2
+  } else if (kind === "everyone-permissions") {
+    minimum = 4
+    maximum = DISCORD_LIMITS.guildChannels + minimum
   } else if (kind === "role-deletion") {
     maximum = MAX_ROLE_DELETION_TARGETS
   } else if (kind === "guild-departure") {

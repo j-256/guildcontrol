@@ -286,6 +286,7 @@ export const CONFIG_CAPABILITY_NAMES = Object.freeze([
   "reactionModeration",
   "reactionUserAudit",
   "roleCreation",
+  "everyonePermissions",
   "roleConfiguration",
   "roleDeletionAudit",
   "roleDeletions",
@@ -432,6 +433,7 @@ export const CONFIG_SCOPE_NAMES = Object.freeze([
   "channelMoveSyncCategoryIds",
   "channelTypeConversionChannelIds",
   "threadDiscoveryChannelIds",
+  "everyonePermissionGuildIds",
   "roleCreationGuildIds",
   "roleConfigurationIds",
   "roleDeletionIds",
@@ -551,6 +553,7 @@ const GUILD_SCOPE_NAMES = Object.freeze([
   "nativeInteractionGuildIds",
   "nicknameGuildIds",
   "onboardingGuildIds",
+  "everyonePermissionGuildIds",
   "roleCreationGuildIds",
   "roleOrderingGuildIds",
   "scheduledEventGuildIds",
@@ -860,6 +863,7 @@ const SOUNDBOARD_PLAYBACK_SOURCE_GUILD_SCOPE_DESCRIPTION = "Exact custom-sound s
 function capabilityDescription(documentKey: string): string {
   if (documentKey === "applicationTagAudit") return "Enable transient tag-set reads for the pinned current application and verified bot"
   if (documentKey === "applicationTagChanges") return "Enable separately reviewed global tag-set replacement or clearance for the pinned current application"
+  if (documentKey === "everyonePermissions") return "Review guild-wide permission deltas for the default role in exact guilds with complete Gateway topology"
   if (documentKey === "guildSecurityAudit") return "Read one separately scoped combined guild security report, including structural permissions, connector membership, role counts, onboarding, invite metadata, webhook summaries and AutoMod; grants no content or mutation authority"
   if (documentKey === "messageAttachmentEditing") return "Enable reviewed complete attachment-set edits of exact bot-owned guild messages"
   if (documentKey === "guildFeatureAudit") return "Enable exact-guild feature audits through REST, with separately configured complete topology for Community disablement"

@@ -289,6 +289,8 @@ export function guildChannelLayoutGuildIds(
     "allowedGuildIds" | "allowGateway"
   > & Partial<Pick<
     ConnectorConfig,
+    | "allowEveryonePermissions"
+    | "everyonePermissionGuildIds"
     | "allowChannelCloneAudit"
     | "allowChannelOrderingAudit"
     | "allowBulkMemberRoleChanges"
@@ -315,6 +317,7 @@ export function guildChannelLayoutGuildIds(
     for (const guildId of values) guildIds.add(guildId)
   }
   add(config.allowGateway, config.allowedGuildIds)
+  add(config.allowGateway && config.allowEveryonePermissions === true, config.everyonePermissionGuildIds ?? new Set())
   add(config.allowChannelCloneAudit === true, config.channelCloneGuildIds ?? new Set())
   add(config.allowChannelOrderingAudit === true, config.channelOrderingGuildIds ?? new Set())
   add(

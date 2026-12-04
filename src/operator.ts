@@ -1179,6 +1179,7 @@ function policyWarnings(config: ConnectorConfig): string[] {
     [config.allowPermissionOverwrites, "permission-overwrites", "Channel permission overwrites"],
     [config.allowPermissionSyncs, "permission-sync", "Parent-category permission synchronization"],
     [config.allowRoleCreation, "role-creation", "Role creation"],
+    [config.allowEveryonePermissions, "everyone-permissions", "Guild-wide default role permissions"],
     [config.allowRoleConfiguration, "role-configuration", "Role configuration"],
     [
       config.allowChannelCloneAudit || config.allowChannelCloning,

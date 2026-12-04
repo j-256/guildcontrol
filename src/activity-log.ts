@@ -487,7 +487,7 @@ export interface RoleConfigurationActivity {
   error: string | null
   guildId: string
   id: string
-  kind: "role-configuration"
+  kind: "role-configuration" | "everyone-permissions"
   operationKeyHash: string
   planDigest: string
   requestedFields: string[]
@@ -2879,7 +2879,8 @@ function parseRoleConfigurationActivity(
   const record = value as Record<string, unknown>
   if (
     record.schemaVersion !== SCHEMA_VERSION
-    || record.kind !== "role-configuration"
+    || (record.kind !== "role-configuration" && record.kind !== "everyone-permissions")
+    || (record.kind === "everyone-permissions" && (record.roleId !== record.guildId || !Array.isArray(record.requestedFields) || record.requestedFields.length !== 1 || record.requestedFields[0] !== "permissions"))
     || typeof record.id !== "string"
     || !CONTENT_FREE_IDENTIFIER_PATTERN.test(record.id)
     || typeof record.timestamp !== "string"
@@ -2897,7 +2898,7 @@ function parseRoleConfigurationActivity(
     || !DISCORD_SNOWFLAKE_PATTERN.test(record.roleId)
     || !stringArray(record.requestedFields)
     || record.requestedFields.length < 1
-    || record.requestedFields.some((field) => !ROLE_CONFIGURATION_ACTIVITY_FIELDS.has(field))
+    || (record.kind === "role-configuration" && record.requestedFields.some((field) => !ROLE_CONFIGURATION_ACTIVITY_FIELDS.has(field)))
     || new Set(record.requestedFields).size !== record.requestedFields.length
     || typeof record.operationKeyHash !== "string"
     || !OPERATION_KEY_HASH_PATTERN.test(record.operationKeyHash)
@@ -2925,7 +2926,7 @@ function parseRoleConfigurationActivity(
     error: record.error,
     guildId: record.guildId,
     id: record.id,
-    kind: "role-configuration",
+    kind: record.kind,
     operationKeyHash: record.operationKeyHash,
     planDigest: record.planDigest,
     requestedFields: [...record.requestedFields].sort(),
