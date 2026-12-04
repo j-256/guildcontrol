@@ -1792,6 +1792,7 @@ function snapshotAttachmentPublicationRequest(request: AttachmentPublicationRequ
     return {
       channelId: normalized.channelId,
       ...(normalized.content === null ? {} : { content: normalized.content }),
+      ...(normalized.inlineImage ? { inlineImage: normalized.inlineImage } : {}),
       files: normalized.files.map(file => ({
         filePath: file.filePath,
         filename: file.filename,

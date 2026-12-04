@@ -1,3 +1,4 @@
+import { canonicalAttachmentCdnUrl } from "./attachment-cdn.js"
 import { COMPONENT_MEDIA_LABEL_PATTERN, componentMediaFilename, componentMediaUploadDescription, isComponentMediaEmojiName } from "./component-media-validation.js"
 import { isAbsolute } from "node:path"
 import { URL } from "node:url"
@@ -39,7 +40,6 @@ const LINK_STYLE = 5
 const MAX_COLOR = 0xff_ff_ff
 const MAX_INT32 = 0x7f_ff_ff_ff
 const ATTACHMENT_PREFIX = "attachment://"
-const CDN_PREFIX = "https://cdn.discordapp.com/attachments/"
 const TEXT_CONTROL = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/u
 const SINGLE_LINE = /[\n\r\u2028\u2029]/u
 
@@ -665,23 +665,6 @@ export function compileComponentMediaLayout(input: ResolvedComponentMediaLayout,
   try { return freeze(wireNodes(canonicalResolved(input).components, captureComponentMediaValue(customIds))) } catch { return invalid() }
 }
 
-function cdn(value: unknown, channelId: string, id: string, name: string): string {
-  const base = CDN_PREFIX + channelId + "/" + id + "/" + encodeURIComponent(name)
-  if (typeof value !== "string" || value.length > LIMIT.urlCharacters) invalid()
-  if (value === base) return base
-  if (!value.startsWith(base + "?")) invalid()
-  const query = value.slice(base.length + 1).split("&")
-  const entries = new Map(query.map(part => {
-    const match = /^(ex|is|hm)=([0-9a-f]+)$/u.exec(part)
-    if (!match || !match[1] || !match[2]) invalid()
-    return [match[1], match[2]] as const
-  }))
-  const expires = entries.get("ex"), issued = entries.get("is"), signature = entries.get("hm")
-  if (query.length !== 3 || !expires || !issued || !signature || !/^[0-9a-f]{8,16}$/u.test(expires)
-    || !/^[0-9a-f]{8,16}$/u.test(issued) || !/^[0-9a-f]{64}$/u.test(signature) || BigInt("0x" + issued) > BigInt("0x" + expires)) invalid()
-  return base
-}
-
 const ENRICHMENT = ["proxy_url", "width", "height", "placeholder", "placeholder_version", "content_scan_metadata", "content_type", "flags"] as const
 const ATTACHMENT_EXTRA = ["description", "duration_secs", "ephemeral", "is_spoiler", "title"] as const
 const ORDINARY_ATTACHMENT_FLAGS_MASK = 0xfc
@@ -735,7 +718,7 @@ function inventory(value: unknown, channelId: string): ComponentMediaObservedAtt
     unique(names, nameKey(name))
     const sizeBytes = integer(row.size)
     const metadata = enrichment(row)
-    metadata.url = cdn(row.url, channelId, id, name)
+    metadata.url = canonicalAttachmentCdnUrl(row.url, channelId, id, name)
     const descriptionPresent = Object.hasOwn(row, "description")
     const desc = descriptionPresent ? string(row.description, LIMIT.descriptionCharacters) : null
     if (Object.hasOwn(row, "flags") && (integer(row.flags) & ~ORDINARY_ATTACHMENT_FLAGS_MASK) !== 0) invalid()
@@ -792,7 +775,7 @@ function readMedia(raw: unknown, path: string, reader: WireReader | undefined, f
     const attachment = reader.inventory.find(item => item.id === attachmentId)
     if (!attachment) invalid()
     const name = componentMediaFilename(attachment.filename, true)
-    metadata.url = row.url === ATTACHMENT_PREFIX + name ? row.url : cdn(row.url, reader.channelId, attachmentId, name)
+    metadata.url = row.url === ATTACHMENT_PREFIX + name ? row.url : canonicalAttachmentCdnUrl(row.url, reader.channelId, attachmentId, name)
     if (file && (file.name !== null && file.name !== name || file.size !== null && integer(file.size) !== attachment.sizeBytes)) invalid()
     source = { kind: "attachment", filename: name }
   } else {

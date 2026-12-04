@@ -1,4 +1,6 @@
 import { createHash, randomUUID } from "node:crypto"
+import { canonicalAttachmentCdnUrl } from "./attachment-cdn.js"
+import { composeChannelFileInlineImage, type ChannelFileInlineImage } from "./channel-file-inline-image.js"
 import { basename, isAbsolute, resolve } from "node:path"
 import { isDeepStrictEqual, types as utilTypes } from "node:util"
 import type {
@@ -27,6 +29,7 @@ import {
 } from "./errors.js"
 import { EMBED_LAYOUT_LIMITS } from "./embed-layout.js"
 import {
+  GUILD_RICH_EMBED_LIMITS,
   compileNormalizedGuildRichEmbedLayout,
   matchGuildRichEmbedResponse,
   normalizeGuildRichEmbedLayout,
@@ -105,6 +108,7 @@ export interface ChannelFilePublicationRequest {
     description?: string
   }[]
   content?: string
+  inlineImage?: ChannelFileInlineImage
   embeds?: readonly GuildRichEmbedInput[]
   operationKey: string
 }
@@ -113,6 +117,7 @@ export interface NormalizedChannelFilePublicationRequest {
   channelId: string
   files: { filePath: string; filename: string; description: string | null }[]
   content: string | null
+  inlineImage?: ChannelFileInlineImage
   embedLayout?: NormalizedGuildRichEmbedLayout
   operationKeyHash: string
 }
@@ -144,7 +149,7 @@ export interface ChannelFilePublicationPlan {
     privateThreadAccess: "lookup-succeeded" | "not-applicable"
     requiredPermissionNames: DiscordPermissionName[]
   }
-  target: { content: string | null; embeds?: NormalizedGuildRichEmbedLayout["embeds"] }
+  target: { content: string | null; inlineImage?: ChannelFileInlineImage; embeds?: NormalizedGuildRichEmbedLayout["embeds"] }
   warnings: string[]
   schemaVersion: number
   status: "planned"
@@ -414,7 +419,7 @@ export function normalizeChannelFilePublicationRequest(
     !value ||
     typeof value !== "object" ||
     Array.isArray(value) ||
-    !exact(value, ["channelId", "files", "operationKey"], ["content", "embeds"])
+    !exact(value, ["channelId", "files", "operationKey"], ["content", "embeds", "inlineImage"])
   )
     throw new RangeError(
       "Channel file request requires exact channel files and operation key",
@@ -485,6 +490,9 @@ export function normalizeChannelFilePublicationRequest(
   const embedLayout = Object.hasOwn(value, "embeds")
     ? normalizeGuildRichEmbedLayout(value.embeds)
     : undefined
+  const inlineImage = Object.hasOwn(value, "inlineImage")
+    ? composeChannelFileInlineImage(value.inlineImage, embedLayout && compileNormalizedGuildRichEmbedLayout(embedLayout), files, content ?? "").selected
+    : undefined
   if (embedLayout) reviewGuildRichEmbedPresentation(embedLayout, content ?? "")
   return {
     mode: "files",
@@ -492,6 +500,7 @@ export function normalizeChannelFilePublicationRequest(
     files,
     content,
     ...(embedLayout ? { embedLayout } : {}),
+    ...(inlineImage ? { inlineImage } : {}),
     operationKeyHash: operationKeyHash(value.operationKey as string),
   }
 }
@@ -637,6 +646,28 @@ interface Observed {
     descriptionPresent: boolean
   }[]
 }
+function verifyInlineImage(
+  embeds: unknown[],
+  selection: ChannelFileInlineImage,
+  channelId: string,
+  attachmentId: string,
+  attachmentUrl: unknown,
+): unknown[] {
+  try {
+    const embed = ownRecord(embeds[selection.embedIndex], ["image"])
+    const { image: rawImage, ...remaining } = embed
+    const image = ownRecord(rawImage, ["url"])
+    const canonicalUrl = canonicalAttachmentCdnUrl(attachmentUrl, channelId, attachmentId, selection.filename)
+    if (image.url !== `attachment://${selection.filename}`) {
+      canonicalAttachmentCdnUrl(image.url, channelId, attachmentId, selection.filename)
+    }
+    // Discord's expanded delivery URL and image enrichment belong to the response byte budget
+    snapshotGuildRichEmbedResponse([{ image: { ...image, url: canonicalUrl } }])
+    return embeds.map((row, index) => index === selection.embedIndex ? remaining : row)
+  } catch {
+    throw new EvidenceError("message")
+  }
+}
 function observedMessage(
   value: DiscordMessage,
   botId: string,
@@ -694,13 +725,9 @@ function observedMessage(
       (embed) => !embed || typeof embed !== "object" || Array.isArray(embed),
     ) ||
     new TextEncoder().encode(JSON.stringify(raw.embeds)).byteLength >
-      PREVIEW_BYTES
+      (request.inlineImage ? GUILD_RICH_EMBED_LIMITS.responseBytes : PREVIEW_BYTES)
   )
     throw new EvidenceError("message")
-  if (request.embedLayout && !matchGuildRichEmbedResponse(
-    request.embedLayout,
-    snapshotGuildRichEmbedResponse(raw.embeds),
-  )) throw new EvidenceError("message")
   for (const key of [
     "message_reference",
     "referenced_message",
@@ -727,6 +754,7 @@ function observedMessage(
   dense(raw.attachments, DISCORD_LIMITS.channelMessageFiles, 1)
   if (raw.attachments.length !== request.files.length)
     throw new EvidenceError("message")
+  let observedEmbeds: unknown[] = raw.embeds
   const ids = new Set<string>()
   const names = new Set<string>()
   const attachments = raw.attachments.map((item) => {
@@ -762,6 +790,10 @@ function observedMessage(
         (attachment.flags as number) < 0)
     )
       throw new EvidenceError("message")
+    const inline = request.inlineImage
+    if (inline?.filename === selected.filename) {
+      observedEmbeds = verifyInlineImage(observedEmbeds, inline, request.channelId, attachment.id, attachment.url)
+    }
     return {
       id: attachment.id,
       filename: attachment.filename,
@@ -769,6 +801,9 @@ function observedMessage(
       descriptionPresent: selected.description !== null,
     }
   })
+  if (request.embedLayout && !matchGuildRichEmbedResponse(request.embedLayout, snapshotGuildRichEmbedResponse(observedEmbeds))) {
+    throw new EvidenceError("message")
+  }
   return {
     messageId: raw.id,
     attachments: attachments.sort((a, b) =>
@@ -1091,6 +1126,7 @@ export class ChannelFilePublicationService {
       },
       target: {
         content: request.content,
+        ...(request.inlineImage ? { inlineImage: request.inlineImage } : {}),
         ...(request.embedLayout ? { embeds: request.embedLayout.embeds } : {}),
       },
       warnings: [
@@ -1307,6 +1343,7 @@ export class ChannelFilePublicationService {
         {
           ...(request.content === null ? {} : { content: request.content }),
           ...(embeds === undefined ? {} : { embeds }),
+          ...(request.inlineImage ? { inlineImage: request.inlineImage } : {}),
           files: request.files.map((file, i) => ({
             filename: file.filename,
             ...(file.description === null

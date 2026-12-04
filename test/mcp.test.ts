@@ -6496,6 +6496,7 @@ function attachmentFilesPlan(
     target: {
       content: request.content || null,
       ...(request.embeds ? { embeds: normalizeGuildRichEmbedLayout(request.embeds).embeds } : {}),
+      ...(request.inlineImage ? { inlineImage: request.inlineImage } : {}),
     },
     totalBytes: files.reduce((total, file) => total + file.sizeBytes, 0),
     warnings: ["Metadata-only verification; no CDN byte or visual-order proof"],
@@ -46437,4 +46438,34 @@ test("MCP guild change set observability counts blocked, failed and uncertain ou
     const entry = operations.mcpTools.find(row => row.operation === tool)
     assert.equal(entry?.outcomes["tool-error"], status === "paused" ? 0 : 1)
   }
+})
+
+test("MCP inline upload review binds the filename and embed position through cancellation and acceptance", async context => {
+  const target = await connectedModernStdioFixture(context)
+  const args = { channelId: CHANNEL_ID, operationKey: ATTACHMENT_OPERATION_KEY,
+    files: [{ filePath: "/test/diagram.png" }, { filePath: "/test/other.png" }],
+    embeds: [{ title: "First" }, { title: "Second" }] }
+  const input = { ...args, inlineImage: { filename: "diagram.png", embedIndex: 1 } }
+  const initial = await target.client.request({ method: "tools/call", params: {
+    name: "execute_attachment_message", arguments: input,
+  } }, withInputRequired(specTypeSchemas.CallToolResult), { allowInputRequired: true })
+  assert.equal(initial.resultType, "input_required")
+  assert.match(JSON.stringify(initial.inputRequests), /Inline image for embed index 1/u)
+  assert.equal(typeof initial.requestState, "string")
+  const signedPayload = JSON.parse(Buffer.from((initial.requestState as string).split(".")[1]!, "base64url").toString()).p
+  assert.deepEqual(Object.keys(signedPayload).sort(), ["mode", "planDigest", "requestDigest"])
+  assert.equal(signedPayload.mode, "files-with-embeds")
+  const resume = (argumentsValue: Record<string, unknown>, cancel = false) => target.client.request({
+    method: "tools/call", params: { name: "execute_attachment_message", arguments: argumentsValue,
+      requestState: initial.requestState, inputResponses: { confirm_attachment_message: cancel
+        ? { action: "cancel" } : { action: "accept", content: { approve: true } } } },
+  }, specTypeSchemas.CallToolResult)
+  for (const changed of [args, { ...args, inlineImage: { filename: "other.png", embedIndex: 1 } },
+    { ...args, inlineImage: { filename: "diagram.png", embedIndex: 0 } }]) {
+    assert.equal(structuredContent(await resume(changed)).status, "confirmation-invalid")
+  }
+  assert.match(String(structuredContent(await resume(input, true)).status), /cancel|declin/u)
+  assert.equal(target.calls.attachmentExecute, 0)
+  assert.equal(structuredContent(await resume(input)).status, "completed")
+  assert.equal(target.calls.attachmentExecute, 1)
 })

@@ -52,7 +52,7 @@ The table compares GuildControl from this source revision with two general-purpo
 
 ## Publish an announcement
 
-Suppose you're posting release notes with a diagram and a PDF. GuildControl shows you the destination, embed, and local files together for approval. It then sends one message and reads it back to check the embed and attachment details. The files can stay on your machine until you publish. The same local-file approach works for the opening post in a forum. [Announcement attachments](reference.md#reviewed-local-file-attachment-messages) · [Forum posts](reference.md#reviewed-forum-posts)
+Suppose you're posting release notes with a diagram and a PDF. Select the diagram as the embed's main image and attach the PDF alongside it. GuildControl shows the destination, embed position, and local filenames together for approval. It sends one message and checks that both Discord observations associate the image with the selected upload. Forum opening posts also support local files. [Announcement attachments](reference.md#reviewed-local-file-attachment-messages) · [Forum posts](reference.md#reviewed-forum-posts)
 
 ## Move a channel into a staff category
 

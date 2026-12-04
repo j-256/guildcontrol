@@ -5,6 +5,7 @@ import { join } from "node:path"
 import test from "node:test"
 
 import { JsonlActivityLog, type ActivityStore } from "../src/activity-log.js"
+import { normalizeChannelFilePublicationRequest } from "../src/channel-file-publication-service.js"
 import { DiscordClient } from "../src/discord-client.js"
 import { FileOperationStore, operationKeyHash } from "../src/operation-store.js"
 import { DISCORD_PERMISSIONS } from "../src/permissions.js"
@@ -24,12 +25,14 @@ const EMBED_TITLE = "Private launch announcement"
 const BASE_PERMISSIONS = DISCORD_PERMISSIONS.VIEW_CHANNEL | DISCORD_PERMISSIONS.READ_MESSAGE_HISTORY
   | DISCORD_PERMISSIONS.ATTACH_FILES | DISCORD_PERMISSIONS.SEND_MESSAGES
 
-async function fixture(options: { pending?: "deny" | "bytes"; response?: "bad" | "rate-limit"; mutateOnCoordinate?: boolean; privatePreflightFailure?: boolean; embeds?: "allowed" | "missing-scope" | "missing-permission" | "missing-origin"; embedMismatch?: "response" | "readback" } = {}) {
+type ImageObservation = "cdn" | "echo" | "foreign-response" | "foreign-readback" | "foreign-row" | "bad-signature" | "near-limit" | "bad-media" | "interrupt"
+
+async function fixture(options: { inline?: ImageObservation; pending?: "deny" | "bytes"; response?: "bad" | "rate-limit"; mutateOnCoordinate?: boolean; privatePreflightFailure?: boolean; embeds?: "allowed" | "missing-scope" | "missing-permission" | "missing-origin"; embedMismatch?: "response" | "readback" } = {}) {
   const rawRoot = await mkdtemp(join(tmpdir(), "guildcontrol-files-integration-"))
   const root = await realpath(rawRoot)
   const filePath = join(root, "private-source-file.txt")
   const secondPath = join(root, "second-source-file.txt")
-  await writeFile(filePath, "private-first-file-bytes")
+  await writeFile(filePath, options.inline ? Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a3wAAAABJRU5ErkJggg==", "base64") : "private-first-file-bytes")
   await writeFile(secondPath, "private-second-file-bytes-longer")
   const logPath = join(root, "activity.jsonl")
   const log = new JsonlActivityLog(logPath)
@@ -78,27 +81,45 @@ async function fixture(options: { pending?: "deny" | "bytes"; response?: "bad" |
         }
         assert.deepEqual(payload.allowed_mentions, { parse: [], roles: [], users: [], replied_user: false })
         assert.equal(payload.content, " \t\n ")
-        assert.deepEqual(payload.embeds, options.embeds
-          ? [{ title: EMBED_TITLE, image: { url: EMBED_IMAGE } }]
+        if (options.inline === "near-limit") assert.ok(Buffer.byteLength(JSON.stringify(payload.embeds)) > 65000)
+        else assert.deepEqual(payload.embeds, options.embeds
+          ? [{ title: EMBED_TITLE, image: { url: options.inline ? "attachment://release.png" : EMBED_IMAGE } }]
           : undefined)
         const attachments = await Promise.all(payload.attachments.map(async (selected, index) => {
           assert.equal(selected.id, String(index))
           const part = init.body instanceof FormData ? init.body.get(`files[${index}]`) : null
           assert.ok(part instanceof Blob)
+          if (options.inline && index === 0) assert.equal(part.type, "image/png")
           return { id: String(500000000000000001n + BigInt(index)), filename: selected.filename,
             size: part.size, ...(selected.description === undefined ? {} : { description: selected.description }),
-            url: "https://cdn.invalid/private-delivery", proxy_url: "https://cdn.invalid/private-proxy", width: 40, height: 40, content_type: "image/png" }
+            url: options.inline ? `https://cdn.discordapp.com/attachments/${CHANNEL}/${500000000000000001n + BigInt(index)}/${selected.filename}` : "https://cdn.invalid/private-delivery", proxy_url: "https://cdn.invalid/private-proxy", width: 40, height: 40, content_type: "image/png" }
         }))
+        const embedRows = payload.embeds?.map(embed => {
+          if (!options.inline || !embed.image) return { ...embed, type: "rich" }
+          const signed = `${attachments[0]!.url}?ex=abcdef12&is=abcdef11&hm=${"a".repeat(64)}`
+          const url = options.inline === "echo" ? embed.image.url : signed
+          return { ...embed, type: "rich", image: { url, width: options.inline === "bad-media" ? -1 : 1, height: 1 } }
+        })
+        if (options.inline === "foreign-row") attachments[0]!.url = attachments[1]!.url
         message = { id: MESSAGE, channel_id: CHANNEL, guild_id: GUILD, author: { id: BOT, bot: true, username: "private bot" },
           type: 0, content: payload.content ?? "", timestamp: NOW, edited_timestamp: null, flags: 0,
           pinned: false, tts: false, mention_everyone: false, mentions: [], mention_roles: [], components: [],
-          embeds: payload.embeds?.map(embed => ({ ...embed, type: "rich" }))
-            ?? [{ type: "image", image: { url: "https://cdn.invalid/private-preview" } }], nonce: payload.nonce, attachments: attachments.reverse() }
+          embeds: embedRows
+            ?? [{ type: "image", image: { url: "https://cdn.invalid/private-preview" } }], nonce: payload.nonce, attachments: attachments.toReversed() }
+        if (options.inline === "foreign-response") return json({ ...message, embeds: [{ title: EMBED_TITLE, image: { url: attachments[1]!.url } }] })
+        if (options.inline === "interrupt") throw new Error("synthetic interruption after dispatch")
         if (options.embedMismatch === "response") return json({ ...message, embeds: [] })
         return json(options.response === "bad" ? { ...message, content: "wrong post content" } : message)
       }
       if (path === `/channels/${CHANNEL}/messages/${MESSAGE}`) {
         exactReads += 1
+        if (options.inline === "cdn" || options.inline === "bad-signature") {
+          const signature = options.inline === "cdn" ? "b".repeat(64) : "malformed"
+          return json({ ...message, embeds: [{ title: EMBED_TITLE, image: {
+            url: `https://cdn.discordapp.com/attachments/${CHANNEL}/500000000000000001/release.png?ex=abcdef14&is=abcdef13&hm=${signature}&`,
+          } }] })
+        }
+        if (options.inline === "foreign-readback") return json({ ...message, embeds: [{ title: EMBED_TITLE, image: { url: EMBED_IMAGE } }] })
         return json(options.embedMismatch === "readback" ? { ...message, embeds: [{ type: "rich", title: "Different" }] } : message)
       }
       throw new Error("Unexpected synthetic Discord route")
@@ -242,4 +263,73 @@ test("rich file publication requires matching authored embeds in both observatio
       assert.equal((await target.coordinator.list()).claims.length, 1)
     })
   }
+})
+
+test("inline release image binds one upload on the wire and in each exact observation", async context => {
+  for (const inline of ["cdn", "echo", "foreign-response", "foreign-readback", "foreign-row", "bad-signature", "bad-media", "interrupt"] as const) {
+    await context.test(inline, async child => {
+      const target = await fixture({ embeds: "missing-origin", inline })
+      child.after(target.cleanup)
+      const request = { ...target.request, embeds: [{ title: EMBED_TITLE }],
+        files: [{ ...target.request.files[0]!, filename: "release.png" }, { ...target.request.files[1]!, filename: "notes.pdf" }],
+        inlineImage: { embedIndex: 0, filename: "release.png" } }
+      const plan = await target.service.planAttachmentMessage(request)
+      assert.deepEqual(plan.target.inlineImage, request.inlineImage)
+      const execute = () => target.service.executeAttachmentMessage(request, plan.digest)
+      const success = inline === "cdn" || inline === "echo"
+      if (success) assert.equal((await execute()).status, "completed")
+      else await assert.rejects(execute)
+      const receipt = await target.store.get("attachment-message", operationKeyHash(request.operationKey))
+      assert.equal(receipt?.status, success ? "completed" : "uncertain")
+      if (!success && inline !== "interrupt") assert.equal(receipt?.error, "AttachmentMessageStateError.message")
+      await assert.rejects(execute)
+      assert.deepEqual(target.counters(), { posts: 1, exactReads: success || inline === "foreign-readback" || inline === "bad-signature" ? 1 : 0 })
+      const persisted = JSON.stringify(receipt) + await readFile(target.logPath, "utf8")
+      for (const secret of [EMBED_TITLE, "release.png", "notes.pdf", "cdn.discordapp.com", target.root]) assert.ok(!persisted.includes(secret))
+    })
+  }
+})
+
+test("inline image selection rejects missing, ambiguous and incompatible bindings", () => {
+  const selection = { embedIndex: 0, filename: "release.png" }
+  const base = { channelId: CHANNEL, operationKey: "inline-selection-00001",
+    files: [{ filePath: "/source/release.png" }], embeds: [{ title: EMBED_TITLE }], inlineImage: selection }
+  for (const override of [
+    { embeds: [] }, { embeds: [{ title: EMBED_TITLE, imageUrl: EMBED_IMAGE }] },
+    { inlineImage: { ...selection, embedIndex: 1 } }, { inlineImage: { ...selection, embedIndex: 0.5 } },
+    { inlineImage: { ...selection, extra: 1 } }, { inlineImage: { ...selection, filename: "Release.png" } },
+    ...["diagram.svg", "two words.png", "a%3F.png"].map(filename => ({
+      files: [{ filePath: "/source/file", filename }], inlineImage: { ...selection, filename },
+    })),
+    { files: [{ filePath: "/source/release.png" }, { filePath: "/second/RELEASE.PNG" }] },
+  ]) assert.throws(() => normalizeChannelFilePublicationRequest({ ...base, ...override }))
+  const { embeds, ...withoutEmbeds } = base
+  assert.throws(() => normalizeChannelFilePublicationRequest(withoutEmbeds))
+  const second = { ...base, embeds: [...embeds, { title: "Second" }], inlineImage: { ...selection, embedIndex: 1 } }
+  assert.deepEqual(normalizeChannelFilePublicationRequest(second).inlineImage, second.inlineImage)
+})
+
+test("inline image keeps external destinations under independent origin policy", async context => {
+  const target = await fixture({ embeds: "missing-origin" })
+  context.after(target.cleanup)
+  await assert.rejects(target.service.planAttachmentMessage({ ...target.request,
+    files: [{ filePath: "/does-not-exist", filename: "release.png" }],
+    embeds: [{ title: EMBED_TITLE, thumbnailUrl: EMBED_IMAGE }],
+    inlineImage: { embedIndex: 0, filename: "release.png" },
+  }), /origin/i)
+  assert.deepEqual(target.counters(), { posts: 0, exactReads: 0 })
+})
+
+test("inline image CDN expansion preserves a near-limit authored presentation", async context => {
+  const target = await fixture({ embeds: "allowed", inline: "near-limit" })
+  context.after(target.cleanup)
+  const url = "https://images.invalid/".padEnd(2022, "a")
+  const embeds = Array.from({ length: 8 }, () => ({
+    title: "a", titleUrl: url, authorName: "a", authorUrl: url, authorIconUrl: url, thumbnailUrl: url,
+  }))
+  const request = { ...target.request, embeds, files: [{ ...target.request.files[0]!, filename: "release.png" }],
+    inlineImage: { embedIndex: 0, filename: "release.png" } }
+  const plan = await target.service.planAttachmentMessage(request)
+  assert.equal((await target.service.executeAttachmentMessage(request, plan.digest)).status, "completed")
+  assert.deepEqual(target.counters(), { posts: 1, exactReads: 1 })
 })
