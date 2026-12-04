@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { INLINE_UPLOAD_POSITIONS, MAX_INLINE_UPLOAD_BINDINGS } from "./channel-file-inline-image.js"
 import { WEBHOOK_THREAD_CHANGE_MCP_INVALID, WEBHOOK_THREAD_CHANGE_MCP_ACTION, WEBHOOK_THREAD_CHANGE_MCP_CONFIRMATION_KEY, webhookThreadChangePlanInputSchema, webhookThreadChangeExecuteInputSchema, webhookThreadExistingLookupInputSchema, webhookThreadExistingAuditOutputSchema, webhookThreadChangePlanOutputSchema, webhookThreadChangeExecuteOutputSchema, webhookThreadChangeVerifyOutputSchema, webhookThreadChangeStateSchema, privateWebhookThreadChangeInput, webhookThreadChangeRequestFromMcp, parseWebhookThreadExistingAudit, parseWebhookThreadChangePlan, parseWebhookThreadChangeSuccess, parseWebhookThreadChangeFailure, parseWebhookThreadChangeVerification } from "./webhook-thread-change-mcp-contract.js"
 import { normalizeWebhookThreadMessageChangeRequest, type WebhookThreadMessageChangeRequest } from "./webhook-thread-message-change.js"
 import { webhookThreadMessageChangeVerificationKey, webhookThreadMessageChangeRequestDigest } from "./webhook-thread-message-change-service.js"
@@ -2496,17 +2497,28 @@ const channelFilePublicationFields = {
   })).min(1).max(DISCORD_LIMITS.channelMessageFiles),
   operationKey: attachmentMessageFields.operationKey,
 }
+const inlineUploadSelectionFields = {
+  embedIndex: z.number().int().min(0).max(GUILD_RICH_EMBED_LIMITS.embeds - 1),
+  filename: attachmentFilenameSchema.regex(/^[A-Za-z0-9][A-Za-z0-9._-]*\.(?:[Pp][Nn][Gg]|[Jj][Pp][Ee]?[Gg]|[Gg][Ii][Ff]|[Ww][Ee][Bb][Pp])$/u),
+}
 const channelFileInlineImageFields = {
   ...channelFilePublicationFields,
   embeds: guildRichEmbedLayoutInputSchema,
-  inlineImage: z.strictObject({
-    embedIndex: z.number().int().min(0).max(GUILD_RICH_EMBED_LIMITS.embeds - 1),
-    filename: attachmentFilenameSchema.regex(/^[A-Za-z0-9][A-Za-z0-9._-]*\.(?:[Pp][Nn][Gg]|[Jj][Pp][Ee]?[Gg]|[Gg][Ii][Ff]|[Ww][Ee][Bb][Pp])$/u),
-  }).describe("Display this exact selected upload in the zero-based authored embed without an imageUrl"),
+  inlineImage: z.strictObject(inlineUploadSelectionFields).describe("Display this exact selected upload in the zero-based authored embed without an imageUrl"),
+}
+const channelFileInlineUploadFields = {
+  ...channelFilePublicationFields,
+  embeds: guildRichEmbedLayoutInputSchema,
+  inlineUploads: z.array(z.strictObject({
+    ...inlineUploadSelectionFields,
+    position: z.enum(INLINE_UPLOAD_POSITIONS),
+  })).min(1).max(MAX_INLINE_UPLOAD_BINDINGS)
+    .describe("Bind each selected upload to an unused main image, thumbnail, author icon, or footer icon position"),
 }
 const attachmentMessagePlanInputSchema = z.union([
   z.strictObject(channelFilePublicationFields),
   z.strictObject(channelFileInlineImageFields),
+  z.strictObject(channelFileInlineUploadFields),
   z.strictObject(attachmentMessageFields).superRefine(attachmentMessageRules),
 ])
 const attachmentMessageExecuteInputSchema = z.union([
@@ -2516,6 +2528,10 @@ const attachmentMessageExecuteInputSchema = z.union([
   }),
   z.strictObject({
     ...channelFileInlineImageFields,
+    planDigest: z.string().regex(REVIEWED_PLAN_DIGEST_PATTERN).optional(),
+  }),
+  z.strictObject({
+    ...channelFileInlineUploadFields,
     planDigest: z.string().regex(REVIEWED_PLAN_DIGEST_PATTERN).optional(),
   }),
   z.strictObject({
@@ -22729,6 +22745,7 @@ function attachmentMessageRequest(
       channelId: input.channelId,
       ...(input.content === undefined ? {} : { content: input.content }),
       ...("inlineImage" in input ? { inlineImage: input.inlineImage } : {}),
+      ...("inlineUploads" in input ? { inlineUploads: input.inlineUploads } : {}),
       ...(input.embeds === undefined ? {} : { embeds: input.embeds as NonNullable<ChannelFilePublicationRequest["embeds"]> }),
       files: input.files.map(file => ({
         filePath: file.filePath,
@@ -22810,6 +22827,8 @@ function attachmentMessageConfirmationMessage(
       ]),
       `Message content: ${JSON.stringify(plan.target.content)}`,
       ...(plan.target.inlineImage ? [`Inline image for embed index ${plan.target.inlineImage.embedIndex}: ${JSON.stringify(plan.target.inlineImage.filename)}`] : []),
+      ...(plan.target.inlineUploads ?? []).map(({ embedIndex, filename, position }) =>
+        `Inline upload for embed index ${embedIndex} at ${position}: ${JSON.stringify(filename)}`),
       ...(plan.target.embeds ? [`Authored embeds: ${JSON.stringify(plan.target.embeds)}`] : []),
       "All notification parsing is suppressed; this files branch creates no reply",
       `Required bot permissions: ${plan.permission.requiredPermissionNames.join(", ")}`,
@@ -23799,7 +23818,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
       "Message interactions require a separate exact channel allowlist and suppress notifications unless exact user IDs are explicitly authorized.",
       "Reuse one stable idempotency key for every retry of the same send, especially after an uncertain result.",
       "One-to-one private messages use an independent exact ordinary-user allowlist and never inherit guild or channel read scope. Reads require a caller-known exact DM channel and message when applicable, re-verify both participants, return transient plain text, normalized callback-free static Components V2 including reviewed link destinations, or bounded single-attachment metadata, and omit generated and custom-ID component actions, profiles, avatars, attachment URLs, raw payloads, discovery, group DMs, persistence, and DM Gateway events. Send and reply additionally accept one owned local file only when the independent private-attachment gate and an attachment root are configured; no remote-file URL, base64, multiple-file, edit, or download path exists. For send, reply, same-format connector-message edit, or irreversible supported-message deletion, call plan_direct_message_change and review exact identities, transient complete body, exact normalized link destinations and origins when present, file evidence when present, preview and reason, target presentation, forced empty mentions, fixed rate limits, privacy omissions, risks, one-shot key hash, and digest, then call execute_direct_message_change with identical inputs and the digest. Link writes require every exact origin in scopes.componentLinkOrigins before Discord access, and the connector never fetches a destination or verifies redirects. Send planning never opens a channel. Execution requires signed approval, request-bound schema-v2 content-free evidence before contact, immutable channel and dispatch checkpoints, a non-retried mutation sequence, and exact presentation, body, attachment metadata, or absence readback. After a restart or uncertain result, call verify_direct_message_change with the exact retained request and never retry the spent key.",
-      "Local attachment publication uses plan_attachment_message and execute_attachment_message with independent exact channel scope and owned canonical roots. Choose legacy filePath for one file with its optional reply and selected user notifications, or a strict files collection with one combined byte allowance, optional authored embeds, exact plaintext and no reply or notifications. Review every path, upload name, description, byte size, identity, permission, warning, one-shot key hash and digest. The collection branch repeats all authority and file proofs after pending audit, checks its exact own reservation last and sends one non-retried multipart POST with independent metadata readback. This verifies attachment IDs and metadata, not CDN bytes or rendered order. Embeds require separate embed scope, Embed Links and authority for any authored destination origins. Never reuse a reserved key after failure or uncertainty.",
+      "Local attachment publication uses plan_attachment_message and execute_attachment_message with independent exact channel scope and owned canonical roots. Choose legacy filePath for one file with its optional reply and selected user notifications, or a strict files collection with one combined byte allowance, optional authored embeds and inline upload bindings, exact plaintext and no reply or notifications. Review every path, upload name, description, byte size, identity, permission, warning, one-shot key hash and digest. The collection branch repeats all authority and file proofs after pending audit, checks its exact own reservation last and sends one non-retried multipart POST with independent metadata readback. This verifies attachment IDs and metadata, not CDN bytes or rendered order. Embeds require separate embed scope, Embed Links and authority for any authored destination origins. Never reuse a reserved key after failure or uncertainty.",
       "Existing ordinary bot-owned message attachment edits use the separate plan_message_attachment_edit and execute_message_attachment_edit pair, messageAttachmentEditing capability and exact messageAttachmentEditChannelIds scope. Supply the complete desired retained-ID and owned-upload list; omitted existing IDs are reviewed removals. Caption omission preserves existing content, while explicit content replaces it with notifications suppressed. Review before/after attachments, pinned state, local disclosure, permissions, warnings and digest. One-shot execution requires signed approval, fresh authority/message/file proofs and matching immediate plus independent metadata readback; a real no-op creates no write records. Uncertain claims cover enrolled reviewed writers only; legacy plaintext edits and external writers remain outside durable coordination. Rich presentation, replies, flags, retained metadata edits and compound actions remain gaps. Never retry or reupload a reserved operation.",
       "Components V2 messages use the interaction channel scope and require confirmed Message Content intent. The explicit layoutFormat:media family adds reviewed sections, thumbnails, galleries, owned uploads and retained files with separate componentMediaOrigins, file authority and complete acknowledgeRemovedAttachmentIds on edits. Start with compile_component_template for one typed bundled announcement, incident-status, poll-results, release-notes, or welcome-card layout, or call preview_component_layout for a custom static layout. Compilation and preview are local, persist nothing, and grant no authority. Then call plan_component_message, review the exact create or edit target, static text, separators, containers, link-only action rows, normalized HTTPS destinations, notifications, permissions, irreversible V2 flag, one-shot operation key hash, warnings, and keyed digest, then call execute_component_message with identical inputs and the digest. Discord planning and execution require every link's exact origin in scopes.componentLinkOrigins; the connector never fetches links or verifies redirects. After a completed operation or process restart, call verify_component_message with the exact caller-retained request to compare its content-free keyed receipt with fresh exact Discord state. Arbitrary template sources and variables, caller custom IDs, emoji, label-omitted buttons, selects, callbacks and raw Discord component JSON are unsupported. Media-layout request buttons require completed source proof and matching fresh same-message attachment identity; provider normalization, bytes and rendering remain unverified. Execution requires signed interactive approval, one non-retried mutation, and exact fresh readback; never retry after reservation or uncertainty.",
       "Static rich-embed messages use an independent exact channel scope and require confirmed Message Content intent. Call preview_embed_message locally, then plan_embed_message and review the complete plain content, embed presentation, create or edit target, reply, notifications, complete EMBED_LINKS and send permissions, one-shot key hash, warnings, and digest. Call execute_embed_message with identical inputs only after review; edits fully replace content and embeds on one exact unpinned bot-owned default message. After completion or restart, call verify_embed_message with the exact retained request. Plain-content HTTP URLs, embed URL and remote-asset fields, attachments, providers, arbitrary embed types, automatic retries, and retry after reservation or uncertainty are unsupported; ordinary markdown links inside embed text are allowed but never fetched by the connector.",
@@ -36092,7 +36111,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "plan_attachment_message",
     {
       annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
-      description: "Prepare a keyed plan for publishing local files to one exact allowlisted channel. Choose legacy filePath or a strict files collection sharing the configured byte ceiling. The collection branch proves permissions before owned-file reads, binds the ordered manifest, optional authored embeds and exact plaintext, and suppresses notifications without creating a reply. File and message content remain transient.",
+      description: "Prepare a keyed plan for publishing local files to one exact allowlisted channel. Choose legacy filePath or a strict files collection sharing the configured byte ceiling. The collection branch proves permissions before owned-file reads, binds the ordered manifest, optional authored embeds, inline upload bindings and exact plaintext, and suppresses notifications without creating a reply. File and message content remain transient.",
       inputSchema: attachmentMessagePlanInputSchema,
       outputSchema: toolOutputSchema,
       title: "Plan reviewed Discord attachment message",
@@ -36146,7 +36165,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
             request,
             planDigest,
             "confirmation-invalid",
-            "Signed confirmation state does not match the exact channel, ordered files, paths, filenames, descriptions, content, embeds, reply, notifications, one-shot operation key, or plan digest",
+            "Signed confirmation state does not match the exact channel, ordered files, paths, filenames, descriptions, content, embeds, inline upload bindings, reply, notifications, one-shot operation key, or plan digest",
           )
           return toolResult(result, result.reason, { isError: true })
         }
@@ -36228,9 +36247,10 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
         return toolResult(result, result.reason, { isError: true })
       }
       if ("files" in request && request.embeds) {
-        const { embedLayout, inlineImage } = normalizeChannelFilePublicationRequest(request)
+        const { embedLayout, inlineImage, inlineUploads } = normalizeChannelFilePublicationRequest(request)
         if ("file" in plan || stableString(plan.target.embeds) !== stableString(embedLayout?.embeds)
-          || stableString(plan.target.inlineImage ?? null) !== stableString(inlineImage ?? null)) {
+          || stableString(plan.target.inlineImage ?? null) !== stableString(inlineImage ?? null)
+          || stableString(plan.target.inlineUploads ?? null) !== stableString(inlineUploads ?? null)) {
           throw new RangeError("Discord attachment confirmation is missing the exact authored embeds")
         }
       }

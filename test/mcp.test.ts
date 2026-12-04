@@ -6497,6 +6497,7 @@ function attachmentFilesPlan(
       content: request.content || null,
       ...(request.embeds ? { embeds: normalizeGuildRichEmbedLayout(request.embeds).embeds } : {}),
       ...(request.inlineImage ? { inlineImage: request.inlineImage } : {}),
+      ...(request.inlineUploads ? { inlineUploads: request.inlineUploads } : {}),
     },
     totalBytes: files.reduce((total, file) => total + file.sizeBytes, 0),
     warnings: ["Metadata-only verification; no CDN byte or visual-order proof"],
@@ -46467,5 +46468,36 @@ test("MCP inline upload review binds the filename and embed position through can
   assert.match(String(structuredContent(await resume(input, true)).status), /cancel|declin/u)
   assert.equal(target.calls.attachmentExecute, 0)
   assert.equal(structuredContent(await resume(input)).status, "completed")
+  assert.equal(target.calls.attachmentExecute, 1)
+})
+
+test("MCP signed file review binds every inline upload and exposes each position", async context => {
+  const target = await connectedModernStdioFixture(context)
+  const inlineUploads = [
+    { filename: "diagram.png", embedIndex: 0, position: "image" },
+    { filename: "brand.png", embedIndex: 1, position: "footerIcon" },
+  ]
+  const input = { channelId: CHANNEL_ID, operationKey: ATTACHMENT_OPERATION_KEY,
+    files: [{ filePath: "/test/diagram.png" }, { filePath: "/test/brand.png" }],
+    embeds: [{ title: "First" }, { title: "Second", footerText: "Publisher" }], inlineUploads }
+  const call = { name: "execute_attachment_message", arguments: input }
+  const initial = await target.client.request({ method: "tools/call", params: call },
+    withInputRequired(specTypeSchemas.CallToolResult), { allowInputRequired: true })
+  assert.equal(initial.resultType, "input_required")
+  assert.match(JSON.stringify(initial.inputRequests), /embed index 0 at image.*diagram.png.*embed index 1 at footerIcon.*brand.png/u)
+  const payload = JSON.parse(Buffer.from((initial.requestState as string).split(".")[1]!, "base64url").toString()).p
+  assert.deepEqual(Object.keys(payload).sort(), ["mode", "planDigest", "requestDigest"])
+  const resume = (argumentsValue: Record<string, unknown>, action: "accept" | "cancel") => target.client.request({
+    method: "tools/call", params: { ...call, arguments: argumentsValue, requestState: initial.requestState,
+      inputResponses: { confirm_attachment_message: action === "cancel" ? { action } : { action, content: { approve: true } } } },
+  }, specTypeSchemas.CallToolResult)
+  for (const changed of [inlineUploads.slice(0, 1), [
+    inlineUploads[0], { ...inlineUploads[1], filename: "diagram.png" },
+  ], [inlineUploads[0], { ...inlineUploads[1], position: "thumbnail" }]]) {
+    assert.equal(structuredContent(await resume({ ...input, inlineUploads: changed }, "accept")).status, "confirmation-invalid")
+  }
+  assert.equal(structuredContent(await resume(input, "cancel")).status, "confirmation-declined")
+  assert.equal(target.calls.attachmentExecute, 0)
+  assert.equal(structuredContent(await resume(input, "accept")).status, "completed")
   assert.equal(target.calls.attachmentExecute, 1)
 })

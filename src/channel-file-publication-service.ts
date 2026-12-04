@@ -1,6 +1,5 @@
 import { createHash, randomUUID } from "node:crypto"
-import { canonicalAttachmentCdnUrl } from "./attachment-cdn.js"
-import { composeChannelFileInlineImage, type ChannelFileInlineImage } from "./channel-file-inline-image.js"
+import { MAX_INLINE_UPLOAD_BINDINGS, composeEmbedInlineUploads, embedInlineUploads, stripVerifiedEmbedInlineUploads, type EmbedInlineUploadSelection } from "./channel-file-inline-image.js"
 import { basename, isAbsolute, resolve } from "node:path"
 import { isDeepStrictEqual, types as utilTypes } from "node:util"
 import type {
@@ -100,7 +99,7 @@ const MENTION_POLICY = Object.freeze({
   repliedUser: false as const,
 })
 
-export interface ChannelFilePublicationRequest {
+export interface ChannelFilePublicationRequest extends EmbedInlineUploadSelection {
   channelId: string
   files: readonly {
     filePath: string
@@ -108,16 +107,14 @@ export interface ChannelFilePublicationRequest {
     description?: string
   }[]
   content?: string
-  inlineImage?: ChannelFileInlineImage
   embeds?: readonly GuildRichEmbedInput[]
   operationKey: string
 }
-export interface NormalizedChannelFilePublicationRequest {
+export interface NormalizedChannelFilePublicationRequest extends EmbedInlineUploadSelection {
   mode: "files"
   channelId: string
   files: { filePath: string; filename: string; description: string | null }[]
   content: string | null
-  inlineImage?: ChannelFileInlineImage
   embedLayout?: NormalizedGuildRichEmbedLayout
   operationKeyHash: string
 }
@@ -149,7 +146,7 @@ export interface ChannelFilePublicationPlan {
     privateThreadAccess: "lookup-succeeded" | "not-applicable"
     requiredPermissionNames: DiscordPermissionName[]
   }
-  target: { content: string | null; inlineImage?: ChannelFileInlineImage; embeds?: NormalizedGuildRichEmbedLayout["embeds"] }
+  target: EmbedInlineUploadSelection & { content: string | null; embeds?: NormalizedGuildRichEmbedLayout["embeds"] }
   warnings: string[]
   schemaVersion: number
   status: "planned"
@@ -254,7 +251,7 @@ function dense(
 function snapshot(value: unknown, provider = false): unknown {
   const active = new Set<object>()
   let nodes = 0
-  function copy(item: unknown, depth: number): unknown {
+  function copy(item: unknown, depth: number, inlineUploadList = false): unknown {
     if (
       ++nodes >
         (provider
@@ -315,7 +312,7 @@ function snapshot(value: unknown, provider = false): unknown {
           item.length >
             (provider
               ? SNAPSHOT_LIMITS.providerArrayItems
-              : DISCORD_LIMITS.channelMessageFiles) ||
+              : inlineUploadList ? MAX_INLINE_UPLOAD_BINDINGS : DISCORD_LIMITS.channelMessageFiles) ||
           keys.length !== item.length + 1
         )
           throw new RangeError("Channel files must be dense and bounded")
@@ -334,7 +331,7 @@ function snapshot(value: unknown, provider = false): unknown {
         const d = Object.getOwnPropertyDescriptor(item, key)
         if (!d || !("value" in d) || !d.enumerable)
           throw new RangeError("Channel file request must contain own data")
-        result[key] = copy(d.value, depth + 1)
+        result[key] = copy(d.value, depth + 1, depth === 0 && key === "inlineUploads")
       }
       return result
     } finally {
@@ -419,7 +416,7 @@ export function normalizeChannelFilePublicationRequest(
     !value ||
     typeof value !== "object" ||
     Array.isArray(value) ||
-    !exact(value, ["channelId", "files", "operationKey"], ["content", "embeds", "inlineImage"])
+    !exact(value, ["channelId", "files", "operationKey"], ["content", "embeds", "inlineImage", "inlineUploads"])
   )
     throw new RangeError(
       "Channel file request requires exact channel files and operation key",
@@ -490,9 +487,7 @@ export function normalizeChannelFilePublicationRequest(
   const embedLayout = Object.hasOwn(value, "embeds")
     ? normalizeGuildRichEmbedLayout(value.embeds)
     : undefined
-  const inlineImage = Object.hasOwn(value, "inlineImage")
-    ? composeChannelFileInlineImage(value.inlineImage, embedLayout && compileNormalizedGuildRichEmbedLayout(embedLayout), files, content ?? "").selected
-    : undefined
+  const inline = composeEmbedInlineUploads(value, embedLayout && compileNormalizedGuildRichEmbedLayout(embedLayout), files, content ?? "")
   if (embedLayout) reviewGuildRichEmbedPresentation(embedLayout, content ?? "")
   return {
     mode: "files",
@@ -500,7 +495,7 @@ export function normalizeChannelFilePublicationRequest(
     files,
     content,
     ...(embedLayout ? { embedLayout } : {}),
-    ...(inlineImage ? { inlineImage } : {}),
+    ...inline?.selection,
     operationKeyHash: operationKeyHash(value.operationKey as string),
   }
 }
@@ -646,28 +641,6 @@ interface Observed {
     descriptionPresent: boolean
   }[]
 }
-function verifyInlineImage(
-  embeds: unknown[],
-  selection: ChannelFileInlineImage,
-  channelId: string,
-  attachmentId: string,
-  attachmentUrl: unknown,
-): unknown[] {
-  try {
-    const embed = ownRecord(embeds[selection.embedIndex], ["image"])
-    const { image: rawImage, ...remaining } = embed
-    const image = ownRecord(rawImage, ["url"])
-    const canonicalUrl = canonicalAttachmentCdnUrl(attachmentUrl, channelId, attachmentId, selection.filename)
-    if (image.url !== `attachment://${selection.filename}`) {
-      canonicalAttachmentCdnUrl(image.url, channelId, attachmentId, selection.filename)
-    }
-    // Discord's expanded delivery URL and image enrichment belong to the response byte budget
-    snapshotGuildRichEmbedResponse([{ image: { ...image, url: canonicalUrl } }])
-    return embeds.map((row, index) => index === selection.embedIndex ? remaining : row)
-  } catch {
-    throw new EvidenceError("message")
-  }
-}
 function observedMessage(
   value: DiscordMessage,
   botId: string,
@@ -725,7 +698,7 @@ function observedMessage(
       (embed) => !embed || typeof embed !== "object" || Array.isArray(embed),
     ) ||
     new TextEncoder().encode(JSON.stringify(raw.embeds)).byteLength >
-      (request.inlineImage ? GUILD_RICH_EMBED_LIMITS.responseBytes : PREVIEW_BYTES)
+      (request.inlineImage || request.inlineUploads ? GUILD_RICH_EMBED_LIMITS.responseBytes : PREVIEW_BYTES)
   )
     throw new EvidenceError("message")
   for (const key of [
@@ -754,7 +727,7 @@ function observedMessage(
   dense(raw.attachments, DISCORD_LIMITS.channelMessageFiles, 1)
   if (raw.attachments.length !== request.files.length)
     throw new EvidenceError("message")
-  let observedEmbeds: unknown[] = raw.embeds
+  const attachmentUrls = new Map<string, { id: string; url: unknown }>()
   const ids = new Set<string>()
   const names = new Set<string>()
   const attachments = raw.attachments.map((item) => {
@@ -790,10 +763,7 @@ function observedMessage(
         (attachment.flags as number) < 0)
     )
       throw new EvidenceError("message")
-    const inline = request.inlineImage
-    if (inline?.filename === selected.filename) {
-      observedEmbeds = verifyInlineImage(observedEmbeds, inline, request.channelId, attachment.id, attachment.url)
-    }
+    attachmentUrls.set(selected.filename, { id: attachment.id, url: attachment.url })
     return {
       id: attachment.id,
       filename: attachment.filename,
@@ -801,8 +771,15 @@ function observedMessage(
       descriptionPresent: selected.description !== null,
     }
   })
-  if (request.embedLayout && !matchGuildRichEmbedResponse(request.embedLayout, snapshotGuildRichEmbedResponse(observedEmbeds))) {
-    throw new EvidenceError("message")
+  if (request.embedLayout) {
+    try {
+      const observedEmbeds = stripVerifiedEmbedInlineUploads(raw.embeds, embedInlineUploads(request), request.channelId, attachmentUrls)
+      if (!matchGuildRichEmbedResponse(request.embedLayout, snapshotGuildRichEmbedResponse(observedEmbeds))) {
+        throw new EvidenceError("message")
+      }
+    } catch {
+      throw new EvidenceError("message")
+    }
   }
   return {
     messageId: raw.id,
@@ -1127,6 +1104,7 @@ export class ChannelFilePublicationService {
       target: {
         content: request.content,
         ...(request.inlineImage ? { inlineImage: request.inlineImage } : {}),
+        ...(request.inlineUploads ? { inlineUploads: request.inlineUploads } : {}),
         ...(request.embedLayout ? { embeds: request.embedLayout.embeds } : {}),
       },
       warnings: [
@@ -1344,6 +1322,7 @@ export class ChannelFilePublicationService {
           ...(request.content === null ? {} : { content: request.content }),
           ...(embeds === undefined ? {} : { embeds }),
           ...(request.inlineImage ? { inlineImage: request.inlineImage } : {}),
+          ...(request.inlineUploads ? { inlineUploads: request.inlineUploads } : {}),
           files: request.files.map((file, i) => ({
             filename: file.filename,
             ...(file.description === null

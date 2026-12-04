@@ -1,4 +1,4 @@
-import { composeChannelFileInlineImage, inlineImageMime, type ChannelFileInlineImage } from "./channel-file-inline-image.js"
+import { composeEmbedInlineUploads, embedInlineUploads, inlineImageMime, type EmbedInlineUploadSelection } from "./channel-file-inline-image.js"
 import { projectWebhookThreadExistingMessage, webhookThreadEditBody, type WebhookThreadMessageEditInput } from "./webhook-thread-message-change.js"
 import { webhookThreadId, webhookThreadPublicationBody, projectWebhookPublicationMessage, projectWebhookPublicationThread, invalidWebhookThreadEvidence, type ExecuteWebhookThreadPublicationInput } from "./webhook-thread-publication.js"
 import { assertGuildFeatureId, guildFeatureBody, projectGuildFeatureEvidence, GUILD_FEATURE_LIMITS, type GuildFeatureGuildEvidence, type ModifyGuildFeaturesInput } from "./guild-features.js"
@@ -1604,8 +1604,7 @@ export interface PollVoterPageOptions extends RequestOptions {
   limit?: number
 }
 
-export interface CreateChannelFileMessageInput {
-  inlineImage?: ChannelFileInlineImage
+export interface CreateChannelFileMessageInput extends EmbedInlineUploadSelection {
   content?: string
   embeds?: readonly DiscordGuildRichEmbed[]
   files: readonly { bytes: Uint8Array; filename: string; description?: string }[]
@@ -8401,7 +8400,7 @@ function snapshotChannelFileMessageInput(value: CreateChannelFileMessageInput): 
       }
       return result
     }
-    const input = ownData(value, ["files", "nonce"], ["content", "embeds", "inlineImage"])
+    const input = ownData(value, ["files", "nonce"], ["content", "embeds", "inlineImage", "inlineUploads"])
     if (utilTypes.isProxy(input.files) || !Array.isArray(input.files) || Object.getPrototypeOf(input.files) !== Array.prototype) throw new RangeError()
     const length = Object.getOwnPropertyDescriptor(input.files, "length")?.value as unknown
     if (typeof length !== "number" || !Number.isSafeInteger(length) || length < 1
@@ -8452,13 +8451,11 @@ function snapshotChannelFileMessageInput(value: CreateChannelFileMessageInput): 
     }
     const embeds = Object.hasOwn(input, "embeds") ? captureGuildRichEmbedValue(input.embeds) : undefined
     if (Object.hasOwn(input, "embeds")) assertCompiledGuildRichEmbedLayout(embeds)
-    const inline = Object.hasOwn(input, "inlineImage")
-      ? composeChannelFileInlineImage(input.inlineImage, embeds as readonly DiscordGuildRichEmbed[] | undefined, files, (content ?? "") as string)
-      : undefined
+    const inline = composeEmbedInlineUploads(input, embeds as readonly DiscordGuildRichEmbed[] | undefined, files, (content ?? "") as string)
     return {
       files,
       nonce: input.nonce,
-      ...(inline ? { inlineImage: inline.selected } : {}),
+      ...inline?.selection,
       ...(content ? { content: content as string } : {}),
       ...(embeds === undefined ? {} : { embeds: inline?.wire ?? embeds as readonly DiscordGuildRichEmbed[] }),
     }
@@ -18522,14 +18519,16 @@ export class DiscordClient {
     }
     const form = new FormData()
     form.set("payload_json", JSON.stringify(payload))
+    const inline = new Set(embedInlineUploads(snapshot).map(binding => binding.filename))
     for (const [index, file] of snapshot.files.entries()) {
-      const type = snapshot.inlineImage?.filename === file.filename ? inlineImageMime(file.filename) : ""
+      const type = inline.has(file.filename) ? inlineImageMime(file.filename) : ""
       form.set(`files[${index}]`, new Blob([file.bytes], { type }), file.filename)
     }
     return this.#request("create_channel_file_message", `/channels/${channelId}/messages`, {
       ...options,
       automaticRateLimitRetry: false,
       diagnosticRoute: "/channels/{channel.id}/messages",
+      expectedSuccessStatus: 200,
       maxResponseBytes: CHANNEL_FILE_MESSAGE_RESPONSE_LIMITS.messageBytes,
       multipartBody: form,
       suppressFailureCause: true,
@@ -18627,6 +18626,7 @@ export class DiscordClient {
     return this.#request("get_channel_file_message", `/channels/${channelId}/messages/${messageId}`, {
       ...options,
       diagnosticRoute: "/channels/{channel.id}/messages/{message.id}",
+      expectedSuccessStatus: 200,
       maxResponseBytes: CHANNEL_FILE_MESSAGE_RESPONSE_LIMITS.messageBytes,
       suppressFailureCause: true,
     })
