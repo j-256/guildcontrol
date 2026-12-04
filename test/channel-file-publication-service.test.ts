@@ -268,7 +268,7 @@ test("channel files normalization is closed ordered and suppresses empty text wi
     { files: [] },
     { files: new Array(2) },
     { files: [...input.files, input.files[0]] },
-    { replyToMessageId: MESSAGE },
+    { replyToMessageId: "000" },
     { notifyUserIds: [BOT] },
     { content: "@everyone" },
     { files: [{ filePath: "/owned/a", bytes: [] }] },

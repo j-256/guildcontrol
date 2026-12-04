@@ -1,3 +1,4 @@
+import { channelFileAddressingReviewKey } from "./channel-file-addressing.js"
 import { WebhookCompositionService, type WebhookCompositionServiceOptions } from "./webhook-composition-service.js"
 import { webhookCompositionProofKey } from "./webhook-composition-proof.js"
 import type { WebhookCompositionRequest } from "./webhook-composition.js"
@@ -1799,6 +1800,9 @@ function snapshotAttachmentPublicationRequest(request: AttachmentPublicationRequ
       ...(normalized.content === null ? {} : { content: normalized.content }),
       ...(normalized.inlineImage ? { inlineImage: normalized.inlineImage } : {}),
       ...(normalized.inlineUploads ? { inlineUploads: normalized.inlineUploads } : {}),
+      ...(normalized.replyToMessageId ? { replyToMessageId: normalized.replyToMessageId } : {}),
+      ...(normalized.notifyReplyAuthor ? { notifyReplyAuthor: true } : {}),
+      ...(normalized.notifyUserIds ? { notifyUserIds: normalized.notifyUserIds } : {}),
       files: normalized.files.map(file => ({
         filePath: file.filePath,
         filename: file.filename,
@@ -2575,6 +2579,7 @@ export class ConnectorService {
     })
     this.#channelFilePublicationService = new ChannelFilePublicationService({
       activityStore: this.#activityStore,
+      addressingReviewKey: channelFileAddressingReviewKey(options.config.token),
       attachmentMaxBytes: options.config.attachmentMaxBytes,
       attachmentRoots: options.config.attachmentRoots,
       client: this.#client,
