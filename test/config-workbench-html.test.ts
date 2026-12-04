@@ -167,7 +167,7 @@ test("configuration workbench renders a deterministic complete offline editor", 
   )
   assert.deepEqual(
     payload.fields.find((field) => field.path === "$.tools.surface")?.constraints.enumValues,
-    ["full", "progressive"],
+    ["focused", "full", "progressive"],
   )
   assert.deepEqual(
     payload.fields.find((field) => field.path === "$.scopes.componentLinkOrigins")?.constraints,

@@ -26,6 +26,7 @@ import {
   WEBHOOK_THREAD_SCOPE_NAMES,
   DEFAULT_TOKEN_ENVIRONMENT_VARIABLE,
   DISCORD_LIMITS,
+  DEFAULT_SETUP_TOOL_SURFACE,
   DISCORD_SNOWFLAKE_PATTERN,
   DISCORD_TOKEN_ENVIRONMENT_PATTERN,
   GATEWAY_DEFAULTS,
@@ -2312,7 +2313,7 @@ export function connectorConfigFields(): readonly ConfigDocumentField[] {
       required: true,
     },
     {
-      defaultValue: "progressive",
+      defaultValue: DEFAULT_SETUP_TOOL_SURFACE,
       description: "MCP tool discovery surface",
       kind: "string",
       path: "$.tools.surface",

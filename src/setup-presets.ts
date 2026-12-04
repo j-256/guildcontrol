@@ -1,8 +1,10 @@
 import {
+  DEFAULT_SETUP_TOOL_SURFACE,
   DISCORD_LIMITS,
   DISCORD_SNOWFLAKE_PATTERN,
   MCP_ALWAYS_AVAILABLE_TOOL_NAMES,
   type McpToolsetName,
+  type McpToolSurface,
 } from "./constants.js"
 import { ConfigurationError } from "./errors.js"
 import {
@@ -66,7 +68,7 @@ export interface SetupPresetDescriptor {
   readonly riskClasses: readonly McpToolRiskClass[]
   readonly toolNames: readonly McpToolName[]
   readonly toolsets: readonly McpToolsetName[]
-  readonly toolSurface: "progressive"
+  readonly toolSurface: typeof DEFAULT_SETUP_TOOL_SURFACE
   readonly writeCapable: false
 }
 
@@ -76,7 +78,7 @@ export interface AppliedSetupPreset {
     readonly gatewayEnabled: false
     readonly guildIds: readonly string[]
     readonly toolsets: readonly McpToolsetName[]
-    readonly toolSurface: "progressive"
+    readonly toolSurface: typeof DEFAULT_SETUP_TOOL_SURFACE
   }
   readonly preset: SetupPresetDescriptor
 }
@@ -202,7 +204,7 @@ function createSetupPresetDescriptor(
     riskClasses: READ_ONLY_RISK_CLASSES,
     toolNames: Object.freeze(toolNames),
     toolsets: Object.freeze(toolsets),
-    toolSurface: "progressive" as const,
+    toolSurface: DEFAULT_SETUP_TOOL_SURFACE,
     writeCapable: false,
   })
 }
@@ -210,6 +212,10 @@ function createSetupPresetDescriptor(
 export const SETUP_PRESETS = Object.freeze(
   PRESET_SOURCES.map(createSetupPresetDescriptor),
 )
+
+export function setupPresetToolSurface(existingSurface?: McpToolSurface) {
+  return existingSurface === "progressive" ? existingSurface : DEFAULT_SETUP_TOOL_SURFACE
+}
 
 export function normalizeSetupPresetName(value: string): SetupPresetName {
   if (typeof value !== "string") {

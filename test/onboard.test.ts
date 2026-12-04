@@ -65,6 +65,13 @@ test("onboarding reuses only an exact existing observer policy", () => {
     reusableOnboardInstallPlan(fixture.document, fixture.configFile),
     fixture.install,
   )
+  assert.deepEqual(
+    reusableOnboardInstallPlan(
+      { ...fixture.document, tools: { ...fixture.document.tools, surface: "progressive" } },
+      fixture.configFile,
+    ),
+    fixture.install,
+  )
   assert.doesNotThrow(() => assertReusableOnboardPolicy(
     fixture.document,
     fixture.configFile,

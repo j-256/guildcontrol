@@ -21,7 +21,7 @@ test("demo launch is exclusive to the interactive catalog", () => {
   }
 })
 
-test("catalog demo advertises the catalog and answers only bundled visibility questions", async () => {
+test("catalog demo advertises only the offline visibility sample", async () => {
   const server = createDiscordCatalogServer({ demo: true })
   const client = new Client({ name: "sample-visitor", version: "1" })
   const [visitor, host] = InMemoryTransport.createLinkedPair()
@@ -30,7 +30,7 @@ test("catalog demo advertises the catalog and answers only bundled visibility qu
     await client.connect(visitor)
     assert.match(client.getInstructions() ?? "", /demo_channel_visibility/)
     const { tools } = await client.listTools()
-    assert.ok(tools.some(tool => tool.name === "plan_channel_move_sync"))
+    assert.deepEqual(tools.map(tool => tool.name), [demoTool])
     const sample = tools.find(tool => tool.name === demoTool)
     assert.equal(sample?.annotations?.readOnlyHint, true)
     assert.equal(sample?.annotations?.openWorldHint, false)

@@ -67,8 +67,8 @@ JSON `host plan --adapter ID --host-file FILE` / `host apply` preserves unrelate
 | Direct access to the generated static JSON destination | Optional for exact drift inspection | Compare manually when the host stores an opaque database, generated runtime state, or another format; the connector never discovers or extracts it |
 | Forwarding the named environment secret or preserving access to a referenced private credential file | Required | Startup fails without falling back to another token or legacy policy source |
 | MCP initialization, `tools/list`, and `tools/call` | Required | The operational server cannot negotiate or expose its typed tools |
-| A host that can accept the complete tool catalog | Required for `tools.surface: full` | Use the progressive surface only when the host reliably refreshes tools after `notifications/tools/list_changed` |
-| `notifications/tools/list_changed` refresh | Required for progressive discovery | Hidden canonical tools stay unavailable until the host refreshes; discovery never grants a tool omitted by policy |
+| A host that can accept the complete tool catalog | Required for `tools.surface: full` | Use focused or progressive mode when the host reliably refreshes tools after `notifications/tools/list_changed` |
+| `notifications/tools/list_changed` refresh | Required for focused and progressive discovery | Hidden canonical tools stay unavailable until the host refreshes; discovery never grants a tool omitted by policy |
 | MCP resources and prompts | Optional | Equivalent canonical tools remain available; prompts never execute a write |
 | Native image, audio, embedded blob, or resource-link handling | Required only for attachment consumption | The connector emits standard MCP content and an equivalent private binary resource, but each host and model decides which media types it can render or pass through |
 | MCP Apps support | Optional | Plan results still include complete text and structured JSON; the app adds display-only review and has no approval or execution authority |

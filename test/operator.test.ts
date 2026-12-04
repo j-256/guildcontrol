@@ -5883,7 +5883,7 @@ test("preset setup saves resolved read-only authority and forwards only its cred
     guildMode: "allowlist",
   })
   assert.deepEqual(observer.profile?.tools, {
-    surface: "progressive",
+    surface: "focused",
     toolsets: [...getSetupPreset("server-observer").toolsets],
   })
   assert.equal(observer.profile?.gateway.enabled, false)
@@ -6000,7 +6000,7 @@ test("setup creates and verifies a preset-backed profile without persisting or r
     guildMode: "allowlist",
   })
   assert.deepEqual(report.profile?.tools, {
-    surface: "progressive",
+    surface: "focused",
     toolsets: [...getSetupPreset("channel-reader").toolsets],
   })
   assert.deepEqual(report.profile?.gateway, {
@@ -6191,6 +6191,20 @@ test("setup creates and verifies a preset-backed configuration with recoverable 
   })
   assert.equal(verified.configBackupFile, null)
   assert.equal(await readFile(configFile, "utf8"), saved)
+
+  const legacy = `${JSON.stringify({ ...initial, tools: { ...initial.tools, surface: "progressive" } })}\n`
+  await writeFile(configFile, legacy)
+  const legacyReuse = await prepareSetup({
+    configFile,
+    environment: source,
+    expectedApplicationId: APPLICATION_ID,
+    preset: { guildIds: [GUILD_ID], name: "server-observer" },
+    reuseExistingConfig: true,
+    service: statusProvider(),
+  })
+  assert.equal(legacyReuse.toolSurface, "progressive")
+  assert.equal(await readFile(configFile, "utf8"), legacy)
+  await writeFile(configFile, saved)
 
   const replacement = await prepareSetup({
     configFile,
@@ -6922,4 +6936,21 @@ test("MCP smoke rejects connector status disclosure and altered privacy evidence
       /get_connector_status returned an invalid privacy report/u,
     )
   }
+})
+
+test("MCP smoke verifies every focused tool without leaving a broad tool list", async () => {
+  const report = await smokeConnector({
+    configOverrides: fixturePolicy({
+      tools: { toolsets: ["connector", "deletion"], surface: "focused" },
+    }),
+    service: toolService(),
+  })
+
+  assert.equal(report.status, "ok")
+  assert.equal(report.toolSurface, "focused")
+  assert.deepEqual(report.toolsets, ["connector", "deletion"])
+  assert.ok(report.readOnlyTools.includes("get_connector_status"))
+  assert.ok(report.readOnlyTools.includes("plan_message_deletion"))
+  assert.deepEqual(report.destructiveTools, ["delete_messages"])
+  assert.deepEqual(report.writeCapableTools, ["delete_messages"])
 })

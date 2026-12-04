@@ -6,7 +6,7 @@ Use this guide to list the channels your bot can see in one Discord server. Guid
 
 Open [GuildControl on Glama](https://glama.ai/mcp/servers/j-256/guildcontrol) in the Inspector with the environment fields empty. In **Tools**, select `demo_channel_visibility` and run it with `{}`. In the sample, syncing `#staff` to **Community** lets members with only `@everyone` see the channel. Staff retain access. Choose **Staff archive** to see which rule keeps the channel private, or switch the channel to `#welcome` to see who would lose access.
 
-To run the same preview locally, launch `guildctl catalog --demo` in a stdio MCP host. The sample runs offline and the remaining tool definitions are available for inspection. To inspect your own Discord server, follow the setup below. For a live move preview, see [reviewed channel move and destination permission sync](reference.md#reviewed-channel-move-and-destination-permission-sync).
+To run the same preview locally, launch `guildctl catalog --demo` in a stdio MCP host. The sample runs offline. Launch `guildctl catalog` to inspect the complete production contract. To inspect your own Discord server, follow the setup below. For a live move preview, see [reviewed channel move and destination permission sync](reference.md#reviewed-channel-move-and-destination-permission-sync).
 
 ## Before you begin
 
@@ -27,6 +27,8 @@ npx guildctl
 3. Open the private activation guide at the path printed in the terminal. Follow the instructions for the selected host, including credential delivery, then reload the host. A hidden prompt supplies the token only for setup and its smoke test. Your host needs its own sensitive input, protected environment, or supported token file for later launches.
 
 ### Complete the first read
+
+New guided setup policies use the focused tool surface. Search for the outcome with `discover_discord_tools`, then search for the exact returned tool name and refresh the host tool list if requested. [Tool surfaces and host compatibility](reference.md#tools)
 
 In your MCP host, replace the placeholder with your Server ID:
 

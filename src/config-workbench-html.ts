@@ -641,7 +641,7 @@ const WORKBENCH_SCRIPT = String.raw`(function () {
     const path = field.path;
     if (path.startsWith('$.capabilities.')) return after === true ? 'potential expansion' : 'potential reduction';
     if (path === '$.gateway.enabled') return after === true ? 'potential expansion' : 'potential reduction';
-    if (path === '$.tools.surface') return after === 'full' ? 'potential expansion' : 'potential reduction';
+    if (path === '$.tools.surface') return 'operational change';
     const arrays = path.startsWith('$.scopes.') || path.startsWith('$.readScope.') || path === '$.tools.toolsets';
     if (arrays) {
       const oldValues = Array.isArray(before) ? before : [];

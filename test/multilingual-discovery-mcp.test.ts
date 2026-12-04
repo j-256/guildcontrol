@@ -11,7 +11,7 @@ const TOKEN = "INDEPENDENT_MCP_SECRET_CANARY_000000000000"
 const DISCOVERY = "discover_discord_tools"
 const INITIAL_TOOLS = [DISCOVERY, "search_guildcontrol_docs"]
 
-type Discovery = { matches: Array<{ name: string; risk: string; toolset: string; annotations?: Record<string, unknown>; inputSchema?: Record<string, unknown> }>; newlyEnabledToolNames: string[]; totalMatches: number; refreshToolsList: boolean; queryEvidence?: Record<string, unknown> }
+type Discovery = { matches: Array<{ name: string; risk: string; toolset: string; role?: string; review?: string; companions?: Record<string, string[]>; annotations?: Record<string, unknown>; inputSchema?: Record<string, unknown> }>; newlyEnabledToolNames: string[]; totalMatches: number; refreshToolsList: boolean; queryEvidence?: Record<string, unknown> }
 
 function stdioTransport(input: PassThrough, output: PassThrough): Transport {
   const buffer = new ReadBuffer()
@@ -274,4 +274,90 @@ test("multilingual MCP finds reviewed blueprint candidates for bounded foreign c
   assert.deepEqual(result.newlyEnabledToolNames, [])
   const negative = await discover({ query: "nicht baue einen Server" })
   assert.deepEqual(negative.matches, [])
+})
+
+test("focused MCP discovery ranks workflows and advertises only the exact selection", async context => {
+  const toolsets = ["deletion", "messages", "onboarding", "webhooks"] as const
+  const focused = await fixture(context, { tools: { surface: "focused", toolsets: [...toolsets] } })
+  const full = await fixture(context, { tools: { surface: "full", toolsets: [...toolsets] } })
+  const list = async () => (await focused.client.listTools(undefined, { cacheMode: "refresh" })).tools
+  const canonical = (await full.client.listTools()).tools
+  assert.deepEqual((await list()).map(tool => tool.name), INITIAL_TOOLS)
+
+  const search = await focused.discover({ query: "delete messages", toolset: "deletion" })
+  assert.deepEqual(search.matches.map(match => match.name), ["delete_messages"])
+  assert.equal(search.matches[0]?.inputSchema, undefined)
+  assert.equal(search.matches[0]?.role, "execute")
+  assert.equal(search.matches[0]?.review, "signed-interactive-review")
+  assert.deepEqual(search.matches[0]?.companions, { plan: ["plan_message_deletion"], execute: [], verify: [] })
+  assert.equal(search.refreshToolsList, false)
+  assert.deepEqual((await list()).map(tool => tool.name), INITIAL_TOOLS)
+
+  for (const [query, name] of [
+    ["plan_message_deletion", "plan_message_deletion"],
+    ["execute_message_deletion", "delete_messages"],
+    ["plan_guild_onboarding_change", "plan_onboarding_change"],
+    ["execute_guild_onboarding_change", "execute_onboarding_change"],
+  ] as const) {
+    const selection = await focused.discover({ query })
+    assert.deepEqual(selection.newlyEnabledToolNames, [name])
+    if (name.startsWith("plan_")) {
+      assert.equal(selection.matches[0]?.role, "plan")
+      assert.equal(selection.matches[0]?.review, "none")
+    }
+    assert.equal(selection.refreshToolsList, true)
+    const advertised = await list()
+    assert.deepEqual(advertised.map(tool => tool.name), [name, ...INITIAL_TOOLS])
+    assert.deepEqual(advertised[0], canonical.find(tool => tool.name === name))
+  }
+  await focused.waitForNotification()
+
+  for (const input of [
+    { query: "execute_message_deletion", risk: "external-read" },
+    { query: "plan_message_deletion", toolset: "messages" },
+    { query: "execute_role_deletion" },
+  ]) {
+    const miss = await focused.discover(input)
+    assert.deepEqual(miss.matches, [])
+    assert.equal(miss.refreshToolsList, false)
+  }
+  assert.deepEqual((await list()).map(tool => tool.name), ["execute_onboarding_change", ...INITIAL_TOOLS])
+  await assert.rejects(focused.client.callTool({ name: "delete_messages", arguments: {} }), /disabled/i)
+})
+
+test("focused MCP discovery distinguishes webhook and member outcomes", async context => {
+  const focused = await fixture(context, { tools: { surface: "focused", toolsets: ["connector", "deletion", "webhooks", "members", "messages", "interactions"] } })
+  for (const [query, expected] of [
+    ["create an incoming webhook", "execute_webhook_creation"],
+    ["rename a webhook", "execute_webhook_change"],
+    ["send an embed with a webhook", "execute_webhook_composition"],
+    ["delete a webhook message", "execute_webhook_message_deletion"],
+    ["search members by username prefix", "search_guild_members"],
+    ["browse a page of guild members", "list_guild_members"],
+    ["export members to JSON with role IDs", "export_guild_members"],
+    ["add one reaction to a message", "add_reaction"],
+    ["add multiple reactions to a message", "add_reactions"],
+    ["delete messages", "delete_messages"],
+    ["execute the message deletion plan", "delete_messages"],
+    ["summarize recent channel messages", "read_messages"],
+    ["verify the bot identity", "get_connector_status"],
+    ["plan to rename a webhook", "plan_webhook_change"],
+    ["preview the webhook rename", "plan_webhook_change"],
+    ["review webhook composition", "plan_webhook_composition"],
+    ["verify webhook thread publication", "verify_webhook_thread_publication"],
+  ] as const) {
+    const result = await focused.discover({ query, limit: 1 })
+    assert.equal(result.matches[0]?.name, expected, query)
+    assert.equal(result.refreshToolsList, false, query)
+  }
+  const noVerifier = await focused.discover({ query: "verify message deletion" })
+  assert.deepEqual(noVerifier.matches, [])
+})
+
+test("focused discovery keeps distinct workflow reads individually searchable", async context => {
+  const focused = await fixture(context, { tools: { surface: "focused", toolsets: ["direct-messages"] } })
+  const result = await focused.discover({ toolset: "direct-messages", risk: "external-read" })
+  assert.ok(result.matches.some(({ name }) => name === "get_direct_message"))
+  assert.ok(result.matches.some(({ name }) => name === "list_direct_messages"))
+  assert.equal(result.refreshToolsList, false)
 })

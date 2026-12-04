@@ -301,9 +301,9 @@ function verification(
   const actions: string[] = []
   const hasDirectVerificationTool = document.tools.toolsets.includes("connector")
     || document.tools.toolsets.includes("guilds")
-  if (document.tools.surface === "progressive") {
+  if (document.tools.surface !== "full") {
     toolNames.push(MCP_DISCOVERY_TOOL_NAME)
-    actions.push("Use discover_discord_tools with each exact canonical tool name requested below, then refresh tools/list before calling the newly revealed tool.")
+    actions.push("For each tool below, search its exact canonical name with discover_discord_tools, refresh tools/list if requested, and call that tool before selecting the next one.")
   }
   if (document.tools.toolsets.includes("connector")) {
     toolNames.push(CONNECTOR_STATUS_TOOL_NAME)

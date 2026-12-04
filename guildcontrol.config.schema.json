@@ -3564,6 +3564,7 @@
         "surface": {
           "type": "string",
           "enum": [
+            "focused",
             "full",
             "progressive"
           ],
