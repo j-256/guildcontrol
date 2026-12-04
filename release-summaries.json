@@ -199,5 +199,16 @@
       "Use classic webhook embeds and owned files, with bounded poll, username, and passive Components V2 options.",
       "Bind collection reply targets and selected user notifications to signed review and independent readback."
     ]
+  },
+  "2.7.0": {
+    "version": "2.7.0",
+    "paragraphs": [
+      "Try GuildControl before connecting your bot. The offline sample guild shows who could see a channel after a move and explains which category permissions change the answer."
+    ],
+    "highlights": [
+      "Run demo_channel_visibility in catalog demo mode to compare public and staff-only destinations without a Discord account or token.",
+      "Review guild-wide default role permission changes and reusable invite creation before approval.",
+      "Inspect server setup checks and operator controls, and edit local policy selections in the offline configuration editor."
+    ]
   }
 }

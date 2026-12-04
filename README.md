@@ -1,6 +1,6 @@
 # GuildControl MCP
 
-<img src="https://raw.githubusercontent.com/j-256/guildcontrol/v2.6.0/assets/guildcontrol-icon.png" alt="GuildControl MCP" width="128">
+<img src="https://raw.githubusercontent.com/j-256/guildcontrol/v2.7.0/assets/guildcontrol-icon.png" alt="GuildControl MCP" width="128">
 
 Give your AI assistant a specific job in Discord. Let it publish release notes in one channel on one server, or review who would gain or lose access before moving a channel into a staff category. GuildControl runs locally through a bot you control and works with MCP hosts such as Claude Code and Codex.
 
