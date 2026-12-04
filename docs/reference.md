@@ -391,9 +391,9 @@ The application public key is not used by the local REST or Gateway connections.
 
 ## Discord bot setup
 
-GuildControl MCP is self-hosted and uses no shared application identity. Each operator creates and controls a separate Discord application, bot user, installation, and token. The connector is the local software that drives that bot; it is not a hosted bot, relay, or account provider. A Developer Portal URL containing an application ID identifies one account-owned application and does not install that application for other operators.
+GuildControl MCP is self-hosted and uses no shared application identity. You control the Discord application, bot user, installation, and token used by your connector. The connector is the local software that drives that bot; it is not a hosted bot, relay, or account provider. A Developer Portal URL containing an application ID identifies one account-owned application and does not install that application for other operators.
 
-The recommended first installation is derived from the same immutable read-only preset contract used by setup. Create an application in the [Discord Developer Portal](https://discord.com/developers/applications), confirm its Bot page has a bot user, copy the public Application ID, enable Guild Install on the Installation page, copy the target Server ID with Discord Developer Mode, and run:
+The recommended first installation is derived from the same immutable read-only preset contract used by setup. In the [Discord Developer Portal](https://discord.com/developers/applications), create an application or open one you control. Confirm its Bot page has a bot user, copy the public Application ID, enable Guild Install on the Installation page, copy the target Server ID with Discord Developer Mode, and run:
 
 ```sh
 npx --yes guildctl@2.6.0 preset install server-observer \
