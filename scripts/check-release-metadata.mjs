@@ -94,12 +94,12 @@ const EXPECTED_DEPENDENCIES = {
   "@opentelemetry/resources": "3.1.1",
   "@opentelemetry/sdk-metrics": "3.1.1",
   "@opentelemetry/sdk-trace": "3.1.1",
-  "toml-eslint-parser": "0.12.0",
+  "toml-eslint-parser": "1.0.3",
   zod: "4.6.7",
 }
 const EXPECTED_DEV_DEPENDENCIES = {
   "@types/eslint": "9.6.1",
-  "@types/node": "26.6.6",
+  "@types/node": "26.6.11",
   ajv: "8.20.0",
   "ajv-formats": "3.0.1",
   esbuild: "0.28.2",
@@ -323,8 +323,8 @@ const EXPECTED_ACTION_PINS = new Map([
   ["docker/login-action", "8aa5831fb8d48d8f76594c7ddde61ae58019f550"],
   ["docker/setup-buildx-action", "f87e5991a6d7451dcb8d9637bfbc97413f497069"],
   ["docker/setup-qemu-action", "99012661954931238ded8c8b007157a8430204e1"],
-  ["github/codeql-action/analyze", "33d7b85da1a04171e211befe2c739303b9a4c066"],
-  ["github/codeql-action/init", "33d7b85da1a04171e211befe2c739303b9a4c066"],
+  ["github/codeql-action/analyze", "915412ff23e8b7659517e607487dbeae018f2934"],
+  ["github/codeql-action/init", "915412ff23e8b7659517e607487dbeae018f2934"],
 ])
 
 function assertEqual(actual, expected, message) {
