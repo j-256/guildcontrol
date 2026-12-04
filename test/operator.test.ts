@@ -6397,7 +6397,7 @@ test("MCP smoke negotiates the adapter, validates risk annotations, and calls st
   assert.equal(report.transport, "in-memory")
   assert.match(report.protocolVersion, /^2025-/)
   assert.equal(report.serverName, "guildcontrol")
-  assert.equal(report.serverVersion, "2.5.1")
+  assert.equal(report.serverVersion, "2.6.0")
   assert.equal(report.applicationId, APPLICATION_ID)
   assert.equal(report.botId, BOT_ID)
   assert.equal(
@@ -6746,7 +6746,7 @@ test("MCP smoke expands progressive tools through a minimized spawned stdio proc
   assert.equal(report.transport, "stdio")
   assert.equal(report.protocolVersion, "2026-07-28")
   assert.equal(report.serverName, "guildcontrol")
-  assert.equal(report.serverVersion, "2.5.1")
+  assert.equal(report.serverVersion, "2.6.0")
   assert.equal(report.toolSurface, "progressive")
   assert.equal(report.readOnlyTools.includes("get_connector_status"), true)
   assert.equal(report.applicationId, APPLICATION_ID)
