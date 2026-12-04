@@ -685,6 +685,7 @@ node dist/bin.js config validate ./guildcontrol.json
 node dist/bin.js config show ./guildcontrol.json
 node dist/bin.js config explain capabilities.deletions
 node dist/bin.js config init ./mounted-secret.json --name mounted-secret --application-id APPLICATION_ID --bot-id BOT_ID --guild-id GUILD_ID --token-file /run/secrets/discord_bot_token
+node dist/bin.js config edit ./guildcontrol.json
 node dist/bin.js config workbench ./guildcontrol.json --html ./guildcontrol-workbench.html
 node dist/bin.js config replace ./guildcontrol.json ./guildcontrol.candidate.json
 node dist/bin.js config plan ./guildcontrol.json ./guildcontrol.candidate.json
@@ -889,11 +890,13 @@ guildctl smoke --config ./guildcontrol.json
 
 ### Offline configuration workbench
 
+Run `guildctl config edit ./guildcontrol.json` to open the selected policy in your default browser. Choose a section or search across all settings. Select **Review changes** to inspect the differences, then **Export JSON** to download the candidate. The CLI prints the private temporary HTML path so you can open it manually. Delete its temporary directory after editing.
+
 `config workbench ACTIVE_FILE --html OUTPUT_FILE` validates one protected schema-v2 policy without resolving its credential or contacting Discord, then writes a standalone editor with exclusive private permissions. The output parent must be a canonical directory owned by the process user and not writable by a group or the world, and an existing output target is never replaced. Add `--json` for a versioned export report.
 
-The workbench embeds the complete non-secret active document, schema-derived field metadata, public Discord identity and scope IDs, local paths, and external secret reference names. It never embeds a secret value. Treat the HTML as a private operator artifact because those non-secret details can still be sensitive. The page contains no external navigation target or browser persistence API. Its content security policy permits only the exact embedded style and script while blocking network connections, forms, frames, workers, objects, and media, and the page exposes a candidate only through an explicit local download or copy action. The command does not open a browser, write the active policy, construct a Discord client, create activity state, or grant approval.
+The workbench embeds the complete non-secret active document, schema-derived field metadata, public Discord identity and scope IDs, local paths, and external secret reference names. It never embeds a secret value. Treat the HTML as a private operator artifact because those non-secret details can still be sensitive. The page contains no external navigation target or browser persistence API. Its content security policy permits only the exact embedded style and script while blocking network connections, forms, frames, workers, objects, and media, and the page exposes a candidate only through an explicit local download or copy action. The standalone export command leaves browser launch to the operator.
 
-The page keeps edits in memory, locks the schema version and application and bot identities, gives every non-secret policy field a schema-derived control, supports search, filters, reset, complete canonical preview, and preliminary local field and authority-impact guidance. These checks intentionally do not duplicate the full cross-field policy engine. Download the candidate to a distinct protected path, then run `config replace ACTIVE_FILE CANDIDATE_FILE`; it supplies authoritative validation, exact semantic impacts, canonical tool exposure, warnings, identity proof, confirmation, fresh locked recomputation, and atomic replacement. Use `config plan` and `config apply` when review and application must occur in separate commands.
+The page keeps edits in memory, locks the schema version and application and bot identities, gives every non-secret policy field a schema-derived control, supports search, filters, reset, complete canonical preview, and preliminary local field and authority-impact guidance. These checks intentionally do not duplicate the full cross-field policy engine. Save the download at a distinct protected path. On macOS and Linux, restrict its permissions with `chmod 600 CANDIDATE_FILE` if needed. Run `config replace ACTIVE_FILE CANDIDATE_FILE` to validate the complete candidate, review its effect on permissions and tools, and confirm the replacement. Use `config plan` and `config apply` when review and application must occur in separate commands.
 
 ### Reviewed configuration replacement
 
