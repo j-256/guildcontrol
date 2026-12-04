@@ -109,6 +109,7 @@ export type McpToolWorkflow =
   | "guild-template-change"
   | "integration-deletion"
   | "guild-departure"
+  | "reusable-invite-creation"
   | "invite-creation"
   | "invite-deletion"
   | "invite-target-change"
@@ -674,6 +675,14 @@ export const MCP_TOOL_CATALOG = Object.freeze({
     keywords: ["acceptance", "add", "audience", "bulk", "csv", "csv replacement", "execute", "invite", "never expiring", "recipient", "remove", "replace", "replacement", "reusable", "target", "unlimited", "users"],
     toolset: "invites",
     workflow: "invite-target-change",
+  },
+  execute_reusable_invite_creation: {
+    keywords: ["reusable", "invite", "permanent", "unlimited", "community", "link", "execute"],
+    toolset: "invites", workflow: "reusable-invite-creation",
+  },
+  plan_reusable_invite_creation: {
+    keywords: ["reusable", "invite", "permanent", "unlimited", "community", "link", "review"],
+    toolset: "invites", workflow: "reusable-invite-creation",
   },
   execute_invite_creation: {
     keywords: ["capability", "create", "embedded", "event", "execute", "finite", "invite", "private", "scheduled", "stream"],

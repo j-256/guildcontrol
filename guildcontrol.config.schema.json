@@ -331,6 +331,10 @@
           "type": "boolean",
           "description": "Allow separately reviewed exact existing-invite recipient changes without granting invite creation authority"
         },
+        "reusableInviteCreation": {
+          "type": "boolean",
+          "description": "Create reviewed permanent-membership bearer invites with independently selected expiry and use limits in exact channels"
+        },
         "inviteCreation": {
           "type": "boolean",
           "description": "Enable reviewed finite invite creation with private-file capability delivery"
@@ -2204,6 +2208,24 @@
             ]
           },
           "description": "Exact Discord ID allowlist for interaction channel ids; exact channels groups may be referenced as @name"
+        },
+        "reusableInviteChannelIds": {
+          "minItems": 0,
+          "maxItems": 1000,
+          "type": "array",
+          "items": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[0-9]{1,20}$"
+              },
+              {
+                "type": "string",
+                "pattern": "^@[a-z0-9](?:[a-z0-9._-]{0,62}[a-z0-9])?$"
+              }
+            ]
+          },
+          "description": "Exact Discord ID allowlist for reusable invite channel ids; exact channels groups may be referenced as @name"
         },
         "inviteCreationChannelIds": {
           "minItems": 0,

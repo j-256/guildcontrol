@@ -149,6 +149,7 @@ export interface ConnectorConfig {
   allowInviteAudit: boolean
   allowInviteTargetAudit: boolean
   allowInviteTargetChanges: boolean
+  allowReusableInviteCreation: boolean
   allowInviteCreation: boolean
   allowEventInviteCreation: boolean
   allowStreamInviteCreation: boolean
@@ -289,6 +290,7 @@ export interface ConnectorConfig {
   interactionMinWriteIntervalMs: number
   inviteCapabilityRoots: readonly string[]
   mcpReadResponseMaxBytes: number
+  reusableInviteChannelIds: ReadonlySet<string>
   inviteCreationChannelIds: ReadonlySet<string>
   eventInviteGuildIds: ReadonlySet<string>
   eventInviteIds: ReadonlySet<string>
@@ -708,6 +710,7 @@ export function loadConnectorConfigDocument(
   const broadcastNotificationGuildIds = configScope(document, "broadcastNotificationGuildIds")
   const broadcastNotificationChannelIds = configScope(document, "broadcastNotificationChannelIds")
   const interactionChannelIds = configScope(document, "interactionChannelIds")
+  const reusableInviteChannelIds = configScope(document, "reusableInviteChannelIds")
   const inviteCreationChannelIds = configScope(document, "inviteCreationChannelIds")
   const eventInviteGuildIds = configScope(document, "eventInviteGuildIds", CONNECTOR_LIMITS.eventInviteAllowlist)
   const eventInviteIds = configScope(document, "eventInviteIds", CONNECTOR_LIMITS.eventInviteAllowlist)
@@ -986,6 +989,7 @@ export function loadConnectorConfigDocument(
     [configPolicyPath("forumPostChannelIds"), forumPostChannelIds],
     [configPolicyPath("forumTagChannelIds"), forumTagChannelIds],
     [configPolicyPath("interactionChannelIds"), interactionChannelIds],
+    [configPolicyPath("reusableInviteChannelIds"), reusableInviteChannelIds],
     [configPolicyPath("inviteCreationChannelIds"), inviteCreationChannelIds],
     [configPolicyPath("inviteTargetChangeChannelIds"), inviteTargetChangeChannelIds],
     [configPolicyPath("messageForwardSourceChannelIds"), messageForwardSourceChannelIds],
@@ -1354,6 +1358,11 @@ export function loadConnectorConfigDocument(
   const allowInviteTargetAudit = configCapability(document, "inviteTargetAudit")
   if (allowInviteTargetAudit && inviteTargetGuildIds.size === 0) throw new ConfigurationError("$.capabilities.inviteTargetAudit requires $.scopes.inviteTargetGuildIds")
   const allowInviteCreation = configCapability(document, "inviteCreation")
+  const allowReusableInviteCreation = configCapability(document, "reusableInviteCreation")
+  if (allowReusableInviteCreation && (!allowInviteCreation || reusableInviteChannelIds.size === 0
+    || [...reusableInviteChannelIds].some(id => !inviteCreationChannelIds.has(id)))) {
+    throw new ConfigurationError("$.capabilities.reusableInviteCreation requires ordinary invite creation and exact reusableInviteChannelIds within inviteCreationChannelIds")
+  }
   const allowEventInviteCreation = configCapability(document, "eventInviteCreation")
   const allowEmbeddedAppInviteCreation = configCapability(document, "embeddedAppInviteCreation")
   if (allowEmbeddedAppInviteCreation && !allowInviteCreation) throw new ConfigurationError("$.capabilities.embeddedAppInviteCreation requires $.capabilities.inviteCreation")
@@ -1827,6 +1836,7 @@ export function loadConnectorConfigDocument(
     allowInviteAudit,
     allowInviteTargetAudit,
     allowInviteTargetChanges,
+    allowReusableInviteCreation,
     allowInviteCreation,
     allowEventInviteCreation,
     allowStreamInviteCreation,
@@ -2007,6 +2017,7 @@ export function loadConnectorConfigDocument(
       "$.storage.inviteCapabilityRoots",
       true,
     ),
+    reusableInviteChannelIds,
     inviteCreationChannelIds,
     eventInviteGuildIds,
     eventInviteIds,
