@@ -5,6 +5,9 @@ import {
 } from "node:crypto"
 import { setTimeout as wait } from "node:timers/promises"
 
+import { z } from "./lazy-z.js"
+import { exactIsoTimestampInstant, NANOSECONDS_PER_SECOND } from "./exact-iso-timestamp.js"
+
 import type {
   ActivityStore,
   InviteCreationActivity,
@@ -61,7 +64,7 @@ import { stableString } from "./normalize.js"
 import { classifyInviteCreationSelection, type StreamInviteSpecialTarget, type StreamInviteVoiceView, type StreamInviteBotAccessProof } from "./stream-invite.js"
 import type { EmbeddedInviteSpecialTarget, EmbeddedInviteApplicationView } from "./embedded-invite.js"
 import {
-  captureInviteTargetAuditRequestOptions, captureInviteTargetAuditValue, normalizeInviteTargetAuditRequest,
+  captureInviteTargetAuditRequestOptions, inviteTargetUsersView, snapshotInviteTargetUsers, captureInviteTargetAuditValue, normalizeInviteTargetAuditRequest,
   type InviteTargetAuditRequest,
 } from "./invite-target-audit.js"
 import {
@@ -371,6 +374,17 @@ export interface InviteDeletionResult {
   verifiedAbsent: boolean
 }
 
+const reusableId = z.string().regex(/^[1-9][0-9]{0,19}$/u).refine(id => BigInt(id) <= DISCORD_SNOWFLAKE_MAX)
+export const reusableInviteInput = z.strictObject({
+  guildId: reusableId, channelId: reusableId, auditReason: z.string().min(1).max(DISCORD_LIMITS.auditReasonEncodedCharacters),
+  operationKey: z.string(), outputFile: z.string(), acknowledgeBearerCapability: z.literal(true),
+  permanentMembership: z.literal(true), maxAgeSeconds: z.number().int().min(0).max(INVITE_LIMITS.maxAgeSeconds),
+  maxUses: z.number().int().min(0).max(INVITE_LIMITS.maxUses),
+  acknowledgeNoExpiry: z.literal(true).optional(), acknowledgeUnlimitedUses: z.literal(true).optional(),
+})
+export type ReusableInviteRequest = z.infer<typeof reusableInviteInput>
+interface ReusableInvitePolicy { noExpiry: boolean; unlimitedUses: boolean; permanentMembership: true }
+
 export interface InviteCreationRequest {
   specialTarget?: StreamInviteSpecialTarget | EmbeddedInviteSpecialTarget
   eventAssociation?: EventInviteAssociation
@@ -403,6 +417,7 @@ export interface NormalizedInviteCreationRequest extends Omit<
     | { kind: "bearer" }
     | { kind: "exact-users"; userIds: string[] }
   operationKeyHash: string
+  reusablePolicy?: ReusableInvitePolicy
 }
 
 export interface InviteCreationAccessEvidence {
@@ -459,6 +474,7 @@ export interface InviteCreationPlan {
   }
   intent: {
     acceptance: NormalizedInviteCreationRequest["acceptance"]
+    reusablePolicy?: ReusableInvitePolicy
     maxAgeSeconds: number
     maxUses: number
     roleAssignment: NormalizedInviteCreationRequest["roleAssignment"]
@@ -553,6 +569,9 @@ export interface InviteServiceClient extends Pick<
   | "getInviteTargetUsersJobStatus"
   | "listGuildInvites"
 > {
+  createReusableChannelInvite?: DiscordClient["createReusableChannelInvite"]
+  getReusableChannelInviteMetadata?: DiscordClient["getReusableChannelInviteMetadata"]
+  getInviteTargetUsersForAudit?: DiscordClient["getInviteTargetUsersForAudit"]
   listGuildInvitesForTargetChange?: DiscordClient["listGuildInvitesForTargetChange"]
 }
 
@@ -629,7 +648,7 @@ export interface InviteServiceOptions {
     | "assertGuildInviteCreatable"
     | "assertGuildInviteDeletable"
     | "assertInviteRoleAssignmentAllowed"
-  > & Partial<Pick<ScopePolicy, "assertInviteTargetAuditable" | "assertInviteTargetChangeAllowed">>
+  > & Partial<Pick<ScopePolicy, "assertReusableInviteCreatable" | "assertInviteTargetAuditable" | "assertInviteTargetChangeAllowed">>
   privateFileSystem?: PrivateCapabilityFileSystem
   randomId?: () => string
   sleep?: (milliseconds: number, signal?: AbortSignal) => Promise<void>
@@ -951,6 +970,25 @@ function normalizeInviteRoleAssignment(
 export function normalizeInviteCreationRequest(
   request: InviteCreationRequest,
 ): NormalizedInviteCreationRequest {
+  return normalizeOrdinaryCreation(request)
+}
+
+export function captureReusableInviteRequest(input: ReusableInviteRequest): ReusableInviteRequest {
+  return reusableInviteInput.parse(captureInviteTargetAuditValue(input))
+}
+
+export function normalizeReusableInviteRequest(input: ReusableInviteRequest): NormalizedInviteCreationRequest {
+  const { acknowledgeNoExpiry, acknowledgeUnlimitedUses, permanentMembership, ...request } = captureReusableInviteRequest(input)
+  const noExpiry = request.maxAgeSeconds === 0
+  const unlimitedUses = request.maxUses === 0
+  if (noExpiry !== (acknowledgeNoExpiry === true) || unlimitedUses !== (acknowledgeUnlimitedUses === true)) {
+    throw new RangeError("Acknowledge each selected unlimited invite dimension")
+  }
+  const reusablePolicy = { noExpiry, unlimitedUses, permanentMembership }
+  return normalizeOrdinaryCreation({ ...request, acceptance: { kind: "bearer" }, roleAssignment: { kind: "none" }, temporaryMembership: false }, reusablePolicy)
+}
+
+function normalizeOrdinaryCreation(request: InviteCreationRequest, reusablePolicy?: ReusableInvitePolicy): NormalizedInviteCreationRequest {
   if (classifyInviteCreationSelection(request) !== "ordinary") {
     throw new RangeError("Discord selected invite requires the selected executor")
   }
@@ -981,7 +1019,7 @@ export function normalizeInviteCreationRequest(
   }
   if (
     !Number.isInteger(request.maxAgeSeconds)
-    || request.maxAgeSeconds < INVITE_LIMITS.minAgeSeconds
+    || request.maxAgeSeconds < (reusablePolicy?.noExpiry ? 0 : INVITE_LIMITS.minAgeSeconds)
     || request.maxAgeSeconds > INVITE_LIMITS.maxAgeSeconds
   ) {
     throw new RangeError(
@@ -990,7 +1028,7 @@ export function normalizeInviteCreationRequest(
   }
   if (
     !Number.isInteger(request.maxUses)
-    || request.maxUses < 1
+    || request.maxUses < (reusablePolicy?.unlimitedUses ? 0 : 1)
     || request.maxUses > INVITE_LIMITS.maxUses
   ) {
     throw new RangeError(
@@ -1012,6 +1050,7 @@ export function normalizeInviteCreationRequest(
   }
   return {
     ...request,
+    ...(reusablePolicy ? { reusablePolicy } : {}),
     acceptance,
     operationKeyHash: operationKeyHash(request.operationKey),
     roleAssignment,
@@ -2226,6 +2265,16 @@ function inviteCreationOperationReceipt(options: {
   }
 }
 
+function createdInviteLifetimeMatches(invite: DiscordInviteSummary, request: NormalizedInviteCreationRequest): boolean {
+  if (request.reusablePolicy) {
+    const created = exactIsoTimestampInstant(invite.createdAt)
+    if (request.reusablePolicy.noExpiry) return invite.expiresAt === null
+    return exactIsoTimestampInstant(invite.expiresAt) - created === BigInt(request.maxAgeSeconds) * NANOSECONDS_PER_SECOND
+  }
+  return canonicalInviteTimestamp(invite.createdAt) && canonicalInviteTimestamp(invite.expiresAt)
+    && Date.parse(invite.expiresAt) - Date.parse(invite.createdAt) === request.maxAgeSeconds * 1_000
+}
+
 function assertCreatedInvite(
   invite: DiscordInviteSummary,
   botId: string,
@@ -2250,10 +2299,7 @@ function assertCreatedInvite(
     || invite.targetType !== null
     || invite.targetUserId !== null
     || invite.unknownFieldCount !== undefined
-    || !canonicalInviteTimestamp(invite.createdAt)
-    || !canonicalInviteTimestamp(invite.expiresAt)
-    || Date.parse(invite.expiresAt) - Date.parse(invite.createdAt)
-      !== request.maxAgeSeconds * 1_000
+    || !createdInviteLifetimeMatches(invite, request)
   ) {
     throw evidenceError("Discord returned mismatched invite-creation evidence")
   }
@@ -2443,6 +2489,13 @@ export class InviteService {
   ): Promise<InviteCreationAuthorityWitness> {
     assertPositiveSnowflake(botId, "Discord connector bot ID")
     this.#policy.assertGuildInviteCreatable(request.guildId, request.channelId)
+    if (request.reusablePolicy) {
+      if (!this.#policy.assertReusableInviteCreatable || !this.#client.createReusableChannelInvite
+        || !this.#client.getReusableChannelInviteMetadata || !this.#client.getInviteTargetUsersForAudit) {
+        throw evidenceError("Reusable invite creation requires scoped policy and authenticated metadata support")
+      }
+      this.#policy.assertReusableInviteCreatable(request.guildId, request.channelId)
+    }
     if (request.roleAssignment.kind === "grant") {
       this.#policy.assertInviteRoleAssignmentAllowed(request.roleAssignment.roleIds)
     }
@@ -2556,6 +2609,10 @@ export class InviteService {
       request.acceptance.kind,
       request.roleAssignment.kind,
     )
+    if (request.reusablePolicy) {
+      if (!access.effectivePermissionNames.includes("MANAGE_CHANNELS")) throw evidenceError("Reusable invite readback requires channel-level MANAGE_CHANNELS")
+      access.requiredPermissions = [...access.requiredPermissions, "MANAGE_CHANNELS"]
+    }
     const roleAssignment = request.roleAssignment.kind === "grant"
       ? buildInviteRoleAssignmentReview({
           coverage: channelCoverage as GuildChannelAnalysisCoverage,
@@ -2636,6 +2693,16 @@ export class InviteService {
     request: NormalizedInviteCreationRequest,
     options: RequestOptions,
   ): Promise<void> {
+    if (request.reusablePolicy) {
+      const match = await this.#client.getReusableChannelInviteMetadata!(request.channelId, invite.code, options)
+      assertCreatedInvite(match, botId, request)
+      if (match.code !== invite.code || match.createdAt !== invite.createdAt || match.expiresAt !== invite.expiresAt) {
+        throw evidenceError("Authenticated reusable invite metadata does not match the create response")
+      }
+      const recipients = snapshotInviteTargetUsers(await this.#client.getInviteTargetUsersForAudit!(invite.code, options))
+      if (inviteTargetUsersView(recipients).userCount !== 0) throw evidenceError("Reusable invite has unexpected target users")
+      return
+    }
     if (request.acceptance.kind === "bearer") {
       const observed = await this.#client.getInvite(invite.code, options)
       assertInviteVerification(observed, invite, request)
@@ -2683,6 +2750,7 @@ export class InviteService {
       review: targetReview,
     }
     const intent: InviteCreationPlan["intent"] = {
+      ...(request.reusablePolicy ? { reusablePolicy: request.reusablePolicy } : {}),
       acceptance: request.acceptance,
       maxAgeSeconds: request.maxAgeSeconds,
       maxUses: request.maxUses,
@@ -2727,7 +2795,9 @@ export class InviteService {
         ? ["Discord connector bot owns the guild and therefore bypasses narrower channel permission controls"]
         : []),
       ...(request.acceptance.kind === "bearer"
-        ? ["Anyone who obtains the private file can use the invite within the reviewed finite limits"]
+        ? (request.reusablePolicy
+          ? ["Anyone with the link can redeem it under the displayed expiry and use policy. Delete the invite in Server Settings > Invites to prevent future redemptions. Existing members stay in the guild."]
+          : ["Anyone who obtains the private file can use the invite within the reviewed finite limits"])
         : [
             "Discord must complete and exactly verify the reviewed target-user set before the connector writes the private capability file",
             "Discord exposes no conditional target-user snapshot, so prevent external invite administration between verification and private capability delivery",
@@ -2758,7 +2828,7 @@ export class InviteService {
       applicationId,
       botId,
       delivery,
-      domain: "guildcontrol-invite-creation-plan.v3",
+      domain: request.reusablePolicy ? "guildcontrol-reusable-invite-creation.v1" : "guildcontrol-invite-creation-plan.v3",
       guild: {
         id: state.guild.id,
         name: state.guild.name,
@@ -2865,6 +2935,14 @@ export class InviteService {
     )).plan
   }
 
+  async planReusableCreation(applicationId: string, botId: string, request: ReusableInviteRequest, options: RequestOptions) {
+    return (await this.#buildCreationPlan(applicationId, botId, normalizeReusableInviteRequest(request), options)).plan
+  }
+
+  executeReusableCreation(applicationId: string, botId: string, request: ReusableInviteRequest, digest: string, options: RequestOptions) {
+    return this.#executeOrdinaryCreation(applicationId, botId, normalizeReusableInviteRequest(request), digest, options)
+  }
+
   executeCreation(
     applicationId: string,
     botId: string,
@@ -2872,7 +2950,10 @@ export class InviteService {
     expectedDigest: string,
     options: RequestOptions = {},
   ): Promise<InviteCreationResult> {
-    const normalized = normalizeInviteCreationRequest(request)
+    return this.#executeOrdinaryCreation(applicationId, botId, normalizeInviteCreationRequest(request), expectedDigest, options)
+  }
+
+  #executeOrdinaryCreation(applicationId: string, botId: string, normalized: NormalizedInviteCreationRequest, expectedDigest: string, options: RequestOptions) {
     if (!REVIEWED_PLAN_DIGEST_PATTERN.test(expectedDigest)) {
       throw new RangeError("Discord invite-creation plan digest is invalid")
     }
@@ -3008,22 +3089,20 @@ export class InviteService {
         this.#privateFileSystem,
       )
       mutationDispatched = true
-      const invite = await this.#client.createChannelInvite(
-        request.channelId,
-        {
-          maxAgeSeconds: request.maxAgeSeconds,
-          maxUses: request.maxUses,
-          roleIds: request.roleAssignment.kind === "grant"
-            ? request.roleAssignment.roleIds
-            : [],
-          targetUserIds: request.acceptance.kind === "exact-users"
-            ? request.acceptance.userIds
-            : null,
-          temporaryMembership: request.temporaryMembership,
-        },
-        request.auditReason,
-        options,
-      )
+      const invite = request.reusablePolicy
+        ? await this.#client.createReusableChannelInvite!(request.channelId, request.maxAgeSeconds, request.maxUses, request.auditReason, options)
+        : await this.#client.createChannelInvite(
+            request.channelId,
+            {
+              maxAgeSeconds: request.maxAgeSeconds,
+              maxUses: request.maxUses,
+              roleIds: request.roleAssignment.kind === "grant" ? request.roleAssignment.roleIds : [],
+              targetUserIds: request.acceptance.kind === "exact-users" ? request.acceptance.userIds : null,
+              temporaryMembership: request.temporaryMembership,
+            },
+            request.auditReason,
+            options,
+          )
       assertCreatedInvite(invite, botId, request)
       inviteRef = createInviteReference(this.#planKey, request.guildId, invite.code)
       await this.#verifyCreatedInviteIdentity(invite, botId, request, options)

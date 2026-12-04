@@ -257,6 +257,7 @@ export const CONFIG_CAPABILITY_NAMES = Object.freeze([
   "inviteAudit",
   "inviteTargetAudit",
   "inviteTargetChanges",
+  "reusableInviteCreation",
   "inviteCreation",
   "eventInviteCreation",
   "streamInviteCreation",
@@ -398,6 +399,7 @@ export const CONFIG_SCOPE_NAMES = Object.freeze([
   "integrationGuildIds",
   "integrationIds",
   "interactionChannelIds",
+  "reusableInviteChannelIds",
   "inviteCreationChannelIds",
   "eventInviteGuildIds",
   "eventInviteIds",
@@ -584,6 +586,7 @@ const CHANNEL_SCOPE_NAMES = Object.freeze([
   "forumPostChannelIds",
   "forumTagChannelIds",
   "interactionChannelIds",
+  "reusableInviteChannelIds",
   "inviteCreationChannelIds",
   "inviteTargetChangeChannelIds",
   "memberVoiceChannelIds",
@@ -937,6 +940,7 @@ function capabilityDescription(documentKey: string): string {
   if (documentKey === "embeddedAppInviteCreation") return "Allow separately reviewed finite private-file embedded-application invitations with exact application scope and fresh eligibility evidence"
   if (documentKey === "streamInviteCreation") return "Allow separately reviewed finite private-file stream invitations to exact scoped subjects with fresh streaming evidence"
   if (documentKey === "eventInviteCreation") return "Allow separately reviewed finite private-file event invites with exact event scopes and public hosted-event visibility proof"
+  if (documentKey === "reusableInviteCreation") return "Create reviewed permanent-membership bearer invites with independently selected expiry and use limits in exact channels"
   if (documentKey === "inviteCreation") {
     return INVITE_CREATION_CAPABILITY_DESCRIPTION
   }

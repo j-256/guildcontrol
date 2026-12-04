@@ -972,6 +972,10 @@ function exactRequirement(
     return local()
   }
   if (name === "inspect_public_guild_template") return { ...local(["$.capabilities.publicTemplateAudit", "$.storage.publicTemplateCodeFiles"]), targetScope: "catalog" }
+  if (name === "plan_reusable_invite_creation" || name === "execute_reusable_invite_creation") return channel([
+    "$.capabilities.inviteCreation", "$.scopes.inviteCreationChannelIds", "$.capabilities.reusableInviteCreation",
+    "$.scopes.reusableInviteChannelIds", "$.storage.inviteCapabilityRoots", "$.identity.applicationId", "$.identity.botId",
+  ], ["VIEW_CHANNEL", "CREATE_INSTANT_INVITE", "MANAGE_CHANNELS"])
   if (name === "audit_guild_security") return guild(["$.capabilities.guildSecurityAudit", "$.scopes.guildSecurityGuildIds"], [], { conditions: [condition("onboarding-invite-metadata-and-AutoMod-sections-otherwise-unavailable", ["MANAGE_GUILD"]), condition("webhook-section-otherwise-unavailable", ["MANAGE_WEBHOOKS"])], intents: [intent("GUILDS", "recommended")], permissionMode: "conditional" })
   if (name === "find_guild_resources") return guild([CHANNEL_READ_SCOPE], [], {
     conditionalPolicyPaths: [

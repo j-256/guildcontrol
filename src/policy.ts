@@ -235,6 +235,8 @@ export interface PolicyDescription {
   inviteTargetGuildIds: string[]
   inviteCapabilityRootCount: number
   inviteCreationChannelIds: string[]
+  reusableInviteCreationEnabled: boolean
+  reusableInviteChannelIds: string[]
   inviteCreationEnabled: boolean
   eventInviteCreationEnabled: boolean
   streamInviteCreationEnabled: boolean
@@ -663,6 +665,8 @@ export class ScopePolicy {
   readonly #interactionMaxWritesPerMinute: number
   readonly #interactionMinWriteIntervalMs: number
   readonly #inviteCapabilityRoots: readonly string[]
+  readonly #reusableInviteChannelIds: ReadonlySet<string>
+  readonly #allowReusableInviteCreation: boolean
   readonly #inviteCreationChannelIds: ReadonlySet<string>
   readonly #inviteRoleIds: ReadonlySet<string>
   readonly #inviteGuildIds: ReadonlySet<string>
@@ -991,6 +995,8 @@ export class ScopePolicy {
     | "integrationGuildIds"
     | "integrationIds"
     | "inviteCapabilityRoots"
+    | "reusableInviteChannelIds"
+    | "allowReusableInviteCreation"
     | "inviteCreationChannelIds"
     | "inviteRoleIds"
     | "inviteGuildIds"
@@ -1331,6 +1337,8 @@ export class ScopePolicy {
     this.#interactionMaxWritesPerMinute = config.interactionMaxWritesPerMinute
     this.#interactionMinWriteIntervalMs = config.interactionMinWriteIntervalMs
     this.#inviteCapabilityRoots = config.inviteCapabilityRoots ?? []
+    this.#reusableInviteChannelIds = new Set(config.reusableInviteChannelIds ?? [])
+    this.#allowReusableInviteCreation = config.allowReusableInviteCreation === true
     this.#inviteCreationChannelIds = config.inviteCreationChannelIds ?? new Set()
     this.#inviteRoleIds = new Set(config.inviteRoleIds ?? [])
     this.#inviteGuildIds = config.inviteGuildIds ?? new Set()
@@ -1688,6 +1696,9 @@ export class ScopePolicy {
       inviteStreamUserIds: this.#streamInviteScopeValid ? [...this.#inviteStreamUserIds].sort() : [],
       eventInviteGuildIds: [...this.#eventInviteGuildIds].sort(),
       eventInviteIds: [...this.#eventInviteIds].sort(),
+      reusableInviteCreationEnabled: this.#allowReusableInviteCreation && this.#allowInviteCreation
+        && this.#reusableInviteChannelIds.size > 0 && this.#inviteCapabilityRoots.length > 0,
+      reusableInviteChannelIds: [...this.#reusableInviteChannelIds].sort(),
       inviteCreationEnabled: this.#allowInviteCreation
         && this.#inviteCreationChannelIds.size > 0
         && this.#inviteCapabilityRoots.length > 0,
@@ -2259,6 +2270,13 @@ export class ScopePolicy {
     this.assertGuildInviteAuditable(guildId)
     if (!this.#allowInviteDeletions) {
       throw new PolicyError("Discord invite deletion is disabled by connector configuration")
+    }
+  }
+
+  assertReusableInviteCreatable(guildId: string, channelId: string): void {
+    this.assertGuildInviteCreatable(guildId, channelId)
+    if (!this.#allowReusableInviteCreation || !this.#reusableInviteChannelIds.has(channelId)) {
+      throw new PolicyError("Reusable invite creation is disabled or outside the exact channel scope")
     }
   }
 

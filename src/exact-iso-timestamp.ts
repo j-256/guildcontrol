@@ -1,7 +1,7 @@
 export const EXACT_ISO_TIMESTAMP_LIMITS = Object.freeze({ minimumCharacters: 20, maximumCharacters: 35 })
 const NATIVE_DATE = Date
 const NATIVE_DATE_ISO = Date.prototype.toISOString
-const NANOSECONDS_PER_SECOND = 1_000_000_000n
+export const NANOSECONDS_PER_SECOND = 1_000_000_000n
 const SECONDS_PER_MINUTE = 60
 const SECONDS_PER_HOUR = 3_600
 const SECONDS_PER_DAY = 86_400n

@@ -701,6 +701,7 @@ import {
   selectedCanonicalMcpToolNames,
   type CanonicalMcpToolName,
 } from "./mcp-tool-catalog.js"
+import { reusableInviteInput } from "./invite-service.js"
 import { everyonePermissionsInput } from "./everyone-permissions-service.js"
 import { discordMessageUrl, stableString } from "./normalize.js"
 import {
@@ -12410,6 +12411,8 @@ export interface DiscordToolService {
   executeChannelPermissionSync: ConnectorService["executeChannelPermissionSync"]
   executeDirectMessageChange: ConnectorService["executeDirectMessageChange"]
   executeRoleCreation: ConnectorService["executeRoleCreation"]
+  planReusableInviteCreation?: ConnectorService["planReusableInviteCreation"]
+  executeReusableInviteCreation?: ConnectorService["executeReusableInviteCreation"]
   executeEveryonePermissions?: ConnectorService["executeEveryonePermissions"]
   planEveryonePermissions?: ConnectorService["planEveryonePermissions"]
   executeRoleConfiguration: ConnectorService["executeRoleConfiguration"]
@@ -30855,6 +30858,50 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
       })
     }, secrets, observability),
   ))
+
+  const reusableExecuteInput = reusableInviteInput.extend({ planDigest: z.string().regex(REVIEWED_PLAN_DIGEST_PATTERN).optional() })
+  trackCanonicalTool("plan_reusable_invite_creation", () => server.registerTool("plan_reusable_invite_creation", {
+    annotations: READ_ONLY_EXTERNAL_ANNOTATIONS, inputSchema: reusableInviteInput, outputSchema: toolOutputSchema,
+    title: "Review an ordinary reusable invite", description: "Review a private bearer invite with permanent membership, independent expiry and use limits, and exact scope.",
+  }, safeToolHandler("plan_reusable_invite_creation", async (input: z.infer<typeof reusableInviteInput>, context) => {
+    const plan = await service.planReusableInviteCreation!(input, { signal: context.mcpReq.signal })
+    return toolResult(plan, `Reviewed ordinary bearer invite for channel ${plan.target.id}`)
+  }, secrets, observability)))
+  trackCanonicalTool("execute_reusable_invite_creation", () => server.registerTool("execute_reusable_invite_creation", {
+    annotations: NON_IDEMPOTENT_DESTRUCTIVE_ANNOTATIONS, inputSchema: reusableExecuteInput, outputSchema: toolOutputSchema,
+    title: "Create a reviewed ordinary reusable invite", description: "Create one unique bearer invite after signed confirmation. Verify exact authenticated channel metadata and target users, then deliver its link exclusively to the approved private file.",
+  }, safeToolHandler("execute_reusable_invite_creation", async (input: z.infer<typeof reusableExecuteInput>, context) => {
+    const { planDigest, ...request } = input
+    const action = "reusable-invite-creation"
+    const requestDigest = createHash("sha256").update(stableString({ action, request })).digest("hex")
+    const options = { signal: context.mcpReq.signal }
+    return runReviewedToolExecution({
+      plan: async () => ({ ...await service.planReusableInviteCreation!(request, options), writeRequired: true }),
+      execute: digest => service.executeReusableInviteCreation!(request, digest, options),
+      planDigest, inputResponses: context.mcpReq.inputResponses, requestState: context.mcpReq.requestState(),
+      mintRequestState: payload => requestStateCodec.mint(payload, context),
+      requestStatePayload: { action, requestDigest },
+      validRequestState: (value, digest) => stableString(value) === stableString({ action, requestDigest, planDigest: digest }),
+      confirmation: {
+        key: "reusableInviteApproval",
+        message: plan => [
+          `Create a unique ordinary invite in guild ${plan.guild.id}, channel ${plan.target.id}, as bot ${plan.botId} (application ${plan.applicationId}).`,
+          `Expiry: ${plan.intent.maxAgeSeconds === 0 ? "no expiry" : plan.intent.maxAgeSeconds + " seconds"}. Uses: ${plan.intent.maxUses || "unlimited uses"}.`,
+          "Anyone with the link can join with permanent membership. Delete the invite in Server Settings > Invites to stop future redemptions. Existing members stay.",
+          `Private destination: ${reviewLiteral(plan.delivery.outputFile)}. Audit reason: ${reviewLiteral(plan.auditReason)}.`,
+          `One-shot operation ${plan.operationKeyHash}. Plan ${plan.digest}.`,
+        ].join("\n"),
+        requestedSchema: { type: "object", properties: { approve: { type: "boolean", title: "Create this bearer invite with the displayed limits" } }, required: ["approve"] },
+        approvalRequiredReason: "Reusable invite creation requires explicit approval",
+        declinedReason: action => `Reusable invite confirmation: ${action}`, invalidStateReason: "Signed approval does not match the reusable invite request",
+        missingStateReason: "Reusable invite confirmation requires signed state",
+      },
+      outcome: (digest, status, reason) => ({ schemaVersion: SCHEMA_VERSION, guildId: request.guildId, planDigest: digest, status, reason }),
+      planChanged: (plan, digest) => ({ result: { schemaVersion: SCHEMA_VERSION, status: "plan-changed", actualDigest: plan.digest, expectedDigest: digest }, summary: "The reusable invite review changed" }),
+      render: toolResult, summarizeExecution: result => `Created a verified invite for channel ${result.channelId} in the approved private file`,
+      summarizeNoWrite: () => "Reusable invite creation requires a write",
+    })
+  }, secrets, observability)))
 
   trackCanonicalTool("plan_invite_creation", () => server.registerTool(
     "plan_invite_creation",

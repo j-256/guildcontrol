@@ -686,6 +686,7 @@ import { normalizeInviteTargetAuditRequest, normalizeInviteTargetUsersListReques
 import type {
   InviteCreationPlan,
   InviteCreationRequest,
+  ReusableInviteRequest,
   InviteCreationResult,
   InviteDeletionPlan,
   InviteDeletionRequest,
@@ -703,6 +704,7 @@ import {
   assertInviteListInput,
   InviteService,
   normalizeInviteCreationRequest,
+  captureReusableInviteRequest,
   normalizeInviteDeletionRequest,
 } from "./invite-service.js"
 import type {
@@ -5564,6 +5566,26 @@ export class ConnectorService {
       request,
       options,
     )
+  }
+
+  async planReusableInviteCreation(input: ReusableInviteRequest, options: RequestOptions = {}) {
+    const request = captureReusableInviteRequest(input)
+    const captured = captureNativeRequestOptions(options)
+    this.#policy.assertReusableInviteCreatable(request.guildId, request.channelId)
+    const identity = await readGuildSecurityAuditIdentity(this.#client, { applicationId: this.#config.expectedApplicationId ?? "", botId: this.#config.expectedBotId ?? "" }, captured)
+    return this.#inviteService.planReusableCreation(identity.applicationId, identity.botId, request, captured)
+  }
+
+  async executeReusableInviteCreation(input: ReusableInviteRequest, digest: string, options: RequestOptions = {}) {
+    const request = captureReusableInviteRequest(input)
+    const captured = captureNativeRequestOptions(options)
+    this.#policy.assertReusableInviteCreatable(request.guildId, request.channelId)
+    return this.#coordinateWrite("invite-creation", request.operationKey, digest, [
+      writeResourceTarget("channel", request.channelId), writeGuildCollectionTarget("invites", request.guildId),
+    ], async () => {
+      const identity = await readGuildSecurityAuditIdentity(this.#client, { applicationId: this.#config.expectedApplicationId ?? "", botId: this.#config.expectedBotId ?? "" }, captured)
+      return this.#inviteService.executeReusableCreation(identity.applicationId, identity.botId, request, digest, captured)
+    })
   }
 
   async planInviteCreation(

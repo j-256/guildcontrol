@@ -2484,6 +2484,8 @@ function guidanceService(options: {
         inviteTargetGuildIds: [],
         inviteCapabilityRootCount: 0,
         inviteCreationChannelIds: [],
+        reusableInviteCreationEnabled: false,
+        reusableInviteChannelIds: [],
         inviteCreationEnabled: false,
         eventInviteCreationEnabled: false,
         streamInviteCreationEnabled: false,

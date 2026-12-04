@@ -70,7 +70,7 @@ import { assertCompiledDirectRichEmbedLayout, captureDirectRichEmbedValue, DIREC
 import { canonicalGuildSecurityAuditId, captureGuildSecurityAuditRequestOptions, assertGuildSecurityAuditNotAborted, parseGuildSecurityAuditNativeJson, projectGuildSecurityEvidence, projectGuildSecurityInvites, GUILD_SECURITY_AUDIT_NATIVE_LIMITS, type GuildSecurityEvidence, type GuildSecurityInviteEvidence } from "./guild-security-audit-native.js"
 import { encodeDiscordAuditReason } from "./write-input.js"
 export { encodeDiscordAuditReason } from "./write-input.js"
-import { exactIsoTimestampInstant } from "./exact-iso-timestamp.js"
+import { exactIsoTimestampInstant, normalizeExactIsoTimestamp } from "./exact-iso-timestamp.js"
 import {
   captureThreadDiscoveryData,
   captureThreadDiscoveryRequestOptions,
@@ -2126,6 +2126,8 @@ const DIRECT_STATIC_EMBED_SNAPSHOT_LIMITS = Object.freeze({
 })
 
 const PRIVATE_OWN_DATA_RESPONSE_OPERATIONS: ReadonlySet<DiscordRestOperation> = new Set([
+  "create_reusable_channel_invite",
+  "get_reusable_channel_invite_metadata",
   "get_guild_overview_metrics",
   "list_guild_overview_members",
   "list_guild_overview_channels",
@@ -2361,6 +2363,8 @@ const CONTENT_SENSITIVE_REST_OPERATIONS: ReadonlySet<DiscordRestOperation> = new
   "send_soundboard_sound",
   "create_guild_sticker",
   "create_guild_template",
+  "get_reusable_channel_invite_metadata",
+  "create_reusable_channel_invite",
   "create_channel_invite",
   "create_stage_instance",
   "create_webhook",
@@ -2943,7 +2947,24 @@ function inviteTargetUsersCsv(ids: readonly string[]): string {
   return `user_id\n${ids.join("\n")}\n`
 }
 
+function parseReusableInviteEvidence(value: unknown): unknown {
+  if (typeof value !== "string") throw inviteEvidenceError()
+  try { return parseStrictConfigJson(value.endsWith("\n") ? value : value + "\n") } catch { throw inviteEvidenceError() }
+}
+
+function projectReusableInvite(value: unknown): DiscordInviteSummary {
+  if (!value || typeof value !== "object" || Array.isArray(value)) throw inviteEvidenceError()
+  const record = value as Record<string, unknown>
+  if (!Object.hasOwn(record, "expires_at") || record.guild_scheduled_event != null || record.stage_instance != null
+    || (Object.hasOwn(record, "roles") && (!Array.isArray(record.roles) || record.roles.length !== 0))) throw inviteEvidenceError()
+  return projectInviteSummary(value, (timestamp, nullable) => nullable && timestamp === null ? null : normalizeExactIsoTimestamp(timestamp))
+}
+
 function projectInvite(value: unknown): DiscordInviteSummary {
+  return projectInviteSummary(value, inviteTimestamp)
+}
+
+function projectInviteSummary(value: unknown, timestamp: typeof inviteTimestamp): DiscordInviteSummary {
   if (!value || typeof value !== "object" || Array.isArray(value)) {
     throw inviteEvidenceError()
   }
@@ -2973,8 +2994,8 @@ function projectInvite(value: unknown): DiscordInviteSummary {
   return {
     channelId: projectedInviteId(record.channel),
     code: inviteCode(record),
-    createdAt: inviteTimestamp(record.created_at, false) as string,
-    expiresAt: inviteTimestamp(record.expires_at, true),
+    createdAt: timestamp(record.created_at, false) as string,
+    expiresAt: timestamp(record.expires_at, true),
     flags: record.flags === undefined ? 0 : inviteInteger(record.flags),
     guildId: projectedInviteId(record.guild),
     inviterUserId: projectedInviteId(record.inviter),
@@ -16301,6 +16322,36 @@ export class DiscordClient {
       },
     )
     return projectInvite(response)
+  }
+
+  async createReusableChannelInvite(channelId: string, maxAgeSeconds: number, maxUses: number, auditReason: string, options: RequestOptions = {}) {
+    canonicalInviteTargetAuditId(channelId)
+    encodeDiscordAuditReason(auditReason)
+    if (!Number.isInteger(maxAgeSeconds) || maxAgeSeconds < 0 || maxAgeSeconds > INVITE_LIMITS.maxAgeSeconds
+      || maxAgeSeconds > 0 && maxAgeSeconds < INVITE_LIMITS.minAgeSeconds
+      || !Number.isInteger(maxUses) || maxUses < 0 || maxUses > INVITE_LIMITS.maxUses) throw new RangeError("Invalid reusable invite limits")
+    const captured = captureInviteTargetAuditRequestOptions(options)
+    const response = await this.#request<unknown>("create_reusable_channel_invite", `/channels/${channelId}/invites`, {
+      ...captured, auditReason, automaticRateLimitRetry: false, diagnosticRoute: "/channels/{channel.id}/invites",
+      body: { max_age: maxAgeSeconds, max_uses: maxUses, temporary: false, unique: true },
+      expectedSuccessStatus: 200, maxResponseBytes: EVENT_INVITE_LIMITS.responseBytes, responseFormat: "text", suppressFailureCause: true,
+    })
+    return projectReusableInvite(parseReusableInviteEvidence(response))
+  }
+
+  async getReusableChannelInviteMetadata(channelId: string, code: string, options: RequestOptions = {}) {
+    canonicalInviteTargetAuditId(channelId)
+    encodedInviteCode(code, "Reusable invite metadata")
+    const captured = captureInviteTargetAuditRequestOptions(options)
+    const response = await this.#request<unknown>("get_reusable_channel_invite_metadata", `/channels/${channelId}/invites`, {
+      ...captured, automaticRateLimitRetry: false, diagnosticRoute: "/channels/{channel.id}/invites",
+      expectedSuccessStatus: 200, maxResponseBytes: EVENT_INVITE_LIMITS.inventoryBytes, responseFormat: "text", suppressFailureCause: true,
+    })
+    const rows = parseReusableInviteEvidence(response)
+    if (!Array.isArray(rows) || rows.length > INVITE_LIMITS.inventory) throw inviteEvidenceError()
+    const matches = rows.filter(row => row && typeof row === "object" && row.code === code)
+    if (matches.length !== 1) throw inviteEvidenceError()
+    return projectReusableInvite(matches[0])
   }
 
   async getInvite(
