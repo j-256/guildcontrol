@@ -888,6 +888,22 @@ guildctl smoke --config ./guildcontrol.json
 
 `config init FILE` creates a preset-backed file from caller-supplied public IDs without contacting Discord. `config validate FILE` uses placeholder secrets to check strict structure and every cross-field policy without reading a token or contacting Discord. `config show FILE` returns the canonical document and a bounded summary; `config explain [PATH]` returns schema-backed descriptions for the whole document or one field. Add `--json` for versioned reports. `--force` retains a recoverable hidden backup and cannot replace the pinned application or bot identity. There is no environment-policy or automatic configuration-import command; `migrate` emits offline guidance only.
 
+### Enable a reviewed workflow
+
+Choose a toolset and edit the operator-owned policy. Capability names below belong under `capabilities`, and ID lists under `scopes`. Restrict the outer read scope to the relevant guild and channels. Validate the complete file with `guildctl config validate ./guildcontrol.json`, reload the MCP host, and review the plan before approving a write.
+
+| Workflow and toolset | Policy the operator controls |
+| --- | --- |
+| Invites (`invites`) | Enable `inviteCreation`, select `inviteCreationChannelIds`, and set `storage.inviteCapabilityRoots`. Reusable creation also needs `reusableInviteCreation` and `reusableInviteChannelIds`. [Invite creation and revocation](#capability-safe-guild-invite-creation-audit-and-revocation) |
+| Webhooks (`webhooks`) | Enable `webhookAudit`, select `webhookChannelIds`, and choose the specific creation, change, or deletion capability. Creation also needs `storage.webhookCredentialRoot`. [Webhook administration](#credential-safe-webhook-audit-administration-and-private-messages) |
+| Bulk ban (`bulk-bans`) | Enable `bulkBanAudit` and `bulkBans`, set exact `bulkBanGuildIds`, and review `protectedUserIds` before selecting targets. [Bulk bans](#reviewed-native-bulk-guild-ban-workflow) |
+| Prune (`guild-prunes`) | Enable `guildPruneAudit` and `guildPrunes` for `guildPruneGuildIds`, set `limits.guildPruneMaxMembers`, and review protected users. Discord selects the inactive cohort. [Guild pruning](#reviewed-bounded-guild-prune-workflow) |
+| Server media (`guild-media`) | Enable `guildProfileAudit` and `guildMediaChanges`. Put the guild in `guildProfileGuildIds` and `guildMediaGuildIds`. Uploads use `storage.guildMediaRoots`. [Server media](#reviewed-exact-server-media-changes) |
+| Standard roles (`role-configuration`) | Enable `roleConfiguration` and list exact `roleConfigurationIds` below the bot's highest role. Managed roles belong to their integration. Administrator grants and roles at or above the bot require a separately authorized administrator in Discord. [Role configuration](#reviewed-exact-role-configuration) |
+| Commands (`application-commands`) | For guild commands, enable `applicationCommandChanges` and select `applicationCommandGuildIds`. Global changes need `globalApplicationCommandChanges`. Both act only on the pinned application. [Guild commands](#reviewed-guild-application-command-lifecycle) and [global commands](#reviewed-global-application-command-lifecycle) |
+
+Before retiring a channel or role, retain the supported structural projection and review its omissions. Blueprints and templates cannot restore messages, original IDs, or a complete server. GuildControl provides no automatic rollback. Persistent welcome, role, or moderation automation needs a separately operated bot or service. [Structural recovery and blueprints](#caller-retained-declarative-guild-blueprints).
+
 ### Offline configuration workbench
 
 Run `guildctl config edit ./guildcontrol.json` to open the selected policy in your default browser. Choose a section or search across all settings. Select **Review changes** to inspect the differences, then **Export JSON** to download the candidate. The CLI prints the private temporary HTML path so you can open it manually. Delete its temporary directory after editing.
@@ -1446,6 +1462,8 @@ Guild jump links receive a bounded projection of the configured exact guild and 
 | `execute_member_voice_change` | Destructive Discord write | Confirm, revalidate, reserve the one-shot key, journal, send one non-retried one-field member PATCH, validate its strict response, and verify the exact voice state while quarantining ambiguous same-member outcomes |
 | `plan_role_creation` | Discord read | Verify one additive role against complete inventory, collision, capacity, bot permission, hierarchy, and requested-permission-subset evidence and produce a keyed digest |
 | `execute_role_creation` | Discord write | Confirm, revalidate, reserve the one-shot key, journal, create once without automatic retry, and read back the exact reviewed role without editing or rollback |
+| `plan_everyone_permissions` | Discord read | Review the effect of named changes to the guild-wide default permissions on roleless members and the connector |
+| `execute_everyone_permissions` | Destructive Discord write | Apply the confirmed default-role delta after fresh guild-wide evidence and verify the full role |
 | `plan_role_configuration` | Discord read | Verify one exact allowlisted standard role's partial desired state, tagged role-icon intent and owned local-file evidence, affected-member count, complete inventory, modern colors, logical-name collision, bot hierarchy, permission grantability, and post-change authority evidence and produce a keyed digest |
 | `execute_role_configuration` | Destructive Discord write | Confirm, revalidate the role and optional exact local bytes, reserve the one-shot key, journal, send one non-retried partial PATCH, and verify its complete response plus exact role, full inventory, and role-holder-count readback, binding a server-assigned image hash when needed |
 | `plan_role_deletion` | Discord read | Verify one exact allowlisted standard role against complete holder, hierarchy, permission, discoverable dependency, and unobfuscated Gateway-layout evidence, bind literal irreversible-role-loss acknowledgement plus a fresh matching blueprint attestation or explicit no-artifact acknowledgement, and produce a keyed digest |
@@ -3305,6 +3323,32 @@ Both tools are read-only snapshots. They return Discord identifiers, role names,
 ## Combined guild security audit
 
 `audit_guild_security` returns one read-only report for an exact guild ID. Enable `capabilities.guildSecurityAudit`, select `scopes.guildSecurityGuildIds`, and include the `permissions` toolset. The guild must also be inside the outer guild read scope. This deliberately grants the aggregate structural reads without enabling the standalone onboarding, invite, webhook, AutoMod, member-directory, or write tools. Channel analysis retains the outer channel read scope and makes no individual off-scope channel request.
+
+### Server setup review
+
+`setupReview` appears in the structured result of `audit_guild_security`. Run the audit again after changing a setting. Each entry includes the Discord settings location and the evidence GuildControl can read.
+
+| Item | Evidence in the audit | What to verify in Discord |
+| --- | --- | --- |
+| Rules Screening | `membershipScreeningEnabled` reflects the guild's explicit membership-screening feature flag. A missing feature inventory yields `null`. | Under **Server Settings > Safety Setup > DM and Spam Protection**, review the agreement and whether joining members must accept it. The entry stays `manual-check` because the documented bot API omits the agreement. [Discord Rules Screening](https://support.discord.com/hc/en-us/articles/1500000466882-Rules-Screening-FAQ) |
+| Server Guide | `onboardingEnabled` reflects an authorized onboarding read, or `null` when unavailable. | Under **Server Settings > Onboarding > Server Guide**, preview the welcome sign, new-member tasks, and resource pages. Community status, a rules channel, a Welcome Screen, and onboarding questions each describe separate settings. The guide stays `manual-check`. [Discord Server Guide](https://support.discord.com/hc/en-us/articles/13497665141655-Server-Guide-FAQ) |
+| Moderator 2FA | The guild's `mfa_level` gives `enabled` or `disabled`. Missing or unrecognized values give `unknown`, even when there are no moderator-role findings. | The owner can change the requirement in **Server Settings > Safety Setup** and confirm the guild setting by rerunning the audit. Account enrollment is private. [Discord server safety](https://discord.com/safety/360043653152-four-steps-to-a-super-safe-server) |
+
+The existing guild read supplies the screening flag and MFA level. The existing optional onboarding section requires `MANAGE_GUILD`. Checking setup adds no Discord requests. Use the administration guide to find the responsible person and control for other setup tasks. [Guild object and membership screening](https://docs.discord.com/developers/resources/guild#membership-screening-object) and [operator controls](#server-administration-controls).
+
+### Server administration controls
+
+For other server settings, use the control available to the responsible person. To enable GuildControl writes, follow the [reviewed workflow policy guide](#enable-a-reviewed-workflow).
+
+| Task | Who can act and where |
+| --- | --- |
+| Inspect or change a vanity URL | Use `get_guild_vanity_url` with `inviteAudit` and the exact guild in `inviteGuildIds` for eligibility, configured state, and usage. The server owner can change the custom link under **Server Settings > Boost Perks**. [Custom Invite Link](https://support.discord.com/hc/en-us/articles/115001542132-Custom-Invite-Link) |
+| Server Tags and boost allocation | On desktop, the owner or an admin allocates available boosts in **Server Boosts**. Customize an unlocked tag in **Server Settings > Server Tag**. Moving boosts away can disable a perk. [Server Tags](https://support.discord.com/hc/en-us/articles/31444248479639-Server-Tags) and [Server Boosting](https://support.discord.com/hc/en-us/articles/360028038352-Server-Boosting-FAQ) |
+| Server Hub | Where Discord offers the feature, an admin opens **Server Hub** at the top of the channel list to edit widgets and inspect or publish the draft. [Discord Server Hub](https://support.discord.com/hc/en-us/articles/44666406599831-How-to-Set-Up-and-Use-Server-Hub) |
+| Server creation, templates, ownership, and deletion | A signed-in user creates a server or opens a template link and selects **Create**. The current owner can transfer ownership in **Server Settings > Members** or delete the server in **Server Settings > Delete Server**. [Templates](https://support.discord.com/hc/en-us/articles/360041033511-Server-Templates), [ownership transfer](https://support.discord.com/hc/en-us/articles/216273938-How-to-Transfer-Ownership-of-a-Discord-Server), and [deletion](https://support.discord.com/hc/en-us/articles/213595197-How-do-I-delete-a-server) |
+| App installation, external integrations, and command overrides | The owner or a member with Manage Server authorizes an installation. The external account owner links the provider account. An authorized server admin manages integrations and app command overrides in **Server Settings > Integrations**. Each app's owner controls its command definitions. [Using Apps](https://support.discord.com/hc/en-us/articles/21334461140375-Using-Apps-on-Discord) and [Server Integrations](https://support.discord.com/hc/en-us/articles/360045093012-Server-Integrations-Page) |
+
+### Security findings and coverage
 
 The versioned checks cover everyone and role permissions, broad role distribution, administrator and hierarchy exposures, the connector's authority, other bots' managed roles, onboarding and invite grants, incoming webhooks, verification, media filtering, moderation MFA, and AutoMod. Findings use fixed codes, severity, permission names, exact IDs, opaque invite references, and numeric evidence. Each check reports `checked`, `partial`, `unavailable`, or `not-applicable`; read the coverage alongside the findings. Labels, invite codes and URLs, webhook credentials, creator profiles, rule patterns, and raw provider objects are omitted. Reports are returned to the caller and are not persisted.
 

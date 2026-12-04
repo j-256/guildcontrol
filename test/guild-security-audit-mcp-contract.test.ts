@@ -4,11 +4,37 @@ import { captureGuildSecurityAuditMcpResult } from "../src/guild-security-audit-
 import { evaluateGuildSecurityAudit, type GuildSecurityAuditEvidence } from "../src/guild-security-audit.js"
 
 const binding = { applicationId: "900000000000000001", botId: "900000000000000002", guildId: "100000000000000001" }
-function report() {
+function report(mfaLevel: number | null = null) {
   const unavailable = { state: "unavailable" as const, reasonCodes: ["source-unavailable"], data: null }
-  const evidence: GuildSecurityAuditEvidence = { guildId: binding.guildId, ownerId: "400000000000000001", botId: binding.botId, safety: { verificationLevel: null, explicitContentFilter: null, mfaLevel: null, approximateMemberCount: null }, roles: [{ id: binding.guildId, position: 0, permissions: "0", managed: false, botId: null }], bot: unavailable, channels: unavailable, roleCounts: unavailable, onboarding: unavailable, invites: unavailable, webhooks: unavailable, automod: unavailable }
+  const evidence: GuildSecurityAuditEvidence = { guildId: binding.guildId, ownerId: "400000000000000001", botId: binding.botId, safety: { verificationLevel: null, explicitContentFilter: null, mfaLevel, approximateMemberCount: null }, roles: [{ id: binding.guildId, position: 0, permissions: "0", managed: false, botId: null }], bot: unavailable, channels: unavailable, roleCounts: unavailable, onboarding: unavailable, invites: unavailable, webhooks: unavailable, automod: unavailable }
   return { schemaVersion: 1, status: "ok", ...binding, ...evaluateGuildSecurityAudit(evidence) }
 }
+
+test("setup review reports the guild MFA setting independently of existing moderator-role findings", () => {
+  for (const [level, expected] of [[1, "enabled"], [0, "disabled"], [null, "unknown"], [17, "unknown"]] as const) {
+    const result = captureGuildSecurityAuditMcpResult(report(level), binding)
+    const [rules, guide, mfa] = result.setupReview
+    assert.deepEqual([rules.item, guide.item, mfa.item], ["rules-screening", "server-guide", "moderator-2fa"])
+    assert.equal(rules.state, "manual-check")
+    assert.equal(guide.state, "manual-check")
+    assert.equal(rules.membershipScreeningEnabled, null)
+    assert.equal(guide.onboardingEnabled, null)
+    assert.equal(mfa.state, expected)
+    for (const item of result.setupReview) {
+      assert.ok(item.why.length && item.auditVerification.length)
+      assert.match(item.settingsLocation, /Server Settings/u)
+    }
+    assert.ok(!result.findings.some(row => row.code === "mod-2fa-off"))
+  }
+})
+
+test("setup review rejects invented completion, injected guide prose, or missing entries", () => {
+  const result = report(1)
+  const [rules, guide, mfa] = result.setupReview
+  for (const setupReview of [[{ ...rules, state: "enabled" }, guide, mfa], [rules, { ...guide, why: "untrusted guide content" }, mfa], [guide, rules, mfa], [mfa]]) {
+    assert.throws(() => captureGuildSecurityAuditMcpResult({ ...result, setupReview }, binding), /invalid or unavailable/u)
+  }
+})
 
 test("guild security MCP output captures the full known report and exact identity", () => {
   const value = report()

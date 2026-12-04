@@ -26487,7 +26487,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "audit_guild_security",
     {
       annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
-      description: "Read a separately scoped combined guild security report covering everyone and role permissions, broad role distribution, administrator and hierarchy exposures, connector and managed-bot roles, onboarding and invite grants, incoming webhooks, verification, media filtering, moderation MFA and AutoMod. Uses exact guild and channel read boundaries, IDs and opaque invite references. Every check reports coverage; missing or unknown evidence remains unavailable or partial. Grants do not establish acceptance eligibility, role heuristics do not prove exploitation, and AutoMod presence does not prove effectiveness. No member enumeration, content reads, automatic remediation or persisted report. REST-only channel evidence remains partial; existing Gateway topology is optional. Complete results use the lossless MCP read budget with no truncation.",
+      description: "Read a separately scoped combined guild security report covering everyone and role permissions, broad role distribution, administrator and hierarchy exposures, connector and managed-bot roles, onboarding and invite grants, incoming webhooks, verification, media filtering, moderation MFA and AutoMod. Setup review includes Rules Screening, Server Guide and the guild moderator 2FA requirement. Uses exact guild and channel read boundaries, IDs and opaque invite references. Every check reports coverage; missing or unknown evidence remains unavailable or partial. Grants do not establish acceptance eligibility, role heuristics do not prove exploitation, and AutoMod presence does not prove effectiveness. No member enumeration, content reads, automatic remediation or persisted report. REST-only channel evidence remains partial; existing Gateway topology is optional. Complete results use the lossless MCP read budget with no truncation.",
       inputSchema: guildSecurityAuditMcpInputSchema,
       outputSchema: guildSecurityAuditMcpOutputSchema,
       title: "Audit combined Discord guild security evidence",
@@ -26495,7 +26495,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     safeToolHandler("audit_guild_security", async (input: z.infer<typeof guildSecurityAuditMcpInputSchema>, context) => {
       const expected = { applicationId: config.expectedApplicationId ?? "", botId: config.expectedBotId ?? "", guildId: input.guildId }
       const result = captureGuildSecurityAuditMcpResult(await service.auditGuildSecurity({ guildId: input.guildId }, { signal: context.mcpReq.signal }), expected)
-      return toolResult(result, `Audited Discord guild ${input.guildId}: ${result.findings.length} findings; ${result.coverage.partial} partial and ${result.coverage.unavailable} unavailable checks. Review findings and coverage together.`)
+      return toolResult(result, `Audited Discord guild ${input.guildId}: ${result.findings.length} findings; ${result.coverage.partial} partial and ${result.coverage.unavailable} unavailable checks. Review findings, coverage, and server setup.`)
     }, secrets, observability),
   ))
 

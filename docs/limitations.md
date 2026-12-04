@@ -2,11 +2,9 @@
 
 [Getting started](getting-started.md) | [Safety and usability decisions](safety-usability.md) | [Complete reference](reference.md) | [Privacy policy](../PRIVACY.md) | [Project overview](../README.md) | [Support](../SUPPORT.md)
 
-GuildControl is a Discord server management tool for an MCP host. An operator-owned bot supplies API access. Local scope, review and verification govern changes.
+GuildControl uses an operator-owned bot, local scope, and reviewed changes. Optional Gateway and native Interactions support inspection and operator requests. Persistent community automation needs a separate service. [Connector comparison](comparison.md).
 
-Optional scoped Gateway and native Interactions support inspection and operator requests. Persistent community automation serves a different purpose. See the [comparison with other Discord MCP servers](comparison.md) for publishing and administration workflows that may warrant another tool.
-
-[Guild flags](reference.md#reviewed-guild-feature-changes) and [thread message changes](reference.md#reviewed-webhook-thread-message-changes) retain explicit provider and hidden-state limits.
+Review Discord-side settings, including vanity links, Server Tags, boosts, and Server Hub, in the [server administration controls](reference.md#server-administration-controls). [Guild flags](reference.md#reviewed-guild-feature-changes) and [thread message changes](reference.md#reviewed-webhook-thread-message-changes) have additional visibility limits.
 
 ## Fit check
 

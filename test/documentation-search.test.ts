@@ -6,6 +6,20 @@ import {
   searchGuildControlDocumentation,
 } from "../src/documentation-search.js"
 
+test("packaged search directs operators to server setup, reusable invites, and the guild-wide baseline", async () => {
+  const topics = [
+    ["Rules Screening Server Guide moderator 2FA", "docs/reference.md#server-setup-review"],
+    ["Server Tags boost allocation", "docs/reference.md#server-administration-controls"],
+    ["ordinary reusable community invites", "docs/reference.md#ordinary-reusable-community-invites"],
+    ["guild-wide default permissions", "docs/reference.md#guild-wide-default-permissions"],
+  ] as const
+  for (const [query, source] of topics) {
+    const result = await searchGuildControlDocumentation({ query, limit: 4 })
+    assert.ok(result.matches.some(match => match.source === source), query)
+    assert.equal(result.discordContacted, false)
+  }
+})
+
 test("documentation search finds exact mention-scope recovery guidance", async () => {
   const result = await searchGuildControlDocumentation({
     limit: 3,

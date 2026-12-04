@@ -63,6 +63,7 @@ test("combined guild security MCP advertises read-only exact schema and conditio
   const response = await f.client.callTool({ name: "audit_guild_security", arguments: { guildId: GUILD } })
   assert.notEqual(response.isError, true, JSON.stringify(response))
   assert.deepEqual(response.structuredContent, report())
+  assert.deepEqual(report().setupReview.map(item => item.state), ["manual-check", "manual-check", "unknown"])
   assert.equal(f.calls.length, 1)
   assert.equal(f.calls[0]!.signal instanceof AbortSignal, true)
   assert.equal(f.config.allowGateway, false)

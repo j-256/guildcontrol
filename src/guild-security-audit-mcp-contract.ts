@@ -2,7 +2,7 @@ import { types as utilTypes } from "node:util"
 import { z } from "./lazy-z.js"
 import { DISCORD_LIMITS, DISCORD_SNOWFLAKE_MAX, INVITE_REFERENCE_PATTERN, SCHEMA_VERSION } from "./constants.js"
 import { DISCORD_PERMISSION_NAMES } from "./permissions.js"
-import { GUILD_SECURITY_AUDIT_FINDING_CODES, GUILD_SECURITY_AUDIT_FINDING_TEXT, GUILD_SECURITY_AUDIT_METRIC_KEYS, GUILD_SECURITY_AUDIT_REASON_CODES, GUILD_SECURITY_AUDIT_RULE_VERSION, GUILD_SECURITY_AUDIT_SEVERITIES, GUILD_SECURITY_AUDIT_WARNINGS } from "./guild-security-audit.js"
+import { GUILD_SETUP_GUIDANCE, GUILD_SECURITY_AUDIT_FINDING_CODES, GUILD_SECURITY_AUDIT_FINDING_TEXT, GUILD_SECURITY_AUDIT_METRIC_KEYS, GUILD_SECURITY_AUDIT_REASON_CODES, GUILD_SECURITY_AUDIT_RULE_VERSION, GUILD_SECURITY_AUDIT_SEVERITIES, GUILD_SECURITY_AUDIT_WARNINGS } from "./guild-security-audit.js"
 import type { GuildSecurityAuditResult } from "./guild-security-audit-service.js"
 
 const CAPTURE_LIMITS = Object.freeze({ depth: 16, nodes: 500_000, array: 10_000, properties: 128, string: 2_048 })
@@ -29,10 +29,19 @@ const finding = z.strictObject({
     && (value.id === value.code || ((value.code === "wide-role-power" || value.code === "role-escalation") && value.id.startsWith(`${value.code}:`) && id.safeParse(value.id.slice(value.code.length + 1)).success))
 })
 
+function guidance<T extends { item: string; why: string; settingsLocation: string; auditVerification: string }>(entry: T) {
+  return { item: z.literal(entry.item), why: z.literal(entry.why), settingsLocation: z.literal(entry.settingsLocation), auditVerification: z.literal(entry.auditVerification) }
+}
+const setupReview = z.tuple([
+  z.strictObject({ ...guidance(GUILD_SETUP_GUIDANCE.rules), state: z.literal("manual-check"), membershipScreeningEnabled: z.boolean().nullable() }),
+  z.strictObject({ ...guidance(GUILD_SETUP_GUIDANCE.guide), state: z.literal("manual-check"), onboardingEnabled: z.boolean().nullable() }),
+  z.strictObject({ ...guidance(GUILD_SETUP_GUIDANCE.mfa), state: z.enum(["enabled", "disabled", "unknown"]) }),
+])
+
 export const guildSecurityAuditMcpInputSchema = z.strictObject({ guildId: id })
 export const guildSecurityAuditMcpOutputSchema = z.strictObject({
   schemaVersion: z.literal(SCHEMA_VERSION), status: z.literal("ok"), applicationId: id, botId: id, guildId: id,
-  ruleVersion: z.literal(GUILD_SECURITY_AUDIT_RULE_VERSION),
+  ruleVersion: z.literal(GUILD_SECURITY_AUDIT_RULE_VERSION), setupReview,
   findings: z.array(finding).max(DISCORD_LIMITS.guildRoles * 2 + GUILD_SECURITY_AUDIT_FINDING_CODES.length),
   findingCounts: z.strictObject({ high: integer, medium: integer, low: integer, info: integer }),
   checks: z.array(z.strictObject({ code, state, reasonCodes: reasons })).length(GUILD_SECURITY_AUDIT_FINDING_CODES.length),
@@ -40,6 +49,9 @@ export const guildSecurityAuditMcpOutputSchema = z.strictObject({
   warnings: z.array(z.string().refine(value => (GUILD_SECURITY_AUDIT_WARNINGS as readonly string[]).includes(value))).length(GUILD_SECURITY_AUDIT_WARNINGS.length).refine(values => values.every((value, index) => value === GUILD_SECURITY_AUDIT_WARNINGS[index])),
 }).refine(value => {
   if (new Set(value.checks.map(check => check.code)).size !== GUILD_SECURITY_AUDIT_FINDING_CODES.length || new Set(value.findings.map(row => row.id)).size !== value.findings.length) return false
+  const mfa = value.setupReview[2].state
+  const missingMfa = value.checks.find(check => check.code === "mod-2fa-off")?.reasonCodes.includes("mfa-level-unavailable")
+  if ((mfa === "unknown") !== missingMfa || (mfa !== "disabled" && value.findings.some(row => row.code === "mod-2fa-off"))) return false
   for (const severity of GUILD_SECURITY_AUDIT_SEVERITIES) if (value.findingCounts[severity] !== value.findings.filter(row => row.severity === severity).length) return false
   const counts = { checked: "checked", partial: "partial", unavailable: "unavailable", notApplicable: "not-applicable" } as const
   for (const [key, checkState] of Object.entries(counts)) if (value.coverage[key as keyof typeof counts] !== value.checks.filter(check => check.state === checkState).length) return false
