@@ -359,7 +359,7 @@ export const MCP_TOOL_CATALOG = Object.freeze({
     toolset: "soundboard",
   },
   add_reactions: {
-    keywords: ["acknowledgement", "emoji", "menu", "one reaction", "single reaction", "multiple reactions", "react", "reaction", "set", "status"],
+    keywords: ["acknowledgement", "emoji", "give", "menu", "put", "one reaction", "single reaction", "multiple reactions", "react to", "react with", "react", "reaction", "set", "status", "thumbs up"],
     toolset: "interactions",
   },
   analyze_community_activity: {
@@ -599,7 +599,7 @@ export const MCP_TOOL_CATALOG = Object.freeze({
     workflow: "voice-channel-status-change",
   },
   execute_channel_order: {
-    keywords: ["above", "below", "category", "channel", "execute", "layout", "move", "order", "parent", "position", "reparent"],
+    keywords: ["above", "below", "another category", "category", "channel", "execute", "layout", "move channel", "order", "parent", "position", "reparent"],
     toolset: "channel-ordering",
     workflow: "channel-ordering",
   },
@@ -777,7 +777,7 @@ export const MCP_TOOL_CATALOG = Object.freeze({
     workflow: "member-verification-change",
   },
   execute_member_role_change: {
-    keywords: ["add", "assign", "assign role", "execute", "member", "permission", "remove", "role"],
+    keywords: ["add", "assign", "give role", "assign role", "execute", "member", "permission", "remove", "role"],
     toolset: "member-roles",
     workflow: "member-role-change",
   },
@@ -855,7 +855,7 @@ export const MCP_TOOL_CATALOG = Object.freeze({
     workflow: "webhook-change",
   },
   execute_webhook_creation: {
-    keywords: ["avatar", "branding", "image", "create", "credential", "execute", "incoming", "integration", "webhook"],
+    keywords: ["avatar", "branding", "image", "channel", "create webhook", "credential", "execute", "incoming", "integration", "webhook"],
     toolset: "webhooks",
     workflow: "webhook-creation",
   },
@@ -976,7 +976,7 @@ export const MCP_TOOL_CATALOG = Object.freeze({
     toolset: "thread-governance",
   },
   get_guild_expression: {
-    keywords: ["emoji", "exact", "expression", "guild", "lookup", "sticker"],
+    keywords: ["emoji", "exact", "expression", "guild", "server", "lookup", "sticker"],
     toolset: "guild-expressions",
   },
   get_guild_soundboard_sound: {
@@ -1178,7 +1178,7 @@ export const MCP_TOOL_CATALOG = Object.freeze({
     toolset: "polls",
   },
   list_message_reactions: {
-    keywords: ["aggregate", "count", "emoji", "list", "message", "reaction"],
+    keywords: ["aggregate", "count", "emoji", "list reactions", "message", "reaction", "thumbs up"],
     toolset: "interactions",
   },
   list_coordination_addresses: {
@@ -1194,7 +1194,7 @@ export const MCP_TOOL_CATALOG = Object.freeze({
     toolset: "messages",
   },
   list_reaction_users: {
-    keywords: ["emoji", "identity", "list", "reaction", "user"],
+    keywords: ["emoji", "identity", "list", "message", "reaction", "thumbs up", "user", "who gave", "who reacted"],
     toolset: "interactions",
   },
   list_guild_audit_entries: {
@@ -1230,7 +1230,7 @@ export const MCP_TOOL_CATALOG = Object.freeze({
     toolset: "members",
   },
   list_guild_expressions: {
-    keywords: ["emoji", "expression", "guild", "inventory", "list", "sticker"],
+    keywords: ["emoji", "expression", "guild", "inventory", "list", "server", "sticker", "which emojis", "which stickers"],
     toolset: "guild-expressions",
   },
   list_default_soundboard_sounds: {
@@ -1283,7 +1283,7 @@ export const MCP_TOOL_CATALOG = Object.freeze({
     toolset: "channel-metadata",
   },
   list_channel_webhooks: {
-    keywords: ["audit", "channel", "integration", "inventory", "list", "webhook"],
+    keywords: ["audit", "channel", "incoming webhooks", "integration", "inventory", "list", "webhook"],
     toolset: "webhooks",
   },
   list_announcement_subscriptions: {
@@ -1321,7 +1321,7 @@ export const MCP_TOOL_CATALOG = Object.freeze({
     workflow: "member-verification-change",
   },
   plan_member_role_change: {
-    keywords: ["add", "assign", "assign role", "member", "permission", "plan", "remove", "review", "role"],
+    keywords: ["add", "assign", "give role", "assign role", "member", "permission", "plan", "remove", "review", "role"],
     toolset: "member-roles",
     workflow: "member-role-change",
   },
@@ -1430,7 +1430,7 @@ export const MCP_TOOL_CATALOG = Object.freeze({
     toolset: "channel-move-sync", workflow: "channel-move-sync",
   },
   plan_channel_order: {
-    keywords: ["above", "below", "category", "channel", "layout", "move", "order", "parent", "plan", "position", "reparent", "review"],
+    keywords: ["above", "below", "another category", "category", "channel", "layout", "move channel", "order", "parent", "plan", "position", "reparent", "review"],
     toolset: "channel-ordering",
     workflow: "channel-ordering",
   },
@@ -1698,7 +1698,7 @@ export const MCP_TOOL_CATALOG = Object.freeze({
     workflow: "webhook-change",
   },
   plan_webhook_creation: {
-    keywords: ["avatar", "branding", "image", "create", "credential", "incoming", "integration", "plan", "review", "webhook"],
+    keywords: ["avatar", "branding", "image", "channel", "create webhook", "credential", "incoming", "integration", "plan", "review", "webhook"],
     toolset: "webhooks",
     workflow: "webhook-creation",
   },
@@ -1749,7 +1749,7 @@ export const MCP_TOOL_CATALOG = Object.freeze({
     toolset: "messages",
   },
   remove_own_reaction: {
-    keywords: ["emoji", "own", "reaction", "remove", "undo"],
+    keywords: ["emoji", "message", "my reaction", "own", "reaction", "remove my", "thumbs up", "undo"],
     toolset: "interactions",
   },
   search_messages: {
@@ -1757,7 +1757,7 @@ export const MCP_TOOL_CATALOG = Object.freeze({
     toolset: "messages",
   },
   send_message: {
-    keywords: ["create", "message", "reply", "send", "write"],
+    keywords: ["channel", "create", "message", "post a message", "reply", "send", "write"],
     toolset: "message-writes",
   },
   send_coordination_note: {
@@ -2623,6 +2623,7 @@ function scoreTool(
   entry: SearchableMcpTool,
   query: string,
   terms: readonly SearchTerm[],
+  focused: boolean,
 ): SearchScore {
   if (query === "") return { matchedTerms: 0, specificTerms: 0, score: 1, totalTerms: 0 }
   if (entry.normalizedName === query) {
@@ -2663,6 +2664,10 @@ function scoreTool(
       )),
     )
   }
+  // Keep stop words inside curated phrases such as "thumbs up" and "react to"
+  if (focused && entry.normalizedKeywordGroups.some(tokens =>
+    tokens.length > 1 && ` ${query} `.includes(` ${tokens.join(" ")} `)
+  )) score += SEARCH_FIELD_WEIGHTS.keywords.phrase
   score += matchedTerms * SEARCH_MATCHED_TERM_BONUS
   return { matchedTerms, specificTerms, score, totalTerms: terms.length }
 }
@@ -2849,7 +2854,7 @@ export function discoverDiscordTools(
           if (phase === "verify" && entry.access.stage === "review-plan") return false
           return !evidenceOnly || entry.annotations.readOnlyHint
         })
-        .map((entry) => ({ entry, result: scoreTool(entry, query, terms) }))
+        .map((entry) => ({ entry, result: scoreTool(entry, query, terms, focused) }))
         .filter(({ result }) => qualifiesSearchScore(result))
     : []
   const ranked = (query === "" || evidenceOnly

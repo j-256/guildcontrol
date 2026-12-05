@@ -367,6 +367,41 @@ test("focused MCP discovery distinguishes webhook and member outcomes", async co
   assert.deepEqual(noVerifier.matches, [])
 })
 
+test("focused discovery distinguishes actions and resource scopes across all toolsets", async context => {
+  const focused = await fixture(context, { tools: { surface: "focused", toolsets: [...MCP_TOOLSET_NAMES] } })
+  for (const [query, expected] of [
+    ["preview deleting these messages", "plan_message_deletion"],
+    ["put this channel into another category", "execute_channel_order"],
+    ["move the channel and sync destination permissions", "execute_channel_move_sync"],
+    ["sync this channel with its parent permissions", "execute_channel_permission_sync"],
+    ["post a message to a channel", "send_message"],
+    ["give a server member a role", "execute_member_role_change"],
+    ["assign a role to members in bulk", "execute_bulk_member_role_change"],
+    ["give that post a thumbs-up", "add_reactions"],
+    ["who gave this message a thumbs up", "list_reaction_users"],
+    ["count the thumbs up reactions on this message", "list_message_reactions"],
+    ["remove my thumbs up from this message", "remove_own_reaction"],
+    ["remove my reaction from the message", "remove_own_reaction"],
+    ["put a thumbs up on this message", "add_reactions"],
+    ["react to a message with several emoji", "add_reactions"],
+    ["list reactions on a message", "list_message_reactions"],
+    ["create a webhook for this channel", "execute_webhook_creation"],
+    ["list all incoming webhooks in the channel", "list_channel_webhooks"],
+    ["which stickers belong to our guild", "list_guild_expressions"],
+    ["list channel webhooks", "list_channel_webhooks"],
+    ["list the stickers in this server", "list_guild_expressions"],
+    ["list sticker packs", "list_sticker_packs"],
+    ["look up a custom emoji by ID in this guild", "get_guild_expression"],
+    ["get an application emoji by ID", "get_application_emoji"],
+  ] as const) {
+    await context.test(query, async () => {
+      const result = await focused.discover({ query, limit: 1 })
+      assert.equal(result.matches[0]?.name, expected)
+      assert.equal(result.refreshToolsList, false)
+    })
+  }
+})
+
 test("focused discovery keeps distinct workflow reads individually searchable", async context => {
   const focused = await fixture(context, { tools: { surface: "focused", toolsets: ["direct-messages"] } })
   const result = await focused.discover({ toolset: "direct-messages", risk: "external-read" })
