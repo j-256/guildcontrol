@@ -402,6 +402,35 @@ test("focused discovery distinguishes actions and resource scopes across all too
   }
 })
 
+test("focused discovery separates message reads, emoji ownership, and webhook thread workflows", async context => {
+  const focused = await fixture(context, { tools: { surface: "focused", toolsets: [...MCP_TOOLSET_NAMES] } })
+  for (const [query, expected] of [
+    ["get the replies after my last cursor for this message", "list_message_replies"],
+    ["change the name of an existing webhook", "execute_webhook_change"],
+    ["post an embed through an existing webhook", "execute_webhook_composition"],
+    ["remove a message sent by a webhook", "execute_webhook_message_deletion"],
+    ["show the latest messages in this channel", "read_messages"],
+    ["fetch one message by ID", "get_message"],
+    ["show new messages across channels since my last cursor", "catch_up_messages"],
+    ["show the direct replies to this message", "list_message_replies"],
+    ["list the custom emoji in this guild", "list_guild_expressions"],
+    ["get a guild emoji by ID", "get_guild_expression"],
+    ["list emoji owned by this application", "list_application_emojis"],
+    ["get an application emoji by ID", "get_application_emoji"],
+    ["publish a webhook message to an existing thread", "execute_webhook_thread_publication"],
+    ["edit a webhook message in a thread", "execute_webhook_thread_message_change"],
+    ["preview deleting a webhook message in a thread", "plan_webhook_thread_message_change"],
+    ["verify a prior webhook thread publication", "verify_webhook_thread_publication"],
+    ["verify that a webhook message in a thread was deleted", "verify_webhook_thread_message_change"],
+  ] as const) {
+    await context.test(query, async () => {
+      const result = await focused.discover({ query, limit: 1 })
+      assert.equal(result.matches[0]?.name, expected)
+      assert.equal(result.refreshToolsList, false)
+    })
+  }
+})
+
 test("focused discovery keeps distinct workflow reads individually searchable", async context => {
   const focused = await fixture(context, { tools: { surface: "focused", toolsets: ["direct-messages"] } })
   const result = await focused.discover({ toolset: "direct-messages", risk: "external-read" })

@@ -25874,10 +25874,10 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "catch_up_messages",
     {
       annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
-      description: "Catch up across bounded exact Discord guild channels in one privacy-minimized read. Each selection starts from its caller-retained cursor or explicitly initializes from the newest bounded page. All channels, connector membership, Message Content intent, and complete read permissions are verified before message reads; results are chronological compact previews with honest coverage and safe next cursors. Bot and webhook messages are omitted by default while still advancing coverage. The connector never persists cursors, inbox state, profiles, raw payloads, or message content.",
+      description: "Read new messages across selected channels in one guild using a cursor per channel. Start from saved cursors or the latest page. Returns chronological previews, coverage, and next cursors. Bot and webhook messages are skipped by default.",
       inputSchema: messageCatchupInputSchema,
       outputSchema: toolOutputSchema,
-      title: "Catch up across Discord channels",
+      title: "Catch up across channels from saved cursors",
     },
     safeToolHandler("catch_up_messages", async (
       input: z.infer<typeof messageCatchupInputSchema>,
@@ -25911,10 +25911,10 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "read_messages",
     {
       annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
-      description: "Read one bounded Discord message page from a permitted guild channel, newest to oldest according to Discord. Preserves structured fields and adds untrusted readable message, Text Display, and embed text with explicit notes for unsupported components. The complete result must fit the configured response budget; media is not downloaded.",
+      description: "Read one page of messages from one guild channel. Get the latest messages or page before, after, or around a message ID. Returns structured content and readable text within the response budget.",
       inputSchema: messagePageInputSchema,
       outputSchema: toolOutputSchema,
-      title: "Read Discord messages",
+      title: "Read a page of channel history",
     },
     safeToolHandler("read_messages", async (input: z.infer<typeof messagePageInputSchema>, context) => {
       const result = await service.readMessages(input.channelId, {
@@ -25937,10 +25937,10 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "list_message_replies",
     {
       annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
-      description: "Inspect direct replies to one exact Discord message by scanning one bounded page after a caller-held exact cursor. Returns a privacy-minimized source and only strict same-channel replies in ascending order plus honest scan coverage and the next cursor; non-replies advance coverage but are omitted, profile and rich payload fields are withheld, and nothing is persisted.",
+      description: "Find direct replies to one source message in the same channel. Scans one bounded page and returns matching replies plus a cursor for the next scan.",
       inputSchema: messageReplyPageInputSchema,
       outputSchema: toolOutputSchema,
-      title: "List exact Discord message replies",
+      title: "List direct replies to one message",
     },
     safeToolHandler("list_message_replies", async (
       input: z.infer<typeof messageReplyPageInputSchema>,
@@ -26056,10 +26056,10 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "get_message",
     {
       annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
-      description: "Read one exact Discord message from a permitted guild channel. Preserves structured fields and adds untrusted readable message, Text Display, and embed text with explicit notes for unsupported components. The complete result must fit the configured response budget; media is not downloaded.",
+      description: "Fetch one message by its channel ID and message ID. Returns structured content and readable text within the response budget.",
       inputSchema: messageInputSchema,
       outputSchema: toolOutputSchema,
-      title: "Get Discord message",
+      title: "Get one channel message by ID",
     },
     safeToolHandler("get_message", async (input: z.infer<typeof messageInputSchema>, context) => {
       const result = await service.getMessage(
@@ -26563,10 +26563,10 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "list_guild_expressions",
     {
       annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
-      description: "List the complete bounded emoji or sticker inventory for one separately allowlisted Discord guild. Returns stable metadata and complete connector permission evidence while projecting out CDN URLs, image bytes, uploader profiles, and unknown raw fields. Nothing is persisted.",
+      description: "List one guild's custom emoji or stickers. Choose the inventory with kind and supply the allowlisted guild ID. Returns metadata and permission evidence.",
       inputSchema: guildExpressionListInputSchema,
       outputSchema: toolOutputSchema,
-      title: "List privacy-safe Discord guild emojis or stickers",
+      title: "List a guild's emoji or stickers",
     },
     safeToolHandler("list_guild_expressions", async (
       input: z.infer<typeof guildExpressionListInputSchema>,
@@ -26588,10 +26588,10 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "list_application_emojis",
     {
       annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
-      description: "List the complete bounded emoji inventory owned by the verified current Discord application. Returns stable metadata while projecting out image bytes, CDN URLs, roles, uploader identities and profiles, and unknown raw fields. Nothing is persisted and no application ID is accepted from the caller.",
+      description: "List all emoji owned by the configured Discord application. Returns metadata for that application only.",
       inputSchema: applicationEmojiListInputSchema,
       outputSchema: toolOutputSchema,
-      title: "List privacy-safe Discord application emojis",
+      title: "List the application's emoji",
     },
     safeToolHandler("list_application_emojis", async (
       _input: z.infer<typeof applicationEmojiListInputSchema>,
@@ -26611,10 +26611,10 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "get_application_emoji",
     {
       annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
-      description: "Get one exact emoji owned by the verified current Discord application. Returns no image bytes, CDN URL, roles, uploader identity or profile, or unknown raw field and persists nothing. No application ID is accepted from the caller.",
+      description: "Look up one emoji by ID in the configured Discord application's inventory. Returns metadata.",
       inputSchema: applicationEmojiLookupInputSchema,
       outputSchema: toolOutputSchema,
-      title: "Get privacy-safe Discord application emoji",
+      title: "Get one application emoji by ID",
     },
     safeToolHandler("get_application_emoji", async (
       input: z.infer<typeof applicationEmojiLookupInputSchema>,
@@ -26635,10 +26635,10 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "get_guild_expression",
     {
       annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
-      description: "Get one exact Discord guild emoji or sticker through the complete bounded inventory of a separately allowlisted guild. Returns no CDN URL, image bytes, uploader profile, or unknown raw field and persists nothing.",
+      description: "Look up one custom emoji or sticker by ID in an allowlisted guild. Supply the guild ID and kind. Returns metadata.",
       inputSchema: guildExpressionLookupInputSchema,
       outputSchema: toolOutputSchema,
-      title: "Get privacy-safe Discord guild emoji or sticker",
+      title: "Get one guild emoji or sticker by ID",
     },
     safeToolHandler("get_guild_expression", async (
       input: z.infer<typeof guildExpressionLookupInputSchema>,
@@ -27861,7 +27861,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
       description: "Prepare a process-bound keyed plan for one to 100 exact allowlisted Discord messages. Verifies application and bot identity, guild and channel ownership, optional thread membership, exact content-bearing snapshots, authorship-sensitive permissions, an age-safe execution strategy, and a unique one-shot operation key without writing or persisting Discord content.",
       inputSchema: deletionPlanInputSchema,
       outputSchema: toolOutputSchema,
-      title: "Plan exact Discord message deletion",
+      title: "Preview deletion of channel messages by ID",
     },
     safeToolHandler("plan_message_deletion", async (input: z.infer<typeof deletionPlanInputSchema>, context) => {
       const request = deletionRequest(input)
@@ -29428,9 +29428,9 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "get_webhook_thread_message",
     {
       annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
-      description: "Read transient plaintext and visible-state counts from one exact stored incoming webhook message inside an independently verified thread, guild and parent, including an edited message. Suppressed embeds can be hidden from serialization; a visible zero count does not prove hidden content absent. Requires dedicated exact read scopes and current read permissions, proves the parent relation before fetching content, and returns no credential, execution URL, attachment URL or rich payload. Does not edit or publish.",
+      description: "Read one existing message sent by a stored webhook in a specific thread. Returns plaintext and visible-state counts after checking the thread and parent. Suppressed embeds can be hidden.",
       inputSchema: privateWebhookThreadInput(webhookThreadExistingLookupInputSchema), outputSchema: webhookThreadExistingAuditOutputSchema,
-      title: "Read exact webhook thread message",
+      title: "Read a webhook message in its thread",
     },
     safeToolHandler("get_webhook_thread_message", async (input: z.infer<typeof webhookThreadExistingLookupInputSchema>, context) => {
       try {
@@ -29545,9 +29545,9 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "plan_webhook_thread_publication",
     {
       annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
-      description: "Plan one separately scoped plaintext incoming-webhook publication to an exact existing thread or a new tagged forum/media post. Authenticates the complete displayed target, text, notifications, permissions, reopening acknowledgement and preserved-state review. No write or credential disclosure. Review observed activity timestamp and unknown new-ID isolation limits; private/locked/media provider acceptance, delivery and rendering remain unverified.",
+      description: "Preview sending new plaintext through a webhook to an existing thread or a new forum or media post. Review the destination, mentions, and any thread reopening before approval.",
       inputSchema: privateWebhookThreadInput(webhookThreadPlanInputSchema), outputSchema: webhookThreadPlanOutputSchema,
-      title: "Plan reviewed webhook thread publication",
+      title: "Preview a new webhook message in a thread",
     },
     safeToolHandler("plan_webhook_thread_publication", async (input: z.infer<typeof webhookThreadPlanInputSchema>, context) => {
       try {
@@ -29562,9 +29562,9 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "verify_webhook_thread_publication",
     {
       annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
-      description: "Authenticate a completed webhook-thread publication and compare fresh exact parent, thread and message evidence. A created-thread receipt exception never permits arbitrary child reads: prove the live guild/parent relation before fetching content. Returns only match, drift or unproven, with no receipt metadata, mutation, reservation, coordination, activity append or execution-clock sampling.",
+      description: "Check a completed publication receipt against the live parent, thread, and new webhook message. Reports match, drift, or unproven.",
       inputSchema: privateWebhookThreadInput(webhookThreadPlanInputSchema), outputSchema: webhookThreadVerifyOutputSchema,
-      title: "Verify reviewed webhook thread publication",
+      title: "Verify a new webhook message in a thread",
     },
     safeToolHandler("verify_webhook_thread_publication", async (input: z.infer<typeof webhookThreadPlanInputSchema>, context) => {
       try {
@@ -29579,9 +29579,9 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "execute_webhook_thread_publication",
     {
       annotations: NON_IDEMPOTENT_DESTRUCTIVE_ANNOTATIONS,
-      description: "Publish exactly one reviewed plaintext webhook message after host write approval, fresh matching keyed plan and signed interactive confirmation. Existing threads may reopen only as acknowledged; a new tagged forum/media post uses one webhook POST. Uses private credentials, overlapping durable claims, one-shot pending records, response-ID checkpoint, independent thread/message readback and complete terminal settlement. No retry, rollback, name-based recovery, preparatory bot creation, rich payload, thread-message edit or deletion.",
+      description: "Send one new plaintext webhook message to an existing thread or create a forum or media post. Requires a fresh matching plan and signed approval. An archived thread may reopen only as acknowledged.",
       inputSchema: privateWebhookThreadInput(webhookThreadExecuteInputSchema), outputSchema: webhookThreadExecuteOutputSchema,
-      title: "Execute reviewed webhook thread publication",
+      title: "Publish a new plaintext webhook message in a thread",
     },
     safeToolHandler("execute_webhook_thread_publication", async (input: z.infer<typeof webhookThreadExecuteInputSchema>, context) => {
       let request: WebhookThreadPublicationRequest | undefined
@@ -29644,9 +29644,9 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "plan_webhook_thread_message_change",
     {
       annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
-      description: "Review one exact stored-webhook thread message edit or irreversible deletion. Authenticates all displayed identity, visible before/after evidence, permissions, limited hidden-embed coverage, acknowledgements and digest. Edit keeps embed suppression on and requires an active thread. Deletion needs separate exact and global deletion grants; forum/media deletion remains unsupported. No write, token, URL or rich-body disclosure.",
+      description: "Preview an edit or irreversible deletion of an existing webhook message in a thread. Review the visible change and hidden-embed limits. Deletion requires separate grants and excludes forum and media threads.",
       inputSchema: privateWebhookThreadChangeInput(webhookThreadChangePlanInputSchema), outputSchema: webhookThreadChangePlanOutputSchema,
-      title: "Plan exact webhook thread message change",
+      title: "Preview editing or deleting a webhook thread message",
     },
     safeToolHandler("plan_webhook_thread_message_change", async (input: z.infer<typeof webhookThreadChangePlanInputSchema>, context) => {
       try {
@@ -29661,9 +29661,9 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "verify_webhook_thread_message_change",
     {
       annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
-      description: "Verify one authenticated completed exact-thread webhook edit or deletion using current read scope and private credential custody. Deletion requires route-specific unknown-message evidence and a fresh surviving thread/parent/guild join. Returns only identity, action and match/drift/unproven. No write grant, execution clock, reservation, coordination, audit append, replay or hidden-state equivalence is implied.",
+      description: "Check a completed edit or deletion receipt for an existing webhook thread message. Verifies the visible edit or checks for message absence in the surviving thread. Reports match, drift, or unproven.",
       inputSchema: privateWebhookThreadChangeInput(webhookThreadChangePlanInputSchema), outputSchema: webhookThreadChangeVerifyOutputSchema,
-      title: "Verify exact webhook thread message change",
+      title: "Verify a webhook thread message edit or deletion",
     },
     safeToolHandler("verify_webhook_thread_message_change", async (input: z.infer<typeof webhookThreadChangePlanInputSchema>, context) => {
       try {
@@ -29678,9 +29678,9 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "execute_webhook_thread_message_change",
     {
       annotations: NON_IDEMPOTENT_DESTRUCTIVE_ANNOTATIONS,
-      description: "Apply one exact reviewed webhook thread message edit or deletion after host approval, signed confirmation, fresh full evidence and one-shot durable reservation. Uses a non-retried PATCH or DELETE and independent readback with exact surviving-thread proof. All reserved or ambiguous failures retain quarantine. No unarchive, unlock, retry, recovery or rollback. A matching observable edit uses a separate read-only no-op check without mutation records. Forum/media deletion remains unsupported.",
+      description: "Edit or delete one existing webhook message in a thread after signed approval and fresh review. Edits require an active thread and keep embeds suppressed. Deletion requires separate grants and excludes forum and media threads.",
       inputSchema: privateWebhookThreadChangeInput(webhookThreadChangeExecuteInputSchema), outputSchema: webhookThreadChangeExecuteOutputSchema,
-      title: "Execute reviewed webhook thread message change",
+      title: "Edit or delete a webhook message in its thread",
     },
     safeToolHandler("execute_webhook_thread_message_change", async (input: z.infer<typeof webhookThreadChangeExecuteInputSchema>, context) => {
       let request: WebhookThreadMessageChangeRequest | undefined, executionDigest: string | undefined, mutatorFailure: unknown

@@ -1130,6 +1130,17 @@ In focused mode, search by outcome first, then search again with one exact tool 
 
 Focused searches group reviewed phases into one compact match per workflow and list independent reads separately. Use the listed plan companion for a detached preview, the execute companion to prepare fresh evidence and request signed approval, or the verify companion to check a prior receipt where that workflow supports independent verification. Each reviewed workflow reports its own execution readback or outcome. Use `detail: "full"` or the exact tool-access resource below for the complete contract. Write policy, tool annotations, host approval, and runtime checks apply to every surface.
 
+Choose the message reader by the result you need.
+
+| Starting point | Tool | Result |
+| --- | --- | --- |
+| Channel ID and message ID | `get_message` | One message |
+| Channel ID, optionally with a position in its history | `read_messages` | One page of channel history |
+| Channels to follow and a cursor per channel after the first read | `catch_up_messages` | New message previews and the next cursor for each channel |
+| Source message ID and channel ID | `list_message_replies` | Direct replies found on one scanned page and a cursor to continue |
+
+For a webhook in a thread, choose [publication](#reviewed-webhook-thread-publication) to send a new plaintext message or create a forum or media post. Choose [message changes](#reviewed-webhook-thread-message-changes) to edit or delete a message the webhook already sent. Each workflow has its own preview, approved execution, and receipt verification.
+
 A few exact names are accepted as discovery aliases. The returned canonical name is the one to call.
 
 | Search alias | Canonical tool |

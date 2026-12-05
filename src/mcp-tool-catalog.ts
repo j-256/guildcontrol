@@ -845,12 +845,12 @@ export const MCP_TOOL_CATALOG = Object.freeze({
     workflow: "webhook-deletion",
   },
   execute_webhook_message_deletion: {
-    keywords: ["delete", "execute", "incoming", "message", "webhook"],
+    keywords: ["delete", "remove a message", "execute", "incoming", "message", "webhook"],
     toolset: "webhooks",
     workflow: "webhook-message-deletion",
   },
   execute_webhook_change: {
-    keywords: ["avatar", "branding", "image", "channel", "execute", "move", "name", "rename", "update", "webhook"],
+    keywords: ["avatar", "branding", "image", "channel", "execute", "move", "change the name", "name", "rename", "update", "webhook"],
     toolset: "webhooks",
     workflow: "webhook-change",
   },
@@ -1062,22 +1062,22 @@ export const MCP_TOOL_CATALOG = Object.freeze({
     toolset: "webhooks",
   },
   plan_webhook_composition: {
-    keywords: ["attachment", "component", "embed", "poll", "plan", "send", "edit", "webhook"],
+    keywords: ["attachment", "component", "embed", "post an embed", "poll", "plan", "send", "edit", "webhook"],
     toolset: "webhooks",
     workflow: "webhook-composition",
   },
   execute_webhook_composition: {
-    keywords: ["attachment", "component", "embed", "execute", "poll", "send", "edit", "webhook"],
+    keywords: ["attachment", "component", "embed", "post an embed", "execute", "poll", "send", "edit", "webhook"],
     toolset: "webhooks",
     workflow: "webhook-composition",
   },
   plan_webhook_thread_publication: {
-    keywords: ["webhook","thread","post","forum","media","publish","reopen","plan"],
+    keywords: ["webhook","thread","plaintext","new message","post","forum","media","publish","reopen","plan"],
     toolset: "webhooks",
     workflow: "webhook-thread-publication",
   },
   execute_webhook_thread_publication: {
-    keywords: ["webhook","thread","post","forum","media","publish","reopen"],
+    keywords: ["webhook","thread","plaintext","new message","post","forum","media","publish","reopen"],
     toolset: "webhooks",
     workflow: "webhook-thread-publication",
   },
@@ -1190,7 +1190,7 @@ export const MCP_TOOL_CATALOG = Object.freeze({
     toolset: "coordination",
   },
   list_message_replies: {
-    keywords: ["agent", "claim", "coordination", "handoff", "list", "message", "replies", "response", "task"],
+    keywords: ["agent", "claim", "coordination", "handoff", "list", "message", "direct replies", "cursor", "replies", "response", "task"],
     toolset: "messages",
   },
   list_reaction_users: {
@@ -1688,12 +1688,12 @@ export const MCP_TOOL_CATALOG = Object.freeze({
     workflow: "webhook-deletion",
   },
   plan_webhook_message_deletion: {
-    keywords: ["delete", "incoming", "message", "plan", "review", "webhook"],
+    keywords: ["delete", "remove a message", "incoming", "message", "plan", "review", "webhook"],
     toolset: "webhooks",
     workflow: "webhook-message-deletion",
   },
   plan_webhook_change: {
-    keywords: ["avatar", "branding", "image", "channel", "move", "name", "plan", "rename", "review", "update", "webhook"],
+    keywords: ["avatar", "branding", "image", "channel", "move", "change the name", "name", "plan", "rename", "review", "update", "webhook"],
     toolset: "webhooks",
     workflow: "webhook-change",
   },
@@ -1741,7 +1741,7 @@ export const MCP_TOOL_CATALOG = Object.freeze({
     workflow: "automod-change",
   },
   read_messages: {
-    keywords: ["context", "around", "channel", "history", "list", "message", "read", "recent", "summarize", "surrounding", "window"],
+    keywords: ["context around", "channel", "history", "list", "message", "read", "recent channel messages", "summarize", "surrounding", "window"],
     toolset: "messages",
   },
   recall_conversation: {
