@@ -210,5 +210,18 @@
       "Review guild-wide default role permission changes and reusable invite creation before approval.",
       "Inspect server setup checks and operator controls, and edit local policy selections in the offline configuration editor."
     ]
+  },
+  "3.0.0": {
+    "version": "3.0.0",
+    "paragraphs": [
+      "New preset-based connections start with tool search and documentation. Search by task, then select the exact Discord tool to load its schema. The credential-free Inspector lists the complete production catalog alongside a runnable offline demo.",
+      "This major release consolidates reaction, member directory, and guild expression tools. Direct MCP callers must update retired tool names and arguments. Review host approval rules for the replacement tools before granting access."
+    ],
+    "highlights": [
+      "Replace add_reaction with add_reactions and pass a one-item emojis array. Single and multiple reactions return the same ordered-set receipt.",
+      "Replace list_guild_members and search_guild_members with query_guild_members. Set selection.mode to browse or prefix and pass guildId at the top level.",
+      "Replace list_guild_emojis and list_guild_stickers with list_guild_expressions. Replace get_guild_emoji and get_guild_sticker with get_guild_expression. Select emoji or sticker with kind.",
+      "Distinguish channel history, exact message reads, catch-up, and direct replies in discovery. Reviewed workflows group their preview, execution, and receipt-verification steps where supported."
+    ]
   }
 }
