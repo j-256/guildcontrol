@@ -135,6 +135,20 @@ function restoreEnvironment(
   }
 }
 
+test("guild-specific bot profile writes advertise their non-retryable review contract", async () => {
+  await withCatalogClient(async (client) => {
+    const { tools } = await client.listTools()
+    const tool = tools.find(({ name }) => name === "execute_guild_bot_profile_change")
+    assert.ok(tool)
+    assert.deepEqual(tool.annotations, {
+      destructiveHint: true,
+      idempotentHint: false,
+      openWorldHint: true,
+      readOnlyHint: false,
+    })
+  })
+})
+
 test("domain prompts retain toolset boundaries while goal routing spans configured toolsets", () => {
   assert.deepEqual(
     selectedMcpPromptNames(new Set(["guild-blueprints"])).sort(),

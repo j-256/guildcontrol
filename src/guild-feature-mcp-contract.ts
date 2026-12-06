@@ -32,13 +32,16 @@ const acknowledgementSchema = ackRules.map(([field, acknowledgement, value]) => 
   else: { not: { required: [acknowledgement] } },
 }))
 const fields = {
-  guildId: id,
-  operationKey: z.string().min(CONNECTOR_LIMITS.idempotencyKeyMinimumCharacters).max(CONNECTOR_LIMITS.idempotencyKeyCharacters).regex(IDEMPOTENCY_KEY_PATTERN),
+  guildId: id.describe("Exact guild whose features were selected for review"),
+  operationKey: z.string().min(CONNECTOR_LIMITS.idempotencyKeyMinimumCharacters).max(CONNECTOR_LIMITS.idempotencyKeyCharacters).regex(IDEMPOTENCY_KEY_PATTERN)
+    .describe("Unique operation key. Keep it unchanged through planning, execution, and verification"),
   reviewReason: z.string().min(1).max(DISCORD_LIMITS.auditReasonEncodedCharacters).describe("Transient reason within the URL-encoded audit-header budget; encoded length and scalar Unicode are validated at runtime"),
-  changes,
-  acknowledgeGuildWideFeatureChange: z.literal(true),
-  acknowledgeCommunityDisablement: z.literal(true).optional(), acknowledgePublicDiscovery: z.literal(true).optional(),
-  acknowledgeInvitePauseChange: z.literal(true).optional(), acknowledgeRaidAlertChange: z.literal(true).optional(),
+  changes: changes.describe("Exact feature changes from the reviewed request. Omitted features are preserved"),
+  acknowledgeGuildWideFeatureChange: z.literal(true).describe("Acknowledge the guild-wide effect of the selected feature changes"),
+  acknowledgeCommunityDisablement: z.literal(true).optional().describe("Required when changes.communityEnabled is false"),
+  acknowledgePublicDiscovery: z.literal(true).optional().describe("Required when changes.discoveryEnabled is true"),
+  acknowledgeInvitePauseChange: z.literal(true).optional().describe("Required when changes.invitesDisabled is supplied"),
+  acknowledgeRaidAlertChange: z.literal(true).optional().describe("Required when changes.raidAlertsDisabled is supplied"),
 }
 function validateRequest(value: unknown, context: z.RefinementCtx): void {
   try { normalizeGuildFeatureChangeRequest(value) } catch { context.addIssue({ code: "custom", message: GUILD_FEATURE_MCP_INVALID }) }
