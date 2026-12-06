@@ -41,6 +41,7 @@ const SHA256_DIGEST_PATTERN = /^sha256:[a-f0-9]{64}$/u
 function parseArguments(args) {
   const options = {
     output: undefined,
+    packageContext: undefined,
     revision: "local",
   }
   for (let index = 0; index < args.length; index += 1) {
@@ -49,6 +50,7 @@ function parseArguments(args) {
     invariant(value, `Option ${argument} requires a value`)
     index += 1
     if (argument === "--output") options.output = resolve(value)
+    else if (argument === "--package-context") options.packageContext = resolve(value)
     else if (argument === "--revision") options.revision = value
     else throw new Error(`Unknown option ${argument}`)
   }
@@ -188,9 +190,10 @@ try {
     `VERSION=${packageJson.version}`,
     "--build-arg",
     `REVISION=${options.revision}`,
+    ...(options.packageContext ? ["--build-arg", "APP_STAGE=packaged"] : []),
     "--output",
     `type=oci,dest=${layout},tar=false`,
-    ".",
+    options.packageContext || ".",
   ])
   const evidence = await inspectLayout(layout, {
     revision: options.revision,

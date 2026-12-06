@@ -230,15 +230,17 @@ If the candidate is wrong, use `npm stage reject STAGE_ID`, fix the source, and 
 
 ## Promote OCI, GitHub Release, and MCP Registry
 
-After npm exposes the exact approved version, dispatch one promotion run:
+After npm exposes the approved version, use the run ID from the successful `stage` workflow that submitted it. For the first npm publication, use the successful `candidate` run that supplied the published archive.
 
 ```sh
-gh workflow run release.yml --ref vMAJOR.MINOR.PATCH -f operation=promote -f tag=vMAJOR.MINOR.PATCH
+gh workflow run release.yml --ref vMAJOR.MINOR.PATCH -f operation=promote -f tag=vMAJOR.MINOR.PATCH -f evidence_run_id=RUN_ID
 ```
 
-The ungated preflight reconstructs and attests the npm archive, MCPB, catalog evidence, and SPDX SBOM. It requires public npm integrity to match, permits OCI and Registry state only when absent or already exact, and retains the evidence before asking for approval. Approve the `release` environment once after reviewing the exact tag, source commit, npm integrity, artifact attestations, absent-or-matching downstream state, and repository-level immutable-Releases setting. The approval job itself has no repository permission.
+Promotion downloads the retained artifact by ID after verifying its producing repository, workflow, jobs, tag, and commit. It checks the signatures of the npm archive, MCPB, and catalog, matches the SPDX file to both signed SBOMs, and verifies the MCPB digest in `server.json` and the public npm archive's integrity. Promotion retains these same files for the GitHub Release, Registry checks, and recovery. Run promotion within the evidence retention period of 14 days. Missing, expired, or mismatched inputs stop promotion before approval.
 
-The dependent image job reconstructs the npm archive from the tag and requires it to match public npm before inspecting the exact OCI tag through an authenticated registry request. If the tag is absent, it builds and publishes `linux/amd64` and `linux/arm64` manifests under `ghcr.io/j-256/guildcontrol:MAJOR.MINOR.PATCH`. Both stages use the same reviewed digest-pinned Node.js base. The image runs as an unprivileged user, defaults to credential-free catalog mode, and contains only the compiled server, production dependencies, package metadata, and license.
+Approve the `release` environment after reviewing the source run, npm integrity, signed artifacts, absent-or-matching downstream state, and repository-level immutable-Releases setting. The approval job itself has no repository permission.
+
+For an absent image tag, the image job takes the compiled server and documentation from the verified npm archive and installs the tagged lockfile's production dependencies for each Linux architecture. It publishes `linux/amd64` and `linux/arm64` manifests under `ghcr.io/j-256/guildcontrol:MAJOR.MINOR.PATCH` and compares the pulled image's catalog to the signed staging catalog.
 
 Before publishing, the workflow exports and validates the complete multi-architecture OCI layout with digest-pinned BuildKit, architecture-emulation, and SBOM-generator images. It verifies every referenced blob and requires the exact platform, annotation, configuration, layer-binding, provenance, and SPDX structure. BuildKit evidence may use its legacy compatibility image config or its OCI artifact encoding. The artifact form must name the exact runnable manifest as its subject and use OCI's canonical empty JSON config descriptor. The release build then binds BuildKit provenance and SPDX records for both platform manifests into the root index and pushes signed GitHub provenance for that exact root digest. It requires the public index to match the preflight invariants, runs the pulled image with a read-only root filesystem and no network or Linux capabilities, compares its catalog evidence to the source contract, and verifies the signed root claim against the exact repository, workflow, tag ref, and source commit.
 

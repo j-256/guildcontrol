@@ -82,11 +82,6 @@ function mcpbReleaseUrl(version) {
   return `https://github.com/${GITHUB_REPOSITORY}/releases/download/${releaseTag(version)}/${mcpbArchiveName(version)}`
 }
 
-function recoveryEvidenceArtifactName(version) {
-  assertVersion(version)
-  return `release-evidence-promote-${releaseTag(version)}`
-}
-
 function registryVersionUrl(version) {
   assertVersion(version)
   return `https://registry.modelcontextprotocol.io/v0.1/servers/${encodeURIComponent(MCP_REGISTRY_NAME)}/versions/${version}`
@@ -463,54 +458,54 @@ async function githubRequest(path, token) {
   }
 }
 
-export function validateGitHubReleaseRecoveryRun({ artifacts, revision, run, runId, version }) {
+function validateEvidenceRun({ artifacts, revision, run, runId, version }, operations, expectedConclusion) {
   assertRevision(revision)
   assertRunId(runId)
   assertVersion(version)
   const tag = releaseTag(version)
-  invariant(run?.id === runId, "GitHub Release recovery run ID is invalid")
-  invariant(run?.name === RELEASE_WORKFLOW_NAME, "GitHub Release recovery workflow name is invalid")
-  invariant(run?.path === RELEASE_WORKFLOW_PATH, "GitHub Release recovery workflow path is invalid")
-  invariant(run?.event === "workflow_dispatch", "GitHub Release recovery event is invalid")
-  invariant(run?.status === "completed", "GitHub Release recovery run is not complete")
-  invariant(run?.conclusion === "failure", "GitHub Release recovery run did not fail")
-  invariant(run?.head_branch === tag, "GitHub Release recovery source tag is invalid")
-  invariant(run?.head_sha === revision, "GitHub Release recovery source revision is invalid")
-  invariant(Number.isSafeInteger(run?.run_attempt) && run.run_attempt > 0, "GitHub Release recovery attempt is invalid")
-  invariant(run?.repository?.full_name === GITHUB_REPOSITORY, "GitHub Release recovery repository is invalid")
-  invariant(run?.repository?.private === false, "GitHub Release recovery repository is not public")
-  invariant(run?.head_repository?.full_name === GITHUB_REPOSITORY, "GitHub Release recovery head repository is invalid")
-  invariant(run?.head_repository?.id === run.repository.id, "GitHub Release recovery repository identity is invalid")
+  invariant(run?.id === runId, "Release evidence run ID is invalid")
+  invariant(run?.name === RELEASE_WORKFLOW_NAME, "Release evidence workflow name is invalid")
+  invariant(run?.path === RELEASE_WORKFLOW_PATH, "Release evidence workflow path is invalid")
+  invariant(run?.event === "workflow_dispatch", "Release evidence event is invalid")
+  invariant(run?.status === "completed", "Release evidence run is not complete")
+  invariant(run?.conclusion === expectedConclusion, `Expected release workflow conclusion ${expectedConclusion}`)
+  invariant(run?.head_branch === tag, "Release evidence source tag is invalid")
+  invariant(run?.head_sha === revision, "Release evidence source revision is invalid")
+  invariant(Number.isSafeInteger(run?.run_attempt) && run.run_attempt > 0, "Release evidence attempt is invalid")
+  invariant(run?.repository?.full_name === GITHUB_REPOSITORY, "Release evidence repository is invalid")
+  invariant(run?.repository?.private === false, "Release evidence repository is not public")
+  invariant(run?.head_repository?.full_name === GITHUB_REPOSITORY, "Release evidence head repository is invalid")
+  invariant(run?.head_repository?.id === run.repository.id, "Release evidence repository identity is invalid")
   invariant(
     run?.artifacts_url === `${GITHUB_API_ORIGIN}/repos/${GITHUB_REPOSITORY}/actions/runs/${runId}/artifacts`,
-    "GitHub Release recovery artifact URL is invalid",
+    "Release evidence artifact URL is invalid",
   )
 
-  invariant(Array.isArray(artifacts?.artifacts), "GitHub Release recovery artifacts are invalid")
-  invariant(artifacts?.total_count === artifacts.artifacts.length, "GitHub Release recovery artifact count is invalid")
-  const expectedName = recoveryEvidenceArtifactName(version)
-  const matches = artifacts.artifacts.filter((artifact) => artifact?.name === expectedName)
-  invariant(matches.length === 1, "GitHub Release recovery evidence artifact is missing or duplicated")
+  invariant(Array.isArray(artifacts?.artifacts), "Release evidence artifacts are invalid")
+  invariant(artifacts?.total_count === artifacts.artifacts.length, "Release evidence artifact count is invalid")
+  const acceptedNames = operations.map((operation) => `release-evidence-${operation}-${tag}`)
+  const matches = artifacts.artifacts.filter((artifact) => acceptedNames.includes(artifact?.name))
+  invariant(matches.length === 1, "Release evidence evidence artifact is missing or duplicated")
   const [artifact] = matches
-  invariant(Number.isSafeInteger(artifact.id) && artifact.id > 0, "GitHub Release recovery artifact ID is invalid")
-  invariant(artifact.expired === false, "GitHub Release recovery evidence artifact is expired")
+  invariant(Number.isSafeInteger(artifact.id) && artifact.id > 0, "Release evidence artifact ID is invalid")
+  invariant(artifact.expired === false, "Release evidence evidence artifact is expired")
   invariant(
     Number.isSafeInteger(artifact.size_in_bytes) &&
       artifact.size_in_bytes > 0 &&
       artifact.size_in_bytes <= RECOVERY_ARTIFACT_BYTE_LIMIT,
-    "GitHub Release recovery artifact size is invalid",
+    "Release evidence artifact size is invalid",
   )
-  invariant(artifact.workflow_run?.id === runId, "GitHub Release recovery artifact run is invalid")
-  invariant(artifact.workflow_run?.head_branch === tag, "GitHub Release recovery artifact tag is invalid")
-  invariant(artifact.workflow_run?.head_sha === revision, "GitHub Release recovery artifact revision is invalid")
-  invariant(artifact.workflow_run?.repository_id === run.repository.id, "GitHub Release recovery artifact repository is invalid")
+  invariant(artifact.workflow_run?.id === runId, "Release evidence artifact run is invalid")
+  invariant(artifact.workflow_run?.head_branch === tag, "Release evidence artifact tag is invalid")
+  invariant(artifact.workflow_run?.head_sha === revision, "Release evidence artifact revision is invalid")
+  invariant(artifact.workflow_run?.repository_id === run.repository.id, "Release evidence artifact repository is invalid")
   invariant(
     artifact.workflow_run?.head_repository_id === run.repository.id,
-    "GitHub Release recovery artifact head repository is invalid",
+    "Release evidence artifact head repository is invalid",
   )
   return {
     artifactId: artifact.id,
-    artifactName: expectedName,
+    artifactName: artifact.name,
     runAttempt: run.run_attempt,
     runId,
     sourceRef: `refs/tags/${tag}`,
@@ -518,14 +513,41 @@ export function validateGitHubReleaseRecoveryRun({ artifacts, revision, run, run
   }
 }
 
-export async function fetchGitHubReleaseRecoveryRun({ revision, runId, token, version }) {
-  invariant(token, "GitHub Release recovery inspection requires GITHUB_TOKEN")
+export function validateGitHubReleaseRecoveryRun(input) {
+  return validateEvidenceRun(input, ["promote"], "failure")
+}
+
+export function validatePromotionSource(input, jobs) {
+  const report = validateEvidenceRun(input, ["stage", "candidate"], "success")
+  const tag = releaseTag(input.version)
+  const staged = report.artifactName === `release-evidence-stage-${tag}`
+  const requiredJobs = staged ? [`preflight stage ${tag}`, `stage npm ${tag}`] : [`preflight candidate ${tag}`]
+  invariant(Array.isArray(jobs?.jobs) && jobs.total_count === jobs.jobs.length, "Incomplete release workflow jobs")
+  for (const name of requiredJobs) {
+    const matches = jobs.jobs.filter((job) => job.name === name)
+    invariant(matches.length === 1 && matches[0].conclusion === "success", `Missing successful job: ${name}`)
+  }
+  return report
+}
+
+async function fetchEvidenceRun({ revision, runId, token, version }) {
+  invariant(token, "Release evidence inspection requires GITHUB_TOKEN")
   assertRunId(runId)
   const [run, artifacts] = await Promise.all([
     githubRequest(`/repos/${GITHUB_REPOSITORY}/actions/runs/${runId}`, token),
     githubRequest(`/repos/${GITHUB_REPOSITORY}/actions/runs/${runId}/artifacts?per_page=100`, token),
   ])
-  return validateGitHubReleaseRecoveryRun({ artifacts, revision, run, runId, version })
+  return { artifacts, revision, run, runId, version }
+}
+
+export async function fetchGitHubReleaseRecoveryRun(options) {
+  return validateGitHubReleaseRecoveryRun(await fetchEvidenceRun(options))
+}
+
+async function fetchPromotionSource(options) {
+  const input = await fetchEvidenceRun(options)
+  const jobs = await githubRequest(`/repos/${GITHUB_REPOSITORY}/actions/runs/${options.runId}/jobs?filter=latest&per_page=100`, options.token)
+  return validatePromotionSource(input, jobs)
 }
 
 export async function findGitHubRelease(version, token) {
@@ -623,17 +645,18 @@ async function main(args) {
     return
   }
 
-  if (command === "verify-recovery-run") {
-    invariant(options.revision, "verify-recovery-run requires --revision")
-    invariant(options.runId && /^[1-9][0-9]*$/.test(options.runId), "verify-recovery-run requires --run-id")
-    invariant(options.tag && /^v\d+\.\d+\.\d+$/.test(options.tag), "verify-recovery-run requires --tag")
-    const report = await fetchGitHubReleaseRecoveryRun({
+  if (command === "verify-recovery-run" || command === "verify-promotion-source") {
+    invariant(options.revision, `${command} requires --revision`)
+    invariant(options.runId && /^[1-9][0-9]*$/.test(options.runId), `${command} requires --run-id`)
+    invariant(options.tag && /^v\d+\.\d+\.\d+$/.test(options.tag), `${command} requires --tag`)
+    const inspect = command === "verify-recovery-run" ? fetchGitHubReleaseRecoveryRun : fetchPromotionSource
+    const report = await inspect({
       revision: options.revision,
       runId: Number(options.runId),
       token: process.env.GITHUB_TOKEN,
       version: options.tag.slice(1),
     })
-    process.stdout.write(options.json ? `${JSON.stringify(report)}\n` : `GitHub Release recovery: exact run ${report.runId}\n`)
+    process.stdout.write(options.json ? `${JSON.stringify(report)}\n` : `Release evidence: exact run ${report.runId}\n`)
     return
   }
 
