@@ -28,12 +28,13 @@ const LIMITATION = "Additional roles, individual overwrites, timeouts, and threa
 const canonicalId = z.string().regex(/^[1-9][0-9]{0,19}$/u).refine(id => BigInt(id) <= DISCORD_SNOWFLAKE_MAX)
 const permissions = z.array(z.enum(DISCORD_PERMISSION_NAMES)).max(DISCORD_PERMISSION_NAMES.length)
 export const everyonePermissionsInput = z.strictObject({
-  acknowledgeGuildWideChange: z.literal(true),
-  auditReason: z.string().min(1).max(DISCORD_LIMITS.auditReasonEncodedCharacters),
-  grantPermissions: permissions.optional(),
-  guildId: canonicalId,
-  operationKey: z.string(),
-  revokePermissions: permissions.optional(),
+  acknowledgeGuildWideChange: z.literal(true).describe("Acknowledge that changing @everyone can affect ordinary member access across the guild"),
+  auditReason: z.string().min(1).max(DISCORD_LIMITS.auditReasonEncodedCharacters)
+    .describe("Reason bound to the review and sent to Discord when applying the role change"),
+  grantPermissions: permissions.optional().describe("Named permissions to add. Exclude ADMINISTRATOR and permissions selected for revocation"),
+  guildId: canonicalId.describe("Exact guild ID identifying the default @everyone role"),
+  operationKey: z.string().describe("Unique one-shot operation key. Keep it unchanged between planning and execution"),
+  revokePermissions: permissions.optional().describe("Named permissions to remove. At least one grant or revocation is required"),
 })
 
 export interface EveryonePermissionsRequest {

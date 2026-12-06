@@ -4337,16 +4337,16 @@ const guildBotProfileImageChangeInputSchema = z.union([
   z.strictObject({ action: z.literal("set"), filePath: attachmentPathSchema.describe("Exact canonical owned JPEG, GIF, or PNG below a dedicated guild bot-profile root") }),
 ])
 const guildBotProfileFields = {
-  guildId: positiveSnowflakeSchema,
-  avatar: guildBotProfileImageChangeInputSchema.optional(),
-  banner: guildBotProfileImageChangeInputSchema.optional(),
-  auditReason: auditReasonSchema,
+  guildId: positiveSnowflakeSchema.describe("Exact guild whose bot-member profile changes"),
+  avatar: guildBotProfileImageChangeInputSchema.optional().describe("Set from an owned local image or clear the guild-specific avatar. Omit to preserve it"),
+  banner: guildBotProfileImageChangeInputSchema.optional().describe("Set from an owned local image or clear the guild-specific banner. Omit to preserve it"),
+  auditReason: auditReasonSchema.describe("Reason for the reviewed guild bot-profile change, sent to Discord when applied"),
   operationKey: botProfileFields.operationKey,
 }
 const guildBotProfilePlanInputSchema = z.strictObject(guildBotProfileFields)
   .refine((value) => value.avatar !== undefined || value.banner !== undefined, "Select avatar or banner")
 const guildBotProfileExecuteInputSchema = z.strictObject({
-  ...guildBotProfileFields, planDigest: z.string().regex(REVIEWED_PLAN_DIGEST_PATTERN).optional(),
+  ...guildBotProfileFields, planDigest: z.string().regex(REVIEWED_PLAN_DIGEST_PATTERN).optional().describe("Digest from the matching guild bot-profile plan or signed confirmation flow"),
 }).refine((value) => value.avatar !== undefined || value.banner !== undefined, "Select avatar or banner")
 const guildBotProfileAuditInputSchema = z.strictObject({ guildId: positiveSnowflakeSchema })
 const applicationRoleConnectionMetadataOperationKeySchema = z.string()
@@ -6429,45 +6429,45 @@ const threadDiscoveryBoundarySchema = snowflakeSchema.refine(
 const threadDiscoverySearchCursorSchema = z.strictObject({ queryDigest: z.string().regex(OPERATION_KEY_HASH_PATTERN), offset: z.number().int().min(0).max(THREAD_DISCOVERY_LIMITS.maximumOffset) })
 const threadDiscoveryArchiveCursorSchema = z.strictObject({ queryDigest: z.string().regex(OPERATION_KEY_HASH_PATTERN), kind: z.enum(["archive-time", "thread-id"]), value: z.string() })
 const listThreadsInputSchema = z.strictObject({
-  guildId: canonicalPositiveSnowflakeSchema,
-  channelId: canonicalPositiveSnowflakeSchema,
-  visibility: z.enum(THREAD_DISCOVERY_ENUMS.visibility).optional(),
-  limit: z.number().int().min(THREAD_DISCOVERY_LIMITS.archiveMinimum).max(THREAD_DISCOVERY_LIMITS.archiveLimit).optional(),
-  beforeTimestamp: z.string().optional(),
-  beforeThreadId: canonicalPositiveSnowflakeSchema.optional(),
-  continuation: threadDiscoveryArchiveCursorSchema.optional(),
+  guildId: canonicalPositiveSnowflakeSchema.describe("Exact guild ID in the thread-discovery scope"),
+  channelId: canonicalPositiveSnowflakeSchema.describe("Exact parent channel ID in the thread-discovery scope"),
+  visibility: z.enum(THREAD_DISCOVERY_ENUMS.visibility).optional().describe("Archive family, defaulting to public. Joined-private covers only threads the bot has joined"),
+  limit: z.number().int().min(THREAD_DISCOVERY_LIMITS.archiveMinimum).max(THREAD_DISCOVERY_LIMITS.archiveLimit).optional().describe("Maximum archived threads per page. Active threads are listed separately"),
+  beforeTimestamp: z.string().optional().describe("Archive timestamp boundary for public or all-private archives. Supply outside continuation only"),
+  beforeThreadId: canonicalPositiveSnowflakeSchema.optional().describe("Thread ID boundary for joined-private archives. Supply outside continuation only"),
+  continuation: threadDiscoveryArchiveCursorSchema.optional().describe("Archive cursor returned by list_threads. Keep the same guild, parent, and visibility and omit explicit before fields"),
 }).superRefine((value, context) => {
   try { normalizeListThreadsRequest(value) } catch { context.addIssue({ code: "custom", message: "Invalid bounded thread listing request or archive cursor" }) }
 })
 const searchThreadsInputSchema = z.strictObject({
-  guildId: canonicalPositiveSnowflakeSchema,
-  channelId: canonicalPositiveSnowflakeSchema,
+  guildId: canonicalPositiveSnowflakeSchema.describe("Exact guild ID in the thread-discovery scope"),
+  channelId: canonicalPositiveSnowflakeSchema.describe("Exact parent channel ID in the thread-discovery scope"),
   acknowledgeIncidentalStarterContent: z.literal(true).describe("Explicitly accept that indexed search can receive starter messages transiently even when metadata-only output is selected"),
   includeStarterMessages: z.boolean().optional().describe("Default false; true requires fresh authoritative enabled Message Content and returns only safely bound starter views"),
-  name: z.string().max(THREAD_DISCOVERY_LIMITS.nameCodeUnits).optional(),
-  slop: z.number().int().min(0).max(THREAD_DISCOVERY_LIMITS.maximumSlop).optional(),
-  minId: threadDiscoveryBoundarySchema.optional(),
-  maxId: threadDiscoveryBoundarySchema.optional(),
-  tagIds: z.array(canonicalPositiveSnowflakeSchema).max(THREAD_DISCOVERY_LIMITS.tagIds).optional(),
-  tagSetting: z.enum(THREAD_DISCOVERY_ENUMS.tagSetting).optional(),
-  archived: z.boolean().optional(),
-  sortBy: z.enum(THREAD_DISCOVERY_ENUMS.sortBy).optional(),
-  sortOrder: z.enum(THREAD_DISCOVERY_ENUMS.sortOrder).optional(),
-  limit: z.number().int().min(1).max(THREAD_DISCOVERY_LIMITS.searchLimit).optional(),
-  offset: z.number().int().min(0).max(THREAD_DISCOVERY_LIMITS.maximumOffset).optional(),
-  continuation: threadDiscoverySearchCursorSchema.optional(),
+  name: z.string().max(THREAD_DISCOVERY_LIMITS.nameCodeUnits).optional().describe("Literal thread-name query passed to the Discord index"),
+  slop: z.number().int().min(0).max(THREAD_DISCOVERY_LIMITS.maximumSlop).optional().describe("Discord name-search slop parameter, from 0 to 100"),
+  minId: threadDiscoveryBoundarySchema.optional().describe("Lower snowflake boundary for Discord indexed search. Zero is allowed"),
+  maxId: threadDiscoveryBoundarySchema.optional().describe("Upper snowflake boundary for Discord indexed search. Zero is allowed"),
+  tagIds: z.array(canonicalPositiveSnowflakeSchema).max(THREAD_DISCOVERY_LIMITS.tagIds).optional().describe("Unique exact forum or media tag IDs to match"),
+  tagSetting: z.enum(THREAD_DISCOVERY_ENUMS.tagSetting).optional().describe("Choose whether all or some requested tags must match"),
+  archived: z.boolean().optional().describe("True selects archived threads and false selects active threads. Omit to leave this filter unset"),
+  sortBy: z.enum(THREAD_DISCOVERY_ENUMS.sortBy).optional().describe("Sort key sent to the Discord index"),
+  sortOrder: z.enum(THREAD_DISCOVERY_ENUMS.sortOrder).optional().describe("Ascending or descending order for the selected sort key"),
+  limit: z.number().int().min(1).max(THREAD_DISCOVERY_LIMITS.searchLimit).optional().describe("Maximum indexed rows to request on this page"),
+  offset: z.number().int().min(0).max(THREAD_DISCOVERY_LIMITS.maximumOffset).optional().describe("Raw Discord result offset. Omit when continuing from a returned cursor"),
+  continuation: threadDiscoverySearchCursorSchema.optional().describe("Cursor returned by search_threads. Keep the same query selectors and omit offset"),
 }).superRefine((value, context) => {
   try { normalizeSearchThreadsRequest(value) } catch { context.addIssue({ code: "custom", message: "Invalid bounded indexed thread request, literal selector or continuation" }) }
 })
 
 const channelTypeConversionFields = {
-  guildId: canonicalPositiveSnowflakeSchema,
-  channelId: canonicalPositiveSnowflakeSchema,
-  targetType: z.enum(["text", "announcement"]),
-  acknowledgePublishingImpact: z.literal(true),
-  acknowledgeUnenumeratedFollowerImpact: z.literal(true),
-  acknowledgeUnverifiedHistoryImpact: z.literal(true),
-  auditReason: auditReasonSchema,
+  guildId: canonicalPositiveSnowflakeSchema.describe("Exact allowed guild with the NEWS feature"),
+  channelId: canonicalPositiveSnowflakeSchema.describe("Exact existing text or announcement channel in the conversion scope"),
+  targetType: z.enum(["text", "announcement"]).describe("Desired channel type after conversion. The existing channel ID is preserved"),
+  acknowledgePublishingImpact: z.literal(true).describe("Acknowledge the change in publishing and following that comes with announcement availability"),
+  acknowledgeUnenumeratedFollowerImpact: z.literal(true).describe("Acknowledge that downstream follower channels cannot be completely enumerated"),
+  acknowledgeUnverifiedHistoryImpact: z.literal(true).describe("Acknowledge that historical messages and delivered copies cannot be verified"),
+  auditReason: auditReasonSchema.describe("Reason bound to the review and sent to Discord if execution changes the channel type"),
   operationKey: oneShotOperationKeySchema,
 }
 const channelTypeConversionPlanInputSchema = z.strictObject(channelTypeConversionFields)
@@ -6477,18 +6477,18 @@ const channelTypeConversionConfirmationRequestSchema = { properties: { approve: 
 const channelTypeConversionRequestStateSchema = z.strictObject({ requestDigest: z.string().regex(OPERATION_KEY_HASH_PATTERN), operationKeyHash: z.string().regex(OPERATION_KEY_HASH_PATTERN), planDigest: z.string().regex(REVIEWED_PLAN_DIGEST_PATTERN) })
 
 const guildChangeSetFields = {
-  guildId: canonicalPositiveSnowflakeSchema,
-  channelId: canonicalPositiveSnowflakeSchema,
-  anchorChannelId: canonicalPositiveSnowflakeSchema,
-  destinationParentId: canonicalPositiveSnowflakeSchema.nullable(),
-  placement: z.enum(["above", "below"]),
-  roleId: canonicalPositiveSnowflakeSchema,
-  permission: z.enum(["VIEW_CHANNEL", "SEND_MESSAGES"]),
-  state: z.enum(["allow", "deny"]),
-  acknowledgePartialExecution: z.literal(true),
-  acknowledgeParentSyncChange: z.literal(true),
-  acknowledgeEveryone: z.literal(true).optional(),
-  auditReason: auditReasonSchema,
+  guildId: canonicalPositiveSnowflakeSchema.describe("Exact guild covered by the placement and overwrite review"),
+  channelId: canonicalPositiveSnowflakeSchema.describe("Exact ordinary text channel to move and edit"),
+  anchorChannelId: canonicalPositiveSnowflakeSchema.describe("Existing ordinary text channel used as the placement reference"),
+  destinationParentId: canonicalPositiveSnowflakeSchema.nullable().describe("Destination category ID, or null for the guild root"),
+  placement: z.enum(["above", "below"]).describe("Place the channel immediately above or below the anchor"),
+  roleId: canonicalPositiveSnowflakeSchema.describe("Exact role whose channel overwrite changes"),
+  permission: z.enum(["VIEW_CHANNEL", "SEND_MESSAGES"]).describe("Single permission to change on the selected role overwrite"),
+  state: z.enum(["allow", "deny"]).describe("Explicitly allow or deny the selected permission"),
+  acknowledgePartialExecution: z.literal(true).describe("Acknowledge that a verified step can remain in effect if a later step stops"),
+  acknowledgeParentSyncChange: z.literal(true).describe("Acknowledge that placement and an explicit overwrite can change parent synchronization"),
+  acknowledgeEveryone: z.literal(true).optional().describe("Required when roleId is the guild default @everyone role"),
+  auditReason: auditReasonSchema.describe("Reason bound to the plan and used for the reviewed Discord writes"),
   operationKey: oneShotOperationKeySchema,
 }
 const guildChangeSetPlanInputSchema = z.strictObject(guildChangeSetFields)
@@ -7522,26 +7522,26 @@ const guildBlueprintPublicationsSchema = z.array(guildBlueprintPublicationSchema
     { message: "guild blueprint publication keys must be unique" },
   )
 const guildBlueprintFields = {
-  auditReason: auditReasonSchema,
-  autoModerationRules: guildBlueprintAutoModerationRulesSchema.optional(),
-  channelMetadata: guildBlueprintChannelMetadataListSchema.optional(),
-  channelOrders: guildBlueprintChannelOrdersSchema.optional(),
-  channelPermissionOverwrites: guildBlueprintPermissionOverwritesSchema.optional(),
-  community: guildBlueprintCommunitySchema.optional(),
+  auditReason: auditReasonSchema.describe("Reason bound to the full blueprint and used for its reviewed Discord changes"),
+  autoModerationRules: guildBlueprintAutoModerationRulesSchema.optional().describe("Exact existing rule targets or explicitly requested new AutoMod rules"),
+  channelMetadata: guildBlueprintChannelMetadataListSchema.optional().describe("Metadata changes for exact existing channels or supported scaffold references"),
+  channelOrders: guildBlueprintChannelOrdersSchema.optional().describe("Top-to-bottom channel chains. A cross-parent move requires explicit acknowledgement and preserves overwrites"),
+  channelPermissionOverwrites: guildBlueprintPermissionOverwritesSchema.optional().describe("Desired overwrites for explicitly referenced channels and principals"),
+  community: guildBlueprintCommunitySchema.optional().describe("Desired Community configuration subject to separate review and prerequisite checks"),
   guildId: positiveSnowflakeSchema.describe("Exact guild blueprint target guild ID"),
-  onboarding: guildBlueprintOnboardingSchema.optional(),
+  onboarding: guildBlueprintOnboardingSchema.optional().describe("Desired onboarding configuration with explicit channel and role references"),
   operationKey: z.string()
     .min(CONNECTOR_LIMITS.idempotencyKeyMinimumCharacters)
     .max(CONNECTOR_LIMITS.idempotencyKeyCharacters)
     .regex(IDEMPOTENCY_KEY_PATTERN)
     .describe("Stable blueprint operation key; keep unchanged across every reviewed frontier"),
-  profile: guildBlueprintProfileSchema.optional(),
-  publications: guildBlueprintPublicationsSchema.optional(),
-  roleConfigurations: guildBlueprintRoleConfigurationsSchema.optional(),
-  roleOrder: guildBlueprintRoleOrderSchema.optional(),
-  scaffold: guildBlueprintScaffoldSchema,
-  settings: guildBlueprintSettingsSchema.optional(),
-  welcomeScreen: guildBlueprintWelcomeScreenSchema.optional(),
+  profile: guildBlueprintProfileSchema.optional().describe("Desired guild profile fields, reviewed through the guild profile workflow"),
+  publications: guildBlueprintPublicationsSchema.optional().describe("Messages to publish to explicit channel references under the publication policy"),
+  roleConfigurations: guildBlueprintRoleConfigurationsSchema.optional().describe("Desired settings for exact roles or supported scaffold role references"),
+  roleOrder: guildBlueprintRoleOrderSchema.optional().describe("Top-to-bottom role ordering with explicit role references"),
+  scaffold: guildBlueprintScaffoldSchema.describe("Additive structure request for roles, categories, and channels, with its own step limit"),
+  settings: guildBlueprintSettingsSchema.optional().describe("Desired guild settings, reviewed through the guild settings workflow"),
+  welcomeScreen: guildBlueprintWelcomeScreenSchema.optional().describe("Desired Welcome Screen configuration with explicit channel references"),
 }
 const guildBlueprintStarterInputSchema = z.strictObject({
   auditReason: auditReasonSchema,
@@ -25602,7 +25602,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "list_threads",
     {
       annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
-      description: "Read one exact separately scoped thread parent with active metadata plus one archive page initially, then archive-only continuation. Returns separate provenance and exact/inherited read-policy filtering, private visibility/membership coverage and lossless archive cursors with timestamp-tie limitations. No Gateway, mutation, history scan or persistent data. Message Content is unnecessary; incidental shared-schema starter/member expansions are discarded, with no promise of zero unsolicited raw content.",
+      description: "List active threads and the first archive page together for one allowlisted parent channel. A continuation or before selector returns only the requested archive family. Use search_threads for indexed name or tag queries. Results report separate active and archive coverage, including visibility limits for private threads and possible timestamp ties. Incidental starter messages and member expansions are discarded.",
       inputSchema: listThreadsInputSchema, outputSchema: toolOutputSchema, title: "List active and archived threads",
     },
     safeToolHandler("list_threads", async (input: z.infer<typeof listThreadsInputSchema>, context) => {
@@ -25614,7 +25614,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "search_threads",
     {
       annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
-      description: "Run one native indexed thread name/tag/time query for an exact separately scoped parent after explicit incidental-starter-content acknowledgement. Metadata output is the default and needs no enabled Message Content; optional starter output requires fresh authoritative enabled evidence and strict identity binding. Reports actual200 versus202, unknown retry units, raw-row offset progress and partial private/projection coverage. No automatic indexing retry/poll, fallback scan, Gateway, write, chronological-starter or complete-history claim. Provider type eligibility/filter/index semantics remain schema-backed and runtime-unverified.",
+      description: "Search Discord's thread index by name, tags, or time within one allowlisted parent channel. Use list_threads to browse active and archived threads by parent. Metadata is the default. Acknowledge that Discord can send incidental starter content even in this mode. Deliberate starter views require verified Message Content access. An index-not-ready result reports indexing progress and leaves any retry to the caller. Coverage is bounded by the index and the bot's visibility.",
       inputSchema: searchThreadsInputSchema, outputSchema: toolOutputSchema, title: "Search indexed threads",
     },
     safeToolHandler("search_threads", async (input: z.infer<typeof searchThreadsInputSchema>, context) => {
@@ -30776,7 +30776,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
   const reusableExecuteInput = reusableInviteInput.extend({ planDigest: z.string().regex(REVIEWED_PLAN_DIGEST_PATTERN).optional() })
   trackCanonicalTool("plan_reusable_invite_creation", () => server.registerTool("plan_reusable_invite_creation", {
     annotations: READ_ONLY_EXTERNAL_ANNOTATIONS, inputSchema: reusableInviteInput, outputSchema: toolOutputSchema,
-    title: "Review an ordinary reusable invite", description: "Review a private bearer invite with permanent membership, independent expiry and use limits, and exact scope.",
+    title: "Review an ordinary reusable invite", description: "Preview an ordinary bearer invite with permanent membership and independent expiry and use limits. Review the exact channel, acknowledgement of the bearer link, and destination for private file delivery. Pass the same request and reviewed digest to execute_reusable_invite_creation after review. Use plan_invite_creation for exact recipients, role grants, or a specialized invite.",
   }, safeToolHandler("plan_reusable_invite_creation", async (input: z.infer<typeof reusableInviteInput>, context) => {
     const plan = await service.planReusableInviteCreation!(input, { signal: context.mcpReq.signal })
     return toolResult(plan, `Reviewed ordinary bearer invite for channel ${plan.target.id}`)
@@ -31608,7 +31608,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "verify_guild_feature_change",
     {
       annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
-      description: "Authenticate a matching completed guild-feature operation and compare fresh exact guild state and required topology. Read-only: no mutation, operation reservation, coordination, activity append, clock sampling or replay. Missing, foreign, pending, tampered and no-op evidence remains unproven without receipt metadata.",
+      description: "Verify a completed guild feature change against live Discord state after execute_guild_feature_change. Supply the same request and operation key so GuildControl can authenticate the local completion record. The result reports a match, drift, or an unproven outcome. Use get_guild_feature_configuration to inspect current feature state when there is no completed change to verify.",
       inputSchema: privateGuildFeatureMcpInput(guildFeaturePlanInputSchema),
       outputSchema: guildFeatureVerifyOutputSchema,
       title: "Verify reviewed Discord guild feature change",
@@ -32834,8 +32834,8 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
   trackCanonicalTool("execute_guild_bot_profile_change", () => server.registerTool(
     "execute_guild_bot_profile_change",
     {
-      annotations: DESTRUCTIVE_ANNOTATIONS,
-      description: "Apply one reviewed authenticated Discord guild bot-profile change after a fresh matching remote-and-file plan, signed interactive approval, host write approval, exact bot-member and guild-members collection claims, one-shot reservation, pending content-free activity, one sparse non-retried PATCH, strict response validation, and independent exact editable-state readback.",
+      annotations: NON_IDEMPOTENT_DESTRUCTIVE_ANNOTATIONS,
+      description: "Apply a reviewed avatar or banner change to the bot's own member profile in one guild. Start with plan_guild_bot_profile_change and use execute_bot_profile_change for the application-wide profile. The guild write requires host approval, a fresh plan that matches the Discord state and local image, and signed confirmation. GuildControl sends the change once and independently checks the result. Inspect the exact guild profile after an uncertain outcome before requesting a new operation.",
       inputSchema: guildBotProfileExecuteInputSchema,
       outputSchema: toolOutputSchema,
       title: "Execute reviewed guild-specific bot presentation",
@@ -36605,7 +36605,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "plan_guild_blueprint",
     {
       annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
-      description: "Prepare the next process-bound frontier of one caller-retained declarative Discord guild blueprint. The result overlays every normalized manifest entry with freshly-assessed or deferred live status, while only the current complete-evidence frontier can be executable; it never simulates future Discord IDs or post-write state. Additive structure, exact-ID role configuration, bottom-up exact or receipt-bound role-order adjacency, exact-ID channel metadata, bottom-up exact or receipt-bound channel-order adjacency, exact-channel one-target permission-overwrite convergence, profile, settings, monotonic Community enablement and routing, Welcome Screen, onboarding, staged AutoMod, and ordered static Components V2 publications delegate to their existing complete-evidence domains in a fixed order. Role-configuration, channel-metadata, and overwrite collections are canonicalized by snowflake and target identity; roleOrder and channelOrders preserve their semantic top-to-bottom chains. Channel-order references are globally unique before and after resolution. Each adjacency preserves exact permission overwrites and requires complete affected groups, capacity, movement authority, one non-retried write, and newer coherent Gateway plus HTTP readback. A live cross-parent adjacency returns a content-free blocker unless its chain contains literal acknowledgeReparenting=true; permission synchronization is never implied. No live target is matched by name. Every hierarchy, ordering, or overwrite frontier retains its standalone capability, exact scope, permission, receipt, coordination, non-retry, and readback gates. A completed matching nested receipt satisfies only fresh exact current state; drift blocks key reuse. A requested enabled Welcome Screen or onboarding phase is blocked early when Community is disabled and no acknowledged Community phase can establish it. Unbound AutoMod creation recovers identity only from a matching content-free request-bound receipt, never a name scan; exact existing rules use exact IDs, and policy changes advance through separate disable, configure, and enable reviews. Publication recovery uses content-free keyed receipts and one exact receipt-bound message read, never a history scan. Requested scaffold channel and role keys become exact domain references only where permitted. Returns one transient frontier or content-free channel-ordering, Community, AutoMod, or publication blocker while persisting neither the manifest nor its content.",
+      description: "Plan the next live step of a saved guild blueprint. Review the plan or blocker, then pass the same blueprint, operation key, and reviewed digest to execute_guild_blueprint. Plan again after each applied step. Use preview_guild_blueprint for offline validation and plan_guild_scaffold for additive structure alone. Each live step uses its own scope and permission checks. GuildControl resolves existing targets by exact ID, preserves channel overwrites when moving channels, and keeps the manifest transient.",
       inputSchema: guildBlueprintPlanInputSchema,
       outputSchema: toolOutputSchema,
       title: "Plan Discord guild blueprint frontier",
@@ -36803,7 +36803,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "plan_guild_change_set",
     {
       annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
-      description: "Review exact text-channel placement relative to an anchor and one explicit role overwrite together. Displays ordered effects, intermediate access, synchronization, authority and checkpoint progress.",
+      description: "Preview moving one text channel above or below an anchor and changing one role's channel access in a single reviewed sequence. The plan shows placement, permission synchronization, intermediate access, and any completed steps. Pass the same request and reviewed digest to execute_guild_change_set after review. Use plan_channel_move_sync to copy the destination category's full permission policy.",
       inputSchema: guildChangeSetPlanInputSchema,
       outputSchema: toolOutputSchema,
       title: "Plan channel placement and role access",
@@ -38412,11 +38412,11 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     }, secrets, observability),
   ))
 
-  const everyoneExecuteInput = everyonePermissionsInput.extend({ planDigest: z.string().regex(REVIEWED_PLAN_DIGEST_PATTERN).optional() })
+  const everyoneExecuteInput = everyonePermissionsInput.extend({ planDigest: z.string().regex(REVIEWED_PLAN_DIGEST_PATTERN).optional().describe("Digest from the matching plan_everyone_permissions review or signed confirmation flow") })
   trackCanonicalTool("plan_everyone_permissions", () => server.registerTool("plan_everyone_permissions", {
     annotations: READ_ONLY_EXTERNAL_ANNOTATIONS, inputSchema: everyonePermissionsInput, outputSchema: toolOutputSchema,
     title: "Review guild-wide default permissions",
-    description: "Review named grants and revocations on the guild's default role, connector authority, and ordinary member access for each channel.",
+    description: "Preview changes to the guild-wide @everyone permission baseline and their effects on member access and bot authority in each channel. This plan covers named permissions on the default role and accounts for channel overrides. If review is complete, pass the same request and reviewed digest to execute_everyone_permissions. Use explain_principal_permissions to inspect existing effective access.",
   }, safeToolHandler("plan_everyone_permissions", async (input: z.infer<typeof everyonePermissionsInput>, context) => {
     const plan = await service.planEveryonePermissions!(input, { signal: context.mcpReq.signal })
     return toolResult(plan, `Default permission review for guild ${plan.guildId}. Coverage is ${plan.coverage.status}.`)
@@ -38424,7 +38424,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
   trackCanonicalTool("execute_everyone_permissions", () => server.registerTool("execute_everyone_permissions", {
     annotations: NON_IDEMPOTENT_DESTRUCTIVE_ANNOTATIONS, inputSchema: everyoneExecuteInput, outputSchema: toolOutputSchema,
     title: "Apply reviewed guild-wide default permissions",
-    description: "Apply the exact guild-wide baseline under signed confirmation, durable role and channel claims, one-shot reservation, pending audit, and independent readback.",
+    description: "Apply the approved named permission changes to the guild-wide @everyone role. Start with plan_everyone_permissions and reuse the same request and reviewed digest. Execution requires complete channel coverage and signed confirmation. Channel overrides stay in place. GuildControl records a pending audit, sends the change once, and independently checks the result. Replan stale requests before approval and reconcile uncertain results before starting a new operation.",
   }, safeToolHandler("execute_everyone_permissions", async (input: z.infer<typeof everyoneExecuteInput>, context) => {
     const { planDigest, ...request } = input
     const action = "everyone-permissions"
@@ -38963,7 +38963,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "plan_channel_type_conversion",
     {
       annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
-      description: "Review an exact existing text or announcement conversion in an observed NEWS guild with separate exact guild/channel authority, fresh pinned identity/current/prospective management proof and bounded observed thread/webhook collateral. Shows publication effects, archive coverage and unobserved remote/history limits. Three explicit acknowledgements are required. No write, metadata/parent/policy combination, content/history/member read or automatic fallback.",
+      description: "Preview switching one existing text channel to announcement or vice versa in an allowlisted guild with the NEWS feature. Review publishing effects, observed threads and webhooks, and limits on follower and history evidence. For an approved type-only conversion, pass the same request and reviewed digest to execute_channel_type_conversion.",
       inputSchema: channelTypeConversionPlanInputSchema, outputSchema: toolOutputSchema, title: "Plan text/announcement conversion",
     },
     safeToolHandler("plan_channel_type_conversion", async (input: z.infer<typeof channelTypeConversionPlanInputSchema>, context) => {

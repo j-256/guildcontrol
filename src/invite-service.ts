@@ -376,11 +376,20 @@ export interface InviteDeletionResult {
 
 const reusableId = z.string().regex(/^[1-9][0-9]{0,19}$/u).refine(id => BigInt(id) <= DISCORD_SNOWFLAKE_MAX)
 export const reusableInviteInput = z.strictObject({
-  guildId: reusableId, channelId: reusableId, auditReason: z.string().min(1).max(DISCORD_LIMITS.auditReasonEncodedCharacters),
-  operationKey: z.string(), outputFile: z.string(), acknowledgeBearerCapability: z.literal(true),
-  permanentMembership: z.literal(true), maxAgeSeconds: z.number().int().min(0).max(INVITE_LIMITS.maxAgeSeconds),
-  maxUses: z.number().int().min(0).max(INVITE_LIMITS.maxUses),
-  acknowledgeNoExpiry: z.literal(true).optional(), acknowledgeUnlimitedUses: z.literal(true).optional(),
+  guildId: reusableId.describe("Exact guild that owns the invite channel"),
+  channelId: reusableId.describe("Exact channel approved for ordinary and reusable invite creation"),
+  auditReason: z.string().min(1).max(DISCORD_LIMITS.auditReasonEncodedCharacters)
+    .describe("Reason bound to the review and sent to Discord when creating the invite"),
+  operationKey: z.string().describe("Unique one-shot operation key. Keep it unchanged between planning and execution"),
+  outputFile: z.string().describe("Absolute path to a new file under a configured private invite root. Execution delivers the link there"),
+  acknowledgeBearerCapability: z.literal(true).describe("Acknowledge that anyone who obtains the link can redeem it within the selected limits"),
+  permanentMembership: z.literal(true).describe("Acknowledge that membership persists after the invite expires or is deleted"),
+  maxAgeSeconds: z.number().int().min(0).max(INVITE_LIMITS.maxAgeSeconds)
+    .describe("Lifetime in seconds. Zero means no expiry and requires acknowledgeNoExpiry"),
+  maxUses: z.number().int().min(0).max(INVITE_LIMITS.maxUses)
+    .describe("Maximum redemptions. Zero means unlimited uses and requires acknowledgeUnlimitedUses"),
+  acknowledgeNoExpiry: z.literal(true).optional().describe("Set true only when maxAgeSeconds is zero"),
+  acknowledgeUnlimitedUses: z.literal(true).optional().describe("Set true only when maxUses is zero"),
 })
 export type ReusableInviteRequest = z.infer<typeof reusableInviteInput>
 interface ReusableInvitePolicy { noExpiry: boolean; unlimitedUses: boolean; permanentMembership: true }
