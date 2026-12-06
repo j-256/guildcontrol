@@ -223,5 +223,17 @@
       "Replace list_guild_emojis and list_guild_stickers with list_guild_expressions. Replace get_guild_emoji and get_guild_sticker with get_guild_expression. Select emoji or sticker with kind.",
       "Distinguish channel history, exact message reads, catch-up, and direct replies in discovery. Reviewed workflows group their preview, execution, and receipt-verification steps where supported."
     ]
+  },
+  "3.0.2": {
+    "version": "3.0.2",
+    "paragraphs": [
+      "GuildControl MCP 3.0.2 clarifies the tool definitions that MCP clients use to select and invoke Discord workflows.",
+      "This release skips upstream version 3.0.1 because Glama used that label for a build of the 3.0.0 source."
+    ],
+    "highlights": [
+      "Explain when to choose related thread, invite, guild permission, and reviewed change tools.",
+      "Describe operation keys, archive cursors, and acknowledgements in the input schemas.",
+      "Mark the guild-specific bot profile write as non-idempotent so clients can recognize that it must not be replayed."
+    ]
   }
 }

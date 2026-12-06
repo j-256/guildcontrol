@@ -51,12 +51,12 @@ Look for a result from `list_channels` for that server. It lists the channels vi
 | `server-observer` | Channel and role inventory, permission diagnostics, and connector health | View Channel | None |
 | `channel-reader` | Inventory plus bounded message history and search in selected channels | View Channel and Read Message History | Enable Message Content for message content and native search |
 
-Use the application and Server ID from [Before you begin](#before-you-begin). If you want to inspect the tools before installation, run `npx --yes guildctl@3.0.0 catalog --check --json` or open the [credential-free product tour](https://docs.guildcontrol.lasers.app/generated/contract-explorer.html#tour).
+Use the application and Server ID from [Before you begin](#before-you-begin). If you want to inspect the tools before installation, run `npx --yes guildctl@3.0.2 catalog --check --json` or open the [credential-free product tour](https://docs.guildcontrol.lasers.app/generated/contract-explorer.html#tour).
 
 ### 2. Generate the installation link
 
 ```sh
-npx --yes guildctl@3.0.0 preset install server-observer \
+npx --yes guildctl@3.0.2 preset install server-observer \
   --application-id YOUR_APPLICATION_ID \
   --guild-id YOUR_GUILD_ID
 ```
@@ -90,7 +90,7 @@ For a file-backed deployment, unset any ambient `DISCORD_BOT_TOKEN`, pass `--tok
 Run the printed setup command from a private directory you own. On macOS or Linux, create one with `mkdir -m 700 guildcontrol-local`, then `cd guildcontrol-local`. The examples use `./guildcontrol.json` there. On macOS or Linux, the resolved directory must belong to your user and exclude group and world writes. An explicit policy path may pass through symlinked directories. Credential files and private state have their own path checks.
 
 ```sh
-npx --yes guildctl@3.0.0 setup --npx --config ./guildcontrol.json \
+npx --yes guildctl@3.0.2 setup --npx --config ./guildcontrol.json \
   --preset server-observer --guild-id YOUR_GUILD_ID
 ```
 
@@ -102,12 +102,12 @@ Once setup reports `ready`, continue to the host. If it reports a failure or war
 
 ### 7. Connect the MCP host
 
-**MCPB import.** For a compatible host and an environment-backed policy, import `guildcontrol-3.0.0.mcpb` from the [GitHub release](https://github.com/j-256/guildcontrol/releases/tag/v3.0.0) or MCP Registry. Select the policy and enter your bot token in the sensitive prompt. The bundle supports macOS, Windows, and Linux with Node.js 22.15 through 26. See the [release runbook](releasing.md) for artifact verification.
+**MCPB import.** For a compatible host and an environment-backed policy, import `guildcontrol-3.0.2.mcpb` from the [GitHub release](https://github.com/j-256/guildcontrol/releases/tag/v3.0.2) or MCP Registry. Select the policy and enter your bot token in the sensitive prompt. The bundle supports macOS, Windows, and Linux with Node.js 22.15 through 26. See the [release runbook](releasing.md) for artifact verification.
 
 **Generated adapter.** For Claude Code, Codex, Cursor, VS Code, Gemini CLI, or a common MCP JSON host, generate the private guide:
 
 ```sh
-npx --yes guildctl@3.0.0 host --npx --config ./guildcontrol.json --html ./guildcontrol-host-activation.html
+npx --yes guildctl@3.0.2 host --npx --config ./guildcontrol.json --html ./guildcontrol-host-activation.html
 ```
 
 Use the exact command, arguments, credential reference, and approval settings for your host. Keep the guide private because it contains local paths and Discord IDs. Merge the generated TOML table manually for Codex. An existing compatible pinned Codex launcher has a separate [reviewed update workflow](reference.md#reviewed-codex-launcher-updates). For supported static JSON files, the guide can construct `host plan` and `host apply` commands for the exact destination. Review the plan before applying it, then use `--inspect-host-file` to check the installed records. [Reviewed host installation](reference.md#reviewed-host-configuration-installation)
@@ -124,10 +124,10 @@ Use the row for the first step that failed. Substitute the policy path printed b
 
 | Symptom | Check | What to do with the result |
 | --- | --- | --- |
-| Policy rejected | `npx --yes guildctl@3.0.0 config validate ./guildcontrol.json` | Correct the reported field or path. For creation, check ownership and permissions on the resolved directory. |
-| Credential unavailable | `npx --yes guildctl@3.0.0 doctor --config ./guildcontrol.json` | Supply the exact variable or protected file named by the policy to the process that launches GuildControl. |
-| Wrong bot, missing server, or missing intent | `npx --yes guildctl@3.0.0 doctor --config ./guildcontrol.json --online` | Check the Application ID, installation, and preset grant. For a missing channel, inspect its role and channel overrides. |
-| Host reports an initialization failure | `npx --yes guildctl@3.0.0 smoke --config ./guildcontrol.json` | This launches the child server and checks MCP discovery and status. If it passes, check the host's credential delivery, stdio command, arguments, and startup timeout. A source checkout launches `node dist/bin.js serve --config FILE`. |
+| Policy rejected | `npx --yes guildctl@3.0.2 config validate ./guildcontrol.json` | Correct the reported field or path. For creation, check ownership and permissions on the resolved directory. |
+| Credential unavailable | `npx --yes guildctl@3.0.2 doctor --config ./guildcontrol.json` | Supply the exact variable or protected file named by the policy to the process that launches GuildControl. |
+| Wrong bot, missing server, or missing intent | `npx --yes guildctl@3.0.2 doctor --config ./guildcontrol.json --online` | Check the Application ID, installation, and preset grant. For a missing channel, inspect its role and channel overrides. |
+| Host reports an initialization failure | `npx --yes guildctl@3.0.2 smoke --config ./guildcontrol.json` | This launches the child server and checks MCP discovery and status. If it passes, check the host's credential delivery, stdio command, arguments, and startup timeout. A source checkout launches `node dist/bin.js serve --config FILE`. |
 | Installed host entry differs from the guide | For a static JSON adapter, run the guide's `--inspect-host-file` command. For Codex, compare its TOML table. | Correct the reported differences, reload the host, and try the channel list again. [Host drift inspection](reference.md#host-configuration-drift-inspection) |
 | Connected but an expected tool is missing | Inspect the selected toolsets and `tools.surface` with `config show`. | Confirm the policy enables the intended capability and target. [Tool discovery](reference.md#tools) |
 
@@ -135,10 +135,10 @@ Doctor exits 0 for a clean report, 1 for warnings, and 2 for failures. Use `--ve
 
 ## Send a first message
 
-After a successful read, choose one destination channel. Check the required Discord permissions with `npx --yes guildctl@3.0.0 recipe show message-channel`. Run this command against the same policy your host loaded:
+After a successful read, choose one destination channel. Check the required Discord permissions with `npx --yes guildctl@3.0.2 recipe show message-channel`. Run this command against the same policy your host loaded:
 
 ```sh
-npx --yes guildctl@3.0.0 recipe enable message-channel ./guildcontrol.json \
+npx --yes guildctl@3.0.2 recipe enable message-channel ./guildcontrol.json \
   --channel-id YOUR_CHANNEL_ID
 ```
 
