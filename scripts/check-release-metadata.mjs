@@ -1265,6 +1265,11 @@ async function checkContainerSource(packageJson) {
   for (const required of [
     "npm ci --ignore-scripts",
     "npm prune --omit=dev --ignore-scripts",
+    "ARG APP_STAGE=build",
+    "FROM base AS packaged",
+    "RUN npm ci --omit=dev --ignore-scripts",
+    "COPY dist ./dist",
+    "FROM ${APP_STAGE} AS application",
     `ARG VERSION=${packageJson.version}`,
     "ARG REVISION=local",
     `org.opencontainers.image.url="${DOCUMENTATION_URL}"`,
@@ -1272,8 +1277,8 @@ async function checkContainerSource(packageJson) {
     "org.opencontainers.image.licenses=\"AGPL-3.0-only\"",
     "io.modelcontextprotocol.server.name=\"app.lasers.guildcontrol/discord\"",
     "ENV NODE_ENV=production",
-    "COPY --from=build --chown=node:node /app/dist ./dist",
-    "COPY --from=build --chown=node:node /app/node_modules ./node_modules",
+    "COPY --from=application --chown=node:node /app/dist ./dist",
+    "COPY --from=application --chown=node:node /app/node_modules ./node_modules",
     "COPY --chown=node:node README.md PRIVACY.md SECURITY.md SUPPORT.md ./",
     "COPY --chown=node:node docs/comparison.md docs/getting-started.md docs/limitations.md docs/migration.md docs/reference.md docs/releasing.md docs/safety-usability.md ./docs/",
     "USER node",
@@ -1427,7 +1432,7 @@ async function checkAutomation(packageJson) {
     "ghcr.io/j-256/guildcontrol:$version",
     "linux/amd64,linux/arm64",
     `index:org.opencontainers.image.description=${MCP_DESCRIPTION}`,
-    "npm run container:verify",
+    "node scripts/verify-container.mjs",
     "npm run container:index:verify",
     "--expect-oci matching",
     "provenance: mode=max",
@@ -1499,7 +1504,7 @@ async function checkAutomation(packageJson) {
   }
   invariant((release.match(/uses: actions\/attest@/g) || []).length === 6, "release workflow must attest package, MCPB, catalog, and image evidence")
   invariant((release.match(/name: Verify exact public documentation/g) || []).length === 2, "every release path must verify public documentation")
-  invariant((release.match(/node scripts\/check-public-documentation\.mjs/g) || []).length === 2, "every release path must run the public documentation verifier")
+  invariant((release.match(/node scripts\/check-public-documentation\.mjs/g) || []).length === 3, "candidate, promotion, and image jobs must verify public documentation")
   const releaseDocumentationCheck = release.indexOf("name: Verify exact public documentation")
   const imageJobStart = release.indexOf("\n  image:")
   const imageDocumentationCheck = release.indexOf("name: Verify exact public documentation", imageJobStart)
@@ -1514,17 +1519,18 @@ async function checkAutomation(packageJson) {
   invariant((release.match(/artifact-metadata: write/g) || []).length === 1, "only file attestations may write artifact metadata")
   invariant(release.includes("create-storage-record: false"), "personal image attestation must disable unsupported storage records")
   invariant((release.match(/packages: write/g) || []).length === 1, "only the image release job may write packages")
-  invariant((release.match(/packages: read/g) || []).length === 1, "only release preflight may use read-only package access")
+  invariant((release.match(/packages: read/g) || []).length === 2, "both release preflights may read packages")
   invariant((release.match(/contents: write/g) || []).length === 1, "only the immutable GitHub Release job may write repository contents")
-  invariant((release.match(/actions: read/g) || []).length === 3, "only npm staging, GitHub Release, and Registry jobs may read retained workflow evidence")
-  invariant((release.match(/attestations: read/g) || []).length === 1, "only the immutable GitHub Release job may use read-only attestation authority")
+  invariant((release.match(/actions: read/g) || []).length === 5, "only evidence consumers may read retained workflow artifacts")
+  invariant((release.match(/attestations: read/g) || []).length === 2, "promotion preflight and GitHub Release may read attestations")
   invariant((release.match(/^    environment: release$/gm) || []).length === 3, "normal npm, promotion, and recovery approvals must remain separate explicit gates")
   invariant((release.match(/^    environment: release-credentials$/gm) || []).length === 1, "only Registry publication may receive the DNS credential environment")
   invariant((release.match(/secrets\.MCP_REGISTRY_DNS_PRIVATE_KEY/g) || []).length === 1, "only one Registry authentication step may receive the DNS private key")
   invariant((release.match(/id-token: write/g) || []).length === 3, "only preflight attestations, npm staging, and image publication may mint OIDC tokens")
-  invariant((release.match(/name: Install verified GitHub CLI/g) || []).length === 2, "every GitHub CLI consumer must install the reviewed binary")
+  invariant(release.includes("- &install-github-cli\n        name: Install verified GitHub CLI") && (release.match(/- \*install-github-cli/g) || []).length === 2, "every GitHub CLI consumer must install the reviewed binary")
   const preflightStart = release.indexOf("\n  preflight:")
   const stageStart = release.indexOf("\n  stage:", preflightStart)
+  const promotionPreflightStart = release.indexOf("\n  promotion_preflight:", stageStart)
   const promotionApprovalStart = release.indexOf("\n  promotion_approval:", stageStart)
   const recoveryApprovalStart = release.indexOf("\n  recovery_approval:", promotionApprovalStart)
   const githubReleaseStart = release.indexOf("\n  github_release:")
@@ -1533,7 +1539,8 @@ async function checkAutomation(packageJson) {
   invariant(
     preflightStart > 0
       && stageStart > preflightStart
-      && promotionApprovalStart > stageStart
+      && promotionPreflightStart > stageStart
+      && promotionApprovalStart > promotionPreflightStart
       && recoveryApprovalStart > promotionApprovalStart
       && githubReleaseStart > recoveryApprovalStart
       && githubReleaseEnd > githubReleaseStart
@@ -1541,7 +1548,8 @@ async function checkAutomation(packageJson) {
     "release job boundaries are invalid",
   )
   const preflightJob = release.slice(preflightStart, stageStart)
-  const stageJob = release.slice(stageStart, promotionApprovalStart)
+  const stageJob = release.slice(stageStart, promotionPreflightStart)
+  const promotionJob = release.slice(promotionPreflightStart, promotionApprovalStart)
   const promotionApprovalJob = release.slice(promotionApprovalStart, recoveryApprovalStart)
   const recoveryApprovalJob = release.slice(recoveryApprovalStart, githubReleaseStart)
   const githubReleaseJob = release.slice(githubReleaseStart, githubReleaseEnd)
@@ -1554,7 +1562,7 @@ async function checkAutomation(packageJson) {
     "id-token: write",
     "packages: read",
     "release-evidence-${{ inputs.operation }}-${{ inputs.tag }}",
-    "Verify promotion prerequisites",
+    "npm run test:coverage",
   ]) {
     invariant(preflightJob.includes(required), `release preflight job is missing ${required}`)
   }
@@ -1578,7 +1586,16 @@ async function checkAutomation(packageJson) {
     invariant(job.includes("environment: release"), `${label} job lacks protected review`)
     invariant(job.includes("permissions: {}"), `${label} job must not receive repository authority`)
   }
-  invariant(promotionApprovalJob.includes("needs: preflight"), "promotion approval must follow exact preflight evidence")
+  for (const required of ["verify-promotion-source", "artifact-ids:", "verify-promotion-evidence.sh", "--expect-npm matching", "release-evidence-promote-"]) {
+    invariant(promotionJob.includes(required), `promotion preflight is missing ${required}`)
+  }
+  for (const job of [promotionJob, imageJob]) {
+    for (const build of ["npm run test:coverage", "npm run typecheck", "npm run pack:verify", "scripts/build-mcpb.mjs"]) {
+      invariant(!job.includes(build), `promotion must reuse staged artifacts instead of running ${build}`)
+    }
+  }
+  invariant(!promotionJob.includes(": write") && !promotionJob.includes("environment:"), "promotion preflight must use read-only authority")
+  invariant(promotionApprovalJob.includes("needs: promotion_preflight"), "promotion approval must follow exact preflight evidence")
   for (const required of [
     "- image",
     "- promotion_approval",
@@ -1615,7 +1632,9 @@ async function checkAutomation(packageJson) {
     invariant(!githubReleaseJob.includes(forbidden), `immutable GitHub Release job contains forbidden authority ${forbidden}`)
   }
   for (const required of [
-    "- preflight",
+    "- promotion_preflight",
+    "APP_STAGE=packaged",
+    '--package-context "$RUNNER_TEMP/package"',
     "- promotion_approval",
     "packages: write",
     "attestations: write",

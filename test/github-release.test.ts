@@ -27,6 +27,7 @@ interface ReleaseEvidence {
 }
 
 interface GitHubReleaseModule {
+  validatePromotionSource(input: Record<string, unknown>, jobs: unknown): { artifactId: number }
   classifyGitHubRelease(releases: unknown[], version: string): { release?: Record<string, unknown>; state: string }
   fetchGitHubReleaseRecoveryRun(input: {
     revision: string
@@ -469,9 +470,33 @@ test("validates one exact failed release run and retained evidence artifact", ()
   })
 })
 
+test("promotion requires a successful producer and its exact retained evidence", () => {
+  for (const operation of ["stage", "candidate"]) {
+    const tag = `v${VERSION}`
+    const artifacts = validRecoveryArtifacts().artifacts as Record<string, unknown>[]
+    const [original] = artifacts
+    assert.ok(original)
+    const artifact = { ...original, name: `release-evidence-${operation}-${tag}` }
+    const input = {
+      artifacts: { artifacts: [artifact], total_count: 1 },
+      revision: REVISION,
+      run: validRecoveryRun({ conclusion: "success" }),
+      runId: RECOVERY_RUN_ID,
+      version: VERSION,
+    }
+    const names = [`preflight ${operation} ${tag}`]
+    if (operation === "stage") names.push(`stage npm ${tag}`)
+    const jobs = { jobs: names.map((name) => ({ name, conclusion: "success" })), total_count: names.length }
+    assert.equal(githubRelease.validatePromotionSource(input, jobs).artifactId, original.id)
+    assert.throws(() => githubRelease.validatePromotionSource(input, { jobs: [], total_count: 0 }), /successful job/u)
+    assert.throws(() => githubRelease.validatePromotionSource({ ...input, run: validRecoveryRun() }, jobs), /conclusion/u)
+    assert.throws(() => githubRelease.validatePromotionSource({ ...input, artifacts: validRecoveryArtifacts() }, jobs), /artifact/u)
+  }
+})
+
 test("rejects ineligible release recovery runs and artifacts", () => {
   const cases = [
-    { artifacts: validRecoveryArtifacts(), error: /did not fail/u, run: validRecoveryRun({ conclusion: "success" }) },
+    { artifacts: validRecoveryArtifacts(), error: /conclusion failure/u, run: validRecoveryRun({ conclusion: "success" }) },
     { artifacts: validRecoveryArtifacts(), error: /workflow path/u, run: validRecoveryRun({ path: ".github/workflows/other.yml" }) },
     { artifacts: validRecoveryArtifacts(), error: /source revision/u, run: validRecoveryRun({ head_sha: "b".repeat(40) }) },
     {
