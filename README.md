@@ -1,6 +1,6 @@
 # GuildControl MCP
 
-<img src="https://raw.githubusercontent.com/j-256/guildcontrol/v3.0.0/assets/guildcontrol-icon.png" alt="GuildControl MCP" width="128">
+<img src="https://raw.githubusercontent.com/j-256/guildcontrol/v3.0.2/assets/guildcontrol-icon.png" alt="GuildControl MCP" width="128">
 
 Give your AI assistant 320 typed MCP tools to publish Discord messages, manage channels and roles, moderate members, and set up servers. The default setup starts with just tool search and documentation, then loads the tool your assistant selects. [Progressive discovery](docs/reference.md#tools) can reveal related tools together for a whole workflow. GuildControl runs locally through a bot you control and works with MCP hosts such as Claude Code and Codex.
 
