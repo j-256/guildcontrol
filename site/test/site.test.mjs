@@ -156,6 +156,15 @@ test("built documentation has complete local navigation and no remote runtime as
   assert.match(comparisonMarkup, /Sources and methodology/u)
   assert.doesNotMatch(comparisonMarkup, /Head-to-head matrix/u)
 
+  const overviewMarkup = await readFile(
+    join(DIST_DIRECTORY, "understand", "project-overview", "index.html"),
+    "utf8",
+  )
+  assert.match(
+    overviewMarkup,
+    /<a\b[^>]*href="https:\/\/glama\.ai\/mcp\/servers\/j-256\/guildcontrol"[^>]*>Glama MCP score<\/a>/u,
+  )
+
   const htmlByFile = new Map()
   for (const file of htmlFiles) htmlByFile.set(file, await readFile(file, "utf8"))
   for (const [file, markup] of htmlByFile) {

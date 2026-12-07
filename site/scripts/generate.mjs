@@ -24,6 +24,7 @@ const REPOSITORY_ROOT = resolve(SITE_DIRECTORY, "..")
 const CONTENT_ROOT = join(SITE_DIRECTORY, "src", "content", "docs")
 const PUBLIC_ROOT = join(SITE_DIRECTORY, "public", "generated")
 const REPOSITORY_URL = "https://github.com/j-256/guildcontrol"
+const GLAMA_SCORE_BADGE_PATTERN = /!\[([^\]]*)\]\(https:\/\/glama\.ai\/mcp\/servers\/j-256\/guildcontrol\/badges\/score\.svg\)/gu
 const TOKEN_PATTERN = /(?:mfa\.[A-Za-z0-9_-]{60,}|[A-Za-z0-9_-]{23,30}\.[A-Za-z0-9_-]{6}\.[A-Za-z0-9_-]{25,})/u
 const PRIVATE_PATH_PATTERN = /(?:file:\/\/\/|\/Users\/|\/home\/[A-Za-z0-9._-]+\/)/u
 const STABLE_VERSION = /^[0-9]+\.[0-9]+\.[0-9]+$/u
@@ -623,7 +624,8 @@ function buildLinkResolver({ anchorRoutes, sourceRoutes }) {
 
 function rewriteMarkdown(markdown, source, route, resolveLink) {
   return transformOutsideFences(markdown, (line) => {
-    const withMarkdownLinks = line.replace(/(!?\[[^\]]*\])\(([^)]+)\)/gu, (match, label, rawDestination) => {
+    const withTextBadge = source === "README.md" ? line.replace(GLAMA_SCORE_BADGE_PATTERN, "$1") : line
+    const withMarkdownLinks = withTextBadge.replace(/(!?\[[^\]]*\])\(([^)]+)\)/gu, (match, label, rawDestination) => {
       const destinationMatch = rawDestination.match(/^(\S+)(\s+["'].*["'])?$/u)
       if (!destinationMatch) return match
       const rewritten = resolveLink(source, route, destinationMatch[1])
