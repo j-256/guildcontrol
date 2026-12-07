@@ -398,8 +398,8 @@ test("resource finder readiness and migration retain independent grants and exac
   assert.equal(requirements.conditionalPolicyPaths?.length, 2)
   assert.ok(!requirements.policyPaths.includes("$.capabilities.memberDirectory"))
   for (const [product, tool, releases] of [
-    ["OrygnsCode", "find", ["orygn@2.0.0", "orygn@2.2.2"]],
-    ["PaSympa", "discord_find_channel_by_name", ["pasympa@2.4.0", "pasympa@2.6.2", "pasympa@2.7.0"]],
+    ["OrygnsCode", "find", ["orygn@2.0.0", "orygn@2.2.2", "orygn@2.3.0"]],
+    ["PaSympa", "discord_find_channel_by_name", ["pasympa@2.4.0", "pasympa@2.6.2", "pasympa@2.7.0", "pasympa@2.7.1"]],
   ] as const) {
     const mapped = MIGRATION_SOURCE_DEFINITIONS.filter(source =>
       source.product === product && source.groups.some(group => group.targetTools.includes(TOOL)),

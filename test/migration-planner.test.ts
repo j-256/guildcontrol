@@ -38,9 +38,11 @@ const AUDITED_SOURCE_IDS = [
   "oratorian@1.2.0",
   "orygn@2.0.0",
   "orygn@2.2.2",
+  "orygn@2.3.0",
   "pasympa@2.4.0",
   "pasympa@2.6.2",
   "pasympa@2.7.0",
+  "pasympa@2.7.1",
   "pr5ias@1.1.1",
   "qungtai@0.2.0",
   "thestreamcode@0.2.0",
@@ -97,6 +99,42 @@ test("audited comparable releases are selectable with complete source-bound migr
     assert.equal(plan.mappings.flatMap((mapping) => mapping.sourceTools).length, plan.source.sourceToolCount)
     assert.equal(verifyMigrationPlan(plan), true)
   }
+})
+
+test("PaSympa 2.7.1 preserves the audited 2.7.0 tool mappings under a new release identity", async () => {
+  const targetCatalog = await checkDiscordCatalog()
+  const options = { checkCatalog: async () => targetCatalog }
+  const previous = await createMigrationPlan("pasympa@2.7.0", options)
+  const updated = await createMigrationPlan("pasympa@2.7.1", options)
+
+  assert.equal(updated.source.sourceInventoryDigest, previous.source.sourceInventoryDigest)
+  assert.notEqual(updated.source.manifestDigest, previous.source.manifestDigest)
+  assert.deepEqual(updated.mappings, previous.mappings)
+})
+
+test("OrygnsCode 2.3.0 separates channel archive from screening and keeps earlier mappings", async () => {
+  const targetCatalog = await checkDiscordCatalog()
+  const options = { checkCatalog: async () => targetCatalog }
+  const previous = await createMigrationPlan("orygn@2.2.2", options)
+  const updated = await createMigrationPlan("orygn@2.3.0", options)
+  const previousNames = new Set(previous.mappings.flatMap(({ sourceTools }) => sourceTools))
+  const addedNames = updated.mappings.flatMap(({ sourceTools }) => sourceTools)
+    .filter(name => !previousNames.has(name)).sort()
+  assert.deepEqual(addedNames, ["archive_channel", "get_rules_screening", "update_rules_screening"])
+  assert.equal(updated.source.sourceToolCount, previous.source.sourceToolCount + addedNames.length)
+
+  const archive = updated.mappings.find(({ sourceTools }) => sourceTools.includes("archive_channel"))
+  assert.equal(archive?.disposition, "review-required")
+  assert.deepEqual(archive?.targetTools, ["execute_channel_move_sync", "get_channel", "plan_channel_move_sync"])
+  assert.match(archive?.instruction ?? "", /existing.*category.*undo/u)
+
+  const screening = updated.mappings.find(({ sourceTools }) => sourceTools.includes("get_rules_screening"))
+  assert.equal(screening?.disposition, "intentionally-excluded")
+  assert.deepEqual(screening?.sourceTools, ["get_rules_screening", "update_rules_screening"])
+  assert.deepEqual(screening?.targetTools, [])
+
+  const systemMessages = updated.mappings.find(({ sourceTools }) => sourceTools.includes("update_server"))
+  assert.match(systemMessages?.instruction ?? "", /suppressedSystemNotifications/u)
 })
 
 test("Cappyeo 0.34.1 existing-guild planning and apply map to fresh placement and access review", async () => {

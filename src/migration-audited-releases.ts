@@ -757,6 +757,49 @@ const ORYGN_222_GROUPS = Object.freeze(ORYGN_GROUPS.map((group) => {
   return instruction === undefined ? group : { ...group, instruction }
 })) satisfies readonly MigrationGroupDefinition[]
 
+const ORYGN_230_INSTRUCTION_ADDITIONS: Readonly<Partial<Record<(typeof ORYGN_GROUPS)[number]["id"], string>>> = Object.freeze({
+  "channel-and-permission-administration": " Re-author a single supported parent move with an explicit permission-copy choice. For a copy, use plan_channel_move_sync and execute_channel_move_sync to review the exact destination's permissions and verify the result. For preservation, use the reviewed exact-anchor placement route. Do not infer target intent from source automatic sync, parent privacy, or sibling-relative positions. Review multiple moves independently.",
+  forums: " Source mention modes for forum starters and replies can authorize broad classes. Review supported plain broadcasts separately and author compatible rich starters with the exact destination and approved local files. Do not translate rich, mixed or thread audience modes into a broad target grant.",
+  "guild-administration": " For update_server system_messages, inspect get_guild_settings and rebuild the complete set of suppressedSystemNotifications from the desired on/off state. Source booleans are positive; target entries suppress the selected notification. Preserve other named settings and review unknown-bit and exact system-channel evidence. The Welcome Screen uses an independent full reviewed replacement; re-author emoji and channel references explicitly.",
+  "messages-and-reactions": " For send_message inline text or base64 attachments, reconstruct owned local files and use reviewed attachment or Components V2 publication, as applicable. Source URL or inline byte inputs do not carry over. Rebuild the poll without source class-wide mentions and review any eligible plain notification separately.",
+  "server-inspection": " For the system_messages values in get_server_overview, use get_guild_settings with independent settings audit scope. Read the named suppression list together with the unknown-bit state.",
+  "setup-and-diagnostics": " Review GuildControl installation or launcher changes through the target's own setup workflows. Source launcher rewrites, version suggestions, and expanded usage fields are not imported.",
+  "unsupported-source-outcomes": " Source schedule_message time zones, repeat rules, late-delivery behavior, mention modes, and queued state have no target scheduler. Source blueprint, batch and undo records stay outside target execution.",
+  webhooks: " Reconstruct inline files as owned local files and use plan_webhook_composition and execute_webhook_composition for eligible uploads. Apply reviewed exact recipients only where the target workflow supports them. Source mention classes, identity overrides and credential fields do not become target settings.",
+})
+
+const ORYGN_230_GROUPS = Object.freeze([
+  ...ORYGN_222_GROUPS.map((group) => {
+    const addition = ORYGN_230_INSTRUCTION_ADDITIONS[group.id]
+    if (addition === undefined) return group
+    return {
+      ...group,
+      instruction: group.instruction + addition,
+      targetTools: group.id === "server-inspection" ? [...group.targetTools, "get_guild_settings"] as const : group.targetTools,
+    }
+  }),
+  {
+    disposition: "review-required",
+    id: "channel-archive",
+    instruction: "Retain the channel and its messages by moving it into an existing exact archive category with independently reviewed destination permissions. Inspect the channel and plan the single-child move and permission sync with current identity, authority and topology before execution. Verify the parent and permissions afterward. Create a missing category through a separate reviewed operation and refresh the move plan. Source undo records do not carry over; independently review any restoration.",
+    outcome: "Retain a channel and its history in an archive category",
+    recipes: [],
+    sourceNames: ["archive_channel"],
+    targetTools: ["execute_channel_move_sync", "get_channel", "plan_channel_move_sync"],
+    trustChange: "An exact destination and its effective access require fresh signed review and readback. Category creation and restoration remain separate reviewed operations.",
+  },
+  {
+    disposition: "intentionally-excluded",
+    id: "rules-screening",
+    instruction: "Retain source membership-screening form inspection and changes outside this migration. Community onboarding and individual member verification bypass address different Discord resources.",
+    outcome: "Rules screening form and enablement",
+    recipes: [],
+    sourceNames: ["get_rules_screening", "update_rules_screening"],
+    targetTools: [],
+    trustChange: "There is no equivalent reviewed rules-screening form lifecycle.",
+  },
+] as const satisfies readonly MigrationGroupDefinition[])
+
 const PASYMPA_GROUPS = Object.freeze([
   {
     disposition: "review-required",
@@ -1703,6 +1746,13 @@ const STREAMCODE_GROUPS = Object.freeze([
   },
 ] as const satisfies readonly MigrationGroupDefinition[])
 
+const PASYMPA_270_LIMITATIONS = Object.freeze([
+  "Registered names match 2.6.2. The source command-line toolset and read-only options select an existing callable surface and grant no target authority.",
+  "Reauthor a source channel send with local files and any supported authored embeds, or a forum opener with local files. Reauthor multiple-file replies with the exact reply message ID and separately reviewed notification selectors. Bind selected local uploads with inlineUploads for main images, thumbnails, and author or footer icons. Reconstruct source inline bytes as owned local files. Use reviewed webhook composition for compatible Incoming webhook uploads. Explicit spoiler controls do not carry over.",
+  "Source nonces, confirmation dialogs, progress, and timeout outcomes are source evidence only. Review the exact target operation independently.",
+  "Membership-screening forms remain outside the target lifecycle. Supported DM embeds and active forum-post retirement use separate reviewed workflows.",
+])
+
 export const AUDITED_MIGRATION_SOURCE_DEFINITIONS = Object.freeze([
   {
     auditFidelity: "tagged-source",
@@ -1752,6 +1802,24 @@ export const AUDITED_MIGRATION_SOURCE_DEFINITIONS = Object.freeze([
   },
   {
     auditFidelity: "tagged-source",
+    auditedInventoryDigest: "sha256:e7ef3d271988466035cbc494fba9f7f5a9668a88d2076b4f5e1f44fba08c51f4",
+    baselinePreset: "channel-reader",
+    evidenceUrl: "https://github.com/OrygnsCode/discord-mcp/tree/ca810d49ca672166e166ab6073b54e71ba8a228e",
+    groups: ORYGN_230_GROUPS,
+    id: "orygn@2.3.0",
+    limitations: [
+      "Optional source toolsets, read-only mode, automatic single-guild selection, launcher updates and multi-bot routing do not establish target scope or credentials.",
+      "Channel archive can be rebuilt for an existing exact category using reviewed move and sync. Automatic category creation and stored selective undo do not become one target operation.",
+      "Rules screening, saved blueprint and mixed build state, source scheduling, telemetry, and bundled confirmation evidence are outside this migration. Re-author notification intent without importing source mention classes.",
+    ],
+    product: "OrygnsCode",
+    registryName: "io.github.OrygnsCode/discord-mcp",
+    registryUrl: "https://registry.modelcontextprotocol.io/v0.1/servers/io.github.OrygnsCode%2Fdiscord-mcp/versions/2.3.0",
+    sourceTools: Object.freeze(ORYGN_230_GROUPS.flatMap((group) => [...group.sourceNames]).sort()),
+    version: "2.3.0",
+  },
+  {
+    auditFidelity: "tagged-source",
     auditedInventoryDigest: "sha256:120804e452aedf8ab8bb06ca92cc658fcbbabcc37402479665a614f379b7bcae",
     baselinePreset: "channel-reader",
     evidenceUrl: "https://github.com/PaSympa/discord-mcp/tree/6cb902d436ff517c08d035c303fb28b687591817",
@@ -1790,17 +1858,26 @@ export const AUDITED_MIGRATION_SOURCE_DEFINITIONS = Object.freeze([
     evidenceUrl: "https://github.com/PaSympa/discord-mcp/tree/db8ac5c0decd58491f80996f3b150f3eb7695e90",
     groups: PASYMPA_270_GROUPS,
     id: "pasympa@2.7.0",
-    limitations: [
-      "Registered names match 2.6.2. The source command-line toolset and read-only options select an existing callable surface and grant no target authority.",
-      "Reauthor a source channel send with local files and any supported authored embeds, or a forum opener with local files. Reauthor multiple-file replies with the exact reply message ID and separately reviewed notification selectors. Bind selected local uploads with inlineUploads for main images, thumbnails, and author or footer icons. Reconstruct source inline bytes as owned local files. Use reviewed webhook composition for compatible Incoming webhook uploads. Explicit spoiler controls do not carry over.",
-      "Source nonces, confirmation dialogs, progress, and timeout outcomes are source evidence only. Review the exact target operation independently.",
-      "Membership-screening forms remain outside the target lifecycle. Supported DM embeds and active forum-post retirement use separate reviewed workflows.",
-    ],
+    limitations: PASYMPA_270_LIMITATIONS,
     product: "PaSympa",
     registryName: "io.github.PaSympa/discord-mcp",
     registryUrl: "https://registry.modelcontextprotocol.io/v0.1/servers/io.github.PaSympa%2Fdiscord-mcp/versions/2.7.0",
     sourceTools: Object.freeze(PASYMPA_270_GROUPS.flatMap((group) => [...group.sourceNames]).sort()),
     version: "2.7.0",
+  },
+  {
+    auditFidelity: "tagged-source",
+    auditedInventoryDigest: "sha256:9b9fae6e3de52626618e64fb238e937149aa71d509b955e75ad4da93efc59d34",
+    baselinePreset: "channel-reader",
+    evidenceUrl: "https://github.com/PaSympa/discord-mcp/tree/f8115ac5c55e3e8f34adce5de38329e12c4f32e6",
+    groups: PASYMPA_270_GROUPS,
+    id: "pasympa@2.7.1",
+    limitations: PASYMPA_270_LIMITATIONS,
+    product: "PaSympa",
+    registryName: "io.github.PaSympa/discord-mcp",
+    registryUrl: "https://registry.modelcontextprotocol.io/v0.1/servers/io.github.PaSympa%2Fdiscord-mcp/versions/2.7.1",
+    sourceTools: Object.freeze(PASYMPA_270_GROUPS.flatMap((group) => [...group.sourceNames]).sort()),
+    version: "2.7.1",
   },
   {
     auditFidelity: "tagged-source",
