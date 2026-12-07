@@ -4,7 +4,7 @@ Choose GuildControl when you want your AI assistant to manage a Discord server t
 
 ## Choose a local or hosted connection
 
-With GuildControl, you run a bot you control and can allow your assistant to post only in one server's `#announcements` channel. If you prefer to add a hosted MCP URL and sign in with Discord, Bond for Discord 1.97.0 offers that setup. Bond documents that each connection covers every server where you can act through Bond and that it checks your permissions on each call. [GuildControl setup](getting-started.md) · [Bond Registry entry](https://registry.modelcontextprotocol.io/v0.1/servers/io.github.Nirlep5252%2Fbond-discord-mcp/versions/1.97.0) · [Bond sign-in and access](https://www.bondbot.gg/mcp)
+With GuildControl, you run a bot you control and can allow your assistant to post only in one server's `#announcements` channel. If you prefer to add a hosted MCP URL and sign in with Discord, Bond for Discord 1.97.0 offers that setup. Bond documents that each connection covers every server where you can act through Bond and that it checks your permissions on each call. [GuildControl setup](getting-started.md) · [Bond Registry entry](https://registry.modelcontextprotocol.io/v0.1/servers/io.github.Nirlep5252%2Fbond-discord-mcp/versions/1.97.0) · [Bond sign-in and access](https://github.com/Nirlep5252/bond-discord-mcp/blob/32c19491986506200a9654f174843454a8a1f896/README.md#what-you-approve-at-sign-in)
 
 ## Move a channel into a staff category
 
@@ -12,13 +12,15 @@ GuildControl and Cappyeo 0.32.0 can both move a channel and apply the destinatio
 
 When one role needs an exception, GuildControl can place an existing text channel beside an exact anchor and change one role's viewing or posting overwrite in a single review. A deny runs before placement. An allow waits for verified placement. The review shows the state between writes, which may persist if execution stops. Cappyeo 0.34.1 accepts a wider set of channel, role, position and overwrite edits in a single plan. [GuildControl change sets](reference.md#reviewed-existing-guild-change-sets) · [Cappyeo 0.34.1 planner](https://github.com/cappyeo/discord-mcp/blob/v0.34.1/packages/mcp-core/src/tools/guild/change_plan.ts)
 
+If you need to archive a channel and keep its messages, OrygnsCode 2.3.0 can preview the move, create a hidden archive category when needed, and record the channel's former position and permissions for undo. An existing archive category applies its own permissions and may leave the channel visible. GuildControl can review and verify a move into an existing archive category with permission sync. To restore the channel, review a separate change. [OrygnsCode archive handler](https://github.com/OrygnsCode/discord-mcp/blob/v2.3.0/src/tools/manage.ts#L368-L510) · [GuildControl move and sync](reference.md#reviewed-channel-move-and-destination-permission-sync)
+
 ## Feature comparison
 
 The table compares GuildControl from this source revision with two general-purpose Discord MCP servers. **Lead** means the audit found the strongest public evidence for that particular outcome among the releases it scored.
 
 **Covered** means the release demonstrates the outcome. **Partial** means it demonstrates part of it. **Unverified** means the audit found insufficient evidence. [Full matrix and scoring criteria](https://github.com/j-256/guildcontrol/blob/main/maintainers/comparison-audit.md#head-to-head-matrix)
 
-| What you want to do | GuildControl MCP | [Cappyeo 0.34.1](https://github.com/cappyeo/discord-mcp/tree/v0.34.1) | [PaSympa 2.7.0](https://github.com/PaSympa/discord-mcp/tree/v2.7.0) |
+| What you want to do | GuildControl MCP | [Cappyeo 0.34.1](https://github.com/cappyeo/discord-mcp/tree/v0.34.1) | [PaSympa 2.7.1](https://github.com/PaSympa/discord-mcp/tree/v2.7.1) |
 | --- | --- | --- | --- |
 | Review a destructive change against the exact targets and their permissions before it runs <!-- Destructive and administrative safeguards --> | **Lead** | Partial | Partial |
 | Move a channel and verify whose permissions change when it adopts the destination category's rules <!-- Reviewed parent-category permission synchronization --> | **Lead** | Partial | Partial |
@@ -38,7 +40,7 @@ The table compares GuildControl from this source revision with two general-purpo
 <details>
 <summary>More features, from bot setup to Discord interactions</summary>
 
-| What you want to do | GuildControl MCP | [Cappyeo 0.34.1](https://github.com/cappyeo/discord-mcp/tree/v0.34.1) | [PaSympa 2.7.0](https://github.com/PaSympa/discord-mcp/tree/v2.7.0) |
+| What you want to do | GuildControl MCP | [Cappyeo 0.34.1](https://github.com/cappyeo/discord-mcp/tree/v0.34.1) | [PaSympa 2.7.1](https://github.com/PaSympa/discord-mcp/tree/v2.7.1) |
 | --- | --- | --- | --- |
 | Check a tool's setup requirements before testing live access <!-- Complete machine-readable setup requirements and live-readiness boundary --> | **Lead** | Covered | Partial |
 | Verify the bot and application identity while keeping the bot credential private <!-- Credential custody and pinned application identity --> | **Lead** | Covered | Partial |
@@ -75,7 +77,7 @@ These are specific workflows another release already supports. Where the broader
 | Operator need | GuildControl TODO | Released example |
 | --- | --- | --- |
 | Edit an announcement with transported file bytes | Check how to hand off generated files through an owned local root when migrating. [Reviewed attachment edits](reference.md#reviewed-existing-message-attachment-edits) support retention by exact ID, replacement inline uploads, and explicit embed clearing. | [Cappyeo 0.32.0 composer](https://github.com/cappyeo/discord-mcp/blob/v0.32.0/packages/mcp-core/src/tools/messages/_lib/composer.ts) |
-| Reply with generated files held in memory | Measure the extra handoff needed to place generated files in an owned local directory. [Reviewed collection replies](reference.md#reviewed-local-file-attachment-messages) accept multiple local uploads and bind the exact reply and notification audience. | [PaSympa 2.7.0 reply handler](https://github.com/PaSympa/discord-mcp/blob/v2.7.0/src/tools/messages.ts#L486-L515) |
+| Reply with generated files held in memory | Measure the extra handoff needed to place generated files in an owned local directory. [Reviewed collection replies](reference.md#reviewed-local-file-attachment-messages) accept multiple local uploads and bind the exact reply and notification audience. | [PaSympa 2.7.1 reply handler](https://github.com/PaSympa/discord-mcp/blob/v2.7.1/src/tools/messages.ts#L486-L515) |
 | Recover selected edits from a server reorganization | Group edits to existing roles and channels, resume an interrupted group, and review which edits to undo. Cappyeo's released tools support grouped apply and selective restore. | [Cappyeo 0.32.0 apply](https://github.com/cappyeo/discord-mcp/blob/v0.32.0/packages/mcp-core/src/tools/guild/change_apply.ts) · [Restore](https://github.com/cappyeo/discord-mcp/blob/v0.32.0/packages/mcp-core/src/tools/guild/change_restore.ts) |
 | Set up DeepSeek Harness without hand-editing its launcher | Generate the Cordis YAML entry during setup. | [Cappyeo 0.32.0 launcher generator](https://github.com/cappyeo/discord-mcp/blob/v0.32.0/packages/mcp-server/src/lib/client-snippets/deepseek-harness.ts) |
 

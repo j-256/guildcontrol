@@ -456,7 +456,7 @@ test("server overview output validation binds aggregate arithmetic and exact aut
 test("server overview migration qualifies each audited PaSympa server-stats contract", () => {
   const sources = MIGRATION_SOURCE_DEFINITIONS.filter(row => row.product === "PaSympa")
   const mapped = sources.filter(source => source.groups.some(group => group.targetTools.includes(TOOL)))
-  assert.deepEqual(mapped.map(source => source.id).sort(), ["pasympa@2.4.0", "pasympa@2.6.2", "pasympa@2.7.0"])
+  assert.deepEqual(mapped.map(source => source.id).sort(), ["pasympa@2.4.0", "pasympa@2.6.2", "pasympa@2.7.0", "pasympa@2.7.1"])
   for (const source of mapped) {
     const mapping = source.groups.find(group => group.sourceNames?.includes("discord_get_server_stats"))
     assert.deepEqual(mapping?.sourceNames, ["discord_get_server_stats"])
