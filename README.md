@@ -2,6 +2,8 @@
 
 <img src="https://raw.githubusercontent.com/j-256/guildcontrol/v3.0.2/assets/guildcontrol-icon.png" alt="GuildControl MCP" width="128">
 
+[![Glama MCP score](https://glama.ai/mcp/servers/j-256/guildcontrol/badges/score.svg)](https://glama.ai/mcp/servers/j-256/guildcontrol)
+
 Give your AI assistant 320 typed MCP tools to publish Discord messages, manage channels and roles, moderate members, and set up servers. The default setup starts with just tool search and documentation, then loads the tool your assistant selects. [Progressive discovery](docs/reference.md#tools) can reveal related tools together for a whole workflow. GuildControl runs locally through a bot you control and works with MCP hosts such as Claude Code and Codex.
 
 **Explore GuildControl before installing a bot.** Browse the full tool catalog on [Glama](https://glama.ai/mcp/servers/j-256/guildcontrol/schema) to check whether GuildControl supports the task you have in mind. In the Inspector, run `demo_channel_visibility` to see who gains access when `#staff` inherits the Community category's permissions. Switch to **Staff archive** to compare. The sample runs offline. [Try the sample or connect your own server](docs/getting-started.md#try-the-sample-guild)
