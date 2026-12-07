@@ -46,15 +46,18 @@ function unique(values: readonly string[]): boolean {
 
 export const guildLayoutAnalysisInputSchema = z.strictObject({
   kind: z.literal("analysis"),
-  snapshot: publicGuildTemplateAnalysisSchema,
-  everyoneRoleRef: roleRefSchema.optional(),
-  roleRefs: z.array(roleRefSchema).max(graphLimits.roles).refine(unique).optional(),
+  snapshot: publicGuildTemplateAnalysisSchema.describe("Caller-retained template analysis or supported guild capture."),
+  everyoneRoleRef: roleRefSchema.optional().describe("Explicit snapshot role reference for the @everyone permission baseline."),
+  roleRefs: z.array(roleRefSchema).max(graphLimits.roles).refine(unique).optional()
+    .describe("Optional exact snapshot role references for the modeled access columns."),
 })
 
 export const guildLayoutBlueprintControlsSchema = z.strictObject({
   kind: z.literal("blueprint"),
-  everyonePermissions: z.array(permissionSchema).max(DISCORD_PERMISSION_NAMES.length).refine(unique).optional(),
-  roleKeys: z.array(keySchema).max(CONNECTOR_LIMITS.scaffoldRoles).refine(unique).optional(),
+  everyonePermissions: z.array(permissionSchema).max(DISCORD_PERMISSION_NAMES.length).refine(unique).optional()
+    .describe("Optional hypothetical @everyone permission baseline for the blueprint preview."),
+  roleKeys: z.array(keySchema).max(CONNECTOR_LIMITS.scaffoldRoles).refine(unique).optional()
+    .describe("Optional role symbols declared in the blueprint to show as access columns."),
 })
 
 export type GuildLayoutPreviewInput =

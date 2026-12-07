@@ -14,11 +14,11 @@ const LIMITS = Object.freeze({ reviewReason: 512, warnings: 16, warningCharacter
 const invalid = (): never => { throw new RangeError(WEBHOOK_THREAD_CHANGE_MCP_INVALID) }
 const { id, digest, hash, activity, content, ids, boundedText, timestamp } = webhookThreadMcpPrimitives
 const action = z.enum(["edit", "delete"])
-const route = { guildId: id, parentChannelId: id, webhookId: id, threadId: id, messageId: id }
+const route = { guildId: id.describe("Exact Discord server ID as a decimal string. The guild must be in scope for this operation."), parentChannelId: id.describe("Exact Discord ID of the direct parent channel."), webhookId: id.describe("Exact Discord webhook ID as a decimal string."), threadId: id.describe("Exact Discord thread ID as a decimal string."), messageId: id.describe("Exact Discord message ID as a decimal string in the selected channel or thread.") }
 const identity = { schemaVersion: z.literal(1), applicationId: id, botId: id, ...route }
-const common = { ...route, operationKey: z.string().min(CONNECTOR_LIMITS.idempotencyKeyMinimumCharacters).max(CONNECTOR_LIMITS.idempotencyKeyCharacters).regex(IDEMPOTENCY_KEY_PATTERN), reviewReason: boundedText(LIMITS.reviewReason), acknowledgeWebhookMessageChange: z.literal(true), acknowledgeLimitedVisibleEvidence: z.literal(true) }
-const edit = { action: z.literal("edit"), content, notifyUserIds: ids(CONNECTOR_LIMITS.interactionNotificationUsers), suppressEmbeds: z.literal(true) }
-const deletion = { action: z.literal("delete"), acknowledgeIrreversibleDeletion: z.literal(true) }
+const common = { ...route, operationKey: z.string().min(CONNECTOR_LIMITS.idempotencyKeyMinimumCharacters).max(CONNECTOR_LIMITS.idempotencyKeyCharacters).regex(IDEMPOTENCY_KEY_PATTERN).describe("Unique key for this operation. Retain it unchanged across planning, execution, and any supported verification."), reviewReason: boundedText(LIMITS.reviewReason).describe("Short reason for review. Keep it unchanged when reusing the reviewed request."), acknowledgeWebhookMessageChange: z.literal(true).describe("Acknowledge the requested visible-state change to the existing webhook message."), acknowledgeLimitedVisibleEvidence: z.literal(true).describe("Acknowledge that Discord can hide suppressed embed data and verification covers the visible state.") }
+const edit = { action: z.literal("edit"), content, notifyUserIds: ids(CONNECTOR_LIMITS.interactionNotificationUsers).describe("Exact IDs allowed to notify through explicit user mentions. Omit or use an empty list where allowed to suppress those mentions."), suppressEmbeds: z.literal(true).describe("Keep visible link embeds suppressed on the edited plaintext message.") }
+const deletion = { action: z.literal("delete"), acknowledgeIrreversibleDeletion: z.literal(true).describe("Acknowledge that the exact webhook message will be permanently removed after approval.") }
 function authored(value: unknown): WebhookThreadMessageChangeRequest {
   const owned = captureWebhookThreadValue(value)
   if (!owned || typeof owned !== "object" || Array.isArray(owned)) return invalid()
@@ -30,7 +30,7 @@ function requestCheck(value: unknown, context: z.RefinementCtx) {
   try { authored(value) } catch { context.addIssue({ code: "custom", message: WEBHOOK_THREAD_CHANGE_MCP_INVALID }) }
 }
 export const webhookThreadChangePlanInputSchema = z.discriminatedUnion("action", [z.strictObject({ ...common, ...edit }), z.strictObject({ ...common, ...deletion })]).superRefine(requestCheck)
-export const webhookThreadChangeExecuteInputSchema = z.discriminatedUnion("action", [z.strictObject({ ...common, ...edit, planDigest: digest.optional() }), z.strictObject({ ...common, ...deletion, planDigest: digest.optional() })]).superRefine(requestCheck)
+export const webhookThreadChangeExecuteInputSchema = z.discriminatedUnion("action", [z.strictObject({ ...common, ...edit, planDigest: digest.optional().describe("Digest returned by this operation's planner. Reuse it with the unchanged request when executing a previously reviewed plan.") }), z.strictObject({ ...common, ...deletion, planDigest: digest.optional().describe("Digest returned by this operation's planner. Reuse it with the unchanged request when executing a previously reviewed plan.") })]).superRefine(requestCheck)
 export function privateWebhookThreadChangeInput<Schema extends ZodType>(schema: Schema) { return privateWebhookThreadInput(schema, WEBHOOK_THREAD_CHANGE_MCP_INVALID) }
 export const webhookThreadChangeRequestFromMcp = authored
 export const webhookThreadExistingLookupInputSchema = webhookThreadLookupInputSchema

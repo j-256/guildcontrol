@@ -25,13 +25,36 @@ function ids(maximum: number) {
   return z.array(id).max(maximum).refine(values => new Set(values).size === values.length, { message: WEBHOOK_THREAD_MCP_INVALID }).meta({ uniqueItems: true })
 }
 const target = z.discriminatedUnion("kind", [
-  z.strictObject({ kind: z.literal("existing-thread"), threadId: id, acknowledgeThreadReopening: z.boolean() }),
-  z.strictObject({ kind: z.literal("new-post"), name: boundedText(DISCORD_LIMITS.channelNameCharacters), appliedTagIds: ids(DISCORD_LIMITS.forumAppliedTags), acknowledgePostCreation: z.literal(true) }),
-])
+  z.strictObject({
+    kind: z.literal("existing-thread"),
+    threadId: id.describe("Exact existing thread ID under the selected parent."),
+    acknowledgeThreadReopening: z.boolean().describe("Set true to permit reopening an eligible archived thread."),
+  }),
+  z.strictObject({
+    kind: z.literal("new-post"),
+    name: boundedText(DISCORD_LIMITS.channelNameCharacters).describe("Title for the new forum or media post."),
+    appliedTagIds: ids(DISCORD_LIMITS.forumAppliedTags).describe("Existing tags to apply in the selected forum or media channel."),
+    acknowledgePostCreation: z.literal(true).describe("Acknowledge that publication creates a new post."),
+  }),
+]).describe("Select an existing thread or supply the fields for a new forum or media post.")
 const route = { guildId: id, parentChannelId: id, webhookId: id }
 const identity = { schemaVersion: z.literal(1), applicationId: id, botId: id, ...route }
-const fields = { ...route, target, acknowledgeWebhookPublication: z.literal(true), content, notifyUserIds: ids(CONNECTOR_LIMITS.interactionNotificationUsers),
-  operationKey: z.string().min(CONNECTOR_LIMITS.idempotencyKeyMinimumCharacters).max(CONNECTOR_LIMITS.idempotencyKeyCharacters).regex(IDEMPOTENCY_KEY_PATTERN), reviewReason: boundedText(LIMITS.reviewReasonCharacters) }
+const inputRoute = {
+  guildId: id.describe("Exact Discord server ID in scope for this operation."),
+  parentChannelId: id.describe("Exact direct channel that owns the stored webhook and contains or will contain the thread."),
+  webhookId: id.describe("Exact ID of the webhook with a stored private credential."),
+}
+const fields = {
+  ...inputRoute,
+  target,
+  acknowledgeWebhookPublication: z.literal(true).describe("Acknowledge that the webhook will publish to the selected thread or post after approval."),
+  content,
+  notifyUserIds: ids(CONNECTOR_LIMITS.interactionNotificationUsers).describe("Exact user IDs allowed to receive mentioned notifications from this publication. Use an empty list for none."),
+  operationKey: z.string().min(CONNECTOR_LIMITS.idempotencyKeyMinimumCharacters)
+    .max(CONNECTOR_LIMITS.idempotencyKeyCharacters).regex(IDEMPOTENCY_KEY_PATTERN)
+    .describe("Unique publication key. Keep it unchanged through planning, execution, and receipt verification."),
+  reviewReason: boundedText(LIMITS.reviewReasonCharacters).describe("Short reason for review. Keep it unchanged when reusing the reviewed request."),
+}
 function authored(value: unknown): WebhookThreadPublicationRequest {
   const owned = captureWebhookThreadValue(value)
   if (!owned || typeof owned !== "object" || Array.isArray(owned)) return invalid()
@@ -42,11 +65,15 @@ function authored(value: unknown): WebhookThreadPublicationRequest {
 function requestCheck(value: unknown, context: z.RefinementCtx) {
   try { authored(value) } catch { context.addIssue({ code: "custom", message: WEBHOOK_THREAD_MCP_INVALID }) }
 }
-export const webhookThreadLookupInputSchema = z.strictObject({ ...route, threadId: id, messageId: id }).superRefine((value, context) => {
+export const webhookThreadLookupInputSchema = z.strictObject({
+  ...inputRoute,
+  threadId: id.describe("Exact Discord thread ID as a decimal string."),
+  messageId: id.describe("Exact Discord message ID as a decimal string in the selected thread."),
+}).superRefine((value, context) => {
   try { normalizeWebhookThreadMessageLookupRequest(value) } catch { context.addIssue({ code: "custom", message: WEBHOOK_THREAD_MCP_INVALID }) }
 })
 export const webhookThreadPlanInputSchema = z.strictObject(fields).superRefine(requestCheck)
-export const webhookThreadExecuteInputSchema = z.strictObject({ ...fields, planDigest: digest.optional() }).superRefine(requestCheck)
+export const webhookThreadExecuteInputSchema = z.strictObject({ ...fields, planDigest: digest.optional().describe("Digest returned by this operation's planner. Reuse it with the unchanged request when executing a previously reviewed plan.") }).superRefine(requestCheck)
 export function privateWebhookThreadInput<Schema extends ZodType>(schema: Schema, invalidMessage = WEBHOOK_THREAD_MCP_INVALID): Pick<Schema, "~standard"> {
   return { "~standard": { ...schema["~standard"], validate(input: unknown) {
     try { const result = schema.safeParse(captureWebhookThreadValue(input)); if (result.success) return { value: result.data } } catch {}

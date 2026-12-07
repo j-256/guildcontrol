@@ -86,27 +86,36 @@ const targetTopicSchema = z.string().min(1).max(DISCORD_LIMITS.channelTopicChara
   .refine(value => value.trim().length > 0 && !/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/u.test(value))
 const commonRequestFields = {
   guildId: z.string().regex(/^[1-9][0-9]{0,19}$/u)
-    .refine(value => value.length < 20 || value <= DISCORD_SNOWFLAKE_MAX.toString()),
+    .refine(value => value.length < 20 || value <= DISCORD_SNOWFLAKE_MAX.toString())
+    .describe("Exact target guild ID to use in the emitted scaffold or blueprint request."),
   auditReason: z.string().min(1).max(DISCORD_LIMITS.auditReasonEncodedCharacters)
     .refine(value => {
       try { encodeDiscordAuditReason(value); return true }
       catch { return false }
-    }),
+    }).describe("Reason to carry into the generated downstream request."),
   operationKey: z.string().min(CONNECTOR_LIMITS.idempotencyKeyMinimumCharacters)
-    .max(CONNECTOR_LIMITS.idempotencyKeyCharacters).regex(IDEMPOTENCY_KEY_PATTERN),
+    .max(CONNECTOR_LIMITS.idempotencyKeyCharacters).regex(IDEMPOTENCY_KEY_PATTERN)
+    .describe("Stable operation key to carry into downstream planning and execution. The compiler does not reserve it."),
 }
 
 export const guildTemplateProjectionInputSchema = z.strictObject({
-  snapshot: publicGuildTemplateAnalysisSchema,
+  snapshot: publicGuildTemplateAnalysisSchema.describe("Complete caller-retained analysis from inspect_public_guild_template."),
   ...commonRequestFields,
-  roles: z.array(z.strictObject({ ref: roleRefSchema, name: targetNameSchema.optional() })).max(graphLimits.roles),
-  channels: z.array(z.strictObject({ ref: channelRefSchema, name: targetNameSchema.optional() })).max(graphLimits.channels),
-  roleOrder: z.array(roleRefSchema).min(2).max(graphLimits.roles).optional(),
+  roles: z.array(z.strictObject({ ref: roleRefSchema, name: targetNameSchema.optional() })).max(graphLimits.roles)
+    .describe("Select exact role references from the snapshot and optionally rename them for the target."),
+  channels: z.array(z.strictObject({ ref: channelRefSchema, name: targetNameSchema.optional() })).max(graphLimits.channels)
+    .describe("Select channel references and their required parents from the snapshot. Each selection may supply a target name."),
+  roleOrder: z.array(roleRefSchema).min(2).max(graphLimits.roles).optional()
+    .describe("Optional ordering of selected role references in the target blueprint."),
   channelOrders: z.array(z.array(channelRefSchema).min(2).max(graphLimits.channels)).min(1)
-    .max(Math.floor(graphLimits.channels / 2)).optional(),
-  settingsFields: z.array(settingNameSchema).min(1).max(settingNames.length).optional(),
-  acknowledgeNewAccessModel: z.literal(true).optional(),
-  acknowledgeTargetDefaults: z.literal(true).optional(),
+    .max(Math.floor(graphLimits.channels / 2)).optional()
+    .describe("Optional ordering chains of selected channels that share a parent and ordering group."),
+  settingsFields: z.array(settingNameSchema).min(1).max(settingNames.length).optional()
+    .describe("Select supported snapshot settings to include in the target request."),
+  acknowledgeNewAccessModel: z.literal(true).optional()
+    .describe("Acknowledge that the generated request does not recreate the source access model."),
+  acknowledgeTargetDefaults: z.literal(true).optional()
+    .describe("Acknowledge that omitted settings take their real target defaults."),
 })
 export type GuildTemplateProjectionInput = z.infer<typeof guildTemplateProjectionInputSchema>
 

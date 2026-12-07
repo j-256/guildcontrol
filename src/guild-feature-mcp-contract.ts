@@ -46,9 +46,9 @@ const fields = {
 function validateRequest(value: unknown, context: z.RefinementCtx): void {
   try { normalizeGuildFeatureChangeRequest(value) } catch { context.addIssue({ code: "custom", message: GUILD_FEATURE_MCP_INVALID }) }
 }
-export const guildFeatureAuditInputSchema = z.strictObject({ guildId: id })
+export const guildFeatureAuditInputSchema = z.strictObject({ guildId: id.describe("Exact Discord server ID as a decimal string. The guild must be in scope for this operation.") })
 export const guildFeaturePlanInputSchema = z.strictObject(fields).superRefine(validateRequest).meta({ allOf: acknowledgementSchema })
-export const guildFeatureExecuteInputSchema = z.strictObject({ ...fields, planDigest: digest.optional() })
+export const guildFeatureExecuteInputSchema = z.strictObject({ ...fields, planDigest: digest.optional().describe("Digest returned by this operation's planner. Reuse it with the unchanged request when executing a previously reviewed plan.") })
   .superRefine((value, context) => { const { planDigest: _digest, ...request } = value; validateRequest(request, context) }).meta({ allOf: acknowledgementSchema })
 export function privateGuildFeatureMcpInput<Schema extends ZodType>(schema: Schema): Pick<Schema, "~standard"> {
   return { "~standard": { ...schema["~standard"], validate(input: unknown) {
