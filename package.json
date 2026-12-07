@@ -1,6 +1,6 @@
 {
   "name": "guildctl",
-  "version": "3.0.2",
+  "version": "3.0.3",
   "description": "Discord server management through MCP, with scoped access, reviewed changes, and verified outcomes",
   "license": "AGPL-3.0-only",
   "author": "j-256",

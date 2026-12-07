@@ -235,5 +235,16 @@
       "Describe operation keys, archive cursors, and acknowledgements in the input schemas.",
       "Mark the guild-specific bot profile write as non-idempotent so clients can recognize that it must not be replayed."
     ]
+  },
+  "3.0.3": {
+    "version": "3.0.3",
+    "paragraphs": [
+      "GuildControl MCP 3.0.3 makes it easier for MCP clients to select and call the right Discord tool. Release promotion uses verified artifacts retained from the npm staging run."
+    ],
+    "highlights": [
+      "Clarify when to choose related tools and how to pass the reviewed request from planning to execution and receipt verification.",
+      "Document exact identifiers, paging, acknowledgements, and conditional inputs in the advertised schemas.",
+      "Reuse the staged npm archive, MCP bundle, catalog evidence, and SBOM for promotion, and verify the packaged OCI image against that catalog."
+    ]
   }
 }

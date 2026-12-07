@@ -1,6 +1,6 @@
 # GuildControl MCP
 
-<img src="https://raw.githubusercontent.com/j-256/guildcontrol/v3.0.2/assets/guildcontrol-icon.png" alt="GuildControl MCP" width="128">
+<img src="https://raw.githubusercontent.com/j-256/guildcontrol/v3.0.3/assets/guildcontrol-icon.png" alt="GuildControl MCP" width="128">
 
 [![Glama MCP score](https://glama.ai/mcp/servers/j-256/guildcontrol/badges/score.svg)](https://glama.ai/mcp/servers/j-256/guildcontrol)
 

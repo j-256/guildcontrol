@@ -22,7 +22,7 @@ COPY dist ./dist
 FROM ${APP_STAGE} AS application
 
 FROM ${NODE_IMAGE} AS runtime
-ARG VERSION=3.0.2
+ARG VERSION=3.0.3
 ARG REVISION=local
 
 LABEL org.opencontainers.image.title="GuildControl MCP" \
