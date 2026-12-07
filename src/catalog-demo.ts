@@ -103,7 +103,7 @@ function preview(input: unknown): CallToolResult {
 export function registerCatalogDemo(server: McpServer): void {
   server.registerTool(DEMO_TOOL, {
     title: "Try a channel visibility preview",
-    description: "See which roles gain or lose sight of a sample channel when it inherits a destination category's rules. Run with empty arguments for #staff and Community. Returns before and after visibility per role and explains the changed rules. Uses bundled data only and makes no Discord requests or changes.",
+    description: "See which roles gain or lose sight of a sample channel when it inherits a destination category's rules. Run with empty arguments for #staff and Community. Uses bundled data and makes no Discord requests or changes. On a credentialed connector, use explain_channel_access to inspect the bot's actual channel permissions.",
     inputSchema,
     outputSchema,
     annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },

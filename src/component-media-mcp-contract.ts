@@ -72,19 +72,28 @@ const upload = z.strictObject({ kind: z.literal("upload"), ref, filePath: z.stri
 const retain = z.strictObject({ kind: z.literal("retain"), ref, attachmentId: id })
 const attachments = z.array(z.discriminatedUnion("kind", [upload, retain])).max(LIMIT.attachments)
 const notifications = z.array(id).max(CONNECTOR_LIMITS.interactionNotificationUsers).refine(values => new Set(values).size === values.length, { message: INVALID }).default([])
-const common = { layoutFormat: z.literal(COMPONENT_MEDIA_FORMAT), channelId: id, components: componentMediaLayoutInputSchema, notifyUserIds: notifications, operationKey: z.string().min(CONNECTOR_LIMITS.idempotencyKeyMinimumCharacters).max(CONNECTOR_LIMITS.idempotencyKeyCharacters).regex(IDEMPOTENCY_KEY_PATTERN) }
-const create = z.strictObject({ ...common, action: z.literal("create"), attachments: z.array(upload).max(LIMIT.attachments).optional(), notifyReplyAuthor: z.boolean().default(false), replyToMessageId: id.optional() })
-const edit = z.strictObject({ ...common, action: z.literal("edit"), attachments, messageId: id, acknowledgeRemovedAttachmentIds: z.array(id).max(LIMIT.attachments).refine(values => new Set(values).size === values.length, { message: INVALID }) })
+const common = { layoutFormat: z.literal(COMPONENT_MEDIA_FORMAT).describe("Select the media-capable Components V2 layout, including symbolic file references."), channelId: id.describe("Exact Discord channel ID as a decimal string. The channel must be in scope for this operation."), components: componentMediaLayoutInputSchema.describe("Ordered typed component layout. Use only nodes supported by the selected tool and layout format."), notifyUserIds: notifications.describe("Exact IDs allowed to notify through explicit user mentions. Omit or use an empty list where allowed to suppress those mentions."), operationKey: z.string().min(CONNECTOR_LIMITS.idempotencyKeyMinimumCharacters).max(CONNECTOR_LIMITS.idempotencyKeyCharacters).regex(IDEMPOTENCY_KEY_PATTERN).describe("Unique key for this operation. Retain it unchanged across planning, execution, and any supported verification.") }
+const create = z.strictObject({ ...common, action: z.literal("create"), attachments: z.array(upload).max(LIMIT.attachments).optional().describe("Declare new owned local uploads referenced by the create layout."), notifyReplyAuthor: z.boolean().default(false).describe("Request a notification for the author of the exact reply target. Omit for an ordinary message."), replyToMessageId: id.optional().describe("Exact ID of the message to reply to in the selected channel.") })
+const edit = z.strictObject({
+  ...common,
+  action: z.literal("edit"),
+  attachments: attachments.describe("Complete desired file set, with IDs for retained files and owned local paths for new uploads."),
+  messageId: id.describe("Exact Discord message ID as a decimal string in the selected channel or thread."),
+  acknowledgeRemovedAttachmentIds: z.array(id).max(LIMIT.attachments)
+    .refine(values => new Set(values).size === values.length, { message: INVALID })
+    .describe("Exact IDs of existing attachments whose removal you reviewed. Use an empty list when retaining them all."),
+})
 function validateRequest(value: unknown, context: z.RefinementCtx): void {
   try { normalizeComponentMediaMessageRequest(value) } catch { context.addIssue({ code: "custom", message: INVALID }) }
 }
 export const componentMediaPlanInputSchema = z.discriminatedUnion("action", [create, edit]).superRefine(validateRequest)
 const planDigest = z.string().regex(REVIEWED_PLAN_DIGEST_PATTERN).optional()
+  .describe("Digest from plan_component_message. Pass it with the unchanged request to apply an earlier review.")
 export const componentMediaExecuteInputSchema = z.discriminatedUnion("action", [create.extend({ planDigest }), edit.extend({ planDigest })]).superRefine((value, context) => {
   const { planDigest: _digest, ...request } = value
   validateRequest(request, context)
 })
-export const componentMediaPreviewInputSchema = z.strictObject({ layoutFormat: z.literal(COMPONENT_MEDIA_FORMAT), components: componentMediaLayoutInputSchema, attachments: attachments.optional(), notifyUserIds: notifications }).superRefine((value, context) => {
+export const componentMediaPreviewInputSchema = z.strictObject({ layoutFormat: z.literal(COMPONENT_MEDIA_FORMAT).describe("Select the media-capable Components V2 layout, including symbolic file references."), components: componentMediaLayoutInputSchema.describe("Ordered typed component layout. Use only nodes supported by the selected tool and layout format."), attachments: attachments.optional().describe("Local file declarations referenced by the layout. Edits can identify existing attachments to retain."), notifyUserIds: notifications.describe("Exact IDs allowed to notify through explicit user mentions. Omit or use an empty list where allowed to suppress those mentions.") }).superRefine((value, context) => {
   try { reviewComponentMediaIntent(normalizeComponentMediaIntent({ components: value.components, ...(value.attachments === undefined ? {} : { attachments: value.attachments }) }), value.notifyUserIds) } catch { context.addIssue({ code: "custom", message: INVALID }) }
 })
 

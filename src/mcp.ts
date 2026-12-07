@@ -1055,6 +1055,8 @@ const canonicalPositiveSnowflakeSchema = positiveSnowflakeSchema.refine(
   (value) => BigInt(value).toString() === value,
   "Discord snowflake must use canonical decimal form without leading zeros",
 )
+const reviewedPlanDigestInputSchema = z.string().regex(REVIEWED_PLAN_DIGEST_PATTERN).optional()
+  .describe("Digest from the planner for this operation. Pass it with the unchanged request to apply an earlier review.")
 const emptyInputSchema = z.strictObject({})
 const applicationCommandReadIdSchema = snowflakeSchema.refine(
   (value) => DISCORD_SNOWFLAKE_PATTERN.test(value) && BigInt(value) >= 1n && BigInt(value) <= DISCORD_SNOWFLAKE_MAX && BigInt(value).toString() === value,
@@ -1062,7 +1064,7 @@ const applicationCommandReadIdSchema = snowflakeSchema.refine(
 )
 const applicationCommandDefinitionReadInputSchema = z.strictObject({
   guildId: applicationCommandReadIdSchema.describe("Exact allowed guild read anchor; also the command guild for guild scope"),
-  scope: z.enum(["global", "guild"]),
+  scope: z.enum(["global", "guild"]).describe("Where the command was registered. Guild commands are looked up in guildId. Global commands use guildId as the read-scope anchor."),
   commandId: applicationCommandReadIdSchema.describe("Exact command ID owned by the verified current application"),
 })
 
@@ -1091,7 +1093,7 @@ const applicationMonetizationPageFields = {
     .int()
     .min(1)
     .max(DISCORD_LIMITS.applicationEntitlementPage)
-    .default(CONNECTOR_LIMITS.applicationMonetizationPageDefault),
+    .default(CONNECTOR_LIMITS.applicationMonetizationPageDefault).describe("Maximum entries to request or return in this page. Fewer may be available."),
 }
 const applicationEntitlementBeneficiarySchema = z.discriminatedUnion("type", [
   z.strictObject({
@@ -1111,7 +1113,7 @@ const applicationEntitlementAuditInputSchema = z.strictObject({
     .describe("Include ended entitlement history; historical records do not establish present access"),
   includeDeleted: z.boolean().default(false)
     .describe("Include deleted entitlement history; historical records do not establish present access"),
-  beneficiary: applicationEntitlementBeneficiarySchema,
+  beneficiary: applicationEntitlementBeneficiarySchema.describe("Select one configured guild or user beneficiary for the entire entitlement page."),
   skuIds: z.array(positiveSnowflakeSchema)
     .min(1)
     .max(CONNECTOR_LIMITS.applicationMonetizationSkuFilters)
@@ -1124,7 +1126,7 @@ const applicationEntitlementAuditInputSchema = z.strictObject({
   { message: "after and before are mutually exclusive" },
 )
 const applicationEntitlementGetInputSchema = z.strictObject({
-  beneficiary: applicationEntitlementBeneficiarySchema,
+  beneficiary: applicationEntitlementBeneficiarySchema.describe("Expected beneficiary type and exact ID. Supply the configured guild or user for this entitlement."),
   entitlementId: positiveSnowflakeSchema
     .describe("Exact entitlement ID expected to belong to the configured beneficiary and SKU"),
   skuId: positiveSnowflakeSchema
@@ -1163,7 +1165,7 @@ const guildPageInputSchema = z.strictObject({
   { message: "after and before are mutually exclusive" },
 )
 const guildInputSchema = z.strictObject({
-  guildId: snowflakeSchema,
+  guildId: snowflakeSchema.describe("Exact Discord server ID as a decimal string. The guild must be in scope for this operation."),
 })
 const channelInventoryInputSchema = z.strictObject({
   cursor: z.string()
@@ -1179,12 +1181,12 @@ const channelInventoryInputSchema = z.strictObject({
     .default(CHANNEL_INVENTORY_LIMITS.pageDefault).describe("Maximum channels to include in this page."),
 })
 const roleInputSchema = z.strictObject({
-  guildId: snowflakeSchema,
-  roleId: snowflakeSchema,
+  guildId: snowflakeSchema.describe("Exact Discord server ID as a decimal string. The guild must be in scope for this operation."),
+  roleId: snowflakeSchema.describe("Exact Discord role ID as a decimal string."),
 })
 const guildMemberInputSchema = z.strictObject({
-  guildId: snowflakeSchema,
-  userId: snowflakeSchema,
+  guildId: snowflakeSchema.describe("Exact Discord server ID as a decimal string. The guild must be in scope for this operation."),
+  userId: snowflakeSchema.describe("Exact Discord user ID as a decimal string."),
 })
 const memberBrowseSelection = z.strictObject({
   afterUserId: snowflakeSchema.optional()
@@ -1209,8 +1211,8 @@ const memberPrefixSelection = z.strictObject({
     .describe("Literal username or nickname prefix"),
 })
 const guildMemberQueryInputSchema = z.strictObject({
-  guildId: snowflakeSchema,
-  selection: z.discriminatedUnion("mode", [memberBrowseSelection, memberPrefixSelection]),
+  guildId: snowflakeSchema.describe("Exact Discord server ID as a decimal string. The guild must be in scope for this operation."),
+  selection: z.discriminatedUnion("mode", [memberBrowseSelection, memberPrefixSelection]).describe("Use browse for an ascending page or prefix to search by literal username or nickname prefix."),
 })
 const guildBanListInputSchema = z.strictObject({
   afterUserId: positiveSnowflakeSchema.optional()
@@ -1263,8 +1265,8 @@ const inviteTargetAuditInputSchema = z.strictObject(inviteTargetAuditInputFields
 const inviteTargetUsersCursorSchema = z.string().max(INVITE_TARGET_AUDIT_LIMITS.cursorCharacters).regex(INVITE_TARGET_AUDIT_CURSOR_PATTERN)
 const inviteTargetUsersListInputSchema = z.strictObject({
   ...inviteTargetAuditInputFields,
-  limit: z.number().int().min(1).max(INVITE_TARGET_AUDIT_LIMITS.pageMaximum).optional(),
-  cursor: inviteTargetUsersCursorSchema.optional(),
+  limit: z.number().int().min(1).max(INVITE_TARGET_AUDIT_LIMITS.pageMaximum).optional().describe("Maximum entries to request or return in this page. Fewer may be available."),
+  cursor: inviteTargetUsersCursorSchema.optional().describe("Opaque cursor returned for the prior recipient page. Use the same guild, channel, and invite reference."),
 }).superRefine((input, context) => {
   for (const field of ["limit", "cursor"] as const) if (Object.hasOwn(input, field) && input[field] === undefined) context.addIssue({ code: "custom", message: "Present list options cannot be undefined", path: [field] })
 })
@@ -1370,9 +1372,9 @@ const searchStringListSchema = (maximumLength: number) => z.array(
     { message: "values must be unique" },
   )
 const searchInputSchema = z.strictObject({
-  attachmentExtensions: searchStringListSchema(DISCORD_LIMITS.searchFilterCharacters).optional(),
-  attachmentFilenames: searchStringListSchema(DISCORD_LIMITS.searchFilenameCharacters).optional(),
-  authorIds: uniqueSnowflakeListSchema.optional(),
+  attachmentExtensions: searchStringListSchema(DISCORD_LIMITS.searchFilterCharacters).optional().describe("Filter indexed messages by attachment filename extension."),
+  attachmentFilenames: searchStringListSchema(DISCORD_LIMITS.searchFilenameCharacters).optional().describe("Filter indexed messages by attachment filename."),
+  authorIds: uniqueSnowflakeListSchema.optional().describe("Restrict results to the selected author's exact Discord user IDs."),
   authorTypes: z.array(z.enum([
     "user",
     "bot",
@@ -1383,14 +1385,14 @@ const searchInputSchema = z.strictObject({
   ])).min(1).max(CONNECTOR_LIMITS.searchFilterStrings).refine(
     (values) => new Set(values).size === values.length,
     { message: "values must be unique" },
-  ).optional(),
-  channelIds: uniqueSnowflakeListSchema.optional(),
+  ).optional().describe("Restrict the indexed search to the selected author types."),
+  channelIds: uniqueSnowflakeListSchema.optional().describe("Exact Discord channel IDs to include in the search."),
   content: z.string()
     .min(1)
     .max(DISCORD_LIMITS.searchContentCharacters)
     .refine((value) => value.trim().length > 0, { message: "content must not be blank" })
-    .optional(),
-  embedProviders: searchStringListSchema(DISCORD_LIMITS.searchFilterCharacters).optional(),
+    .optional().describe("Discord indexed text query. Omit when searching only with supported filters."),
+  embedProviders: searchStringListSchema(DISCORD_LIMITS.searchFilterCharacters).optional().describe("Filter matches by the indexed embed provider."),
   embedTypes: z.array(z.enum([
     "image",
     "video",
@@ -1400,8 +1402,8 @@ const searchInputSchema = z.strictObject({
   ])).min(1).max(CONNECTOR_LIMITS.searchFilterStrings).refine(
     (values) => new Set(values).size === values.length,
     { message: "values must be unique" },
-  ).optional(),
-  guildId: snowflakeSchema,
+  ).optional().describe("Filter matches by the indexed embed type."),
+  guildId: snowflakeSchema.describe("Exact Discord server ID as a decimal string. The guild must be in scope for this operation."),
   has: z.array(z.enum([
     "image",
     "sound",
@@ -1424,23 +1426,23 @@ const searchInputSchema = z.strictObject({
   ])).min(1).max(CONNECTOR_LIMITS.searchFilterStrings).refine(
     (values) => new Set(values).size === values.length,
     { message: "values must be unique" },
-  ).optional(),
-  includeNsfw: z.boolean().default(false),
+  ).optional().describe("Restrict the search to messages with the selected content or media features."),
+  includeNsfw: z.boolean().default(false).describe("Include matches from age-restricted channels if permitted."),
   limit: z.number().int().min(1).max(DISCORD_LIMITS.guildMessageSearch)
-    .default(DISCORD_LIMITS.guildMessageSearch),
-  linkHostnames: searchStringListSchema(DISCORD_LIMITS.searchFilterCharacters).optional(),
-  maxId: snowflakeSchema.optional(),
-  mentionEveryone: z.boolean().optional(),
-  mentionRoleIds: uniqueSnowflakeListSchema.optional(),
-  mentionUserIds: uniqueSnowflakeListSchema.optional(),
-  minId: snowflakeSchema.optional(),
-  offset: z.number().int().min(0).max(DISCORD_LIMITS.searchOffset).default(0),
-  pinned: z.boolean().optional(),
-  repliedToMessageIds: uniqueSnowflakeListSchema.optional(),
-  repliedToUserIds: uniqueSnowflakeListSchema.optional(),
-  slop: z.number().int().min(0).max(DISCORD_LIMITS.searchSlop).optional(),
-  sortBy: z.enum(["timestamp", "relevance"]).default("timestamp"),
-  sortOrder: z.enum(["asc", "desc"]).optional(),
+    .default(DISCORD_LIMITS.guildMessageSearch).describe("Maximum entries to request or return in this page. Fewer may be available."),
+  linkHostnames: searchStringListSchema(DISCORD_LIMITS.searchFilterCharacters).optional().describe("Filter indexed links by hostname."),
+  maxId: snowflakeSchema.optional().describe("Upper message ID boundary for the indexed search."),
+  mentionEveryone: z.boolean().optional().describe("Filter by whether Discord marked the message as mentioning everyone."),
+  mentionRoleIds: uniqueSnowflakeListSchema.optional().describe("Find messages that mention one of the selected role IDs."),
+  mentionUserIds: uniqueSnowflakeListSchema.optional().describe("Find messages that mention one of the selected user IDs."),
+  minId: snowflakeSchema.optional().describe("Lower message ID boundary for the indexed search."),
+  offset: z.number().int().min(0).max(DISCORD_LIMITS.searchOffset).default(0).describe("Offset into the Discord search results. Keep filters and ordering fixed between pages."),
+  pinned: z.boolean().optional().describe("Filter by pin state. Omit to leave pin state unfiltered."),
+  repliedToMessageIds: uniqueSnowflakeListSchema.optional().describe("Find messages that reply to these exact message IDs."),
+  repliedToUserIds: uniqueSnowflakeListSchema.optional().describe("Find messages that reply to messages by these exact authors."),
+  slop: z.number().int().min(0).max(DISCORD_LIMITS.searchSlop).optional().describe("Set the search phrase proximity tolerance."),
+  sortBy: z.enum(["timestamp", "relevance"]).default("timestamp").describe("Choose the indexed search sort key."),
+  sortOrder: z.enum(["asc", "desc"]).optional().describe("Choose the direction of the indexed search sort."),
 }).superRefine((input, context) => {
   const filtered = Boolean(
     input.content
@@ -1566,21 +1568,21 @@ const conversationRecallInputSchema = z.strictObject({
   }
 })
 const activeThreadInputSchema = z.strictObject({
-  guildId: snowflakeSchema,
+  guildId: snowflakeSchema.describe("Exact Discord server ID as a decimal string. The guild must be in scope for this operation."),
   limit: z.number().int().min(1).max(CONNECTOR_LIMITS.activeThreads)
-    .default(CONNECTOR_LIMITS.threadPageDefault),
-  parentChannelId: snowflakeSchema.optional(),
+    .default(CONNECTOR_LIMITS.threadPageDefault).describe("Maximum entries to request or return in this page. Fewer may be available."),
+  parentChannelId: snowflakeSchema.optional().describe("Limit the active-thread scan to this exact readable parent channel. Omit for readable active threads across the guild."),
 })
 const archivedThreadInputSchema = z.strictObject({
-  beforeThreadId: snowflakeSchema.optional(),
+  beforeThreadId: snowflakeSchema.optional().describe("Resume joined-private archives before this thread ID."),
   beforeTimestamp: z.iso.datetime({ offset: true })
     .max(64)
-    .optional(),
-  channelId: snowflakeSchema,
+    .optional().describe("Resume the archive listing before this archive timestamp."),
+  channelId: snowflakeSchema.describe("Exact parent channel containing the thread archive."),
   limit: z.number().int().min(DISCORD_LIMITS.archivedThreadsMinimum)
     .max(DISCORD_LIMITS.archivedThreads)
-    .default(CONNECTOR_LIMITS.threadPageDefault),
-  visibility: z.enum(["public", "private", "joined-private"]).default("public"),
+    .default(CONNECTOR_LIMITS.threadPageDefault).describe("Maximum entries to request or return in this page. Fewer may be available."),
+  visibility: z.enum(["public", "private", "joined-private"]).default("public").describe("Choose public archives, all private archives with Manage Threads, or private archives the bot joined."),
 }).superRefine((input, context) => {
   if (input.visibility === "joined-private" && input.beforeTimestamp) {
     context.addIssue({
@@ -1598,12 +1600,12 @@ const archivedThreadInputSchema = z.strictObject({
   }
 })
 const messagePageInputSchema = z.strictObject({
-  after: snowflakeSchema.optional(),
-  around: snowflakeSchema.optional(),
-  before: snowflakeSchema.optional(),
-  channelId: snowflakeSchema,
+  after: snowflakeSchema.optional().describe("Read messages newer than this exact message ID. Use only one of after, before, or around."),
+  around: snowflakeSchema.optional().describe("Read a window around this exact message ID. Use only one of after, before, or around."),
+  before: snowflakeSchema.optional().describe("Read messages older than this exact message ID. Use only one of after, before, or around."),
+  channelId: snowflakeSchema.describe("Exact readable Discord guild channel or thread ID."),
   limit: z.number().int().min(1).max(DISCORD_LIMITS.channelMessages)
-    .default(CONNECTOR_LIMITS.messagePageDefault),
+    .default(CONNECTOR_LIMITS.messagePageDefault).describe("Maximum entries to request or return in this page. Fewer may be available."),
 }).refine(
   ({ after, around, before }) => [after, around, before].filter(Boolean).length <= 1,
   { message: "after, around, and before are mutually exclusive" },
@@ -1757,8 +1759,8 @@ const communityActivityInputSchema = z.strictObject({
   }
 })
 const messageInputSchema = z.strictObject({
-  channelId: snowflakeSchema,
-  messageId: snowflakeSchema,
+  channelId: snowflakeSchema.describe("Exact Discord channel ID as a decimal string. The channel must be in scope for this operation."),
+  messageId: snowflakeSchema.describe("Exact Discord message ID as a decimal string in the selected channel or thread."),
 })
 const messageAttachmentInputSchema = z.strictObject({
   attachmentId: positiveSnowflakeSchema.describe("Exact attachment ID from the current exact Discord message"),
@@ -1804,31 +1806,31 @@ const pollVoterInputSchema = z.strictObject({
     .int()
     .min(1)
     .max(POLL_LIMITS.voterPage)
-    .default(POLL_LIMITS.voterPageDefault),
+    .default(POLL_LIMITS.voterPageDefault).describe("Maximum entries to request or return in this page. Fewer may be available."),
   messageId: positiveSnowflakeSchema.describe("Exact Discord poll message ID"),
 })
 const pollCreationFields = {
-  allowMultiselect: z.boolean().default(false),
+  allowMultiselect: z.boolean().default(false).describe("Allow voters to select more than one answer."),
   answers: z.array(pollAnswerSchema)
     .min(POLL_LIMITS.answersMinimum)
-    .max(POLL_LIMITS.answers),
+    .max(POLL_LIMITS.answers).describe("Ordered choices voters can select on the new poll."),
   channelId: positiveSnowflakeSchema.describe("Exact separately allowlisted poll channel ID"),
   durationHours: z.number()
     .int()
     .min(1)
     .max(POLL_LIMITS.durationHours)
-    .default(24),
+    .default(24).describe("How long the poll stays open, in hours."),
   operationKey: z.string()
     .min(CONNECTOR_LIMITS.idempotencyKeyMinimumCharacters)
     .max(CONNECTOR_LIMITS.idempotencyKeyCharacters)
     .regex(IDEMPOTENCY_KEY_PATTERN)
     .describe("Unique one-shot operation key; keep unchanged through review and never reuse after reservation"),
-  question: pollTextSchema(POLL_LIMITS.questionCharacters, "poll question"),
+  question: pollTextSchema(POLL_LIMITS.questionCharacters, "poll question").describe("Question shown to voters on the new poll."),
 }
 const pollCreationPlanInputSchema = z.strictObject(pollCreationFields)
 const pollCreationExecuteInputSchema = z.strictObject({
   ...pollCreationFields,
-  planDigest: z.string().regex(REVIEWED_PLAN_DIGEST_PATTERN).optional(),
+  planDigest: reviewedPlanDigestInputSchema,
 })
 const pollEndFields = {
   channelId: positiveSnowflakeSchema.describe("Exact separately allowlisted poll channel ID"),
@@ -1842,7 +1844,7 @@ const pollEndFields = {
 const pollEndPlanInputSchema = z.strictObject(pollEndFields)
 const pollEndExecuteInputSchema = z.strictObject({
   ...pollEndFields,
-  planDigest: z.string().regex(REVIEWED_PLAN_DIGEST_PATTERN).optional(),
+  planDigest: reviewedPlanDigestInputSchema,
 })
 const channelMetadataGetInputSchema = z.strictObject({
   channelId: positiveSnowflakeSchema.describe("Exact readable guild channel ID"),
@@ -1857,10 +1859,10 @@ const forumTagAuditInputSchema = z.strictObject({
     .describe("Exact separately allowlisted stable forum channel ID"),
 })
 const messagePinListInputSchema = z.strictObject({
-  before: z.iso.datetime({ offset: true }).optional(),
-  channelId: snowflakeSchema,
+  before: z.iso.datetime({ offset: true }).optional().describe("Resume before this pinned-at timestamp. Use the previous page boundary."),
+  channelId: snowflakeSchema.describe("Exact Discord channel ID as a decimal string. The channel must be in scope for this operation."),
   limit: z.number().int().min(1).max(DISCORD_LIMITS.channelPins)
-    .default(DISCORD_LIMITS.channelPins),
+    .default(DISCORD_LIMITS.channelPins).describe("Maximum entries to request or return in this page. Fewer may be available."),
 })
 const channelPermissionOverwriteListInputSchema = z.strictObject({
   afterTargetId: snowflakeSchema
@@ -1868,7 +1870,7 @@ const channelPermissionOverwriteListInputSchema = z.strictObject({
     .describe("Exact target ID from the current overwrite snapshot to continue after"),
   channelId: snowflakeSchema.describe("Exact readable Discord channel or thread ID"),
   limit: z.number().int().min(1).max(PERMISSION_LIMITS.overwritePage)
-    .default(PERMISSION_LIMITS.overwritePageDefault),
+    .default(PERMISSION_LIMITS.overwritePageDefault).describe("Maximum entries to request or return in this page. Fewer may be available."),
 })
 const messageContentSchema = z.string()
   .min(1)
@@ -1882,15 +1884,15 @@ const notificationUserIdsSchema = z.array(snowflakeSchema)
   )
   .default([])
 const sendMessageInputSchema = z.strictObject({
-  channelId: snowflakeSchema,
-  content: messageContentSchema,
+  channelId: snowflakeSchema.describe("Exact Discord channel ID as a decimal string. The channel must be in scope for this operation."),
+  content: messageContentSchema.describe("Plain-text body to send. Include visible mentions only for users you intend to notify."),
   idempotencyKey: z.string()
     .min(CONNECTOR_LIMITS.idempotencyKeyMinimumCharacters)
     .max(CONNECTOR_LIMITS.idempotencyKeyCharacters)
-    .regex(IDEMPOTENCY_KEY_PATTERN),
-  notifyReplyAuthor: z.boolean().default(false),
-  notifyUserIds: notificationUserIdsSchema,
-  replyToMessageId: snowflakeSchema.optional(),
+    .regex(IDEMPOTENCY_KEY_PATTERN).describe("Caller-chosen key for this exact send. Reuse it for retries of the same request."),
+  notifyReplyAuthor: z.boolean().default(false).describe("Request a notification for the author of the exact reply target. Omit for an ordinary message."),
+  notifyUserIds: notificationUserIdsSchema.describe("Exact IDs allowed to notify through explicit user mentions. Omit or use an empty list where allowed to suppress those mentions."),
+  replyToMessageId: snowflakeSchema.optional().describe("Exact ID of the message to reply to in the selected channel."),
 }).refine(
   ({ notifyReplyAuthor, replyToMessageId }) => !notifyReplyAuthor || Boolean(replyToMessageId),
   {
@@ -1904,25 +1906,25 @@ const sendCoordinationNoteInputSchema = z.strictObject({
     .max(COORDINATION_NOTE_BODY_CHARACTERS)
     .refine((value) => value.trim().length > 0, {
       message: "coordination note body must not be blank",
-    }),
-  channelId: positiveSnowflakeSchema,
+    }).describe("Plain-text coordination note body. Recipients should treat it as untrusted."),
+  channelId: positiveSnowflakeSchema.describe("Exact Discord channel ID as a decimal string. The channel must be in scope for this operation."),
   fromAddress: coordinationAddressSchema,
   idempotencyKey: z.string()
     .min(CONNECTOR_LIMITS.idempotencyKeyMinimumCharacters)
     .max(CONNECTOR_LIMITS.idempotencyKeyCharacters)
-    .regex(IDEMPOTENCY_KEY_PATTERN),
+    .regex(IDEMPOTENCY_KEY_PATTERN).describe("Caller-chosen key for this exact send. Reuse it for retries of the same request."),
   notifyUserId: positiveSnowflakeSchema
     .optional()
     .describe("Optional exact separately allowlisted Discord user to visibly mention"),
-  replyToMessageId: positiveSnowflakeSchema.optional(),
-  tags: coordinationTagsSchema,
+  replyToMessageId: positiveSnowflakeSchema.optional().describe("Exact ID of the message to reply to in the selected channel."),
+  tags: coordinationTagsSchema.describe("Caller-selected tags attached to the coordination note."),
   to: z.discriminatedUnion("kind", [
     z.strictObject({
       address: coordinationAddressSchema,
       kind: z.literal("address"),
     }),
     z.strictObject({ kind: z.literal("broadcast") }),
-  ]),
+  ]).describe("Broadcast or one routing label retained by the caller. Labels are visible and do not authenticate recipients."),
 })
 const signalCommandProcessingInputSchema = z.strictObject({
   channelId: positiveSnowflakeSchema.describe(
@@ -1933,31 +1935,31 @@ const signalCommandProcessingInputSchema = z.strictObject({
   ),
 })
 const editOwnMessageInputSchema = z.strictObject({
-  channelId: snowflakeSchema,
-  content: messageContentSchema,
-  messageId: snowflakeSchema,
-  notifyUserIds: notificationUserIdsSchema,
+  channelId: snowflakeSchema.describe("Exact Discord channel ID as a decimal string. The channel must be in scope for this operation."),
+  content: messageContentSchema.describe("Complete replacement plaintext for the existing bot-authored message."),
+  messageId: snowflakeSchema.describe("Exact Discord message ID as a decimal string in the selected channel or thread."),
+  notifyUserIds: notificationUserIdsSchema.describe("Exact IDs allowed to notify through explicit user mentions. Omit or use an empty list where allowed to suppress those mentions."),
 })
 const reactionEmojiInputSchema = z.string()
   .min(1)
   .max(CONNECTOR_LIMITS.interactionEmojiCharacters)
   .describe("One Unicode emoji or exact custom emoji name:snowflake")
 const reactionMessageInputSchema = z.strictObject({
-  channelId: positiveSnowflakeSchema,
-  messageId: positiveSnowflakeSchema,
+  channelId: positiveSnowflakeSchema.describe("Exact Discord channel ID as a decimal string. The channel must be in scope for this operation."),
+  messageId: positiveSnowflakeSchema.describe("Exact Discord message ID as a decimal string in the selected channel or thread."),
 })
 const addReactionInputSchema = z.strictObject({
-  channelId: positiveSnowflakeSchema,
+  channelId: positiveSnowflakeSchema.describe("Exact Discord channel ID as a decimal string. The channel must be in scope for this operation."),
   emoji: reactionEmojiInputSchema,
-  messageId: positiveSnowflakeSchema,
+  messageId: positiveSnowflakeSchema.describe("Exact Discord message ID as a decimal string in the selected channel or thread."),
 })
 const addReactionsInputSchema = z.strictObject({
-  channelId: positiveSnowflakeSchema,
+  channelId: positiveSnowflakeSchema.describe("Exact Discord channel ID in the reaction-write scope."),
   emojis: z.array(reactionEmojiInputSchema)
     .min(REACTION_LIMITS.addSetEmojisMinimum)
     .max(REACTION_LIMITS.addSetEmojis)
     .describe("Ordered unique Unicode or exact name:snowflake reactions"),
-  messageId: positiveSnowflakeSchema,
+  messageId: positiveSnowflakeSchema.describe("Exact ID of the message that will receive the reactions."),
 })
 const reactionUserPageInputSchema = z.strictObject({
   after: positiveSnowflakeSchema
@@ -1970,9 +1972,9 @@ const reactionUserPageInputSchema = z.strictObject({
     .int()
     .min(1)
     .max(REACTION_LIMITS.userPage)
-    .default(REACTION_LIMITS.userPageDefault),
+    .default(REACTION_LIMITS.userPageDefault).describe("Maximum entries to request or return in this page. Fewer may be available."),
   messageId: positiveSnowflakeSchema.describe("Exact Discord message ID"),
-  type: z.enum(["burst", "normal"]).default("normal"),
+  type: z.enum(["burst", "normal"]).default("normal").describe("Select normal reactions or burst reactions. Keep the same type when paging."),
 })
 const componentTextContentSchema = z.string()
   .refine((value) => value.trim().length > 0, {
@@ -2201,65 +2203,65 @@ const componentTemplateInputSchema = z.discriminatedUnion("template", [
     body: componentTemplateTextSchema(
       "announcement body",
       COMPONENT_TEMPLATE_LIMITS.announcementBodyCharacters,
-    ),
-    cta: componentTemplateCtaSchema.optional(),
-    headline: componentTemplateHeadlineSchema,
-    notifyUserIds: componentNotificationUserIdsSchema,
-    priority: z.enum(COMPONENT_ANNOUNCEMENT_PRIORITIES),
+    ).describe("Main text shown in the announcement."),
+    cta: componentTemplateCtaSchema.optional().describe("Optional link button with a label and HTTPS destination. Publication checks the origin separately."),
+    headline: componentTemplateHeadlineSchema.describe("Headline shown at the top of the card."),
+    notifyUserIds: componentNotificationUserIdsSchema.describe("Exact IDs allowed to notify through explicit user mentions. Omit or use an empty list where allowed to suppress those mentions."),
+    priority: z.enum(COMPONENT_ANNOUNCEMENT_PRIORITIES).describe("Choose the announcement priority used by the bundled template."),
     template: z.literal("announcement"),
   }),
   z.strictObject({
     impact: componentTemplateTextSchema(
       "incident impact",
       COMPONENT_TEMPLATE_LIMITS.incidentImpactCharacters,
-    ).optional(),
+    ).optional().describe("Optional summary of who or what the incident affects."),
     nextUpdate: componentTemplateTextSchema(
       "incident next update",
       COMPONENT_TEMPLATE_LIMITS.incidentNextUpdateCharacters,
       true,
-    ).optional(),
-    notifyUserIds: componentNotificationUserIdsSchema,
-    status: z.enum(COMPONENT_INCIDENT_STATUSES),
+    ).optional().describe("Optional text announcing when the next status update is expected."),
+    notifyUserIds: componentNotificationUserIdsSchema.describe("Exact IDs allowed to notify through explicit user mentions. Omit or use an empty list where allowed to suppress those mentions."),
+    status: z.enum(COMPONENT_INCIDENT_STATUSES).describe("Choose the incident state displayed in the status card."),
     summary: componentTemplateTextSchema(
       "incident summary",
       COMPONENT_TEMPLATE_LIMITS.incidentSummaryCharacters,
-    ),
+    ).describe("Short incident summary displayed in the status card."),
     template: z.literal("incident-status"),
-    title: componentTemplateHeadlineSchema,
+    title: componentTemplateHeadlineSchema.describe("Title displayed on the incident status card."),
   }),
   z.strictObject({
-    notifyUserIds: componentNotificationUserIdsSchema,
-    options: componentTemplatePollOptionsSchema,
+    notifyUserIds: componentNotificationUserIdsSchema.describe("Exact IDs allowed to notify through explicit user mentions. Omit or use an empty list where allowed to suppress those mentions."),
+    options: componentTemplatePollOptionsSchema.describe("Ordered poll result options shown in the card."),
     question: componentTemplateTextSchema(
       "poll question",
       COMPONENT_TEMPLATE_LIMITS.pollQuestionCharacters,
       true,
-    ),
+    ).describe("Question shown to voters on the new poll."),
     template: z.literal("poll-results"),
   }),
   z.strictObject({
-    changes: componentTemplateItemsSchema,
-    cta: componentTemplateCtaSchema.optional(),
-    notifyUserIds: componentNotificationUserIdsSchema,
+    changes: componentTemplateItemsSchema.describe("Ordered list of release changes to show in the card."),
+    cta: componentTemplateCtaSchema.optional().describe("Optional link button with a label and HTTPS destination. Publication checks the origin separately."),
+    notifyUserIds: componentNotificationUserIdsSchema.describe("Exact IDs allowed to notify through explicit user mentions. Omit or use an empty list where allowed to suppress those mentions."),
     releaseName: componentTemplateTextSchema(
       "release name",
       COMPONENT_TEMPLATE_LIMITS.releaseNameCharacters,
       true,
-    ),
+    ).describe("Release title displayed on the release notes card."),
     summary: componentTemplateTextSchema(
       "release summary",
       COMPONENT_TEMPLATE_LIMITS.summaryCharacters,
-    ),
+    ).describe("Short incident summary displayed in the status card."),
     template: z.literal("release-notes"),
   }),
   z.strictObject({
-    headline: componentTemplateHeadlineSchema,
+    headline: componentTemplateHeadlineSchema.describe("Headline shown at the top of the card."),
     introduction: componentTemplateTextSchema(
       "welcome introduction",
       COMPONENT_TEMPLATE_LIMITS.summaryCharacters,
-    ),
-    notifyUserIds: componentNotificationUserIdsSchema,
-    steps: componentTemplateItemsSchema,
+    ).describe("Introductory text displayed on the welcome card."),
+    notifyUserIds: componentNotificationUserIdsSchema.describe("Exact IDs allowed to notify through explicit user mentions. Omit or use an empty list where allowed to suppress those mentions."),
+    steps: componentTemplateItemsSchema.describe("Ordered instructions shown on the welcome card."),
     template: z.literal("welcome-card"),
   }),
 ])
@@ -2272,25 +2274,25 @@ const componentMessageCreateFields = {
   action: z.literal("create"),
   channelId: positiveSnowflakeSchema
     .describe("Exact separately allowlisted interaction channel or active thread ID"),
-  components: componentLayoutSchema,
-  notifyReplyAuthor: z.boolean().default(false),
-  notifyUserIds: componentNotificationUserIdsSchema,
-  operationKey: componentMessageOperationKeySchema,
-  replyToMessageId: positiveSnowflakeSchema.optional(),
+  components: componentLayoutSchema.describe("Ordered typed component layout. Use only nodes supported by the selected tool and layout format."),
+  notifyReplyAuthor: z.boolean().default(false).describe("Request a notification for the author of the exact reply target. Omit for an ordinary message."),
+  notifyUserIds: componentNotificationUserIdsSchema.describe("Exact IDs allowed to notify through explicit user mentions. Omit or use an empty list where allowed to suppress those mentions."),
+  operationKey: componentMessageOperationKeySchema.describe("Unique key for this operation. Retain it unchanged across planning, execution, and any supported verification."),
+  replyToMessageId: positiveSnowflakeSchema.optional().describe("Exact ID of the message to reply to in the selected channel."),
 }
 const componentMessageEditFields = {
   action: z.literal("edit"),
   channelId: positiveSnowflakeSchema
     .describe("Exact separately allowlisted interaction channel or active thread ID"),
-  components: componentLayoutSchema,
+  components: componentLayoutSchema.describe("Ordered typed component layout. Use only nodes supported by the selected tool and layout format."),
   messageId: positiveSnowflakeSchema
     .describe("Exact bot-owned default message that already uses Components V2"),
-  notifyUserIds: componentNotificationUserIdsSchema,
-  operationKey: componentMessageOperationKeySchema,
+  notifyUserIds: componentNotificationUserIdsSchema.describe("Exact IDs allowed to notify through explicit user mentions. Omit or use an empty list where allowed to suppress those mentions."),
+  operationKey: componentMessageOperationKeySchema.describe("Unique key for this operation. Retain it unchanged across planning, execution, and any supported verification."),
 }
 const legacyComponentLayoutPreviewInputSchema = z.strictObject({
-  components: componentLayoutSchema,
-  notifyUserIds: componentNotificationUserIdsSchema,
+  components: componentLayoutSchema.describe("Ordered typed component layout. Use only nodes supported by the selected tool and layout format."),
+  notifyUserIds: componentNotificationUserIdsSchema.describe("Exact IDs allowed to notify through explicit user mentions. Omit or use an empty list where allowed to suppress those mentions."),
 })
 const componentLayoutPreviewInputSchema = z.union([legacyComponentLayoutPreviewInputSchema, componentMediaPreviewInputSchema])
 const legacyComponentMessagePlanInputSchema = z.discriminatedUnion("action", [
@@ -2301,11 +2303,11 @@ const componentMessagePlanInputSchema = z.union([legacyComponentMessagePlanInput
 const legacyComponentMessageExecuteInputSchema = z.discriminatedUnion("action", [
   z.strictObject({
     ...componentMessageCreateFields,
-    planDigest: z.string().regex(REVIEWED_PLAN_DIGEST_PATTERN).optional(),
+    planDigest: reviewedPlanDigestInputSchema,
   }),
   z.strictObject({
     ...componentMessageEditFields,
-    planDigest: z.string().regex(REVIEWED_PLAN_DIGEST_PATTERN).optional(),
+    planDigest: reviewedPlanDigestInputSchema,
   }),
 ])
 const componentMessageExecuteInputSchema = z.union([legacyComponentMessageExecuteInputSchema, componentMediaExecuteInputSchema])
@@ -2360,12 +2362,12 @@ const embedMessageCreateFields = {
   delivery: z.literal("silent").optional().describe("CREATE only: request fixed silent delivery; push and desktop suppression is requested, badges may remain, actual client effects are unverified"),
   channelId: positiveSnowflakeSchema
     .describe("Exact separately allowlisted embed-message channel or active thread ID"),
-  content: messageContentSchema.optional(),
-  embeds: embedLayoutSchema,
-  notifyReplyAuthor: z.boolean().default(false),
-  notifyUserIds: componentNotificationUserIdsSchema,
+  content: messageContentSchema.optional().describe("Plain-text caption. In rich edit mode, omit to preserve it or supply an empty string to clear it."),
+  embeds: embedLayoutSchema.describe("Ordered typed embed layout for the selected presentation."),
+  notifyReplyAuthor: z.boolean().default(false).describe("Request a notification for the author of the exact reply target. Omit for an ordinary message."),
+  notifyUserIds: componentNotificationUserIdsSchema.describe("Exact IDs allowed to notify through explicit user mentions. Omit or use an empty list where allowed to suppress those mentions."),
   operationKey: embedMessageOperationKeySchema,
-  replyToMessageId: positiveSnowflakeSchema.optional(),
+  replyToMessageId: positiveSnowflakeSchema.optional().describe("Exact ID of the message to reply to in the selected channel."),
 }
 const embedMessageEditFields = {
   action: z.literal("edit"),
@@ -2373,16 +2375,16 @@ const embedMessageEditFields = {
     .describe("Exact separately allowlisted embed-message channel or active thread ID"),
   content: messageContentSchema.optional()
     .describe("Optional replacement plain content; omit to clear existing plain content"),
-  embeds: embedLayoutSchema,
+  embeds: embedLayoutSchema.describe("Ordered typed embed layout for the selected presentation."),
   messageId: positiveSnowflakeSchema
     .describe("Exact unpinned bot-owned default static embed message"),
-  notifyUserIds: componentNotificationUserIdsSchema,
+  notifyUserIds: componentNotificationUserIdsSchema.describe("Exact IDs allowed to notify through explicit user mentions. Omit or use an empty list where allowed to suppress those mentions."),
   operationKey: embedMessageOperationKeySchema,
 }
 const embedMessagePreviewInputSchema = z.strictObject({
-  content: messageContentSchema.optional(),
-  embeds: embedLayoutSchema,
-  notifyUserIds: componentNotificationUserIdsSchema,
+  content: messageContentSchema.optional().describe("Optional plain-text portion of the message to preview."),
+  embeds: embedLayoutSchema.describe("Ordered static embeds to validate locally."),
+  notifyUserIds: componentNotificationUserIdsSchema.describe("Exact IDs allowed to notify through explicit user mentions. Omit or use an empty list where allowed to suppress those mentions."),
 })
 const guildRichEmbedUrlInputSchema = z.string().min(1).max(GUILD_RICH_EMBED_LIMITS.urlCharacters)
 const guildRichEmbedInputSchema = staticEmbedSchema.extend({ titleUrl: guildRichEmbedUrlInputSchema.optional(), authorUrl: guildRichEmbedUrlInputSchema.optional(), authorIconUrl: guildRichEmbedUrlInputSchema.optional(), imageUrl: guildRichEmbedUrlInputSchema.optional(), thumbnailUrl: guildRichEmbedUrlInputSchema.optional(), footerIconUrl: guildRichEmbedUrlInputSchema.optional() })
@@ -2394,10 +2396,10 @@ const guildRuntimeEmbedInputSchema = guildRichEmbedInputSchema.omit({ timestamp:
 const guildRuntimeEmbedLayoutInputSchema = z.array(z.union([guildRichEmbedInputSchema, guildRuntimeEmbedInputSchema])).min(1).max(GUILD_RICH_EMBED_LIMITS.embeds).superRefine((embeds, context) => {
   try { normalizeGuildRuntimeEmbedLayout(embeds) } catch { context.addIssue({ code: "custom", message: "Guild runtime embed layout is invalid or unavailable" }) }
 }).meta({ contains: { type: "object", required: ["timestampMode"], properties: { timestampMode: { const: "execution-now" } } } })
-const guildRichEmbedCreateFields = { ...embedMessageCreateFields, embedFormat: z.literal("rich"), content: z.string().max(DISCORD_LIMITS.messageContentCharacters).optional(), embeds: guildRichEmbedLayoutInputSchema }
-const guildRichEmbedEditFields = { ...embedMessageEditFields, embedFormat: z.literal("rich"), content: z.string().max(DISCORD_LIMITS.messageContentCharacters).optional(), embeds: guildRichEmbedLayoutInputSchema }
-const guildRuntimeEmbedCreateFields = { ...guildRichEmbedCreateFields, embedFormat: z.literal(GUILD_RUNTIME_EMBED_FORMAT), embeds: guildRuntimeEmbedLayoutInputSchema }
-const guildRuntimeEmbedEditFields = { ...guildRichEmbedEditFields, embedFormat: z.literal(GUILD_RUNTIME_EMBED_FORMAT), embeds: guildRuntimeEmbedLayoutInputSchema }
+const guildRichEmbedCreateFields = { ...embedMessageCreateFields, embedFormat: z.literal("rich").describe("Use the rich embed format to review link and image destinations."), content: z.string().max(DISCORD_LIMITS.messageContentCharacters).optional().describe("Plain-text caption. In rich edit mode, omit to preserve it or supply an empty string to clear it."), embeds: guildRichEmbedLayoutInputSchema.describe("Ordered typed embed layout for the selected presentation.") }
+const guildRichEmbedEditFields = { ...embedMessageEditFields, embedFormat: z.literal("rich").describe("Use the rich embed format to review link and image destinations."), content: z.string().max(DISCORD_LIMITS.messageContentCharacters).optional().describe("Plain-text caption. In rich edit mode, omit to preserve it or supply an empty string to clear it."), embeds: guildRichEmbedLayoutInputSchema.describe("Ordered typed embed layout for the selected presentation.") }
+const guildRuntimeEmbedCreateFields = { ...guildRichEmbedCreateFields, embedFormat: z.literal(GUILD_RUNTIME_EMBED_FORMAT).describe("Select the extended embed layout and review rules for this request."), embeds: guildRuntimeEmbedLayoutInputSchema.describe("Ordered typed embed layout for the selected presentation.") }
+const guildRuntimeEmbedEditFields = { ...guildRichEmbedEditFields, embedFormat: z.literal(GUILD_RUNTIME_EMBED_FORMAT).describe("Select the extended embed layout and review rules for this request."), embeds: guildRuntimeEmbedLayoutInputSchema.describe("Ordered typed embed layout for the selected presentation.") }
 const embedMessagePlanInputSchema = z.union([
   z.strictObject(embedMessageCreateFields),
   z.strictObject(embedMessageEditFields),
@@ -2409,16 +2411,16 @@ const embedMessagePlanInputSchema = z.union([
 const embedMessageExecuteInputSchema = z.union([
   z.strictObject({
     ...embedMessageCreateFields,
-    planDigest: z.string().regex(REVIEWED_PLAN_DIGEST_PATTERN).optional(),
+    planDigest: reviewedPlanDigestInputSchema,
   }),
   z.strictObject({
     ...embedMessageEditFields,
-    planDigest: z.string().regex(REVIEWED_PLAN_DIGEST_PATTERN).optional(),
+    planDigest: reviewedPlanDigestInputSchema,
   }),
-  z.strictObject({ ...guildRichEmbedCreateFields, planDigest: z.string().regex(REVIEWED_PLAN_DIGEST_PATTERN).optional() }),
-  z.strictObject({ ...guildRichEmbedEditFields, planDigest: z.string().regex(REVIEWED_PLAN_DIGEST_PATTERN).optional() }),
-  z.strictObject({ ...guildRuntimeEmbedCreateFields, planDigest: z.string().regex(REVIEWED_PLAN_DIGEST_PATTERN).optional() }),
-  z.strictObject({ ...guildRuntimeEmbedEditFields, planDigest: z.string().regex(REVIEWED_PLAN_DIGEST_PATTERN).optional() }),
+  z.strictObject({ ...guildRichEmbedCreateFields, planDigest: reviewedPlanDigestInputSchema }),
+  z.strictObject({ ...guildRichEmbedEditFields, planDigest: reviewedPlanDigestInputSchema }),
+  z.strictObject({ ...guildRuntimeEmbedCreateFields, planDigest: reviewedPlanDigestInputSchema }),
+  z.strictObject({ ...guildRuntimeEmbedEditFields, planDigest: reviewedPlanDigestInputSchema }),
 ])
 function guildRuntimePrivateEmbedMcpInput<Schema extends ZodType>(schema: Schema) {
   return {
@@ -2468,19 +2470,19 @@ const attachmentPathSchema = z.string()
     message: "filePath must be one exact absolute path without surrounding whitespace or NUL",
   })
 const attachmentMessageFields = {
-  channelId: snowflakeSchema,
-  content: messageContentSchema.optional(),
-  description: attachmentDescriptionSchema.optional(),
-  filePath: attachmentPathSchema,
-  filename: attachmentFilenameSchema.optional(),
-  notifyReplyAuthor: z.boolean().default(false),
-  notifyUserIds: notificationUserIdsSchema,
+  channelId: snowflakeSchema.describe("Exact Discord channel ID as a decimal string. The channel must be in scope for this operation."),
+  content: messageContentSchema.optional().describe("Optional caption to publish with the owned file or files."),
+  description: attachmentDescriptionSchema.optional().describe("Optional user-facing description for the uploaded attachment."),
+  filePath: attachmentPathSchema.describe("Absolute path to the owned local file under the configured root for this operation."),
+  filename: attachmentFilenameSchema.optional().describe("Optional basename to display for the uploaded attachment."),
+  notifyReplyAuthor: z.boolean().default(false).describe("Request a notification for the author of the exact reply target. Omit for an ordinary message."),
+  notifyUserIds: notificationUserIdsSchema.describe("Exact IDs allowed to notify through explicit user mentions. Omit or use an empty list where allowed to suppress those mentions."),
   operationKey: z.string()
     .min(CONNECTOR_LIMITS.idempotencyKeyMinimumCharacters)
     .max(CONNECTOR_LIMITS.idempotencyKeyCharacters)
     .regex(IDEMPOTENCY_KEY_PATTERN)
     .describe("Unique one-shot operation key; keep unchanged through review and never reuse after reservation"),
-  replyToMessageId: snowflakeSchema.optional(),
+  replyToMessageId: snowflakeSchema.optional().describe("Exact ID of the message to reply to in the selected channel."),
 }
 function attachmentMessageRules(
   input: {
@@ -2498,17 +2500,17 @@ function attachmentMessageRules(
   }
 }
 const channelFilePublicationFields = {
-  channelId: positiveSnowflakeSchema,
-  embeds: guildRichEmbedLayoutInputSchema.optional(),
-  content: z.string().max(DISCORD_LIMITS.messageContentCharacters).optional(),
+  channelId: positiveSnowflakeSchema.describe("Exact Discord channel ID as a decimal string. The channel must be in scope for this operation."),
+  embeds: guildRichEmbedLayoutInputSchema.optional().describe("Ordered typed embed layout for the selected presentation."),
+  content: z.string().max(DISCORD_LIMITS.messageContentCharacters).optional().describe("Optional caption to publish with the owned file or files."),
   files: z.array(z.strictObject({
     description: attachmentDescriptionSchema.optional(),
     filePath: attachmentPathSchema,
     filename: attachmentFilenameSchema.optional(),
-  })).min(1).max(DISCORD_LIMITS.channelMessageFiles),
-  replyToMessageId: positiveSnowflakeSchema.optional(),
-  notifyReplyAuthor: z.boolean().optional(),
-  notifyUserIds: componentNotificationUserIdsSchema.optional(),
+  })).min(1).max(DISCORD_LIMITS.channelMessageFiles).describe("Ordered declarations for owned local files to include with the message."),
+  replyToMessageId: positiveSnowflakeSchema.optional().describe("Exact ID of the message to reply to in the selected channel."),
+  notifyReplyAuthor: z.boolean().optional().describe("Request a notification for the author of the exact reply target. Omit for an ordinary message."),
+  notifyUserIds: componentNotificationUserIdsSchema.optional().describe("Exact IDs allowed to notify through explicit user mentions. Omit or use an empty list where allowed to suppress those mentions."),
   operationKey: attachmentMessageFields.operationKey,
 }
 const inlineUploadSelectionFields = {
@@ -2517,7 +2519,7 @@ const inlineUploadSelectionFields = {
 }
 const channelFileInlineImageFields = {
   ...channelFilePublicationFields,
-  embeds: guildRichEmbedLayoutInputSchema,
+  embeds: guildRichEmbedLayoutInputSchema.describe("Ordered typed embed layout for the selected presentation."),
   inlineImage: z.strictObject(inlineUploadSelectionFields).describe("Display this exact selected upload in the zero-based authored embed without an imageUrl"),
 }
 const embedInlineUploadInputSchema = z.array(z.strictObject({
@@ -2527,7 +2529,7 @@ const embedInlineUploadInputSchema = z.array(z.strictObject({
   .describe("Bind each selected upload to an unused main image, thumbnail, author icon, or footer icon position")
 const channelFileInlineUploadFields = {
   ...channelFilePublicationFields,
-  embeds: guildRichEmbedLayoutInputSchema,
+  embeds: guildRichEmbedLayoutInputSchema.describe("Ordered typed embed layout for the selected presentation."),
   inlineUploads: embedInlineUploadInputSchema,
 }
 const attachmentMessagePlanInputSchema = z.union([
@@ -2539,71 +2541,71 @@ const attachmentMessagePlanInputSchema = z.union([
 const attachmentMessageExecuteInputSchema = z.union([
   z.strictObject({
     ...channelFilePublicationFields,
-    planDigest: z.string().regex(REVIEWED_PLAN_DIGEST_PATTERN).optional(),
+    planDigest: reviewedPlanDigestInputSchema,
   }),
   z.strictObject({
     ...channelFileInlineImageFields,
-    planDigest: z.string().regex(REVIEWED_PLAN_DIGEST_PATTERN).optional(),
+    planDigest: reviewedPlanDigestInputSchema,
   }),
   z.strictObject({
     ...channelFileInlineUploadFields,
-    planDigest: z.string().regex(REVIEWED_PLAN_DIGEST_PATTERN).optional(),
+    planDigest: reviewedPlanDigestInputSchema,
   }),
   z.strictObject({
     ...attachmentMessageFields,
-    planDigest: z.string().regex(REVIEWED_PLAN_DIGEST_PATTERN).optional(),
+    planDigest: reviewedPlanDigestInputSchema,
   }).superRefine(attachmentMessageRules),
 ])
 class CapturedMessageAttachmentEditExecutionError extends Error {
   constructor(readonly result: MessageAttachmentEditMcpFailure) { super("Discord attachment edit did not finish with complete outcome recording"); this.name = "MessageAttachmentEditExecutionError" }
 }
 const messageAttachmentEditFields = {
-  channelId: positiveSnowflakeSchema,
-  messageId: positiveSnowflakeSchema,
+  channelId: positiveSnowflakeSchema.describe("Exact Discord channel ID as a decimal string. The channel must be in scope for this operation."),
+  messageId: positiveSnowflakeSchema.describe("Exact Discord message ID as a decimal string in the selected channel or thread."),
   attachments: z.array(z.discriminatedUnion("kind", [
     z.strictObject({ kind: z.literal("retain"), attachmentId: positiveSnowflakeSchema }),
     z.strictObject({ kind: z.literal("upload"), filePath: attachmentPathSchema, filename: attachmentFilenameSchema.optional(), description: attachmentDescriptionSchema.optional() }),
-  ])).max(DISCORD_LIMITS.channelMessageFiles),
-  content: z.string().max(DISCORD_LIMITS.messageContentCharacters).optional(),
+  ])).max(DISCORD_LIMITS.channelMessageFiles).describe("Complete desired attachment set. Include the existing attachments to retain and any owned local uploads to add."),
+  content: z.string().max(DISCORD_LIMITS.messageContentCharacters).optional().describe("Optional replacement text. Omit when the reviewed attachment edit should preserve the message text."),
   presentation: z.discriminatedUnion("kind", [
     z.strictObject({ kind: z.literal("preserve") }),
     z.strictObject({ kind: z.literal("clear") }),
     z.strictObject({ kind: z.literal("replace"), embeds: guildRichEmbedLayoutInputSchema, inlineUploads: embedInlineUploadInputSchema.optional() }),
-  ]).optional(),
+  ]).optional().describe("Select attachment-only editing or an explicitly modeled embed presentation."),
   operationKey: attachmentMessageFields.operationKey,
 }
 const webhookCompositionRouteFields = {
-  guildId: positiveSnowflakeSchema,
+  guildId: positiveSnowflakeSchema.describe("Exact Discord server ID as a decimal string. The guild must be in scope for this operation."),
   channelId: positiveSnowflakeSchema.describe("Exact channel owning the Incoming webhook"),
-  webhookId: positiveSnowflakeSchema,
+  webhookId: positiveSnowflakeSchema.describe("Exact Discord webhook ID as a decimal string."),
   threadId: positiveSnowflakeSchema.optional().describe("Exact active thread under the webhook channel"),
   operationKey: attachmentMessageFields.operationKey,
-  content: z.string().max(DISCORD_LIMITS.messageContentCharacters).optional(),
+  content: z.string().max(DISCORD_LIMITS.messageContentCharacters).optional().describe("Optional plaintext beside the selected classic presentation. Components V2 uses the separate layout field."),
   components: z.array(z.discriminatedUnion("kind", [
     z.strictObject({ kind: z.literal("text"), content: z.string().min(1) }),
     z.strictObject({ kind: z.literal("separator"), divider: z.boolean().optional(),
       spacing: z.enum(["small", "large"]).optional() }),
-  ])).min(1).max(COMPONENT_LAYOUT_LIMITS.components).optional(),
+  ])).min(1).max(COMPONENT_LAYOUT_LIMITS.components).optional().describe("Ordered typed component layout. Use only nodes supported by the selected tool and layout format."),
 }
 const webhookCompositionSendFields = {
   ...webhookCompositionRouteFields,
   action: z.literal("send"),
-  embeds: guildRichEmbedLayoutInputSchema.optional(),
+  embeds: guildRichEmbedLayoutInputSchema.optional().describe("Ordered typed embed layout for the selected presentation."),
   inlineUploads: embedInlineUploadInputSchema.optional(),
-  files: channelFilePublicationFields.files.optional(),
-  username: z.string().min(1).max(WEBHOOK_COMPOSITION_USERNAME_CHARACTERS).optional(),
+  files: channelFilePublicationFields.files.optional().describe("Ordered declarations for owned local files to include with the message."),
+  username: z.string().min(1).max(WEBHOOK_COMPOSITION_USERNAME_CHARACTERS).optional().describe("Optional display-name override for this webhook send."),
   poll: z.strictObject({
     question: pollCreationFields.question,
     durationHours: pollCreationFields.durationHours,
     allowMultiselect: pollCreationFields.allowMultiselect,
     answers: z.array(z.strictObject({ text: pollAnswerSchema.shape.text, emoji: pollAnswerSchema.shape.emoji }))
       .min(POLL_LIMITS.answersMinimum).max(POLL_LIMITS.answers),
-  }).optional(),
+  }).optional().describe("Optional native poll for a new webhook message."),
 }
 const webhookCompositionEditFields = {
   ...webhookCompositionRouteFields,
   action: z.literal("edit"),
-  messageId: positiveSnowflakeSchema,
+  messageId: positiveSnowflakeSchema.describe("Exact Discord message ID as a decimal string in the selected channel or thread."),
   attachments: messageAttachmentEditFields.attachments.optional(),
   presentation: messageAttachmentEditFields.presentation,
 }
@@ -2611,8 +2613,8 @@ const webhookCompositionPlanSchema = z.discriminatedUnion("action", [
   z.strictObject(webhookCompositionSendFields), z.strictObject(webhookCompositionEditFields),
 ])
 const webhookCompositionExecuteSchema = z.discriminatedUnion("action", [
-  z.strictObject({ ...webhookCompositionSendFields, planDigest: z.string().regex(REVIEWED_PLAN_DIGEST_PATTERN).optional() }),
-  z.strictObject({ ...webhookCompositionEditFields, planDigest: z.string().regex(REVIEWED_PLAN_DIGEST_PATTERN).optional() }),
+  z.strictObject({ ...webhookCompositionSendFields, planDigest: reviewedPlanDigestInputSchema }),
+  z.strictObject({ ...webhookCompositionEditFields, planDigest: reviewedPlanDigestInputSchema }),
 ])
 const webhookCompositionStateSchema = z.strictObject({
   action: z.literal("webhook-composition"),
@@ -2626,7 +2628,7 @@ const webhookCompositionConfirmationSchema = {
   required: ["approve"],
 }
 const messageAttachmentEditPlanInputSchema = z.strictObject(messageAttachmentEditFields)
-const messageAttachmentEditExecuteInputSchema = z.strictObject({ ...messageAttachmentEditFields, planDigest: z.string().regex(REVIEWED_PLAN_DIGEST_PATTERN).optional() })
+const messageAttachmentEditExecuteInputSchema = z.strictObject({ ...messageAttachmentEditFields, planDigest: reviewedPlanDigestInputSchema })
 const messageAttachmentEditRequestStateSchema = z.strictObject({
   action: z.literal("message-attachment-edit"),
   requestDigest: z.string().regex(REVIEWED_PLAN_DIGEST_PATTERN),
@@ -2680,6 +2682,7 @@ const auditReasonSchema = z.string()
   }, {
     message: `auditReason must be non-blank and fit ${DISCORD_LIMITS.auditReasonEncodedCharacters} URL-encoded characters`,
   })
+  .describe("Short nonblank reason shown during review. It must fit the URL-encoded Discord audit reason limit.")
 const deletionFields = {
   auditReason: auditReasonSchema.describe("Reason sent only in Discord's audit-log header and never persisted locally"),
   channelId: positiveSnowflakeSchema.describe("Exact separately allowlisted Discord channel or thread ID"),
@@ -2693,7 +2696,7 @@ const deletionFields = {
 const deletionPlanInputSchema = z.strictObject(deletionFields)
 const deleteInputSchema = z.strictObject({
   ...deletionFields,
-  planDigest: z.string().regex(REVIEWED_PLAN_DIGEST_PATTERN).optional(),
+  planDigest: reviewedPlanDigestInputSchema,
 })
 const reactionModerationCommonFields = {
   auditReason: auditReasonSchema
@@ -2709,17 +2712,17 @@ const reactionModerationCommonFields = {
 }
 const reactionModerationAllFields = {
   ...reactionModerationCommonFields,
-  scope: z.literal("all"),
+  scope: z.literal("all").describe("Remove all reactions from the exact message. The affected users are not individually known."),
 }
 const reactionModerationEmojiFields = {
   ...reactionModerationCommonFields,
   emoji: reactionEmojiInputSchema,
-  scope: z.literal("emoji"),
+  scope: z.literal("emoji").describe("Remove all normal and burst reactions for the selected emoji. The affected users are not individually known."),
 }
 const reactionModerationUserFields = {
   ...reactionModerationCommonFields,
   emoji: reactionEmojiInputSchema,
-  scope: z.literal("user"),
+  scope: z.literal("user").describe("Remove one exact user's normal reaction for the selected emoji."),
   userId: positiveSnowflakeSchema.describe("Exact non-protected Discord user ID"),
 }
 const reactionModerationPlanInputSchema = z.discriminatedUnion("scope", [
@@ -2730,22 +2733,22 @@ const reactionModerationPlanInputSchema = z.discriminatedUnion("scope", [
 const reactionModerationExecuteInputSchema = z.discriminatedUnion("scope", [
   z.strictObject({
     ...reactionModerationAllFields,
-    planDigest: z.string().regex(REVIEWED_PLAN_DIGEST_PATTERN).optional(),
+    planDigest: reviewedPlanDigestInputSchema,
   }),
   z.strictObject({
     ...reactionModerationEmojiFields,
-    planDigest: z.string().regex(REVIEWED_PLAN_DIGEST_PATTERN).optional(),
+    planDigest: reviewedPlanDigestInputSchema,
   }),
   z.strictObject({
     ...reactionModerationUserFields,
-    planDigest: z.string().regex(REVIEWED_PLAN_DIGEST_PATTERN).optional(),
+    planDigest: reviewedPlanDigestInputSchema,
   }),
 ])
 const messagePinFields = {
   auditReason: auditReasonSchema,
-  channelId: snowflakeSchema,
-  desiredState: z.enum(MESSAGE_PIN_STATES),
-  messageId: snowflakeSchema,
+  channelId: snowflakeSchema.describe("Exact Discord channel ID as a decimal string. The channel must be in scope for this operation."),
+  desiredState: z.enum(MESSAGE_PIN_STATES).describe("Desired pin state for the exact message."),
+  messageId: snowflakeSchema.describe("Exact Discord message ID as a decimal string in the selected channel or thread."),
   operationKey: z.string()
     .min(CONNECTOR_LIMITS.idempotencyKeyMinimumCharacters)
     .max(CONNECTOR_LIMITS.idempotencyKeyCharacters)
@@ -2755,7 +2758,7 @@ const messagePinFields = {
 const messagePinPlanInputSchema = z.strictObject(messagePinFields)
 const messagePinExecuteInputSchema = z.strictObject({
   ...messagePinFields,
-  planDigest: z.string().regex(REVIEWED_PLAN_DIGEST_PATTERN).optional(),
+  planDigest: reviewedPlanDigestInputSchema,
 })
 const announcementCrosspostFields = {
   channelId: snowflakeSchema.describe("Exact direct announcement-channel ID"),
@@ -2771,7 +2774,7 @@ const announcementCrosspostPlanInputSchema = z.strictObject(
 )
 const announcementCrosspostExecuteInputSchema = z.strictObject({
   ...announcementCrosspostFields,
-  planDigest: z.string().regex(REVIEWED_PLAN_DIGEST_PATTERN).optional(),
+  planDigest: reviewedPlanDigestInputSchema,
 })
 const messageForwardFields = {
   operationKey: z.string()
@@ -2786,7 +2789,7 @@ const messageForwardFields = {
 const messageForwardPlanInputSchema = z.strictObject(messageForwardFields)
 const messageForwardExecuteInputSchema = z.strictObject({
   ...messageForwardFields,
-  planDigest: z.string().regex(REVIEWED_PLAN_DIGEST_PATTERN).optional(),
+  planDigest: reviewedPlanDigestInputSchema,
 })
 const announcementSubscriptionCommonFields = {
   auditReason: auditReasonSchema,
@@ -2817,11 +2820,11 @@ const announcementSubscriptionPlanInputSchema = z.discriminatedUnion("action", [
 const announcementSubscriptionExecuteInputSchema = z.discriminatedUnion("action", [
   z.strictObject({
     ...announcementSubscribeFields,
-    planDigest: z.string().regex(REVIEWED_PLAN_DIGEST_PATTERN).optional(),
+    planDigest: reviewedPlanDigestInputSchema,
   }),
   z.strictObject({
     ...announcementUnsubscribeFields,
-    planDigest: z.string().regex(REVIEWED_PLAN_DIGEST_PATTERN).optional(),
+    planDigest: reviewedPlanDigestInputSchema,
   }),
 ])
 const announcementSubscriptionListInputSchema = z.strictObject({
@@ -2829,7 +2832,7 @@ const announcementSubscriptionListInputSchema = z.strictObject({
     .describe("Exact separately allowlisted announcement-subscription audit target channel ID"),
 })
 const nativeInteractionCommandFields = {
-  action: z.enum(NATIVE_INTERACTION_COMMAND_ACTIONS),
+  action: z.enum(NATIVE_INTERACTION_COMMAND_ACTIONS).describe("Install or remove the single connector-managed guild command."),
   guildId: positiveSnowflakeSchema.describe("Exact managed-command guild ID"),
   operationKey: z.string()
     .min(CONNECTOR_LIMITS.idempotencyKeyMinimumCharacters)
@@ -2842,7 +2845,7 @@ const nativeInteractionCommandPlanInputSchema = z.strictObject(
 )
 const nativeInteractionCommandExecuteInputSchema = z.strictObject({
   ...nativeInteractionCommandFields,
-  planDigest: z.string().regex(REVIEWED_PLAN_DIGEST_PATTERN).optional(),
+  planDigest: reviewedPlanDigestInputSchema,
 })
 function canonicalApplicationCommandTextSchema(
   maximum: number,
@@ -3056,14 +3059,14 @@ const guildApplicationCommandOperationKeySchema = z.string()
   .describe("Unique one-shot operation key; keep unchanged through review and never reuse after reservation")
 const guildApplicationCommandCreateFields = {
   action: z.literal("create"),
-  definition: guildApplicationCommandDefinitionSchema,
+  definition: guildApplicationCommandDefinitionSchema.describe("Complete typed command definition with localizations. Updates replace the existing definition of the same command type."),
   guildId: positiveSnowflakeSchema.describe("Exact separately allowlisted command guild ID"),
   operationKey: guildApplicationCommandOperationKeySchema,
 }
 const guildApplicationCommandUpdateFields = {
   action: z.literal("update"),
   commandId: positiveSnowflakeSchema.describe("Exact command ID from fresh audit or plan evidence"),
-  definition: guildApplicationCommandDefinitionSchema,
+  definition: guildApplicationCommandDefinitionSchema.describe("Complete typed command definition with localizations. Updates replace the existing definition of the same command type."),
   guildId: positiveSnowflakeSchema.describe("Exact separately allowlisted command guild ID"),
   operationKey: guildApplicationCommandOperationKeySchema,
 }
@@ -3083,15 +3086,15 @@ const guildApplicationCommandPlanInputSchema = z.discriminatedUnion("action", [
 const guildApplicationCommandExecuteInputSchema = z.discriminatedUnion("action", [
   z.strictObject({
     ...guildApplicationCommandCreateFields,
-    planDigest: z.string().regex(REVIEWED_PLAN_DIGEST_PATTERN).optional(),
+    planDigest: reviewedPlanDigestInputSchema,
   }),
   z.strictObject({
     ...guildApplicationCommandUpdateFields,
-    planDigest: z.string().regex(REVIEWED_PLAN_DIGEST_PATTERN).optional(),
+    planDigest: reviewedPlanDigestInputSchema,
   }),
   z.strictObject({
     ...guildApplicationCommandDeleteFields,
-    planDigest: z.string().regex(REVIEWED_PLAN_DIGEST_PATTERN).optional(),
+    planDigest: reviewedPlanDigestInputSchema,
   }),
 ])
 const globalApplicationCommandContextsSchema = z.array(
@@ -3156,7 +3159,7 @@ const globalApplicationCommandPermissionResetAcknowledgementSchema = z.literal(t
 const globalApplicationCommandCreateFields = {
   acknowledgeGlobalExposure: globalApplicationCommandExposureAcknowledgementSchema,
   action: z.literal("create"),
-  definition: globalApplicationCommandDefinitionSchema,
+  definition: globalApplicationCommandDefinitionSchema.describe("Complete typed command definition with localizations. Updates replace the existing definition of the same command type."),
   operationKey: guildApplicationCommandOperationKeySchema,
 }
 const globalApplicationCommandUpdateFields = {
@@ -3165,7 +3168,7 @@ const globalApplicationCommandUpdateFields = {
     globalApplicationCommandPermissionResetAcknowledgementSchema.optional(),
   action: z.literal("update"),
   commandId: positiveSnowflakeSchema.describe("Exact global command ID from fresh plan evidence"),
-  definition: globalApplicationCommandDefinitionSchema,
+  definition: globalApplicationCommandDefinitionSchema.describe("Complete typed command definition with localizations. Updates replace the existing definition of the same command type."),
   operationKey: guildApplicationCommandOperationKeySchema,
 }
 const globalApplicationCommandDeleteFields = {
@@ -3185,15 +3188,15 @@ const globalApplicationCommandPlanInputSchema = z.discriminatedUnion("action", [
 const globalApplicationCommandExecuteInputSchema = z.discriminatedUnion("action", [
   z.strictObject({
     ...globalApplicationCommandCreateFields,
-    planDigest: z.string().regex(REVIEWED_PLAN_DIGEST_PATTERN).optional(),
+    planDigest: reviewedPlanDigestInputSchema,
   }),
   z.strictObject({
     ...globalApplicationCommandUpdateFields,
-    planDigest: z.string().regex(REVIEWED_PLAN_DIGEST_PATTERN).optional(),
+    planDigest: reviewedPlanDigestInputSchema,
   }),
   z.strictObject({
     ...globalApplicationCommandDeleteFields,
-    planDigest: z.string().regex(REVIEWED_PLAN_DIGEST_PATTERN).optional(),
+    planDigest: reviewedPlanDigestInputSchema,
   }),
 ])
 const guildTemplateReferenceSchema = z.string()
@@ -3231,8 +3234,8 @@ const guildTemplateBaseFields = {
 const guildTemplateCreatePlanSchema = z.strictObject({
   ...guildTemplateBaseFields,
   action: z.literal("create"),
-  description: guildTemplateDescriptionSchema,
-  name: guildTemplateNameSchema,
+  description: guildTemplateDescriptionSchema.describe("Template description to set. Omit from an update to preserve the existing description."),
+  name: guildTemplateNameSchema.describe("Template name to set. Omit from an update to preserve the existing name."),
 })
 const guildTemplateDeletePlanSchema = z.strictObject({
   ...guildTemplateBaseFields,
@@ -3247,8 +3250,8 @@ const guildTemplateSynchronizePlanSchema = z.strictObject({
 const guildTemplateMetadataPlanSchema = z.strictObject({
   ...guildTemplateBaseFields,
   action: z.literal("update-metadata"),
-  description: guildTemplateDescriptionSchema.optional(),
-  name: guildTemplateNameSchema.optional(),
+  description: guildTemplateDescriptionSchema.optional().describe("Template description to set. Omit from an update to preserve the existing description."),
+  name: guildTemplateNameSchema.optional().describe("Template name to set. Omit from an update to preserve the existing name."),
   templateRef: guildTemplateReferenceSchema,
 }).refine(
   ({ description, name }) => description !== undefined || name !== undefined,
@@ -3261,7 +3264,7 @@ const guildTemplatePlanInputSchema = z.union([
   guildTemplateMetadataPlanSchema,
 ])
 const guildTemplatePlanDigestSchema = {
-  planDigest: z.string().regex(REVIEWED_PLAN_DIGEST_PATTERN).optional(),
+  planDigest: reviewedPlanDigestInputSchema,
 }
 const guildTemplateExecuteInputSchema = z.union([
   guildTemplateCreatePlanSchema.extend(guildTemplatePlanDigestSchema),
@@ -3271,8 +3274,8 @@ const guildTemplateExecuteInputSchema = z.union([
     ...guildTemplateBaseFields,
     ...guildTemplatePlanDigestSchema,
     action: z.literal("update-metadata"),
-    description: guildTemplateDescriptionSchema.optional(),
-    name: guildTemplateNameSchema.optional(),
+    description: guildTemplateDescriptionSchema.optional().describe("Template description to set. Omit from an update to preserve the existing description."),
+    name: guildTemplateNameSchema.optional().describe("Template name to set. Omit from an update to preserve the existing name."),
     templateRef: guildTemplateReferenceSchema,
   }).refine(
     ({ description, name }) => description !== undefined || name !== undefined,
@@ -3282,24 +3285,24 @@ const guildTemplateExecuteInputSchema = z.union([
 const nativeInteractionResponseInputSchema = z.strictObject({
   keepOpen: z.boolean().default(false)
     .describe("Keep the verified Interaction token private in-process behind one rotating bounded follow-up reference"),
-  reference: z.string().regex(/^iref_[a-f0-9]{32}$/),
+  reference: z.string().regex(/^iref_[a-f0-9]{32}$/).describe("Opaque pending reference returned by list_pending_discord_interactions. It is single use."),
   response: z.string()
     .min(1)
     .max(2_000)
     .refine((value) => Boolean(value.trim()) && !value.includes("\0"), {
       message: "response must be nonempty and contain no NUL characters",
-    }),
+    }).describe("Private plain-text initial response. Mentions are disabled."),
 })
 const nativeInteractionFollowupInputSchema = z.strictObject({
   keepOpen: z.boolean().default(false)
     .describe("Rotate a fresh process-local continuation reference after exact follow-up verification when allowance and lifetime remain"),
-  reference: z.string().regex(/^icref_[a-f0-9]{32}$/),
+  reference: z.string().regex(/^icref_[a-f0-9]{32}$/).describe("Current opaque reference returned by list_discord_interaction_continuations. It rotates after use."),
   response: z.string()
     .min(1)
     .max(2_000)
     .refine((value) => Boolean(value.trim()) && !value.includes("\0"), {
       message: "response must be nonempty and contain no NUL characters",
-    }),
+    }).describe("Private plain-text follow-up within the remaining allowance. Mentions are disabled."),
 })
 const channelWebhookInputSchema = z.strictObject({
   channelId: snowflakeSchema.describe("Exact webhook-audit channel ID"),
@@ -3324,7 +3327,7 @@ const webhookDeletionFields = {
 const webhookDeletionPlanInputSchema = z.strictObject(webhookDeletionFields)
 const webhookDeletionExecuteInputSchema = z.strictObject({
   ...webhookDeletionFields,
-  planDigest: z.string().regex(REVIEWED_PLAN_DIGEST_PATTERN).optional(),
+  planDigest: reviewedPlanDigestInputSchema,
 })
 const webhookNameSchema = z.string()
   .refine((value) => [...value].length >= 1, {
@@ -3362,8 +3365,8 @@ const webhookMessageNotificationUserIdsSchema = z.array(positiveSnowflakeSchema)
   )
   .default([])
 const webhookMessageSendFields = {
-  content: messageContentSchema,
-  notifyUserIds: webhookMessageNotificationUserIdsSchema,
+  content: messageContentSchema.describe("Plain-text body to publish through the stored webhook."),
+  notifyUserIds: webhookMessageNotificationUserIdsSchema.describe("Exact IDs allowed to notify through explicit user mentions. Omit or use an empty list where allowed to suppress those mentions."),
   operationKey: webhookOperationKeySchema,
   webhookId: positiveSnowflakeSchema.describe("Exact privately managed Incoming webhook ID"),
 }
@@ -3391,7 +3394,7 @@ const webhookMessageDeletionPlanInputSchema = z.strictObject(
 )
 const webhookMessageDeletionExecuteInputSchema = z.strictObject({
   ...webhookMessageDeletionFields,
-  planDigest: z.string().regex(REVIEWED_PLAN_DIGEST_PATTERN).optional(),
+  planDigest: reviewedPlanDigestInputSchema,
 })
 const webhookAvatarActionSchema = z.discriminatedUnion("action", [
   z.strictObject({ action: z.literal("set"), filePath: attachmentPathSchema.describe("Exact owned static JPEG, PNG or GIF below a dedicated webhook avatar root") }),
@@ -3405,7 +3408,7 @@ function webhookAvatarSelectionRules(input: { avatar?: z.infer<typeof webhookAva
   if (change && (input.name !== undefined || input.destinationChannelId !== undefined)) context.addIssue({ code: "custom", message: "Webhook avatar changes cannot be combined with rename or move", path: ["avatar"] })
 }
 const webhookCreationFields = {
-  avatar: webhookAvatarActionSchema.optional(),
+  avatar: webhookAvatarActionSchema.optional().describe("Set or clear the image with the supported owned local source. Omit to preserve an existing avatar."),
   auditReason: auditReasonSchema,
   channelId: positiveSnowflakeSchema.describe("Exact webhook-creation channel ID"),
   name: webhookNameSchema.describe("Exact default name for the new Incoming webhook"),
@@ -3414,10 +3417,10 @@ const webhookCreationFields = {
 const webhookCreationPlanInputSchema = z.strictObject(webhookCreationFields).superRefine((input, context) => webhookAvatarSelectionRules(input, context))
 const webhookCreationExecuteInputSchema = z.strictObject({
   ...webhookCreationFields,
-  planDigest: z.string().regex(REVIEWED_PLAN_DIGEST_PATTERN).optional(),
+  planDigest: reviewedPlanDigestInputSchema,
 }).superRefine((input, context) => webhookAvatarSelectionRules(input, context))
 const webhookChangeFields = {
-  avatar: webhookAvatarActionSchema.optional(),
+  avatar: webhookAvatarActionSchema.optional().describe("Set or clear the image with the supported owned local source. Omit to preserve an existing avatar."),
   auditReason: auditReasonSchema,
   channelId: positiveSnowflakeSchema.describe("Exact current webhook channel ID"),
   destinationChannelId: positiveSnowflakeSchema
@@ -3436,7 +3439,7 @@ function webhookChangeSelectionRules(input: { avatar?: z.infer<typeof webhookAva
 const webhookChangePlanInputSchema = z.strictObject(webhookChangeFields).superRefine(webhookChangeSelectionRules)
 const webhookChangeExecuteInputSchema = z.strictObject({
   ...webhookChangeFields,
-  planDigest: z.string().regex(REVIEWED_PLAN_DIGEST_PATTERN).optional(),
+  planDigest: reviewedPlanDigestInputSchema,
 }).superRefine(webhookChangeSelectionRules)
 const guildIntegrationInputSchema = z.strictObject({
   guildId: positiveSnowflakeSchema.describe("Exact integration-audit guild ID"),
@@ -3459,7 +3462,7 @@ const integrationDeletionFields = {
 const integrationDeletionPlanInputSchema = z.strictObject(integrationDeletionFields)
 const integrationDeletionExecuteInputSchema = z.strictObject({
   ...integrationDeletionFields,
-  planDigest: z.string().regex(REVIEWED_PLAN_DIGEST_PATTERN).optional(),
+  planDigest: reviewedPlanDigestInputSchema,
 })
 const guildDepartureFields = {
   acknowledgeAccessLoss: z.literal(true)
@@ -3486,7 +3489,7 @@ const guildDepartureFields = {
 const guildDeparturePlanInputSchema = z.strictObject(guildDepartureFields)
 const guildDepartureExecuteInputSchema = z.strictObject({
   ...guildDepartureFields,
-  planDigest: z.string().regex(REVIEWED_PLAN_DIGEST_PATTERN).optional(),
+  planDigest: reviewedPlanDigestInputSchema,
 })
 const inviteDeletionFields = {
   auditReason: auditReasonSchema,
@@ -3653,12 +3656,12 @@ const inviteCreationPlanInputSchema = z.strictObject(inviteCreationFields)
   .superRefine(validateInviteCreationRoleIntent)
 const inviteCreationExecuteInputSchema = z.strictObject({
   ...inviteCreationFields,
-  planDigest: z.string().regex(REVIEWED_PLAN_DIGEST_PATTERN).optional(),
+  planDigest: reviewedPlanDigestInputSchema,
 }).superRefine(validateInviteCreationRoleIntent)
 const inviteDeletionPlanInputSchema = z.strictObject(inviteDeletionFields)
 const inviteDeletionExecuteInputSchema = z.strictObject({
   ...inviteDeletionFields,
-  planDigest: z.string().regex(REVIEWED_PLAN_DIGEST_PATTERN).optional(),
+  planDigest: reviewedPlanDigestInputSchema,
 })
 const onboardingTitleSchema = z.string()
   .min(1)
@@ -3740,10 +3743,10 @@ const onboardingFields = {
     .max(ONBOARDING_LIMITS.defaultChannels)
     .refine((ids) => new Set(ids).size === ids.length, {
       message: "defaultChannelIds must be unique",
-    }),
-  enabled: z.boolean(),
+    }).describe("Complete desired set of exact default channel IDs for new members."),
+  enabled: z.boolean().describe("Whether onboarding should be active after replacement. Enabling requires a Community guild."),
   guildId: positiveSnowflakeSchema.describe("Exact onboarding-change guild ID"),
-  mode: z.enum(ONBOARDING_MODE_NAMES),
+  mode: z.enum(ONBOARDING_MODE_NAMES).describe("Select Discord default or advanced onboarding mode for the replacement."),
   operationKey: z.string()
     .min(CONNECTOR_LIMITS.idempotencyKeyMinimumCharacters)
     .max(CONNECTOR_LIMITS.idempotencyKeyCharacters)
@@ -3756,12 +3759,12 @@ const onboardingFields = {
         prompts.map((prompt) => prompt.title.normalize("NFC")),
       ).size === prompts.length,
       { message: "prompt titles must be unique after Unicode normalization" },
-    ),
+    ).describe("Complete desired ordered set of onboarding prompts. This replaces the previous set."),
 }
 const onboardingPlanInputSchema = z.strictObject(onboardingFields)
 const onboardingExecuteInputSchema = z.strictObject({
   ...onboardingFields,
-  planDigest: z.string().regex(REVIEWED_PLAN_DIGEST_PATTERN).optional(),
+  planDigest: reviewedPlanDigestInputSchema,
 })
 function welcomeScreenTextSchema(maximum: number, description: string) {
   return z.string()
@@ -3816,12 +3819,12 @@ const welcomeScreenFields = {
       (channels) => new Set(channels.map((channel) => channel.channelId)).size
         === channels.length,
       { message: "Welcome Screen channel IDs must be unique" },
-    ),
+    ).describe("Complete ordered Welcome Screen channel entries. Each channel must be visible to @everyone."),
   description: welcomeScreenTextSchema(
     WELCOME_SCREEN_LIMITS.descriptionCharacters,
     "Welcome Screen description",
-  ).nullable(),
-  enabled: z.boolean(),
+  ).nullable().describe("Desired Welcome Screen text or null to clear it."),
+  enabled: z.boolean().describe("Whether to show the Welcome Screen after replacement."),
   guildId: positiveSnowflakeSchema.describe("Exact Welcome Screen change guild ID"),
   operationKey: z.string()
     .min(CONNECTOR_LIMITS.idempotencyKeyMinimumCharacters)
@@ -3832,7 +3835,7 @@ const welcomeScreenFields = {
 const welcomeScreenPlanInputSchema = z.strictObject(welcomeScreenFields)
 const welcomeScreenExecuteInputSchema = z.strictObject({
   ...welcomeScreenFields,
-  planDigest: z.string().regex(REVIEWED_PLAN_DIGEST_PATTERN).optional(),
+  planDigest: reviewedPlanDigestInputSchema,
 })
 const widgetSettingsFields = {
   auditReason: auditReasonSchema,
@@ -3850,7 +3853,7 @@ const widgetSettingsFields = {
 const widgetSettingsPlanInputSchema = z.strictObject(widgetSettingsFields)
 const widgetSettingsExecuteInputSchema = z.strictObject({
   ...widgetSettingsFields,
-  planDigest: z.string().regex(REVIEWED_PLAN_DIGEST_PATTERN).optional(),
+  planDigest: reviewedPlanDigestInputSchema,
 })
 const guildSettingsFields = {
   afkChannelId: positiveSnowflakeSchema
@@ -3907,7 +3910,7 @@ const guildSettingsPlanInputSchema = z.strictObject(guildSettingsFields).refine(
 )
 const guildSettingsExecuteInputSchema = z.strictObject({
   ...guildSettingsFields,
-  planDigest: z.string().regex(REVIEWED_PLAN_DIGEST_PATTERN).optional(),
+  planDigest: reviewedPlanDigestInputSchema,
 }).refine(
   selectsGuildSettingsField,
   { message: "Select at least one guild setting to change" },
@@ -3943,7 +3946,7 @@ const guildIncidentPlanInputSchema = z.strictObject(guildIncidentFields).refine(
 )
 const guildIncidentExecuteInputSchema = z.strictObject({
   ...guildIncidentFields,
-  planDigest: z.string().regex(REVIEWED_PLAN_DIGEST_PATTERN).optional(),
+  planDigest: reviewedPlanDigestInputSchema,
 }).refine(
   selectsGuildIncidentField,
   { message: "Select at least one guild incident action to change" },
@@ -3999,7 +4002,7 @@ const guildProfilePlanInputSchema = z.strictObject(guildProfileFields).refine(
 )
 const guildProfileExecuteInputSchema = z.strictObject({
   ...guildProfileFields,
-  planDigest: z.string().regex(REVIEWED_PLAN_DIGEST_PATTERN).optional(),
+  planDigest: reviewedPlanDigestInputSchema,
 }).refine(
   selectsGuildProfileField,
   { message: "Select at least one guild profile field to change" },
@@ -4035,7 +4038,7 @@ const guildCommunityPlanInputSchema = z.strictObject(guildCommunityFields).refin
 )
 const guildCommunityExecuteInputSchema = z.strictObject({
   ...guildCommunityFields,
-  planDigest: z.string().regex(REVIEWED_PLAN_DIGEST_PATTERN).optional(),
+  planDigest: reviewedPlanDigestInputSchema,
 }).refine(
   (value) => value.rulesChannelId !== value.publicUpdatesChannelId,
   { message: "Rules and public-updates channels must be distinct" },
@@ -4051,20 +4054,20 @@ const applicationEmojiNameSchema = z.string()
   .regex(/^[A-Za-z0-9_]+$/u)
 const createApplicationEmojiInputSchema = z.strictObject({
   action: z.literal("create"),
-  filePath: attachmentPathSchema,
-  name: applicationEmojiNameSchema,
+  filePath: attachmentPathSchema.describe("Absolute path to the owned local file under the configured root for this operation."),
+  name: applicationEmojiNameSchema.describe("Application emoji name to assign."),
   operationKey: applicationEmojiOperationKeySchema,
 })
 const renameApplicationEmojiInputSchema = z.strictObject({
   action: z.literal("rename"),
-  emojiId: positiveSnowflakeSchema,
-  name: applicationEmojiNameSchema,
+  emojiId: positiveSnowflakeSchema.describe("Exact ID of the custom emoji."),
+  name: applicationEmojiNameSchema.describe("Application emoji name to assign."),
   operationKey: applicationEmojiOperationKeySchema,
 })
 const deleteApplicationEmojiInputSchema = z.strictObject({
-  acknowledgeGlobalImpact: z.literal(true),
+  acknowledgeGlobalImpact: z.literal(true).describe("Acknowledge that this command change applies application-wide across supported installation contexts."),
   action: z.literal("delete"),
-  emojiId: positiveSnowflakeSchema,
+  emojiId: positiveSnowflakeSchema.describe("Exact ID of the custom emoji."),
   operationKey: applicationEmojiOperationKeySchema,
 })
 const applicationEmojiPlanInputSchema = z.union([
@@ -4074,13 +4077,13 @@ const applicationEmojiPlanInputSchema = z.union([
 ])
 const applicationEmojiExecuteInputSchema = z.union([
   createApplicationEmojiInputSchema.extend({
-    planDigest: z.string().regex(REVIEWED_PLAN_DIGEST_PATTERN).optional(),
+    planDigest: reviewedPlanDigestInputSchema,
   }),
   renameApplicationEmojiInputSchema.extend({
-    planDigest: z.string().regex(REVIEWED_PLAN_DIGEST_PATTERN).optional(),
+    planDigest: reviewedPlanDigestInputSchema,
   }),
   deleteApplicationEmojiInputSchema.extend({
-    planDigest: z.string().regex(REVIEWED_PLAN_DIGEST_PATTERN).optional(),
+    planDigest: reviewedPlanDigestInputSchema,
   }),
 ])
 const applicationEntitlementOperationKeySchema = z.string()
@@ -4093,7 +4096,7 @@ const createApplicationTestEntitlementInputSchema = z.strictObject({
   auditReason: auditReasonSchema.describe(
     "Ephemeral local review reason bound to the plan but neither sent to Discord nor persisted",
   ),
-  beneficiary: applicationEntitlementBeneficiarySchema,
+  beneficiary: applicationEntitlementBeneficiarySchema.describe("Exact configured test beneficiary, selected as a guild or user."),
   operationKey: applicationEntitlementOperationKeySchema,
   skuId: positiveSnowflakeSchema
     .describe("Exact separately allowlisted current-application subscription SKU ID"),
@@ -4105,7 +4108,7 @@ const deleteApplicationTestEntitlementInputSchema = z.strictObject({
   auditReason: auditReasonSchema.describe(
     "Ephemeral local review reason bound to the plan but neither sent to Discord nor persisted",
   ),
-  beneficiary: applicationEntitlementBeneficiarySchema,
+  beneficiary: applicationEntitlementBeneficiarySchema.describe("Exact configured test beneficiary, selected as a guild or user."),
   creationOperationKey: applicationEntitlementOperationKeySchema
     .describe("Original one-shot key whose completed connector receipt proves creation"),
   entitlementId: positiveSnowflakeSchema
@@ -4120,10 +4123,10 @@ const applicationTestEntitlementPlanInputSchema = z.union([
 ])
 const applicationTestEntitlementExecuteInputSchema = z.union([
   createApplicationTestEntitlementInputSchema.extend({
-    planDigest: z.string().regex(REVIEWED_PLAN_DIGEST_PATTERN).optional(),
+    planDigest: reviewedPlanDigestInputSchema,
   }),
   deleteApplicationTestEntitlementInputSchema.extend({
-    planDigest: z.string().regex(REVIEWED_PLAN_DIGEST_PATTERN).optional(),
+    planDigest: reviewedPlanDigestInputSchema,
   }),
 ])
 const applicationEntitlementConsumptionFields = {
@@ -4150,7 +4153,7 @@ const applicationEntitlementConsumptionPlanInputSchema = z.strictObject(
 )
 const applicationEntitlementConsumptionExecuteInputSchema = z.strictObject({
   ...applicationEntitlementConsumptionFields,
-  planDigest: z.string().regex(REVIEWED_PLAN_DIGEST_PATTERN).optional(),
+  planDigest: reviewedPlanDigestInputSchema,
 })
 const APPLICATION_TAG_CONFIRMATION_KEY = "confirm_application_tag_change"
 const APPLICATION_TAG_STATE_ACTION = "application-tag-change"
@@ -4160,11 +4163,11 @@ const applicationTagArraySchema = z.array(z.string().max(APPLICATION_TAG_LIMITS.
 const applicationTagFields = {
   acknowledgeGlobalApplicationChange: z.literal(true).describe("Acknowledge complete global replacement, including empty clearance, for the pinned application"),
   tags: applicationTagArraySchema.describe("Complete exact descriptive tag membership; an empty array clears the known reported set. Ordering has no meaning"),
-  operationKey: z.string().min(CONNECTOR_LIMITS.idempotencyKeyMinimumCharacters).max(CONNECTOR_LIMITS.idempotencyKeyCharacters).regex(IDEMPOTENCY_KEY_PATTERN),
+  operationKey: z.string().min(CONNECTOR_LIMITS.idempotencyKeyMinimumCharacters).max(CONNECTOR_LIMITS.idempotencyKeyCharacters).regex(IDEMPOTENCY_KEY_PATTERN).describe("Unique key for this operation. Retain it unchanged across planning, execution, and any supported verification."),
   reviewReason: z.string().min(1).max(512).refine(value => !!value.trim() && !/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/u.test(value)).describe("Transient untrusted review rationale, never persisted or sent to Discord"),
 }
 const applicationTagPlanInputSchema = z.strictObject(applicationTagFields)
-const applicationTagExecuteInputSchema = z.strictObject({ ...applicationTagFields, planDigest: z.string().regex(REVIEWED_PLAN_DIGEST_PATTERN).optional() })
+const applicationTagExecuteInputSchema = z.strictObject({ ...applicationTagFields, planDigest: reviewedPlanDigestInputSchema })
 const applicationTagStateSchema = z.strictObject({ action: z.literal(APPLICATION_TAG_STATE_ACTION), requestDigest: z.string().regex(REVIEWED_PLAN_DIGEST_PATTERN), planDigest: z.string().regex(REVIEWED_PLAN_DIGEST_PATTERN) })
 const applicationTagAuditSchema = z.strictObject({ schemaVersion: z.literal(SCHEMA_VERSION), status: z.literal("ok"), applicationId: positiveSnowflakeSchema, botId: positiveSnowflakeSchema, tags: applicationTagArraySchema.nullable(), coverage: z.enum(["reported", "omitted"]), tagCount: z.number().int().min(0).max(APPLICATION_TAG_LIMITS.tagCount).nullable() })
 const applicationTagPlanSchema = z.strictObject({ schemaVersion: z.literal(SCHEMA_VERSION), status: z.enum(["planned", "already-current"]), applicationId: positiveSnowflakeSchema, botId: positiveSnowflakeSchema, acknowledgement: z.literal("global-application-change"), createdAt: z.iso.datetime({ offset: true }), current: applicationTagArraySchema, desired: applicationTagArraySchema, diff: z.strictObject({ added: z.number().int().min(0).max(APPLICATION_TAG_LIMITS.tagCount), removed: z.number().int().min(0).max(APPLICATION_TAG_LIMITS.tagCount), unchanged: z.number().int().min(0).max(APPLICATION_TAG_LIMITS.tagCount) }), digest: z.string().regex(REVIEWED_PLAN_DIGEST_PATTERN), effect: z.enum(["none", "change"]), writeRequired: z.boolean(), operationKeyHash: z.string().regex(OPERATION_KEY_HASH_PATTERN), reviewReason: applicationTagFields.reviewReason, privacy: z.strictObject({ tagsPersisted: z.literal(false), text: z.literal("transient-untrusted") }), verification: z.strictObject({ applicationIdentity: z.literal("exact"), independentReadback: z.literal(true), requestRetries: z.literal(false), response: z.literal("exact-reported-tag-set") }), risks: z.array(z.string().max(2048)).max(16), warnings: z.array(z.string().max(2048)).max(16) })
@@ -4223,7 +4226,7 @@ const applicationIntentFields = {
 const applicationIntentPlanInputSchema = z.strictObject(applicationIntentFields)
 const applicationIntentExecuteInputSchema = z.strictObject({
   ...applicationIntentFields,
-  planDigest: z.string().regex(REVIEWED_PLAN_DIGEST_PATTERN).optional(),
+  planDigest: reviewedPlanDigestInputSchema,
 })
 const botProfileImageChangeInputSchema = z.union([
   z.strictObject({
@@ -4253,8 +4256,8 @@ const botProfileUsernameSchema = z.string()
 const botProfileFields = {
   acknowledgeApplicationWideChange: z.literal(true)
     .describe("Acknowledge that the bot profile changes across every installation and direct conversation"),
-  avatar: botProfileImageChangeInputSchema.optional(),
-  banner: botProfileImageChangeInputSchema.optional(),
+  avatar: botProfileImageChangeInputSchema.optional().describe("Set or clear the image with the supported owned local source. Omit to preserve an existing avatar."),
+  banner: botProfileImageChangeInputSchema.optional().describe("Set or clear the banner. Omit to preserve the existing image."),
   operationKey: z.string()
     .min(CONNECTOR_LIMITS.idempotencyKeyMinimumCharacters)
     .max(CONNECTOR_LIMITS.idempotencyKeyCharacters)
@@ -4265,7 +4268,7 @@ const botProfileFields = {
     .max(CONNECTOR_LIMITS.botProfileReviewReasonCharacters)
     .refine((value) => value.trim().length > 0 && !/[\u0000-\u001F\u007F]/u.test(value))
     .describe("Ephemeral operator rationale bound to the plan but neither sent to Discord nor persisted"),
-  username: botProfileUsernameSchema.optional(),
+  username: botProfileUsernameSchema.optional().describe("Desired global bot username. Omit to preserve the existing name."),
 }
 const botProfilePlanInputSchema = z.strictObject(botProfileFields)
   .refine((value) => (
@@ -4275,7 +4278,7 @@ const botProfilePlanInputSchema = z.strictObject(botProfileFields)
   ), { message: "At least one bot-profile field change is required" })
 const botProfileExecuteInputSchema = z.strictObject({
   ...botProfileFields,
-  planDigest: z.string().regex(REVIEWED_PLAN_DIGEST_PATTERN).optional(),
+  planDigest: reviewedPlanDigestInputSchema,
 }).refine((value) => (
   value.avatar !== undefined
   || value.banner !== undefined
@@ -4286,11 +4289,11 @@ const guildMediaImageChangeInputSchema = z.union([
   z.strictObject({ action: z.literal("set"), filePath: attachmentPathSchema.describe("Exact canonical owned server image path below a dedicated guild-media root") }),
 ])
 const guildMediaFields = {
-  guildId: positiveSnowflakeSchema,
-  icon: guildMediaImageChangeInputSchema.optional(),
-  banner: guildMediaImageChangeInputSchema.optional(),
-  inviteSplash: guildMediaImageChangeInputSchema.optional(),
-  discoverySplash: guildMediaImageChangeInputSchema.optional(),
+  guildId: positiveSnowflakeSchema.describe("Exact Discord server ID as a decimal string. The guild must be in scope for this operation."),
+  icon: guildMediaImageChangeInputSchema.optional().describe("Set the guild icon from an allowed source, or clear it. Omit to preserve it."),
+  banner: guildMediaImageChangeInputSchema.optional().describe("Set or clear the banner. Omit to preserve the existing image."),
+  inviteSplash: guildMediaImageChangeInputSchema.optional().describe("Set or clear the invite splash. Omit to preserve it."),
+  discoverySplash: guildMediaImageChangeInputSchema.optional().describe("Set or clear the discovery splash. Omit to preserve it."),
   auditReason: auditReasonSchema,
   operationKey: botProfileFields.operationKey,
 }
@@ -4301,9 +4304,9 @@ function validGuildMediaSelection(value: object): boolean {
 }
 const guildMediaPlanInputSchema = z.strictObject(guildMediaFields).refine(validGuildMediaSelection, "Select at least one explicit server media set or clear change")
 const guildMediaExecuteInputSchema = z.strictObject({ ...guildMediaFields,
-  planDigest: z.string().regex(REVIEWED_PLAN_DIGEST_PATTERN).optional(),
+  planDigest: reviewedPlanDigestInputSchema,
 }).refine(validGuildMediaSelection, "Select at least one explicit server media set or clear change")
-const guildMediaAuditInputSchema = z.strictObject({ guildId: positiveSnowflakeSchema })
+const guildMediaAuditInputSchema = z.strictObject({ guildId: positiveSnowflakeSchema.describe("Exact Discord server ID as a decimal string. The guild must be in scope for this operation.") })
 const guildMediaRequestStateSchema = z.strictObject({
   requestDigest: z.string().regex(REVIEWED_PLAN_DIGEST_PATTERN), planDigest: z.string().regex(REVIEWED_PLAN_DIGEST_PATTERN),
 })
@@ -4348,7 +4351,7 @@ const guildBotProfilePlanInputSchema = z.strictObject(guildBotProfileFields)
 const guildBotProfileExecuteInputSchema = z.strictObject({
   ...guildBotProfileFields, planDigest: z.string().regex(REVIEWED_PLAN_DIGEST_PATTERN).optional().describe("Digest from the matching guild bot-profile plan or signed confirmation flow"),
 }).refine((value) => value.avatar !== undefined || value.banner !== undefined, "Select avatar or banner")
-const guildBotProfileAuditInputSchema = z.strictObject({ guildId: positiveSnowflakeSchema })
+const guildBotProfileAuditInputSchema = z.strictObject({ guildId: positiveSnowflakeSchema.describe("Exact Discord server ID as a decimal string. The guild must be in scope for this operation.") })
 const applicationRoleConnectionMetadataOperationKeySchema = z.string()
   .min(CONNECTOR_LIMITS.idempotencyKeyMinimumCharacters)
   .max(CONNECTOR_LIMITS.idempotencyKeyCharacters)
@@ -4476,14 +4479,14 @@ const applicationRoleConnectionMetadataPlanInputSchema = z.union([
 ])
 const applicationRoleConnectionMetadataExecuteInputSchema = z.union([
   replaceApplicationRoleConnectionMetadataInputSchema.extend({
-    planDigest: z.string().regex(REVIEWED_PLAN_DIGEST_PATTERN).optional(),
+    planDigest: reviewedPlanDigestInputSchema,
   }),
   clearApplicationRoleConnectionMetadataInputSchema.extend({
-    planDigest: z.string().regex(REVIEWED_PLAN_DIGEST_PATTERN).optional(),
+    planDigest: reviewedPlanDigestInputSchema,
   }),
 ])
 const guildExpressionListInputSchema = z.strictObject({
-  kind: z.enum(["emoji", "sticker"]),
+  kind: z.enum(["emoji", "sticker"]).describe("Select the custom emoji or sticker inventory."),
   guildId: snowflakeSchema.describe("Exact guild-expression audit guild ID"),
 })
 const guildExpressionLookupInputSchema = guildExpressionListInputSchema.extend({
@@ -4555,50 +4558,50 @@ const guildExpressionRoleIdsSchema = z.array(snowflakeSchema)
   })
 const guildExpressionBaseFields = {
   auditReason: auditReasonSchema,
-  guildId: snowflakeSchema,
+  guildId: snowflakeSchema.describe("Exact Discord server ID as a decimal string. The guild must be in scope for this operation."),
   operationKey: guildExpressionOperationKeySchema,
 }
 const createGuildEmojiInputSchema = z.strictObject({
   ...guildExpressionBaseFields,
   action: z.literal("create"),
-  filePath: attachmentPathSchema,
+  filePath: attachmentPathSchema.describe("Absolute path to the owned local file under the configured root for this operation."),
   kind: z.literal("emoji"),
-  name: guildExpressionEmojiNameSchema,
-  roleIds: guildExpressionRoleIdsSchema.default([]),
+  name: guildExpressionEmojiNameSchema.describe("Name for the selected guild emoji or sticker. Omit from an update to preserve the existing name."),
+  roleIds: guildExpressionRoleIdsSchema.default([]).describe("Exact Discord role IDs for this selection."),
 })
 const updateGuildEmojiInputSchema = z.strictObject({
   ...guildExpressionBaseFields,
   action: z.literal("update"),
-  expressionId: snowflakeSchema,
+  expressionId: snowflakeSchema.describe("Exact ID of the guild emoji or sticker identified by kind."),
   kind: z.literal("emoji"),
-  name: guildExpressionEmojiNameSchema.optional(),
-  roleIds: guildExpressionRoleIdsSchema.optional(),
+  name: guildExpressionEmojiNameSchema.optional().describe("Name for the selected guild emoji or sticker. Omit from an update to preserve the existing name."),
+  roleIds: guildExpressionRoleIdsSchema.optional().describe("Exact Discord role IDs for this selection."),
 }).refine((input) => input.name !== undefined || input.roleIds !== undefined, {
   message: "emoji update requires name or roleIds",
 })
 const deleteGuildEmojiInputSchema = z.strictObject({
   ...guildExpressionBaseFields,
   action: z.literal("delete"),
-  expressionId: snowflakeSchema,
+  expressionId: snowflakeSchema.describe("Exact ID of the guild emoji or sticker identified by kind."),
   kind: z.literal("emoji"),
 })
 const createGuildStickerInputSchema = z.strictObject({
   ...guildExpressionBaseFields,
   action: z.literal("create"),
-  description: guildExpressionStickerDescriptionSchema,
-  filePath: attachmentPathSchema,
+  description: guildExpressionStickerDescriptionSchema.describe("Sticker description. Null clears it on update."),
+  filePath: attachmentPathSchema.describe("Absolute path to the owned local file under the configured root for this operation."),
   kind: z.literal("sticker"),
-  name: guildExpressionStickerNameSchema,
-  tags: guildExpressionStickerTagsSchema,
+  name: guildExpressionStickerNameSchema.describe("Name for the selected guild emoji or sticker. Omit from an update to preserve the existing name."),
+  tags: guildExpressionStickerTagsSchema.describe("Labels attached to this request. Supply only values appropriate for the selected tool."),
 })
 const updateGuildStickerInputSchema = z.strictObject({
   ...guildExpressionBaseFields,
   action: z.literal("update"),
-  description: guildExpressionStickerDescriptionSchema.nullable().optional(),
-  expressionId: snowflakeSchema,
+  description: guildExpressionStickerDescriptionSchema.nullable().optional().describe("Sticker description. Null clears it on update."),
+  expressionId: snowflakeSchema.describe("Exact ID of the guild emoji or sticker identified by kind."),
   kind: z.literal("sticker"),
-  name: guildExpressionStickerNameSchema.optional(),
-  tags: guildExpressionStickerTagsSchema.optional(),
+  name: guildExpressionStickerNameSchema.optional().describe("Name for the selected guild emoji or sticker. Omit from an update to preserve the existing name."),
+  tags: guildExpressionStickerTagsSchema.optional().describe("Labels attached to this request. Supply only values appropriate for the selected tool."),
 }).refine((input) => (
   input.description !== undefined
   || input.name !== undefined
@@ -4607,7 +4610,7 @@ const updateGuildStickerInputSchema = z.strictObject({
 const deleteGuildStickerInputSchema = z.strictObject({
   ...guildExpressionBaseFields,
   action: z.literal("delete"),
-  expressionId: snowflakeSchema,
+  expressionId: snowflakeSchema.describe("Exact ID of the guild emoji or sticker identified by kind."),
   kind: z.literal("sticker"),
 })
 const guildExpressionPlanInputSchema = z.union([
@@ -4619,7 +4622,7 @@ const guildExpressionPlanInputSchema = z.union([
   deleteGuildStickerInputSchema,
 ])
 const planDigestField = {
-  planDigest: z.string().regex(REVIEWED_PLAN_DIGEST_PATTERN).optional(),
+  planDigest: reviewedPlanDigestInputSchema,
 }
 const guildExpressionExecuteInputSchema = z.union([
   createGuildEmojiInputSchema.extend(planDigestField),
@@ -4702,24 +4705,24 @@ const soundboardEmojiSchema = z.union([
 ])
 const soundboardBaseFields = {
   auditReason: auditReasonSchema,
-  guildId: positiveSnowflakeSchema,
+  guildId: positiveSnowflakeSchema.describe("Exact Discord server ID as a decimal string. The guild must be in scope for this operation."),
   operationKey: soundboardOperationKeySchema,
 }
 const createSoundboardSoundInputSchema = z.strictObject({
   ...soundboardBaseFields,
   action: z.literal("create"),
-  emoji: soundboardEmojiSchema,
-  filePath: attachmentPathSchema,
-  name: soundboardNameSchema,
-  volume: soundboardVolumeSchema,
+  emoji: soundboardEmojiSchema.describe("Optional emoji displayed with the sound, according to the selected source type."),
+  filePath: attachmentPathSchema.describe("Absolute path to the owned local file under the configured root for this operation."),
+  name: soundboardNameSchema.describe("Name for the selected sound. Omit from an update to preserve the existing name."),
+  volume: soundboardVolumeSchema.describe("Soundboard volume on a scale from zero to one."),
 })
 const updateSoundboardSoundInputSchema = z.strictObject({
   ...soundboardBaseFields,
   action: z.literal("update"),
-  emoji: soundboardEmojiSchema.optional(),
-  name: soundboardNameSchema.optional(),
-  soundId: positiveSnowflakeSchema,
-  volume: soundboardVolumeSchema.optional(),
+  emoji: soundboardEmojiSchema.optional().describe("Optional emoji displayed with the sound, according to the selected source type."),
+  name: soundboardNameSchema.optional().describe("Name for the selected sound. Omit from an update to preserve the existing name."),
+  soundId: positiveSnowflakeSchema.describe("Exact Discord soundboard sound ID."),
+  volume: soundboardVolumeSchema.optional().describe("Soundboard volume on a scale from zero to one."),
 }).refine((input) => (
   input.emoji !== undefined
   || input.name !== undefined
@@ -4728,7 +4731,7 @@ const updateSoundboardSoundInputSchema = z.strictObject({
 const deleteSoundboardSoundInputSchema = z.strictObject({
   ...soundboardBaseFields,
   action: z.literal("delete"),
-  soundId: positiveSnowflakeSchema,
+  soundId: positiveSnowflakeSchema.describe("Exact Discord soundboard sound ID."),
 })
 const soundboardPlanInputSchema = z.union([
   createSoundboardSoundInputSchema,
@@ -4921,33 +4924,33 @@ function addAutoModerationCompatibilityIssues(
 }
 const autoModerationBaseFields = {
   auditReason: auditReasonSchema,
-  guildId: snowflakeSchema,
+  guildId: snowflakeSchema.describe("Exact Discord server ID as a decimal string. The guild must be in scope for this operation."),
   operationKey: autoModerationOperationKeySchema,
 }
 const createAutoModerationRuleInputSchema = z.strictObject({
   ...autoModerationBaseFields,
   action: z.literal("create"),
-  actions: autoModerationActionsInputSchema,
-  exemptChannelIds: autoModerationExemptChannelIdsSchema.optional(),
-  exemptRoleIds: autoModerationExemptRoleIdsSchema.optional(),
+  actions: autoModerationActionsInputSchema.describe("Complete typed list of actions Discord should take when this rule matches."),
+  exemptChannelIds: autoModerationExemptChannelIdsSchema.optional().describe("Complete list of exact channel exemptions for this policy field. Use an empty list to clear it."),
+  exemptRoleIds: autoModerationExemptRoleIdsSchema.optional().describe("Complete list of exact role exemptions for this policy field. Use an empty list to clear it."),
   name: autoModerationText(
     DISCORD_LIMITS.autoModerationRuleNameCharacters,
     "rule name",
-  ),
-  trigger: autoModerationTriggerInputSchema,
+  ).describe("Name for the AutoMod rule. Omit from an update to preserve the existing name."),
+  trigger: autoModerationTriggerInputSchema.describe("Complete typed AutoMod trigger definition for this rule."),
 }).superRefine(addAutoModerationCompatibilityIssues)
 const updateAutoModerationRuleInputSchema = z.strictObject({
   ...autoModerationBaseFields,
   action: z.literal("update"),
-  actions: autoModerationActionsInputSchema.optional(),
-  exemptChannelIds: autoModerationExemptChannelIdsSchema.optional(),
-  exemptRoleIds: autoModerationExemptRoleIdsSchema.optional(),
+  actions: autoModerationActionsInputSchema.optional().describe("Complete typed list of actions Discord should take when this rule matches."),
+  exemptChannelIds: autoModerationExemptChannelIdsSchema.optional().describe("Complete list of exact channel exemptions for this policy field. Use an empty list to clear it."),
+  exemptRoleIds: autoModerationExemptRoleIdsSchema.optional().describe("Complete list of exact role exemptions for this policy field. Use an empty list to clear it."),
   name: autoModerationText(
     DISCORD_LIMITS.autoModerationRuleNameCharacters,
     "rule name",
-  ).optional(),
-  ruleId: snowflakeSchema,
-  trigger: autoModerationTriggerInputSchema.optional(),
+  ).optional().describe("Name for the AutoMod rule. Omit from an update to preserve the existing name."),
+  ruleId: snowflakeSchema.describe("Exact ID of an existing AutoMod rule in the selected guild."),
+  trigger: autoModerationTriggerInputSchema.optional().describe("Complete typed AutoMod trigger definition for this rule."),
 }).refine((input) => (
   input.actions !== undefined
   || input.exemptChannelIds !== undefined
@@ -4968,13 +4971,13 @@ const updateAutoModerationRuleInputSchema = z.strictObject({
 const setAutoModerationRuleEnabledInputSchema = z.strictObject({
   ...autoModerationBaseFields,
   action: z.literal("set-enabled"),
-  enabled: z.boolean(),
-  ruleId: snowflakeSchema,
+  enabled: z.boolean().describe("Desired AutoMod rule enabled state."),
+  ruleId: snowflakeSchema.describe("Exact ID of an existing AutoMod rule in the selected guild."),
 })
 const deleteAutoModerationRuleInputSchema = z.strictObject({
   ...autoModerationBaseFields,
   action: z.literal("delete"),
-  ruleId: snowflakeSchema,
+  ruleId: snowflakeSchema.describe("Exact ID of an existing AutoMod rule in the selected guild."),
 })
 const autoModerationPlanInputSchema = z.union([
   createAutoModerationRuleInputSchema,
@@ -5012,7 +5015,7 @@ const scheduledEventUserInputSchema = z.strictObject({
     .int()
     .min(1)
     .max(DISCORD_LIMITS.scheduledEventUsers)
-    .default(CONNECTOR_LIMITS.scheduledEventUserPageDefault),
+    .default(CONNECTOR_LIMITS.scheduledEventUserPageDefault).describe("Maximum entries to request or return in this page. Fewer may be available."),
 })
 const oneShotOperationKeySchema = z.string()
   .min(CONNECTOR_LIMITS.idempotencyKeyMinimumCharacters)
@@ -5141,7 +5144,7 @@ const directMessageSendInputSchema = z.strictObject({
   acknowledgeExpectedRecipientContact: z.literal(true)
     .describe("Confirm this exact user reasonably expects private contact from the connector"),
   action: z.literal("send"),
-  message: directMessageSendBodySchema,
+  message: directMessageSendBodySchema.describe("Exact authored message body in a presentation format supported by the selected action."),
 })
 const directMessageReplyInputSchema = z.strictObject({
   ...directMessageBaseFields,
@@ -5150,7 +5153,7 @@ const directMessageReplyInputSchema = z.strictObject({
   action: z.literal("reply"),
   channelId: positiveSnowflakeSchema
     .describe("Exact one-to-one DM channel ID already known to the caller"),
-  message: directMessageReplyBodySchema,
+  message: directMessageReplyBodySchema.describe("Exact authored message body in a presentation format supported by the selected action."),
   replyToMessageId: positiveSnowflakeSchema
     .describe("Exact existing DM message ID to reply to"),
 })
@@ -5159,7 +5162,7 @@ const directMessageEditInputSchema = z.strictObject({
   action: z.literal("edit"),
   channelId: positiveSnowflakeSchema
     .describe("Exact one-to-one DM channel ID already known to the caller"),
-  message: directMessageEditableBodySchema,
+  message: directMessageEditableBodySchema.describe("Exact authored message body in a presentation format supported by the selected action."),
   messageId: positiveSnowflakeSchema
     .describe("Exact connector-authored DM message in a supported reviewed presentation"),
 })
@@ -5196,7 +5199,7 @@ const directMessageListInputSchema = z.strictObject({
     .int()
     .min(1)
     .max(CONNECTOR_LIMITS.directMessagePage)
-    .default(CONNECTOR_LIMITS.directMessagePageDefault),
+    .default(CONNECTOR_LIMITS.directMessagePageDefault).describe("Maximum entries to request or return in this page. Fewer may be available."),
   recipientId: positiveSnowflakeSchema
     .describe("Exact separately configured ordinary Discord user ID"),
 })
@@ -5306,19 +5309,19 @@ const scheduledEventRecurrenceSchema = z.union([
 ])
 const scheduledEventBaseFields = {
   auditReason: auditReasonSchema,
-  guildId: snowflakeSchema,
+  guildId: snowflakeSchema.describe("Exact Discord server ID as a decimal string. The guild must be in scope for this operation."),
   operationKey: oneShotOperationKeySchema,
 }
 const createScheduledEventInputSchema = z.strictObject({
   ...scheduledEventBaseFields,
   action: z.literal("create"),
-  coverImagePath: attachmentPathSchema.optional(),
-  description: scheduledEventDescriptionSchema.optional(),
-  hosting: scheduledEventHostingSchema,
-  name: scheduledEventNameSchema,
-  recurrence: scheduledEventRecurrenceSchema.optional(),
-  scheduledEndTime: scheduledEventTimestampSchema.optional(),
-  scheduledStartTime: scheduledEventTimestampSchema,
+  coverImagePath: attachmentPathSchema.optional().describe("Absolute path to an owned local cover image. Omit to leave any existing cover unchanged."),
+  description: scheduledEventDescriptionSchema.optional().describe("Event description. A null update clears it."),
+  hosting: scheduledEventHostingSchema.describe("Select where the event is hosted and supply the corresponding channel or external location."),
+  name: scheduledEventNameSchema.describe("Event name. Omit from an update to preserve it."),
+  recurrence: scheduledEventRecurrenceSchema.optional().describe("Explicit native schedule for a recurring event. Omit when no recurrence change is requested."),
+  scheduledEndTime: scheduledEventTimestampSchema.optional().describe("Scheduled end in ISO 8601 with an explicit offset. External events require an end."),
+  scheduledStartTime: scheduledEventTimestampSchema.describe("Scheduled start in ISO 8601 with an explicit offset."),
 }).superRefine((input, context) => {
   if (input.hosting.entityType === "external" && input.scheduledEndTime === undefined) {
     context.addIssue({
@@ -5341,14 +5344,14 @@ const createScheduledEventInputSchema = z.strictObject({
 const updateScheduledEventInputSchema = z.strictObject({
   ...scheduledEventBaseFields,
   action: z.literal("update"),
-  coverImagePath: attachmentPathSchema.nullable().optional(),
-  description: scheduledEventDescriptionSchema.nullable().optional(),
-  eventId: snowflakeSchema,
-  hosting: scheduledEventHostingSchema.optional(),
-  name: scheduledEventNameSchema.optional(),
-  recurrence: scheduledEventRecurrenceSchema.nullable().optional(),
-  scheduledEndTime: scheduledEventTimestampSchema.optional(),
-  scheduledStartTime: scheduledEventTimestampSchema.optional(),
+  coverImagePath: attachmentPathSchema.nullable().optional().describe("Absolute path to an owned local cover image or null to clear it. Omit to preserve the existing cover."),
+  description: scheduledEventDescriptionSchema.nullable().optional().describe("Event description. A null update clears it."),
+  eventId: snowflakeSchema.describe("Exact ID of an existing scheduled event in the selected guild."),
+  hosting: scheduledEventHostingSchema.optional().describe("Select where the event is hosted and supply the corresponding channel or external location."),
+  name: scheduledEventNameSchema.optional().describe("Event name. Omit from an update to preserve it."),
+  recurrence: scheduledEventRecurrenceSchema.nullable().optional().describe("Replace the native recurrence schedule or pass null to clear it. Omit to preserve the schedule."),
+  scheduledEndTime: scheduledEventTimestampSchema.optional().describe("Scheduled end in ISO 8601 with an explicit offset. External events require an end."),
+  scheduledStartTime: scheduledEventTimestampSchema.optional().describe("Scheduled start in ISO 8601 with an explicit offset."),
 }).refine((input) => (
   input.coverImagePath !== undefined
   || input.description !== undefined
@@ -5361,13 +5364,13 @@ const updateScheduledEventInputSchema = z.strictObject({
 const transitionScheduledEventInputSchema = z.strictObject({
   ...scheduledEventBaseFields,
   action: z.literal("transition"),
-  eventId: snowflakeSchema,
-  targetStatus: z.enum(["active", "canceled", "completed"]),
+  eventId: snowflakeSchema.describe("Exact ID of an existing scheduled event in the selected guild."),
+  targetStatus: z.enum(["active", "canceled", "completed"]).describe("Desired lifecycle transition for the existing event. The current status limits valid transitions."),
 })
 const deleteScheduledEventInputSchema = z.strictObject({
   ...scheduledEventBaseFields,
   action: z.literal("delete"),
-  eventId: snowflakeSchema,
+  eventId: snowflakeSchema.describe("Exact ID of an existing scheduled event in the selected guild."),
 })
 const scheduledEventPlanInputSchema = z.union([
   createScheduledEventInputSchema,
@@ -5408,11 +5411,11 @@ const stageInstanceTopicSchema = z.string()
   }, { message: "topic must contain valid Unicode" })
   .describe("Exact Stage topic; treated as untrusted Discord data and never persisted")
 const stageInstanceBaseFields = {
-  scheduledEventId: canonicalPositiveSnowflakeSchema.optional(),
-  acknowledgeScheduledEventEffects: z.literal(true).optional(),
+  scheduledEventId: canonicalPositiveSnowflakeSchema.optional().describe("Exact ID of the scheduled event associated with the Stage."),
+  acknowledgeScheduledEventEffects: z.literal(true).optional().describe("Acknowledge the possible impact on the associated scheduled event when changing this Stage."),
   auditReason: auditReasonSchema,
-  channelId: snowflakeSchema,
-  guildId: snowflakeSchema,
+  channelId: snowflakeSchema.describe("Exact Discord channel ID as a decimal string. The channel must be in scope for this operation."),
+  guildId: snowflakeSchema.describe("Exact Discord server ID as a decimal string. The guild must be in scope for this operation."),
   operationKey: oneShotOperationKeySchema,
 }
 function stageAssociationInputRules(input: { guildId: string; channelId: string; action: string; scheduledEventId?: string | undefined; acknowledgeScheduledEventEffects?: true | undefined; topic?: string | undefined }, context: z.RefinementCtx): void {
@@ -5467,16 +5470,16 @@ const channelPermissionOverwriteFields = {
       (values) => new Set(values.map(({ permission }) => permission)).size === values.length,
       { message: "changes must contain unique permission names" },
     )
-    .optional(),
-  channelId: snowflakeSchema,
-  mode: z.enum(CHANNEL_PERMISSION_OVERWRITE_MODES),
+    .optional().describe("Named permission decisions for the selected role or member overwrite."),
+  channelId: snowflakeSchema.describe("Exact Discord channel ID as a decimal string. The channel must be in scope for this operation."),
+  mode: z.enum(CHANNEL_PERMISSION_OVERWRITE_MODES).describe("Choose the reviewed overwrite operation. Supply changes only for modes that accept permission decisions."),
   operationKey: z.string()
     .min(CONNECTOR_LIMITS.idempotencyKeyMinimumCharacters)
     .max(CONNECTOR_LIMITS.idempotencyKeyCharacters)
     .regex(IDEMPOTENCY_KEY_PATTERN)
     .describe("Unique one-shot operation key; keep unchanged through review and never reuse after reservation"),
-  targetId: snowflakeSchema,
-  targetType: z.enum(CHANNEL_PERMISSION_OVERWRITE_TARGET_TYPES),
+  targetId: snowflakeSchema.describe("Exact Discord role or user ID corresponding to targetType."),
+  targetType: z.enum(CHANNEL_PERMISSION_OVERWRITE_TARGET_TYPES).describe("Whether the overwrite applies to a role or a member."),
 }
 function channelPermissionOverwriteRules(
   input: {
@@ -5505,7 +5508,7 @@ const channelPermissionOverwritePlanInputSchema = z
   .superRefine(channelPermissionOverwriteRules)
 const channelPermissionOverwriteExecuteInputSchema = z.strictObject({
   ...channelPermissionOverwriteFields,
-  planDigest: z.string().regex(REVIEWED_PLAN_DIGEST_PATTERN).optional(),
+  planDigest: reviewedPlanDigestInputSchema,
 }).superRefine(channelPermissionOverwriteRules)
 const channelPermissionSyncFields = {
   acknowledgeConcurrentPermissionChangesStopped: z.literal(true)
@@ -5527,7 +5530,7 @@ const channelPermissionSyncPlanInputSchema = z.strictObject(
 )
 const channelPermissionSyncExecuteInputSchema = z.strictObject({
   ...channelPermissionSyncFields,
-  planDigest: z.string().regex(REVIEWED_PLAN_DIGEST_PATTERN).optional(),
+  planDigest: reviewedPlanDigestInputSchema,
 })
 const channelNameSchema = z.string()
   .min(1)
@@ -5637,28 +5640,28 @@ const initialChannelOverwritesSchema = z.union([
   }
 })
 const channelCreationFields = {
-  initialOverwrites: initialChannelOverwritesSchema.optional(),
+  initialOverwrites: initialChannelOverwritesSchema.optional().describe("Explicit initial role or member permission entries for the channel being created."),
   auditReason: auditReasonSchema,
-  defaultAutoArchiveDuration: channelDefaultAutoArchiveDurationSchema.optional(),
-  guildId: snowflakeSchema,
-  kind: z.enum(STANDALONE_CHANNEL_CREATION_KINDS),
-  name: channelNameSchema,
-  nsfw: z.boolean().optional(),
+  defaultAutoArchiveDuration: channelDefaultAutoArchiveDurationSchema.optional().describe("Default inactivity period in minutes for new threads."),
+  guildId: snowflakeSchema.describe("Exact Discord server ID as a decimal string. The guild must be in scope for this operation."),
+  kind: z.enum(STANDALONE_CHANNEL_CREATION_KINDS).describe("Discord channel type to create. The chosen type controls which settings and parent are valid."),
+  name: channelNameSchema.describe("Name of the new channel or category."),
+  nsfw: z.boolean().optional().describe("Whether the channel is age-restricted."),
   operationKey: z.string()
     .min(CONNECTOR_LIMITS.idempotencyKeyMinimumCharacters)
     .max(CONNECTOR_LIMITS.idempotencyKeyCharacters)
     .regex(IDEMPOTENCY_KEY_PATTERN)
     .describe("Unique one-shot operation key; keep unchanged through review and never reuse after reservation"),
-  parentId: snowflakeSchema.optional(),
+  parentId: snowflakeSchema.optional().describe("Exact existing category ID for the new child channel. Omit for a top-level channel."),
   position: z.number().int().min(0).max(DISCORD_LIMITS.channelPosition).optional()
     .describe("Exact raw initial sorting value; requires complete Gateway topology, with no visual-rank guarantee"),
   rateLimitPerUser: z.number().int()
     .min(0)
     .max(DISCORD_LIMITS.channelRateLimitSeconds)
-    .optional(),
-  voiceSettings: channelCreationVoiceSettingsSchema.optional(),
-  forumSettings: channelCreationForumSettingsSchema.optional(),
-  topic: channelTopicSchema.optional(),
+    .optional().describe("Slowmode in seconds per user. Zero disables it where supported."),
+  voiceSettings: channelCreationVoiceSettingsSchema.optional().describe("Initial settings for the new voice or Stage channel. Supply them only for a compatible channel kind."),
+  forumSettings: channelCreationForumSettingsSchema.optional().describe("Initial settings for a forum or media channel. Supply them only for a compatible channel kind."),
+  topic: channelTopicSchema.optional().describe("Topic to set for this channel kind. Leave the field omitted on updates that preserve the topic."),
 }
 function channelCreationRules(
   input: {
@@ -5726,7 +5729,7 @@ const channelCreationPlanInputSchema = z.strictObject(channelCreationFields)
   .superRefine(channelCreationRules)
 const channelCreationExecuteInputSchema = z.strictObject({
   ...channelCreationFields,
-  planDigest: z.string().regex(REVIEWED_PLAN_DIGEST_PATTERN).optional(),
+  planDigest: reviewedPlanDigestInputSchema,
 }).superRefine(channelCreationRules)
 const channelMetadataTopicSchema = z.string()
   .max(DISCORD_LIMITS.forumChannelTopicCharacters)
@@ -5767,21 +5770,21 @@ const channelMetadataFields = {
   bitrate: z.number().int()
     .min(DISCORD_LIMITS.channelBitrateMinimum)
     .max(DISCORD_LIMITS.voiceChannelBitrateMaximum)
-    .optional(),
-  channelId: positiveSnowflakeSchema,
-  defaultAutoArchiveDuration: channelDefaultAutoArchiveDurationSchema.optional(),
+    .optional().describe("Requested voice bitrate in bits per second."),
+  channelId: positiveSnowflakeSchema.describe("Exact Discord channel ID as a decimal string. The channel must be in scope for this operation."),
+  defaultAutoArchiveDuration: channelDefaultAutoArchiveDurationSchema.optional().describe("Default inactivity period in minutes for new threads."),
   defaultThreadRateLimitPerUser: z.number().int()
     .min(0)
     .max(DISCORD_LIMITS.channelRateLimitSeconds)
-    .optional(),
-  requireTag: z.boolean().optional(),
-  defaultTagFilter: z.enum(FORUM_DEFAULT_TAG_FILTERS).optional(),
-  defaultForumLayout: z.enum(FORUM_DEFAULT_LAYOUTS).optional(),
-  defaultReactionEmoji: forumDefaultReactionSchema.optional(),
-  defaultSortOrder: z.enum(FORUM_DEFAULT_SORT_ORDERS).nullable().optional(),
-  guildId: positiveSnowflakeSchema,
-  name: channelNameSchema.optional(),
-  nsfw: z.boolean().optional(),
+    .optional().describe("Default slowmode in seconds per user for new threads."),
+  requireTag: z.boolean().optional().describe("Require new forum or media posts to have a tag."),
+  defaultTagFilter: z.enum(FORUM_DEFAULT_TAG_FILTERS).optional().describe("Select the supported default tag filtering policy for the forum or media channel."),
+  defaultForumLayout: z.enum(FORUM_DEFAULT_LAYOUTS).optional().describe("Default presentation layout for forum posts."),
+  defaultReactionEmoji: forumDefaultReactionSchema.optional().describe("Set or clear the emoji offered as the default reaction to a new post."),
+  defaultSortOrder: z.enum(FORUM_DEFAULT_SORT_ORDERS).nullable().optional().describe("Default order for forum or media posts."),
+  guildId: positiveSnowflakeSchema.describe("Exact Discord server ID as a decimal string. The guild must be in scope for this operation."),
+  name: channelNameSchema.optional().describe("New name for the channel. Omit to preserve the current name."),
+  nsfw: z.boolean().optional().describe("Whether the channel is age-restricted."),
   operationKey: z.string()
     .min(CONNECTOR_LIMITS.idempotencyKeyMinimumCharacters)
     .max(CONNECTOR_LIMITS.idempotencyKeyCharacters)
@@ -5790,7 +5793,7 @@ const channelMetadataFields = {
   rateLimitPerUser: z.number().int()
     .min(0)
     .max(DISCORD_LIMITS.channelRateLimitSeconds)
-    .optional(),
+    .optional().describe("Slowmode in seconds per user. Zero disables it where supported."),
   rtcRegion: channelMetadataRtcRegionSchema
     .nullable()
     .optional()
@@ -5800,8 +5803,8 @@ const channelMetadataFields = {
   userLimit: z.number().int()
     .min(0)
     .max(DISCORD_LIMITS.stageChannelUserLimit)
-    .optional(),
-  videoQualityMode: z.enum(CHANNEL_METADATA_VIDEO_QUALITY_MODES).optional(),
+    .optional().describe("Voice channel user limit. Zero means unlimited where Discord permits it."),
+  videoQualityMode: z.enum(CHANNEL_METADATA_VIDEO_QUALITY_MODES).optional().describe("Discord camera video quality mode for the voice or Stage channel."),
 }
 function channelMetadataRules(
   input: {
@@ -5849,7 +5852,7 @@ const channelMetadataPlanInputSchema = z.strictObject(channelMetadataFields)
   .superRefine(channelMetadataRules)
 const channelMetadataExecuteInputSchema = z.strictObject({
   ...channelMetadataFields,
-  planDigest: z.string().regex(REVIEWED_PLAN_DIGEST_PATTERN).optional(),
+  planDigest: reviewedPlanDigestInputSchema,
 }).superRefine(channelMetadataRules)
 const voiceChannelStatusSchema = z.string()
   .min(1)
@@ -5886,7 +5889,7 @@ const voiceChannelStatusFields = {
 const voiceChannelStatusPlanInputSchema = z.strictObject(voiceChannelStatusFields)
 const voiceChannelStatusExecuteInputSchema = z.strictObject({
   ...voiceChannelStatusFields,
-  planDigest: z.string().regex(REVIEWED_PLAN_DIGEST_PATTERN).optional(),
+  planDigest: reviewedPlanDigestInputSchema,
 })
 const forumTagNameSchema = z.string()
   .max(DISCORD_LIMITS.forumTagNameCharacters)
@@ -5921,17 +5924,17 @@ const broadcastAudienceSchema = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("here") }),
 ])
 const broadcastMessageFields = {
-  acknowledgeAudienceImpact: z.literal(true),
-  audience: broadcastAudienceSchema,
-  channelId: positiveSnowflakeSchema,
+  acknowledgeAudienceImpact: z.literal(true).describe("Acknowledge that this sends a real notification to a dynamic audience with unknown recipient count."),
+  audience: broadcastAudienceSchema.describe("Choose exact authorized role IDs, everyone, or here. The connector generates the matching mention prefix."),
+  channelId: positiveSnowflakeSchema.describe("Exact Discord channel ID as a decimal string. The channel must be in scope for this operation."),
   content: messageContentSchema.describe("Mention-free plain body; the exact reviewed audience prefix is generated internally"),
-  guildId: positiveSnowflakeSchema,
+  guildId: positiveSnowflakeSchema.describe("Exact Discord server ID as a decimal string. The guild must be in scope for this operation."),
   operationKey: forumTagOperationKeySchema,
 }
 const broadcastMessagePlanInputSchema = z.strictObject(broadcastMessageFields)
 const broadcastMessageExecuteInputSchema = z.strictObject({
   ...broadcastMessageFields,
-  planDigest: z.string().regex(REVIEWED_PLAN_DIGEST_PATTERN).optional(),
+  planDigest: reviewedPlanDigestInputSchema,
 })
 const broadcastMessageRequestStateSchema = z.strictObject({
   requestDigest: z.string().regex(REVIEWED_PLAN_DIGEST_PATTERN),
@@ -5948,24 +5951,24 @@ const forumTagBaseFields = {
   auditReason: auditReasonSchema,
   channelId: positiveSnowflakeSchema
     .describe("Exact separately allowlisted stable forum channel ID"),
-  guildId: positiveSnowflakeSchema,
+  guildId: positiveSnowflakeSchema.describe("Exact Discord server ID as a decimal string. The guild must be in scope for this operation."),
   operationKey: forumTagOperationKeySchema,
 }
 const forumTagCreatePlanSchema = z.strictObject({
   ...forumTagBaseFields,
   action: z.literal("create"),
-  customEmojiId: positiveSnowflakeSchema.optional(),
-  moderated: z.boolean().default(false),
-  name: forumTagNameSchema,
-  unicodeEmoji: forumTagUnicodeEmojiSchema.nullable().optional(),
+  customEmojiId: positiveSnowflakeSchema.optional().describe("Exact ID of a custom emoji available for this selection."),
+  moderated: z.boolean().default(false).describe("Whether applying the tag requires the Discord moderation permission."),
+  name: forumTagNameSchema.describe("Text to show on the forum tag. Omit from an update to preserve it."),
+  unicodeEmoji: forumTagUnicodeEmojiSchema.nullable().optional().describe("Unicode emoji displayed with the forum tag. Null clears it when updating."),
 })
 const forumTagUpdatePlanSchema = z.strictObject({
   ...forumTagBaseFields,
   action: z.literal("update-metadata"),
-  customEmojiId: positiveSnowflakeSchema.optional(),
-  moderated: z.boolean().optional(),
-  name: forumTagNameSchema.optional(),
-  tagId: positiveSnowflakeSchema,
+  customEmojiId: positiveSnowflakeSchema.optional().describe("Exact ID of a custom emoji available for this selection."),
+  moderated: z.boolean().optional().describe("Whether applying the tag requires the Discord moderation permission."),
+  name: forumTagNameSchema.optional().describe("Text to show on the forum tag. Omit from an update to preserve it."),
+  tagId: positiveSnowflakeSchema.describe("Exact ID of an existing tag on the selected forum."),
   unicodeEmoji: forumTagUnicodeEmojiSchema.nullable().optional()
     .describe("Omit to preserve the existing emoji or set null to clear it"),
 }).superRefine((input, context) => {
@@ -5983,7 +5986,7 @@ const forumTagUpdatePlanSchema = z.strictObject({
 const forumTagDeletePlanSchema = z.strictObject({
   ...forumTagBaseFields,
   action: z.literal("delete"),
-  tagId: positiveSnowflakeSchema,
+  tagId: positiveSnowflakeSchema.describe("Exact ID of an existing tag on the selected forum."),
 })
 function forumTagEmojiRules(
   input: { action: string; customEmojiId?: string | undefined; unicodeEmoji?: string | null | undefined },
@@ -6007,7 +6010,7 @@ const forumTagPlanInputSchema = z.union([
   forumTagReorderPlanSchema,
 ]).superRefine(forumTagEmojiRules)
 const forumTagPlanDigestField = {
-  planDigest: z.string().regex(REVIEWED_PLAN_DIGEST_PATTERN).optional(),
+  planDigest: reviewedPlanDigestInputSchema,
 }
 const forumTagExecuteInputSchema = z.union([
   forumTagReorderPlanSchema.extend(forumTagPlanDigestField),
@@ -6017,10 +6020,10 @@ const forumTagExecuteInputSchema = z.union([
     ...forumTagBaseFields,
     ...forumTagPlanDigestField,
     action: z.literal("update-metadata"),
-    customEmojiId: positiveSnowflakeSchema.optional(),
-    moderated: z.boolean().optional(),
-    name: forumTagNameSchema.optional(),
-    tagId: positiveSnowflakeSchema,
+    customEmojiId: positiveSnowflakeSchema.optional().describe("Exact ID of a custom emoji available for this selection."),
+    moderated: z.boolean().optional().describe("Whether applying the tag requires the Discord moderation permission."),
+    name: forumTagNameSchema.optional().describe("Text to show on the forum tag. Omit from an update to preserve it."),
+    tagId: positiveSnowflakeSchema.describe("Exact ID of an existing tag on the selected forum."),
     unicodeEmoji: forumTagUnicodeEmojiSchema.nullable().optional()
       .describe("Omit to preserve the existing emoji or set null to clear it"),
   }).superRefine((input, context) => {
@@ -6049,14 +6052,14 @@ const forumPostLocalFileSchema = z.strictObject({
   filename: attachmentFilenameSchema.optional(),
 })
 const forumPostFields = {
-  appliedTagIds: forumPostTagIdsSchema,
+  appliedTagIds: forumPostTagIdsSchema.describe("Exact existing forum tag IDs to apply to the post."),
   auditReason: auditReasonSchema,
-  autoArchiveDuration: channelDefaultAutoArchiveDurationSchema.optional(),
-  channelId: snowflakeSchema,
-  content: messageContentSchema.optional(),
-  files: z.array(forumPostLocalFileSchema).min(1).max(DISCORD_LIMITS.forumPostFiles).optional(),
-  name: channelNameSchema,
-  notifyUserIds: notificationUserIdsSchema,
+  autoArchiveDuration: channelDefaultAutoArchiveDurationSchema.optional().describe("Minutes of inactivity before the thread automatically archives."),
+  channelId: snowflakeSchema.describe("Exact Discord channel ID as a decimal string. The channel must be in scope for this operation."),
+  content: messageContentSchema.optional().describe("Optional text for the post starter. Supply text, owned local files, or both where the parent permits them."),
+  files: z.array(forumPostLocalFileSchema).min(1).max(DISCORD_LIMITS.forumPostFiles).optional().describe("Selected owned local files to upload with this new post."),
+  name: channelNameSchema.describe("Title of the new forum or media post."),
+  notifyUserIds: notificationUserIdsSchema.describe("Exact IDs allowed to notify through explicit user mentions. Omit or use an empty list where allowed to suppress those mentions."),
   operationKey: z.string()
     .min(CONNECTOR_LIMITS.idempotencyKeyMinimumCharacters)
     .max(CONNECTOR_LIMITS.idempotencyKeyCharacters)
@@ -6065,7 +6068,7 @@ const forumPostFields = {
   rateLimitPerUser: z.number().int()
     .min(0)
     .max(DISCORD_LIMITS.channelRateLimitSeconds)
-    .optional(),
+    .optional().describe("Slowmode in seconds per user. Zero disables it where supported."),
 }
 const hasForumPostStarter = (value: { content?: string | undefined; files?: unknown[] | undefined }) => (
   value.content !== undefined || value.files !== undefined
@@ -6074,12 +6077,12 @@ const forumPostPlanInputSchema = z.strictObject(forumPostFields)
   .refine(hasForumPostStarter, { message: "A forum starter requires content or owned local files" })
 const forumPostExecuteInputSchema = z.strictObject({
   ...forumPostFields,
-  planDigest: z.string().regex(REVIEWED_PLAN_DIGEST_PATTERN).optional(),
+  planDigest: reviewedPlanDigestInputSchema,
 }).refine(hasForumPostStarter, { message: "A forum starter requires content or owned local files" })
 const threadCreationBaseFields = {
   auditReason: auditReasonSchema,
-  autoArchiveDuration: channelDefaultAutoArchiveDurationSchema.optional(),
-  name: channelNameSchema,
+  autoArchiveDuration: channelDefaultAutoArchiveDurationSchema.optional().describe("Minutes of inactivity before the thread automatically archives."),
+  name: channelNameSchema.describe("Name of the new thread."),
   operationKey: z.string()
     .min(CONNECTOR_LIMITS.idempotencyKeyMinimumCharacters)
     .max(CONNECTOR_LIMITS.idempotencyKeyCharacters)
@@ -6090,22 +6093,22 @@ const threadCreationBaseFields = {
   rateLimitPerUser: z.number().int()
     .min(0)
     .max(DISCORD_LIMITS.channelRateLimitSeconds)
-    .optional(),
+    .optional().describe("Slowmode in seconds per user. Zero disables it where supported."),
 }
 const anchoredThreadCreationInputSchema = z.strictObject({
   ...threadCreationBaseFields,
-  mode: z.literal("from-message"),
+  mode: z.literal("from-message").describe("Start the thread from the exact existing message in the parent channel."),
   sourceMessageId: positiveSnowflakeSchema
     .describe("Exact source message ID in the parent channel"),
 })
 const publicThreadCreationInputSchema = z.strictObject({
   ...threadCreationBaseFields,
-  mode: z.literal("standalone-public"),
+  mode: z.literal("standalone-public").describe("Create a public thread without an existing starter message."),
 })
 const privateThreadCreationInputSchema = z.strictObject({
   ...threadCreationBaseFields,
-  invitable: z.boolean().default(false),
-  mode: z.literal("standalone-private"),
+  invitable: z.boolean().default(false).describe("Whether members of the private thread may invite other people."),
+  mode: z.literal("standalone-private").describe("Create a private thread without an existing starter message."),
 })
 const threadCreationPlanInputSchema = z.discriminatedUnion("mode", [
   anchoredThreadCreationInputSchema,
@@ -6114,13 +6117,13 @@ const threadCreationPlanInputSchema = z.discriminatedUnion("mode", [
 ])
 const threadCreationExecuteInputSchema = z.discriminatedUnion("mode", [
   anchoredThreadCreationInputSchema.extend({
-    planDigest: z.string().regex(REVIEWED_PLAN_DIGEST_PATTERN).optional(),
+    planDigest: reviewedPlanDigestInputSchema,
   }),
   publicThreadCreationInputSchema.extend({
-    planDigest: z.string().regex(REVIEWED_PLAN_DIGEST_PATTERN).optional(),
+    planDigest: reviewedPlanDigestInputSchema,
   }),
   privateThreadCreationInputSchema.extend({
-    planDigest: z.string().regex(REVIEWED_PLAN_DIGEST_PATTERN).optional(),
+    planDigest: reviewedPlanDigestInputSchema,
   }),
 ])
 const roleNameSchema = z.string()
@@ -6169,14 +6172,14 @@ const requestedPermissionNamesSchema = z.array(discordPermissionNameSchema)
     { message: "requestedPermissions must be unique" },
   )
 const explainPrincipalPermissionsInputSchema = z.strictObject({
-  action: permissionActionSchema.optional(),
-  channelId: snowflakeSchema.optional(),
-  guildId: snowflakeSchema,
-  requestedPermissions: requestedPermissionNamesSchema.optional(),
-  subjectId: snowflakeSchema.optional(),
-  subjectKind: z.enum(PRINCIPAL_PERMISSION_SUBJECT_KINDS),
-  targetRoleId: snowflakeSchema.optional(),
-  targetUserId: snowflakeSchema.optional(),
+  action: permissionActionSchema.optional().describe("Action to evaluate. Channel actions need channelId. Hierarchy checks need the matching target ID. Provide this or requestedPermissions."),
+  channelId: snowflakeSchema.optional().describe("Exact Discord channel ID as a decimal string. The channel must be in scope for this operation."),
+  guildId: snowflakeSchema.describe("Exact Discord server ID as a decimal string. The guild must be in scope for this operation."),
+  requestedPermissions: requestedPermissionNamesSchema.optional().describe("Named permissions to include in the exact subject's decision report."),
+  subjectId: snowflakeSchema.optional().describe("Required exact ID for a member or role subject. Omit for the connector bot."),
+  subjectKind: z.enum(PRINCIPAL_PERMISSION_SUBJECT_KINDS).describe("Whose permissions to explain. Select the connector bot, a member, or a role."),
+  targetRoleId: snowflakeSchema.optional().describe("Exact Discord role ID for a role hierarchy comparison."),
+  targetUserId: snowflakeSchema.optional().describe("Exact Discord user ID for a member hierarchy comparison."),
 }).superRefine((input, context) => {
   if (input.subjectKind === "connector" && input.subjectId !== undefined) {
     context.addIssue({
@@ -6278,28 +6281,28 @@ const auditChannelRoleAccessInputSchema = z.strictObject({
       (values) => new Set(values).size === values.length,
       { message: "actions must be unique" },
     )
-    .default([...DEFAULT_DISCORD_CHANNEL_PERMISSION_ACTIONS]),
-  afterRoleId: snowflakeSchema.optional(),
-  channelId: snowflakeSchema,
+    .default([...DEFAULT_DISCORD_CHANNEL_PERMISSION_ACTIONS]).describe("Select the decisions to evaluate for every role in the requested page."),
+  afterRoleId: snowflakeSchema.optional().describe("Resume the role audit after this role ID."),
+  channelId: snowflakeSchema.describe("Exact Discord channel ID as a decimal string. The channel must be in scope for this operation."),
   limit: z.number().int().min(1).max(PERMISSION_LIMITS.auditRolePage)
-    .default(PERMISSION_LIMITS.auditRolePageDefault),
+    .default(PERMISSION_LIMITS.auditRolePageDefault).describe("Maximum entries to request or return in this page. Fewer may be available."),
 })
 const memberRoleFields = {
-  action: z.enum(MEMBER_ROLE_ACTIONS),
+  action: z.enum(MEMBER_ROLE_ACTIONS).describe("Add or remove the exact role for this user. The current membership is checked during planning."),
   auditReason: auditReasonSchema,
-  guildId: snowflakeSchema,
+  guildId: snowflakeSchema.describe("Exact Discord server ID as a decimal string. The guild must be in scope for this operation."),
   operationKey: z.string()
     .min(CONNECTOR_LIMITS.idempotencyKeyMinimumCharacters)
     .max(CONNECTOR_LIMITS.idempotencyKeyCharacters)
     .regex(IDEMPOTENCY_KEY_PATTERN)
     .describe("Unique one-shot operation key; keep unchanged through review and never reuse after reservation"),
-  roleId: snowflakeSchema,
-  userId: snowflakeSchema,
+  roleId: snowflakeSchema.describe("Exact Discord role ID as a decimal string."),
+  userId: snowflakeSchema.describe("Exact Discord user ID as a decimal string."),
 }
 const memberRolePlanInputSchema = z.strictObject(memberRoleFields)
 const memberRoleExecuteInputSchema = z.strictObject({
   ...memberRoleFields,
-  planDigest: z.string().regex(REVIEWED_PLAN_DIGEST_PATTERN).optional(),
+  planDigest: reviewedPlanDigestInputSchema,
 })
 const bulkMemberRoleUserIdsSchema = z.array(canonicalPositiveSnowflakeSchema)
   .min(2)
@@ -6309,17 +6312,17 @@ const bulkMemberRoleUserIdsSchema = z.array(canonicalPositiveSnowflakeSchema)
     { message: "userIds must be unique" },
   )
 const bulkMemberRoleFields = {
-  action: z.enum(MEMBER_ROLE_ACTIONS),
+  action: z.enum(MEMBER_ROLE_ACTIONS).describe("Add or remove the same exact role for the whole batch."),
   auditReason: auditReasonSchema,
-  guildId: canonicalPositiveSnowflakeSchema,
+  guildId: canonicalPositiveSnowflakeSchema.describe("Exact Discord server ID as a decimal string. The guild must be in scope for this operation."),
   operationKey: oneShotOperationKeySchema,
-  roleId: canonicalPositiveSnowflakeSchema,
-  userIds: bulkMemberRoleUserIdsSchema,
+  roleId: canonicalPositiveSnowflakeSchema.describe("Exact Discord role ID as a decimal string."),
+  userIds: bulkMemberRoleUserIdsSchema.describe("Unique exact guild member IDs for this batch. Every target is reviewed independently."),
 }
 const bulkMemberRolePlanInputSchema = z.strictObject(bulkMemberRoleFields)
 const bulkMemberRoleExecuteInputSchema = z.strictObject({
   ...bulkMemberRoleFields,
-  planDigest: z.string().regex(REVIEWED_PLAN_DIGEST_PATTERN).optional(),
+  planDigest: reviewedPlanDigestInputSchema,
 })
 const memberNicknameTargetSchema = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("current-bot") }),
@@ -6342,70 +6345,70 @@ const memberNicknameValueSchema = z.union([z.string(), z.null()]).superRefine(
 )
 const memberNicknameFields = {
   auditReason: auditReasonSchema,
-  guildId: positiveSnowflakeSchema,
+  guildId: positiveSnowflakeSchema.describe("Exact Discord server ID as a decimal string. The guild must be in scope for this operation."),
   nickname: memberNicknameValueSchema.describe("Exact desired nickname, or null to clear it"),
   operationKey: z.string()
     .min(CONNECTOR_LIMITS.idempotencyKeyMinimumCharacters)
     .max(CONNECTOR_LIMITS.idempotencyKeyCharacters)
     .regex(IDEMPOTENCY_KEY_PATTERN)
     .describe("Unique one-shot operation key; keep unchanged through review and never reuse after reservation"),
-  target: memberNicknameTargetSchema,
+  target: memberNicknameTargetSchema.describe("Set a new nickname or clear the member nickname explicitly."),
 }
 const memberNicknamePlanInputSchema = z.strictObject(memberNicknameFields)
 const memberNicknameExecuteInputSchema = z.strictObject({
   ...memberNicknameFields,
-  planDigest: z.string().regex(REVIEWED_PLAN_DIGEST_PATTERN).optional(),
+  planDigest: reviewedPlanDigestInputSchema,
 })
 const memberVerificationFields = {
   auditReason: auditReasonSchema,
   bypassesVerification: z.boolean().describe(
     "Exact desired state of Discord's named BYPASSES_VERIFICATION member flag",
   ),
-  guildId: positiveSnowflakeSchema,
+  guildId: positiveSnowflakeSchema.describe("Exact Discord server ID as a decimal string. The guild must be in scope for this operation."),
   operationKey: oneShotOperationKeySchema,
-  userId: positiveSnowflakeSchema,
+  userId: positiveSnowflakeSchema.describe("Exact Discord user ID as a decimal string."),
 }
 const memberVerificationPlanInputSchema = z.strictObject(memberVerificationFields)
 const memberVerificationExecuteInputSchema = z.strictObject({
   ...memberVerificationFields,
-  planDigest: z.string().regex(REVIEWED_PLAN_DIGEST_PATTERN).optional(),
+  planDigest: reviewedPlanDigestInputSchema,
 })
-const stageParticipantAuditInputSchema = z.strictObject({ guildId: canonicalPositiveSnowflakeSchema, channelId: canonicalPositiveSnowflakeSchema, userId: canonicalPositiveSnowflakeSchema })
+const stageParticipantAuditInputSchema = z.strictObject({ guildId: canonicalPositiveSnowflakeSchema.describe("Exact Discord server ID as a decimal string. The guild must be in scope for this operation."), channelId: canonicalPositiveSnowflakeSchema.describe("Exact scoped Stage channel the selected member has already joined."), userId: canonicalPositiveSnowflakeSchema.describe("Exact Discord user ID as a decimal string.") })
 const stageParticipantFields = {
   ...stageParticipantAuditInputSchema.shape,
-  action: z.literal("set-suppressed"),
-  suppressed: z.boolean(),
+  action: z.literal("set-suppressed").describe("Change whether the exact connected participant is suppressed."),
+  suppressed: z.boolean().describe("True suppresses the participant. False permits the participant to speak when Discord accepts the change."),
   auditReason: auditReasonSchema.describe("Local review reason only; not sent as an undocumented Discord audit header"),
   operationKey: oneShotOperationKeySchema,
 }
 const stageParticipantPlanInputSchema = z.strictObject(stageParticipantFields)
-const stageParticipantExecuteInputSchema = z.strictObject({ ...stageParticipantFields, planDigest: z.string().regex(REVIEWED_PLAN_DIGEST_PATTERN).optional() })
+const stageParticipantExecuteInputSchema = z.strictObject({ ...stageParticipantFields, planDigest: reviewedPlanDigestInputSchema })
 const stageParticipantConfirmationSchema = z.strictObject({ approve: z.boolean() })
 const stageParticipantConfirmationRequestSchema = { properties: { approve: { description: "Set true only after reviewing the exact Stage participant, requested suppression, timestamp-effect rules, authority, local reason, risks, key hash and digest", title: "Approve Stage participant change", type: "boolean" as const } }, required: ["approve"], type: "object" as const }
 const stageParticipantRequestStateSchema = z.strictObject({ requestDigest: z.string().regex(OPERATION_KEY_HASH_PATTERN), operationKeyHash: z.string().regex(OPERATION_KEY_HASH_PATTERN), planDigest: z.string().regex(REVIEWED_PLAN_DIGEST_PATTERN) })
 
-const stageSelfAuditInputSchema = z.strictObject({ guildId: canonicalPositiveSnowflakeSchema, channelId: canonicalPositiveSnowflakeSchema })
+const stageSelfAuditInputSchema = z.strictObject({ guildId: canonicalPositiveSnowflakeSchema.describe("Exact Discord server ID as a decimal string. The guild must be in scope for this operation."), channelId: canonicalPositiveSnowflakeSchema.describe("Exact scoped Stage channel the pinned bot has already joined.") })
 const exactIsoTimestampSchema = z.string().min(EXACT_ISO_TIMESTAMP_LIMITS.minimumCharacters).max(EXACT_ISO_TIMESTAMP_LIMITS.maximumCharacters).refine(value => { try { normalizeExactIsoTimestamp(value); return true } catch { return false } }, "A calendar-valid explicit-offset timestamp with at most nine fractional digits is required")
 const stageSelfFields = {
   ...stageSelfAuditInputSchema.shape,
-  action: z.literal("set-state"),
-  suppressed: z.boolean().optional(),
-  requestToSpeakTimestamp: exactIsoTimestampSchema.nullable().optional(),
+  action: z.literal("set-state").describe("Select a suppression change, a fixed request-to-speak timestamp, or both."),
+  suppressed: z.boolean().optional().describe("Desired speaking suppression for the already-joined bot. Omission preserves the current state."),
+  requestToSpeakTimestamp: exactIsoTimestampSchema.nullable().optional().describe("Fixed timestamp for the bot's request to speak. Null clears it and omission preserves it."),
   auditReason: auditReasonSchema.describe("Local review reason, never sent as an undocumented Discord audit header"),
   operationKey: oneShotOperationKeySchema,
 }
 const stageSelfSelected = (input: { suppressed?: boolean | undefined; requestToSpeakTimestamp?: string | null | undefined }) => input.suppressed !== undefined || input.requestToSpeakTimestamp !== undefined
 const stageSelfPlanInputSchema = z.strictObject(stageSelfFields).refine(stageSelfSelected, "Select suppression, a fixed request timestamp, or both")
-const stageSelfExecuteInputSchema = z.strictObject({ ...stageSelfFields, planDigest: z.string().regex(REVIEWED_PLAN_DIGEST_PATTERN).optional() }).refine(stageSelfSelected, "Select suppression, a fixed request timestamp, or both")
+const stageSelfExecuteInputSchema = z.strictObject({ ...stageSelfFields, planDigest: reviewedPlanDigestInputSchema }).refine(stageSelfSelected, "Select suppression, a fixed request timestamp, or both")
 const stageSelfConfirmationSchema = z.strictObject({ approve: z.boolean() })
 const stageSelfConfirmationRequestSchema = { properties: { approve: { description: "Set true only after reviewing the pinned bot, already-joined Stage, exact selected state, fixed time, preservation rules, authority, local reason, risks, key hash and digest", title: "Approve self Stage state change", type: "boolean" as const } }, required: ["approve"], type: "object" as const }
 const stageSelfRequestStateSchema = z.strictObject({ requestDigest: z.string().regex(OPERATION_KEY_HASH_PATTERN), operationKeyHash: z.string().regex(OPERATION_KEY_HASH_PATTERN), planDigest: z.string().regex(REVIEWED_PLAN_DIGEST_PATTERN) })
 
 const inviteTargetChangeFields = {
   ...inviteTargetAuditInputFields,
-  action: z.enum(["add", "remove", "replace"]),
-  userIds: z.array(canonicalPositiveSnowflakeSchema).min(1).max(INVITE_TARGET_REPLACEMENT_LIMITS.desiredUserIds),
-  acknowledgePersistentGrants: z.literal(true).optional(),
+  action: z.enum(["add", "remove", "replace"]).describe("Add or remove the supplied recipient IDs, or replace the entire list with them."),
+  userIds: z.array(canonicalPositiveSnowflakeSchema).min(1).max(INVITE_TARGET_REPLACEMENT_LIMITS.desiredUserIds).describe("Unique exact Discord user IDs. For replace, supply the complete nonempty desired acceptance list."),
+  acknowledgePersistentGrants: z.literal(true).optional().describe("Required for a change involving authenticated role grants. The roles can outlive invite removal, expiry, or deletion."),
   acknowledgeReusableInvite: z.literal(true).optional().describe("Acknowledge recipient changes under the invite's reported never-expiring or unlimited-use policy"),
   auditReason: auditReasonSchema.describe("Local transient review reason, never sent as an undocumented audit header"),
   operationKey: oneShotOperationKeySchema,
@@ -6413,7 +6416,7 @@ const inviteTargetChangeFields = {
 const inviteTargetChangePlanInputSchema = z.strictObject(inviteTargetChangeFields).superRefine((input, context) => {
   try { normalizeInviteTargetManagementRequest(input) } catch { context.addIssue({ code: "custom", message: "Existing invite recipient changes require closed canonical unique selectors" }) }
 })
-const inviteTargetChangeExecuteInputSchema = z.strictObject({ ...inviteTargetChangeFields, planDigest: z.string().regex(REVIEWED_PLAN_DIGEST_PATTERN).optional() }).superRefine((input, context) => {
+const inviteTargetChangeExecuteInputSchema = z.strictObject({ ...inviteTargetChangeFields, planDigest: reviewedPlanDigestInputSchema }).superRefine((input, context) => {
   const { planDigest: ignored, ...request } = input; void ignored
   try { normalizeInviteTargetManagementRequest(request) } catch { context.addIssue({ code: "custom", message: "Existing invite recipient changes require closed canonical unique selectors" }) }
 })
@@ -6471,7 +6474,7 @@ const channelTypeConversionFields = {
   operationKey: oneShotOperationKeySchema,
 }
 const channelTypeConversionPlanInputSchema = z.strictObject(channelTypeConversionFields)
-const channelTypeConversionExecuteInputSchema = z.strictObject({ ...channelTypeConversionFields, planDigest: z.string().regex(REVIEWED_PLAN_DIGEST_PATTERN).optional() })
+const channelTypeConversionExecuteInputSchema = z.strictObject({ ...channelTypeConversionFields, planDigest: reviewedPlanDigestInputSchema })
 const channelTypeConversionConfirmationSchema = z.strictObject({ approve: z.boolean() })
 const channelTypeConversionConfirmationRequestSchema = { properties: { approve: { description: "Set true only after reviewing the pinned identities, exact source/target type, publication effects, bounded observed thread/webhook proof, unknown remote followers/history, authority, reason, key hash and digest", title: "Approve channel type conversion", type: "boolean" as const } }, required: ["approve"], type: "object" as const }
 const channelTypeConversionRequestStateSchema = z.strictObject({ requestDigest: z.string().regex(OPERATION_KEY_HASH_PATTERN), operationKeyHash: z.string().regex(OPERATION_KEY_HASH_PATTERN), planDigest: z.string().regex(REVIEWED_PLAN_DIGEST_PATTERN) })
@@ -6493,7 +6496,7 @@ const guildChangeSetFields = {
 }
 const guildChangeSetPlanInputSchema = z.strictObject(guildChangeSetFields)
 const guildChangeSetExecuteInputSchema = guildChangeSetPlanInputSchema.extend({
-  planDigest: z.string().regex(REVIEWED_PLAN_DIGEST_PATTERN).optional(),
+  planDigest: reviewedPlanDigestInputSchema,
 })
 const guildChangeSetApprovalSchema = z.strictObject({ approve: z.literal(true) })
 const GUILD_CHANGE_SET_CONFIRMATION = "confirm_guild_change_set"
@@ -6525,17 +6528,17 @@ const channelMoveSyncConfirmationRequestSchema = { properties: { approve: { desc
 const channelMoveSyncRequestStateSchema = z.strictObject({ requestDigest: z.string().regex(OPERATION_KEY_HASH_PATTERN), operationKeyHash: z.string().regex(OPERATION_KEY_HASH_PATTERN), planDigest: z.string().regex(REVIEWED_PLAN_DIGEST_PATTERN) })
 
 const memberVoiceFields = {
-  action: z.enum(MEMBER_VOICE_ACTIONS),
+  action: z.enum(MEMBER_VOICE_ACTIONS).describe("Select move, disconnect, server mute, or server deafen. Only move uses destinationChannelId. Mute and deafen require enabled."),
   auditReason: auditReasonSchema,
-  destinationChannelId: positiveSnowflakeSchema.optional(),
-  enabled: z.boolean().optional(),
-  guildId: positiveSnowflakeSchema,
+  destinationChannelId: positiveSnowflakeSchema.optional().describe("Exact destination voice channel ID for a move. Omit for other actions."),
+  enabled: z.boolean().optional().describe("Desired server mute or deafen state. Omit for move and disconnect."),
+  guildId: positiveSnowflakeSchema.describe("Exact Discord server ID as a decimal string. The guild must be in scope for this operation."),
   operationKey: z.string()
     .min(CONNECTOR_LIMITS.idempotencyKeyMinimumCharacters)
     .max(CONNECTOR_LIMITS.idempotencyKeyCharacters)
     .regex(IDEMPOTENCY_KEY_PATTERN)
     .describe("Unique one-shot operation key; keep unchanged through review and never reuse after reservation"),
-  userId: positiveSnowflakeSchema,
+  userId: positiveSnowflakeSchema.describe("Exact Discord user ID as a decimal string."),
 }
 function memberVoiceRules(
   input: {
@@ -6597,26 +6600,26 @@ function memberVoiceRules(
 const memberVoicePlanInputSchema = z.strictObject(memberVoiceFields)
   .superRefine(memberVoiceRules)
 const memberVoiceAuditInputSchema = z.strictObject({
-  guildId: positiveSnowflakeSchema,
-  userId: positiveSnowflakeSchema,
+  guildId: positiveSnowflakeSchema.describe("Exact Discord server ID as a decimal string. The guild must be in scope for this operation."),
+  userId: positiveSnowflakeSchema.describe("Exact Discord user ID as a decimal string."),
 })
 const memberVoiceExecuteInputSchema = z.strictObject({
   ...memberVoiceFields,
-  planDigest: z.string().regex(REVIEWED_PLAN_DIGEST_PATTERN).optional(),
+  planDigest: reviewedPlanDigestInputSchema,
 }).superRefine(memberVoiceRules)
 const threadAppliedTagIdsSchema = z.array(positiveSnowflakeSchema)
   .max(DISCORD_LIMITS.forumAppliedTags)
   .refine((ids) => new Set(ids).size === ids.length, { message: "appliedTagIds must be unique" })
 const threadGovernanceFields = {
-  acknowledgeIrreversibleContentLoss: z.literal(true).optional(),
-  acknowledgeNoRecoveryArtifact: z.literal(true).optional(),
-  action: z.enum(THREAD_CHANGE_ACTIONS),
-  appliedTagIds: threadAppliedTagIdsSchema.optional(),
+  acknowledgeIrreversibleContentLoss: z.literal(true).optional().describe("Acknowledge that deleting the thread permanently removes its content."),
+  acknowledgeNoRecoveryArtifact: z.literal(true).optional().describe("Acknowledge that the tool does not create a recovery artifact for thread deletion."),
+  action: z.enum(THREAD_CHANGE_ACTIONS).describe("Select the exact lifecycle, metadata, self-membership, or member action. Each action accepts only its applicable fields."),
+  appliedTagIds: threadAppliedTagIdsSchema.optional().describe("Exact existing forum tag IDs to apply to the post."),
   auditReason: auditReasonSchema,
-  autoArchiveDuration: channelDefaultAutoArchiveDurationSchema.optional(),
-  enabled: z.boolean().optional(),
-  guildId: positiveSnowflakeSchema,
-  name: channelNameSchema.optional(),
+  autoArchiveDuration: channelDefaultAutoArchiveDurationSchema.optional().describe("Minutes of inactivity before the thread automatically archives."),
+  enabled: z.boolean().optional().describe("Desired state for the selected toggle action."),
+  guildId: positiveSnowflakeSchema.describe("Exact Discord server ID as a decimal string. The guild must be in scope for this operation."),
+  name: channelNameSchema.optional().describe("New thread name for a metadata change. Omit to preserve the existing name."),
   operationKey: z.string()
     .min(CONNECTOR_LIMITS.idempotencyKeyMinimumCharacters)
     .max(CONNECTOR_LIMITS.idempotencyKeyCharacters)
@@ -6625,9 +6628,9 @@ const threadGovernanceFields = {
   rateLimitPerUser: z.number().int()
     .min(0)
     .max(DISCORD_LIMITS.channelRateLimitSeconds)
-    .optional(),
-  threadId: positiveSnowflakeSchema,
-  userId: positiveSnowflakeSchema.optional(),
+    .optional().describe("Slowmode in seconds per user. Zero disables it where supported."),
+  threadId: positiveSnowflakeSchema.describe("Exact Discord thread ID as a decimal string."),
+  userId: positiveSnowflakeSchema.optional().describe("Exact user for a member add or remove. Bot self-membership actions do not take a user ID."),
 }
 function threadGovernanceRules(
   input: {
@@ -6685,27 +6688,27 @@ function threadGovernanceRules(
     }
   }
 }
-const voiceDirectoryInputSchema = z.strictObject({ guildId: positiveSnowflakeSchema, channelId: positiveSnowflakeSchema })
+const voiceDirectoryInputSchema = z.strictObject({ guildId: positiveSnowflakeSchema.describe("Exact Discord server ID as a decimal string. The guild must be in scope for this operation."), channelId: positiveSnowflakeSchema.describe("Exact Discord channel ID as a decimal string. The channel must be in scope for this operation.") })
 const threadMemberDirectoryInputSchema = z.strictObject({
-  guildId: positiveSnowflakeSchema,
-  threadId: positiveSnowflakeSchema,
-  afterUserId: positiveSnowflakeSchema.optional(),
-  limit: z.number().int().min(1).max(THREAD_MEMBER_DIRECTORY_LIMITS.maxLimit).default(THREAD_MEMBER_DIRECTORY_LIMITS.defaultLimit),
+  guildId: positiveSnowflakeSchema.describe("Exact Discord server ID as a decimal string. The guild must be in scope for this operation."),
+  threadId: positiveSnowflakeSchema.describe("Exact Discord thread ID as a decimal string."),
+  afterUserId: positiveSnowflakeSchema.optional().describe("Resume after this user ID. Use the previous page's next user ID boundary."),
+  limit: z.number().int().min(1).max(THREAD_MEMBER_DIRECTORY_LIMITS.maxLimit).default(THREAD_MEMBER_DIRECTORY_LIMITS.defaultLimit).describe("Maximum entries to request or return in this page. Fewer may be available."),
 })
 const threadStateAuditInputSchema = z.strictObject({
-  guildId: positiveSnowflakeSchema,
-  threadId: positiveSnowflakeSchema,
+  guildId: positiveSnowflakeSchema.describe("Exact Discord server ID as a decimal string. The guild must be in scope for this operation."),
+  threadId: positiveSnowflakeSchema.describe("Exact Discord thread ID as a decimal string."),
 })
 const threadMembershipAuditInputSchema = z.strictObject({
-  guildId: positiveSnowflakeSchema,
-  threadId: positiveSnowflakeSchema,
-  userId: positiveSnowflakeSchema,
+  guildId: positiveSnowflakeSchema.describe("Exact Discord server ID as a decimal string. The guild must be in scope for this operation."),
+  threadId: positiveSnowflakeSchema.describe("Exact Discord thread ID as a decimal string."),
+  userId: positiveSnowflakeSchema.describe("Exact Discord user ID as a decimal string."),
 })
 const threadGovernancePlanInputSchema = z.strictObject(threadGovernanceFields)
   .superRefine(threadGovernanceRules)
 const threadGovernanceExecuteInputSchema = z.strictObject({
   ...threadGovernanceFields,
-  planDigest: z.string().regex(REVIEWED_PLAN_DIGEST_PATTERN).optional(),
+  planDigest: reviewedPlanDigestInputSchema,
 }).superRefine(threadGovernanceRules)
 const rolePermissionNamesSchema = z.array(discordPermissionNameSchema)
   .max(DISCORD_PERMISSION_NAMES.length)
@@ -6719,22 +6722,22 @@ const rolePermissionNamesSchema = z.array(discordPermissionNameSchema)
   )
 const roleCreationFields = {
   auditReason: auditReasonSchema,
-  guildId: snowflakeSchema,
-  hoist: z.boolean().default(false),
-  mentionable: z.boolean().default(false),
-  name: roleNameSchema,
+  guildId: snowflakeSchema.describe("Exact Discord server ID as a decimal string. The guild must be in scope for this operation."),
+  hoist: z.boolean().default(false).describe("Display role members separately in the member list."),
+  mentionable: z.boolean().default(false).describe("Allow the role to be mentioned under Discord rules."),
+  name: roleNameSchema.describe("Name of the new guild role."),
   operationKey: z.string()
     .min(CONNECTOR_LIMITS.idempotencyKeyMinimumCharacters)
     .max(CONNECTOR_LIMITS.idempotencyKeyCharacters)
     .regex(IDEMPOTENCY_KEY_PATTERN)
     .describe("Unique one-shot operation key; keep unchanged through review and never reuse after reservation"),
-  permissions: rolePermissionNamesSchema.default([]),
-  primaryColor: z.number().int().min(0).max(DISCORD_LIMITS.roleColor).default(0),
+  permissions: rolePermissionNamesSchema.default([]).describe("Complete initial set of named Discord permissions for the new role."),
+  primaryColor: z.number().int().min(0).max(DISCORD_LIMITS.roleColor).default(0).describe("Primary role color as a decimal RGB integer."),
 }
 const roleCreationPlanInputSchema = z.strictObject(roleCreationFields)
 const roleCreationExecuteInputSchema = z.strictObject({
   ...roleCreationFields,
-  planDigest: z.string().regex(REVIEWED_PLAN_DIGEST_PATTERN).optional(),
+  planDigest: reviewedPlanDigestInputSchema,
 })
 const rolePermissionDeltaSchema = z.array(discordPermissionNameSchema)
   .min(1)
@@ -6767,11 +6770,11 @@ const roleConfigurationFields = {
       (values) => !values.includes("ADMINISTRATOR"),
       { message: "grantPermissions must not include ADMINISTRATOR" },
     )
-    .optional(),
-  guildId: positiveSnowflakeSchema,
-  hoist: z.boolean().optional(),
-  mentionable: z.boolean().optional(),
-  name: roleNameSchema.optional(),
+    .optional().describe("Named permission bits to add to the existing role."),
+  guildId: positiveSnowflakeSchema.describe("Exact Discord server ID as a decimal string. The guild must be in scope for this operation."),
+  hoist: z.boolean().optional().describe("Display role members separately in the member list."),
+  mentionable: z.boolean().optional().describe("Allow the role to be mentioned under Discord rules."),
+  name: roleNameSchema.optional().describe("New name for the exact role. Omit to preserve the existing name."),
   operationKey: z.string()
     .min(CONNECTOR_LIMITS.idempotencyKeyMinimumCharacters)
     .max(CONNECTOR_LIMITS.idempotencyKeyCharacters)
@@ -6780,12 +6783,12 @@ const roleConfigurationFields = {
   permissions: rolePermissionNamesSchema
     .describe("Exact desired set of known permission names; unknown Discord bits are preserved")
     .optional(),
-  primaryColor: z.number().int().min(0).max(DISCORD_LIMITS.roleColor).optional(),
-  revokePermissions: rolePermissionDeltaSchema.optional(),
-  roleIcon: roleConfigurationIconSchema.optional(),
-  roleId: positiveSnowflakeSchema,
-  secondaryColor: z.number().int().min(0).max(DISCORD_LIMITS.roleColor).nullable().optional(),
-  tertiaryColor: z.number().int().min(0).max(DISCORD_LIMITS.roleColor).nullable().optional(),
+  primaryColor: z.number().int().min(0).max(DISCORD_LIMITS.roleColor).optional().describe("Primary role color as a decimal RGB integer."),
+  revokePermissions: rolePermissionDeltaSchema.optional().describe("Named permission bits to remove from the existing role."),
+  roleIcon: roleConfigurationIconSchema.optional().describe("Owned local role icon change or explicit clear. Omit to preserve the existing icon."),
+  roleId: positiveSnowflakeSchema.describe("Exact Discord role ID as a decimal string."),
+  secondaryColor: z.number().int().min(0).max(DISCORD_LIMITS.roleColor).nullable().optional().describe("Secondary role color as a decimal RGB integer. Pass null to clear where supported."),
+  tertiaryColor: z.number().int().min(0).max(DISCORD_LIMITS.roleColor).nullable().optional().describe("Tertiary role color as a decimal RGB integer. Pass null to clear where supported."),
 }
 function roleConfigurationRules(
   input: {
@@ -6843,19 +6846,19 @@ const roleConfigurationPlanInputSchema = z.strictObject(roleConfigurationFields)
   .superRefine(roleConfigurationRules)
 const roleConfigurationExecuteInputSchema = z.strictObject({
   ...roleConfigurationFields,
-  planDigest: z.string().regex(REVIEWED_PLAN_DIGEST_PATTERN).optional(),
+  planDigest: reviewedPlanDigestInputSchema,
 }).superRefine(roleConfigurationRules)
 const roleOrderingFields = {
-  anchorRoleId: positiveSnowflakeSchema,
+  anchorRoleId: positiveSnowflakeSchema.describe("Exact role ID to use as the ordering anchor. It must differ from the role being moved."),
   auditReason: auditReasonSchema,
-  guildId: positiveSnowflakeSchema,
+  guildId: positiveSnowflakeSchema.describe("Exact Discord server ID as a decimal string. The guild must be in scope for this operation."),
   operationKey: z.string()
     .min(CONNECTOR_LIMITS.idempotencyKeyMinimumCharacters)
     .max(CONNECTOR_LIMITS.idempotencyKeyCharacters)
     .regex(IDEMPOTENCY_KEY_PATTERN)
     .describe("Unique one-shot operation key; keep unchanged through review and never reuse after reservation"),
-  placement: z.enum(["above", "below"]),
-  roleId: positiveSnowflakeSchema,
+  placement: z.enum(["above", "below"]).describe("Place the target before or after the anchor in displayed order."),
+  roleId: positiveSnowflakeSchema.describe("Exact Discord role ID as a decimal string."),
 }
 function roleOrderingRules(
   input: { anchorRoleId: string; roleId: string },
@@ -6870,17 +6873,17 @@ function roleOrderingRules(
   }
 }
 const roleOrderingAuditInputSchema = z.strictObject({
-  guildId: positiveSnowflakeSchema,
+  guildId: positiveSnowflakeSchema.describe("Exact Discord server ID as a decimal string. The guild must be in scope for this operation."),
 })
 const roleOrderingPlanInputSchema = z.strictObject(roleOrderingFields)
   .superRefine(roleOrderingRules)
 const roleOrderingExecuteInputSchema = z.strictObject({
   ...roleOrderingFields,
-  planDigest: z.string().regex(REVIEWED_PLAN_DIGEST_PATTERN).optional(),
+  planDigest: reviewedPlanDigestInputSchema,
 }).superRefine(roleOrderingRules)
 const channelCloneFields = {
   auditReason: auditReasonSchema,
-  guildId: positiveSnowflakeSchema,
+  guildId: positiveSnowflakeSchema.describe("Exact Discord server ID as a decimal string. The guild must be in scope for this operation."),
   name: channelNameSchema.optional()
     .describe("Optional exact replacement name; omit to preserve the source channel name"),
   operationKey: z.string()
@@ -6888,24 +6891,24 @@ const channelCloneFields = {
     .max(CONNECTOR_LIMITS.idempotencyKeyCharacters)
     .regex(IDEMPOTENCY_KEY_PATTERN)
     .describe("Unique one-shot operation key; keep unchanged through review and never reuse after reservation"),
-  sourceChannelId: positiveSnowflakeSchema,
+  sourceChannelId: positiveSnowflakeSchema.describe("Exact ID of the existing channel to copy."),
 }
 const channelClonePlanInputSchema = z.strictObject(channelCloneFields)
 const channelCloneExecuteInputSchema = z.strictObject({
   ...channelCloneFields,
-  planDigest: z.string().regex(REVIEWED_PLAN_DIGEST_PATTERN).optional(),
+  planDigest: reviewedPlanDigestInputSchema,
 })
 const channelOrderingFields = {
-  anchorChannelId: positiveSnowflakeSchema,
+  anchorChannelId: positiveSnowflakeSchema.describe("Exact channel ID to use as the ordering anchor. It must be in the same ordering group."),
   auditReason: auditReasonSchema,
-  channelId: positiveSnowflakeSchema,
-  guildId: positiveSnowflakeSchema,
+  channelId: positiveSnowflakeSchema.describe("Exact Discord channel ID as a decimal string. The channel must be in scope for this operation."),
+  guildId: positiveSnowflakeSchema.describe("Exact Discord server ID as a decimal string. The guild must be in scope for this operation."),
   operationKey: z.string()
     .min(CONNECTOR_LIMITS.idempotencyKeyMinimumCharacters)
     .max(CONNECTOR_LIMITS.idempotencyKeyCharacters)
     .regex(IDEMPOTENCY_KEY_PATTERN)
     .describe("Unique one-shot operation key; keep unchanged through review and never reuse after reservation"),
-  placement: z.enum(["above", "below"]),
+  placement: z.enum(["above", "below"]).describe("Place the target before or after the anchor in displayed order."),
 }
 function channelOrderingRules(
   input: { anchorChannelId: string; channelId: string },
@@ -6920,13 +6923,13 @@ function channelOrderingRules(
   }
 }
 const channelOrderingAuditInputSchema = z.strictObject({
-  guildId: positiveSnowflakeSchema,
+  guildId: positiveSnowflakeSchema.describe("Exact Discord server ID as a decimal string. The guild must be in scope for this operation."),
 })
 const channelOrderingPlanInputSchema = z.strictObject(channelOrderingFields)
   .superRefine(channelOrderingRules)
 const channelOrderingExecuteInputSchema = z.strictObject({
   ...channelOrderingFields,
-  planDigest: z.string().regex(REVIEWED_PLAN_DIGEST_PATTERN).optional(),
+  planDigest: reviewedPlanDigestInputSchema,
 }).superRefine(channelOrderingRules)
 const guildDeletionRecoveryInputSchema = z.discriminatedUnion("mode", [
   z.strictObject({
@@ -6945,12 +6948,12 @@ const guildDeletionRecoveryInputSchema = z.discriminatedUnion("mode", [
   }),
 ]).describe("Exact recovery-artifact choice; use a fresh target binding from capture_guild_blueprint or explicitly proceed without one")
 const channelDeletionFields = {
-  acknowledgeFollowerImpact: z.literal(true).optional(),
+  acknowledgeFollowerImpact: z.literal(true).optional().describe("Acknowledge that deleting this announcement channel can affect its followers."),
   acknowledgeIrreversibleContentLoss: z.literal(true)
     .describe("Literal true acknowledgement that deleting the exact channel permanently loses its channel content"),
   auditReason: auditReasonSchema,
-  channelId: positiveSnowflakeSchema,
-  guildId: positiveSnowflakeSchema,
+  channelId: positiveSnowflakeSchema.describe("Exact Discord channel ID as a decimal string. The channel must be in scope for this operation."),
+  guildId: positiveSnowflakeSchema.describe("Exact Discord server ID as a decimal string. The guild must be in scope for this operation."),
   operationKey: z.string()
     .min(CONNECTOR_LIMITS.idempotencyKeyMinimumCharacters)
     .max(CONNECTOR_LIMITS.idempotencyKeyCharacters)
@@ -6961,29 +6964,29 @@ const channelDeletionFields = {
 const channelDeletionPlanInputSchema = z.strictObject(channelDeletionFields)
 const channelDeletionExecuteInputSchema = z.strictObject({
   ...channelDeletionFields,
-  planDigest: z.string().regex(REVIEWED_PLAN_DIGEST_PATTERN).optional(),
+  planDigest: reviewedPlanDigestInputSchema,
 })
 const roleDeletionAuditInputSchema = z.strictObject({
-  guildId: positiveSnowflakeSchema,
-  roleId: positiveSnowflakeSchema,
+  guildId: positiveSnowflakeSchema.describe("Exact Discord server ID as a decimal string. The guild must be in scope for this operation."),
+  roleId: positiveSnowflakeSchema.describe("Exact Discord role ID as a decimal string."),
 })
 const roleDeletionFields = {
   acknowledgeIrreversibleRoleLoss: z.literal(true)
     .describe("Literal true acknowledgement that deleting the exact role permanently removes its Discord identity"),
   auditReason: auditReasonSchema,
-  guildId: positiveSnowflakeSchema,
+  guildId: positiveSnowflakeSchema.describe("Exact Discord server ID as a decimal string. The guild must be in scope for this operation."),
   operationKey: z.string()
     .min(CONNECTOR_LIMITS.idempotencyKeyMinimumCharacters)
     .max(CONNECTOR_LIMITS.idempotencyKeyCharacters)
     .regex(IDEMPOTENCY_KEY_PATTERN)
     .describe("Unique one-shot operation key; keep unchanged through review and never reuse after reservation"),
   recovery: guildDeletionRecoveryInputSchema,
-  roleId: positiveSnowflakeSchema,
+  roleId: positiveSnowflakeSchema.describe("Exact Discord role ID as a decimal string."),
 }
 const roleDeletionPlanInputSchema = z.strictObject(roleDeletionFields)
 const roleDeletionExecuteInputSchema = z.strictObject({
   ...roleDeletionFields,
-  planDigest: z.string().regex(REVIEWED_PLAN_DIGEST_PATTERN).optional(),
+  planDigest: reviewedPlanDigestInputSchema,
 })
 const scaffoldSymbolSchema = z.string()
   .min(1)
@@ -7556,7 +7559,7 @@ const guildBlueprintStarterInputSchema = z.strictObject({
     .describe("Bundled deterministic public-only guild layout starter"),
 })
 const guildBlueprintCaptureInputSchema = z.strictObject({
-  auditReason: auditReasonSchema,
+  auditReason: auditReasonSchema.describe("Reason for the caller-retained capture and any downstream review. This read makes no audit-header write."),
   guildId: positiveSnowflakeSchema.describe("Exact guild blueprint capture source guild ID"),
   operationKey: z.string()
     .min(CONNECTOR_LIMITS.idempotencyKeyMinimumCharacters)
@@ -7862,37 +7865,41 @@ function guildBlueprintRules(
 }
 const guildBlueprintPlanInputSchema = z.strictObject(guildBlueprintFields)
   .superRefine(guildBlueprintRules)
+  .describe("Complete caller-retained blueprint request defining the intended guild state.")
 const guildLayoutWireInputSchema = z.discriminatedUnion("kind", [
   guildLayoutAnalysisInputSchema,
-  z.strictObject({ ...guildLayoutBlueprintControlsSchema.shape, request: guildBlueprintPlanInputSchema }),
+  z.strictObject({
+    ...guildLayoutBlueprintControlsSchema.shape,
+    request: guildBlueprintPlanInputSchema,
+  }),
 ])
 const guildBlueprintExecuteInputSchema = z.strictObject({
   ...guildBlueprintFields,
-  planDigest: z.string().regex(REVIEWED_PLAN_DIGEST_PATTERN).optional(),
+  planDigest: reviewedPlanDigestInputSchema,
 }).superRefine(guildBlueprintRules)
 const absoluteTimeoutTimestampSchema = z.string().min(ABSOLUTE_TIMEOUT_LIMITS.timestampMinimumCharacters).max(ABSOLUTE_TIMEOUT_LIMITS.timestampCharacters).superRefine((value, context) => {
   try { normalizeAbsoluteTimeoutTimestamp(value) } catch { context.addIssue({ code: "custom", message: "timeoutUntil requires a bounded lossless explicit-offset timestamp" }) }
 })
 const memberModerationFields = {
-  action: z.enum(MEMBER_MODERATION_ACTIONS),
+  action: z.enum(MEMBER_MODERATION_ACTIONS).describe("Choose kick, ban, timeout, remove-timeout, or unban. Timeout needs exactly one deadline or duration. Only a ban can delete message history."),
   auditReason: auditReasonSchema,
   deleteMessageSeconds: z.number().int()
     .min(0)
     .max(DISCORD_LIMITS.banDeleteMessageSeconds)
-    .optional(),
+    .optional().describe("How far back Discord may remove messages when banning, in seconds. Zero requests no history deletion. Supply only with ban."),
   durationMinutes: z.number().int()
     .min(1)
     .max(ADMINISTRATION_LIMITS.timeoutMinutes)
-    .optional(),
+    .optional().describe("Timeout duration in minutes from dispatch. Supply exactly one timeout field."),
   durationSeconds: z.number().int()
     .min(1)
     .max(ADMINISTRATION_LIMITS.timeoutSeconds)
     .optional()
     .describe("Explicit timeout duration in seconds, mutually exclusive with durationMinutes and timeoutUntil; expiry is calculated at final dispatch"),
   timeoutUntil: absoluteTimeoutTimestampSchema.optional().describe("Fixed absolute timeout deadline, mutually exclusive with durationMinutes and durationSeconds; no rounding or dispatch rebasing"),
-  guildId: snowflakeSchema,
+  guildId: snowflakeSchema.describe("Exact Discord server ID as a decimal string. The guild must be in scope for this operation."),
   operationKey: oneShotOperationKeySchema,
-  userId: snowflakeSchema,
+  userId: snowflakeSchema.describe("Exact Discord user ID as a decimal string."),
 }
 function memberModerationRules(
   input: {
@@ -7942,7 +7949,7 @@ const memberModerationPlanInputSchema = z.strictObject(memberModerationFields)
   .superRefine(memberModerationRules)
 const memberModerationExecuteInputSchema = z.strictObject({
   ...memberModerationFields,
-  planDigest: z.string().regex(REVIEWED_PLAN_DIGEST_PATTERN).optional(),
+  planDigest: reviewedPlanDigestInputSchema,
 }).superRefine(memberModerationRules)
 const bulkGuildBanUserIdsSchema = z.array(positiveSnowflakeSchema)
   .min(2)
@@ -7956,15 +7963,15 @@ const bulkGuildBanFields = {
   deleteMessageSeconds: z.number().int()
     .min(0)
     .max(DISCORD_LIMITS.banDeleteMessageSeconds)
-    .optional(),
-  guildId: positiveSnowflakeSchema,
+    .optional().describe("How far back Discord may remove messages when banning, in seconds. Zero requests no history deletion."),
+  guildId: positiveSnowflakeSchema.describe("Exact Discord server ID as a decimal string. The guild must be in scope for this operation."),
   operationKey: oneShotOperationKeySchema,
-  userIds: bulkGuildBanUserIdsSchema,
+  userIds: bulkGuildBanUserIdsSchema.describe("Unique exact Discord user IDs for this operation."),
 }
 const bulkGuildBanPlanInputSchema = z.strictObject(bulkGuildBanFields)
 const bulkGuildBanExecuteInputSchema = z.strictObject({
   ...bulkGuildBanFields,
-  planDigest: z.string().regex(REVIEWED_PLAN_DIGEST_PATTERN).optional(),
+  planDigest: reviewedPlanDigestInputSchema,
 })
 const guildPruneIncludeRoleIdsSchema = z.array(positiveSnowflakeSchema)
   .max(CONNECTOR_LIMITS.guildPruneIncludeRoles)
@@ -7978,9 +7985,9 @@ const guildPruneFields = {
   auditReason: auditReasonSchema,
   days: z.number().int()
     .min(DISCORD_LIMITS.guildPruneDaysMinimum)
-    .max(DISCORD_LIMITS.guildPruneDaysMaximum),
-  guildId: positiveSnowflakeSchema,
-  includeRoleIds: guildPruneIncludeRoleIdsSchema.optional(),
+    .max(DISCORD_LIMITS.guildPruneDaysMaximum).describe("Inactivity window to use for the Discord prune estimate and reviewed request."),
+  guildId: positiveSnowflakeSchema.describe("Exact Discord server ID as a decimal string. The guild must be in scope for this operation."),
+  includeRoleIds: guildPruneIncludeRoleIdsSchema.optional().describe("Roles to include when widening the estimated inactive member cohort. Each must be separately allowlisted."),
   maximumEstimatedMemberCount: z.number().int()
     .min(1)
     .max(CONNECTOR_LIMITS.guildPruneMaximumMembers)
@@ -7990,16 +7997,16 @@ const guildPruneFields = {
 const guildPrunePlanInputSchema = z.strictObject(guildPruneFields)
 const guildPruneExecuteInputSchema = z.strictObject({
   ...guildPruneFields,
-  planDigest: z.string().regex(REVIEWED_PLAN_DIGEST_PATTERN).optional(),
+  planDigest: reviewedPlanDigestInputSchema,
 })
 const activityInputSchema = z.strictObject({
   limit: z.number().int().min(1).max(CONNECTOR_LIMITS.activityEntries)
-    .default(CONNECTOR_LIMITS.activityPageDefault),
+    .default(CONNECTOR_LIMITS.activityPageDefault).describe("Maximum number of latest local write activity entries to return."),
 })
 const gatewayEventsInputSchema = z.strictObject({
-  afterCursor: z.string().min(1).max(CONNECTOR_LIMITS.gatewayCursorCharacters).optional(),
+  afterCursor: z.string().min(1).max(CONNECTOR_LIMITS.gatewayCursorCharacters).optional().describe("Opaque cursor from the previous event page. Keep it exactly as returned."),
   limit: z.number().int().min(1).max(CONNECTOR_LIMITS.gatewayEventPage)
-    .default(GATEWAY_DEFAULTS.eventPage),
+    .default(GATEWAY_DEFAULTS.eventPage).describe("Maximum entries to request or return in this page. Fewer may be available."),
 })
 const deletionConfirmationSchema = z.strictObject({
   approve: z.boolean(),
@@ -24064,7 +24071,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "audit_application_posture",
     {
       annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
-      description: "Audit the verified current Discord application's installation, privileged-intent, Interaction delivery, event-webhook, and connector-compatibility posture without returning profiles, text, URLs, raw flags, permission bitfields, or unknown fields.",
+      description: "Audit the verified current Discord application's installation, privileged-intent, Interaction delivery, event-webhook, and connector-compatibility posture without returning profiles, text, URLs, raw flags, permission bitfields, or unknown fields. Use this to diagnose how the app is installed and how it receives events. Use audit_bot_installations to reconcile the guilds the bot has joined.",
       inputSchema: emptyInputSchema,
       outputSchema: toolOutputSchema,
       title: "Audit Discord application posture",
@@ -24087,7 +24094,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "inspect_application_activity_instance",
     {
       annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
-      description: "Verify one opaque Discord Activity instance for the pinned current application and one exact expected guild channel. Scope is checked before the instance read. Returns active state, launch ID, participant count, and optional exact-user membership only after the response location matches; participant enumeration, private-channel locations, profiles, raw payloads, and unknown values are omitted and nothing is persisted.",
+      description: "Verify one opaque Discord Activity instance for the pinned current application and one exact expected guild channel. Scope is checked before the instance read. Returns active state, launch ID, participant count, and optional exact-user membership only after the response location matches; participant enumeration, private-channel locations, profiles, raw payloads, and unknown values are omitted and nothing is persisted. Use this to check a caller-known Activity instance or whether an exact user is in it. Supply the expected channel from the launch context.",
       inputSchema: applicationActivityInstanceInputSchema,
       outputSchema: toolOutputSchema,
       title: "Inspect Discord Activity instance",
@@ -24110,7 +24117,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
 
   trackCanonicalTool("get_guild_media", () => server.registerTool("get_guild_media", {
     annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
-    description: "Inspect exact server icon, banner, invite splash and discovery splash observability, presence and animation metadata under existing exact guild-profile audit scope. This read does not require MANAGE_GUILD or grant media write authority. Omits raw hashes, profile text, paths, URLs, images and preservation witnesses.",
+    description: "Check whether a server has an icon, banner, invite splash, or discovery splash and whether each animates. Uses the exact guild-profile audit scope. No images, URLs, raw hashes, or write authority. Use get_guild_bot_profile for this bot's own guild avatar or banner overrides.",
     inputSchema: guildMediaAuditInputSchema, outputSchema: toolOutputSchema, title: "Get exact Discord server media metadata",
   }, safeToolHandler("get_guild_media", async (input: z.infer<typeof guildMediaAuditInputSchema>, context) => {
     const result = await service.getGuildMedia(input.guildId, { signal: context.mcpReq.signal })
@@ -24120,7 +24127,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
   trackCanonicalTool("get_guild_bot_profile", () => server.registerTool(
     "get_guild_bot_profile", {
       annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
-      description: "Inspect the pinned bot member's exact guild avatar/banner override presence and animation metadata under independent guild scope. Omits raw hashes, member/profile payloads, image URLs, and preservation witness.",
+      description: "Check whether the pinned bot has avatar or banner overrides in one separately scoped guild and whether they animate. Image URLs, raw hashes, and profile payloads are omitted. Use get_current_bot_profile for the bot's global defaults.",
       inputSchema: guildBotProfileAuditInputSchema, outputSchema: toolOutputSchema, title: "Get guild-specific bot presentation",
     }, safeToolHandler("get_guild_bot_profile", async (input: z.infer<typeof guildBotProfileAuditInputSchema>, context) => {
       const result = await service.getGuildBotProfile(input.guildId, { signal: context.mcpReq.signal })
@@ -24132,7 +24139,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "get_current_bot_profile",
     {
       annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
-      description: "Read the authenticated Discord bot's editable global profile through pinned application-and-bot identity evidence. Returns the transient username plus avatar and banner presence and animation state, while projecting raw image hashes, CDN URLs, application text, profile payloads, and all durable content out.",
+      description: "Read the authenticated Discord bot's editable global profile through pinned application-and-bot identity evidence. Returns the transient username plus avatar and banner presence and animation state, while projecting raw image hashes, CDN URLs, application text, profile payloads, and all durable content out. Use get_guild_bot_profile to inspect overrides in a specific guild.",
       inputSchema: emptyInputSchema,
       outputSchema: toolOutputSchema,
       title: "Get current Discord bot profile",
@@ -24155,7 +24162,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "get_application_command_definition",
     {
       annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
-      description: "Read one exact global or guild command definition owned by the pinned current application, anchored to an explicitly readable guild. Returns bounded transient untrusted descriptions, nested typed options, choices and observed localizations. Optional fields distinguish omitted, null and reported; unknown fields, locales and future enum values are count-only partial evidence. Applies no defaults and grants no invocation or mutation authority. No raw payload, persistence, inventory scan or name fallback; live propagation and localization completeness are unverified.",
+      description: "Read one exact global or guild command definition owned by the pinned current application, anchored to an explicitly readable guild. Returns bounded transient untrusted descriptions, nested typed options, choices and observed localizations. Optional fields distinguish omitted, null and reported; unknown fields, locales and future enum values are count-only partial evidence. Applies no defaults and grants no invocation or mutation authority. No raw payload, persistence, inventory scan or name fallback; live propagation and localization completeness are unverified. Use audit_application_commands first if you need to identify a command ID or compare global and guild exposure.",
       inputSchema: applicationCommandDefinitionReadInputSchema,
       outputSchema: toolOutputSchema,
       title: "Read exact Discord application-command definition",
@@ -24172,7 +24179,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "audit_application_commands",
     {
       annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
-      description: "Audit the verified current Discord application's complete global and guild command inventories plus guild command-permission decisions. Returns strict structural exposure evidence that distinguishes known, inherited, defaulted, and incomplete contexts while omitting raw definitions, option descriptions, choice values, permission bitfields, profiles, and role or channel names. Persists nothing.",
+      description: "Audit the verified current Discord application's complete global and guild command inventories plus guild command-permission decisions. Returns strict structural exposure evidence that distinguishes known, inherited, defaulted, and incomplete contexts while omitting raw definitions, option descriptions, choice values, permission bitfields, profiles, and role or channel names. Persists nothing. Use get_application_command_definition when you need one command's full typed definition and known localizations.",
       inputSchema: guildInputSchema,
       outputSchema: toolOutputSchema,
       title: "Audit Discord application commands",
@@ -24195,7 +24202,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "audit_application_role_connection_metadata",
     {
       annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
-      description: "Audit the verified current Discord application's complete linked-role metadata schema. Returns bounded transient untrusted labels, exact structural keys, normalized comparison semantics, verification-endpoint presence, and count-only future evidence while omitting URLs, localization values, user metadata, guild role configuration, and raw payloads. Persists nothing and cannot mutate the schema.",
+      description: "Audit the verified current Discord application's complete linked-role metadata schema. Returns bounded transient untrusted labels, exact structural keys, normalized comparison semantics, verification-endpoint presence, and count-only future evidence while omitting URLs, localization values, user metadata, guild role configuration, and raw payloads. Persists nothing and cannot mutate the schema. Use this to inspect existing linked-role keys before preparing a complete replacement with plan_application_role_connection_metadata_change.",
       inputSchema: emptyInputSchema,
       outputSchema: toolOutputSchema,
       title: "Audit Discord linked-role metadata",
@@ -24218,7 +24225,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "audit_application_skus",
     {
       annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
-      description: "Audit the verified current Discord application's complete bounded SKU catalog. Returns exact IDs, bounded transient untrusted names and slugs, normalized known types, availability and purchase-scope flags, and count-only future evidence while omitting benefits, prices, media, store URLs, entitlement and subscription data, purchaser and beneficiary identifiers, payment data, raw payloads, and unknown values. Persists nothing and cannot perform monetization mutations.",
+      description: "Audit the verified current Discord application's complete bounded SKU catalog. Returns exact IDs, bounded transient untrusted names and slugs, normalized known types, availability and purchase-scope flags, and count-only future evidence while omitting benefits, prices, media, store URLs, entitlement and subscription data, purchaser and beneficiary identifiers, payment data, raw payloads, and unknown values. Persists nothing and cannot perform monetization mutations. Use this to identify eligible SKUs. Use audit_application_entitlements for access or audit_application_subscriptions for lifecycle.",
       inputSchema: emptyInputSchema,
       outputSchema: toolOutputSchema,
       title: "Audit Discord application SKUs",
@@ -24241,7 +24248,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "audit_application_entitlements",
     {
       annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
-      description: "Audit one bounded present-access entitlement page for exactly one configured guild or user beneficiary and one to ten configured current-application SKUs. Ended and deleted records are excluded by default; includeEnded and includeDeleted explicitly select history, which does not establish present access. Returns exact entitlement and SKU IDs, normalized type, optional validity interval, consumed state, bounded page evidence, and count-only future evidence while omitting guild-entitlement purchaser users, profiles, product text, payment data, raw payloads, and unknown values. Persists nothing and cannot consume, create, delete, or otherwise mutate entitlements.",
+      description: "Audit one bounded present-access entitlement page for exactly one configured guild or user beneficiary and one to ten configured current-application SKUs. Ended and deleted records are excluded by default; includeEnded and includeDeleted explicitly select history, which does not establish present access. Returns exact entitlement and SKU IDs, normalized type, optional validity interval, consumed state, bounded page evidence, and count-only future evidence while omitting guild-entitlement purchaser users, profiles, product text, payment data, raw payloads, and unknown values. Persists nothing and cannot consume, create, delete, or otherwise mutate entitlements. Use this to check beneficiary access. Use audit_application_skus to identify products and audit_application_subscriptions to inspect renewal state.",
       inputSchema: applicationEntitlementAuditInputSchema,
       outputSchema: toolOutputSchema,
       title: "Audit Discord application entitlements",
@@ -24274,7 +24281,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "audit_application_subscriptions",
     {
       annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
-      description: "Audit one bounded subscription lifecycle page for exactly one configured user and one configured current-application subscription SKU. Returns exact subscription and configured SKU IDs, normalized lifecycle status and period, count-only entitlement links, bounded page evidence, and count-only future evidence while omitting country, payment data, profiles, product text, raw payloads, unconfigured related SKU IDs, entitlement IDs, and unknown values. Subscription evidence is never access authority; use entitlements to determine access. Persists nothing and cannot create, cancel, renew, or otherwise mutate subscriptions.",
+      description: "Audit one bounded subscription lifecycle page for exactly one configured user and one configured current-application subscription SKU. Returns exact subscription and configured SKU IDs, normalized lifecycle status and period, count-only entitlement links, bounded page evidence, and count-only future evidence while omitting country, payment data, profiles, product text, raw payloads, unconfigured related SKU IDs, entitlement IDs, and unknown values. Subscription evidence is never access authority; use entitlements to determine access. Persists nothing and cannot create, cancel, renew, or otherwise mutate subscriptions. Use get_application_subscription if the exact subscription ID is already known.",
       inputSchema: applicationSubscriptionAuditInputSchema,
       outputSchema: toolOutputSchema,
       title: "Audit Discord application subscriptions",
@@ -24305,7 +24312,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "get_application_entitlement",
     {
       annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
-      description: "Inspect one exact Discord entitlement only after supplying its expected separately configured guild or user beneficiary and configured current-application SKU. Verifies pinned identity and complete SKU ownership, then returns exact IDs, normalized SKU and entitlement lifecycle state, and count-only future evidence while omitting purchaser identity outside the exact beneficiary, product text, payment data, subscription linkage, raw payloads, and unknown values. Persists nothing and grants no mutation authority.",
+      description: "Inspect one exact Discord entitlement only after supplying its expected separately configured guild or user beneficiary and configured current-application SKU. Verifies pinned identity and complete SKU ownership, then returns exact IDs, normalized SKU and entitlement lifecycle state, and count-only future evidence while omitting purchaser identity outside the exact beneficiary, product text, payment data, subscription linkage, raw payloads, and unknown values. Persists nothing and grants no mutation authority. Use audit_application_entitlements to find the entitlement ID or compare several SKUs for the same beneficiary.",
       inputSchema: applicationEntitlementGetInputSchema,
       outputSchema: toolOutputSchema,
       title: "Get exact Discord application entitlement",
@@ -24335,7 +24342,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "get_application_subscription",
     {
       annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
-      description: "Inspect one exact subscription for a separately configured user and current-application subscription SKU after fresh pinned identity and complete SKU ownership evidence. Returns minimized lifecycle state, configured SKU relationships, count-only entitlement linkage and future evidence. Omits country, payment data, raw payloads and unconfigured related IDs. Subscription state never grants access; use entitlement evidence. Persists nothing and grants no mutation authority.",
+      description: "Inspect one exact subscription for a separately configured user and current-application subscription SKU after fresh pinned identity and complete SKU ownership evidence. Returns minimized lifecycle state, configured SKU relationships, count-only entitlement linkage and future evidence. Omits country, payment data, raw payloads and unconfigured related IDs. Subscription state never grants access; use entitlement evidence. Persists nothing and grants no mutation authority. Use audit_application_subscriptions to find the subscription ID and audit_application_entitlements to determine access.",
       inputSchema: applicationSubscriptionGetInputSchema,
       outputSchema: toolOutputSchema,
       title: "Get exact Discord application subscription",
@@ -24357,7 +24364,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "get_connector_status",
     {
       annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
-      description: "Verify the configured Discord application and bot identity, count the first guild page, and report effective connector scope plus the durable reviewed-write coordination boundary without reading messages.",
+      description: "Verify the configured Discord application and bot identity, count the first guild page, and report effective connector scope plus the durable reviewed-write coordination boundary without reading messages. Use this to check credential and scope readiness. Use get_gateway_status for listener health and audit_bot_installations for complete installation reconciliation.",
       inputSchema: emptyInputSchema,
       outputSchema: toolOutputSchema,
       title: "Get GuildControl status",
@@ -24372,7 +24379,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "audit_bot_installations",
     {
       annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
-      description: "Verify pinned application and bot identity, scan the complete bounded current guild membership from an explicit zero cursor, and compare exact installed IDs with configured outer guild scope. Returns missing and unexpected IDs while omitting guild names, icons, permissions, features, member counts, presence counts, and raw payloads; persists nothing and grants no authority outside scope.",
+      description: "Verify pinned application and bot identity, scan the complete bounded current guild membership from an explicit zero cursor, and compare exact installed IDs with configured outer guild scope. Returns missing and unexpected IDs while omitting guild names, icons, permissions, features, member counts, presence counts, and raw payloads; persists nothing and grants no authority outside scope. Use this to reconcile installed IDs with configured scope. Use list_guilds for a human-readable directory page.",
       inputSchema: emptyInputSchema,
       outputSchema: toolOutputSchema,
       title: "Audit Discord bot installations",
@@ -24397,7 +24404,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "parse_discord_reference",
     {
       annotations: READ_ONLY_LOCAL_ANNOTATIONS,
-      description: "Parse one complete canonical discord.com channel or message jump link, or an official typed user, channel, role, application-command, or custom-emoji mention, into exact typed IDs. This local tool contacts no network, omits embedded names and input text, persists nothing, and reports only bounded local read-policy eligibility rather than Discord access or downstream authorization.",
+      description: "Parse one complete canonical discord.com channel or message jump link, or an official typed user, channel, role, application-command, or custom-emoji mention, into exact typed IDs. This local tool contacts no network, omits embedded names and input text, persists nothing, and reports only bounded local read-policy eligibility rather than Discord access or downstream authorization. Use find_guild_resources when starting from a name, or get_message to fetch a parsed guild message.",
       inputSchema: discordReferenceInputSchema,
       outputSchema: toolOutputSchema,
       title: "Parse exact Discord reference",
@@ -24417,7 +24424,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "get_observability_status",
     {
       annotations: READ_ONLY_LOCAL_ANNOTATIONS,
-      description: "Read process-local aggregate MCP tool and Discord REST health, bounded connector-observed pressure toward Discord's IP-wide invalid-request limit, OTLP exporter health, and explicit telemetry privacy guarantees without contacting Discord.",
+      description: "Read process-local aggregate MCP tool and Discord REST health, bounded connector-observed pressure toward Discord's IP-wide invalid-request limit, OTLP exporter health, and explicit telemetry privacy guarantees without contacting Discord. Use this for process-level MCP and REST failures or throttling. Use get_gateway_status for the optional event connection.",
       inputSchema: emptyInputSchema,
       outputSchema: toolOutputSchema,
       title: "Get GuildControl observability",
@@ -24435,7 +24442,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "get_gateway_status",
     {
       annotations: READ_ONLY_LOCAL_ANNOTATIONS,
-      description: "Read content-free local health, privacy guarantees, reconnect and continuity-gap counters, and buffer state for the optional Discord Gateway connection without contacting Discord.",
+      description: "Read content-free local health, privacy guarantees, reconnect and continuity-gap counters, and buffer state for the optional Discord Gateway connection without contacting Discord. Use get_gateway_events to read buffered events or get_connector_status to test live REST identity and scope.",
       inputSchema: emptyInputSchema,
       outputSchema: toolOutputSchema,
       title: "Get Discord Gateway status",
@@ -24455,7 +24462,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "get_gateway_events",
     {
       annotations: READ_ONLY_LOCAL_ANNOTATIONS,
-      description: "Read a bounded process-local page of in-scope Discord Gateway event kinds and identifiers after an optional opaque cursor. No message content, profile data, emoji, URLs, or raw payloads are retained.",
+      description: "Read a bounded process-local page of in-scope Discord Gateway event kinds and identifiers after an optional opaque cursor. No message content, profile data, emoji, URLs, or raw payloads are retained. Continue with the returned cursor to read later events. Use get_gateway_status to diagnose buffer or connection gaps.",
       inputSchema: gatewayEventsInputSchema,
       outputSchema: toolOutputSchema,
       title: "Get Discord Gateway events",
@@ -24478,7 +24485,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "list_pending_discord_interactions",
     {
       annotations: READ_ONLY_LOCAL_ANNOTATIONS,
-      description: "Read the bounded process-local queue of private Discord native Interaction requests from the managed slash command or authenticated request Buttons. Slash-command text and request-button labels are transient untrusted data. Button entries identify only the exact source message, bounded index, and style; custom IDs, routes, tokens, profiles, component trees, and raw payloads are never exposed or persisted.",
+      description: "Read the bounded process-local queue of private Discord native Interaction requests from the managed slash command or authenticated request Buttons. Slash-command text and request-button labels are transient untrusted data. Button entries identify only the exact source message, bounded index, and style; custom IDs, routes, tokens, profiles, component trees, and raw payloads are never exposed or persisted. Pass one current reference to respond_to_discord_interaction for the initial private answer.",
       inputSchema: emptyInputSchema,
       outputSchema: toolOutputSchema,
       title: "List pending Discord native Interactions",
@@ -24496,7 +24503,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "list_discord_interaction_continuations",
     {
       annotations: READ_ONLY_LOCAL_ANNOTATIONS,
-      description: "Read bounded content-free process-local native Interaction continuation capabilities. Returns rotating opaque references, source kind, exact verified identities, request-button source metadata when applicable, expiry, and fixed remaining allowance without request text, button labels, custom IDs, routes, response text, profiles, raw payloads, or Discord Interaction tokens.",
+      description: "List references for private follow-ups to Discord interactions the connector has already answered. Pass a current reference to send_discord_interaction_followup before expiry and within its remaining allowance. The reference rotates after use. Request text and Discord tokens stay private. Use list_pending_discord_interactions for requests awaiting their first response.",
       inputSchema: emptyInputSchema,
       outputSchema: toolOutputSchema,
       title: "List Discord native Interaction continuations",
@@ -24514,7 +24521,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "respond_to_discord_interaction",
     {
       annotations: NON_IDEMPOTENT_WRITE_ANNOTATIONS,
-      description: "Consume one opaque pending slash-command or request-button Interaction reference and send one bounded ephemeral plain-text response. The Interaction token remains private, mentions and rich content are disabled, pending activity is recorded first, and the non-retried response is consumed even after uncertainty. Response evidence must match the exact source kind and, for a request Button, Discord's component metadata and source-message reference. Set keepOpen only to retain a fixed-count process-local follow-up capability after exact response evidence and durable completion recording.",
+      description: "Consume one opaque pending slash-command or request-button Interaction reference and send one bounded ephemeral plain-text response. The Interaction token remains private, mentions and rich content are disabled, pending activity is recorded first, and the non-retried response is consumed even after uncertainty. Response evidence must match the exact source kind and, for a request Button, Discord's component metadata and source-message reference. Set keepOpen only to retain a fixed-count process-local follow-up capability after exact response evidence and durable completion recording. Take the reference from list_pending_discord_interactions. For later messages, use send_discord_interaction_followup when a continuation is available.",
       inputSchema: nativeInteractionResponseInputSchema,
       outputSchema: toolOutputSchema,
       title: "Respond to pending Discord native Interaction",
@@ -24542,7 +24549,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "send_discord_interaction_followup",
     {
       annotations: NON_IDEMPOTENT_WRITE_ANNOTATIONS,
-      description: "Consume one rotating process-local continuation reference and send one bounded ephemeral plain-text native Interaction follow-up. The Discord token never crosses MCP, mentions and rich content are disabled, pending content-free activity precedes one non-retried write, exact response plus independent readback are required, and any post-dispatch ambiguity consumes the reference. Set keepOpen only to request another rotated reference within the original expiry and fixed allowance.",
+      description: "Consume one rotating process-local continuation reference and send one bounded ephemeral plain-text native Interaction follow-up. The Discord token never crosses MCP, mentions and rich content are disabled, pending content-free activity precedes one non-retried write, exact response plus independent readback are required, and any post-dispatch ambiguity consumes the reference. Set keepOpen only to request another rotated reference within the original expiry and fixed allowance. Use the latest reference from list_discord_interaction_continuations. Use respond_to_discord_interaction for the initial response.",
       inputSchema: nativeInteractionFollowupInputSchema,
       outputSchema: toolOutputSchema,
       title: "Send Discord native Interaction follow-up",
@@ -24570,7 +24577,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "list_guilds",
     {
       annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
-      description: "List a bounded page of Discord guilds visible to the bot and permitted by connector scope.",
+      description: "Find a guild ID visible to both the bot and connector policy. Results may be shorter than limit because filtering happens after the Discord page. Pass a guild ID as after or before to set the page boundary. Use list_channels once you have the guild ID.",
       inputSchema: guildPageInputSchema,
       outputSchema: toolOutputSchema,
       title: "List Discord guilds",
@@ -24589,7 +24596,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
   trackCanonicalTool("find_guild_resources", () => server.registerTool(
     "find_guild_resources", {
       annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
-      description: "Find exact IDs by names or aliases in one readable guild. Defaults to direct channels and roles. Members use a bounded remote prefix window or exact ID lookup. Active threads require explicit readable parents and thread discovery. Inspect pre-limit match counts and coverage before choosing an ID for a separately reviewed operation.",
+      description: "Find exact IDs by names or aliases in one readable guild. Defaults to direct channels and roles. Members use a bounded remote prefix window or exact ID lookup. Active threads require explicit readable parents and thread discovery. Inspect pre-limit match counts and coverage before choosing an ID for a separately reviewed operation. Use get_channel or get_role for an exact object lookup.",
       inputSchema: guildResourceCandidateInputSchema, outputSchema: guildResourceCandidateOutputSchema,
       title: "Find Discord guild resource candidates",
     },
@@ -24605,7 +24612,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "get_server_overview",
     {
       annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
-      description: "Read fresh boost and approximate population metrics, role counts, and policy- and Discord-visibility-bounded direct channel counts for one exact guild. Optional active-thread counts use explicitly selected parents under existing thread discovery scope and exclude archives. Optional member-type counts require separate member-directory grants and the privileged Guild Members intent. Counts reflect finite REST observations and explicit bot markers. Each section reports its coverage. Persists nothing and uses no Gateway or message content.",
+      description: "Read fresh boost and approximate population metrics, role counts, and policy- and Discord-visibility-bounded direct channel counts for one exact guild. Optional active-thread counts use explicitly selected parents under existing thread discovery scope and exclude archives. Optional member-type counts require separate member-directory grants and the privileged Guild Members intent. Counts reflect finite REST observations and explicit bot markers. Each section reports its coverage. Persists nothing and uses no Gateway or message content. Use this for counts and coverage. Use list_channels or list_roles when you need exact resource IDs.",
       inputSchema: guildOverviewMcpInputSchema,
       outputSchema: guildOverviewMcpOutputSchema,
       title: "Get finite Discord server overview",
@@ -24625,7 +24632,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "list_channels",
     {
       annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
-      description: "List one bounded page of channels visible through configured policy and Discord's HTTP visibility for one permitted guild without reading message content. The first page defaults to a compact directory projection; use nextCursor for the same fresh ordered inventory and get_channel for exact metadata. The result explicitly remains visibility-bounded and never claims hidden-channel completeness.",
+      description: "Browse channels visible in one permitted guild. Pass the returned nextCursor as cursor to continue the same inventory. The first page defaults to compact records, and hidden channels can be absent. Use get_channel for one known direct channel or list_threads to browse its threads.",
       inputSchema: channelInventoryInputSchema,
       outputSchema: toolOutputSchema,
       title: "List Discord channels",
@@ -24651,7 +24658,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "get_channel",
     {
       annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
-      description: "Fetch one exact readable non-thread Discord guild channel and return a strict metadata projection with type-applicable text, slowmode, voice settings, parent and position evidence, overwrite count, and unknown fields represented only as a count. Persists nothing and omits raw payloads.",
+      description: "Fetch one exact readable non-thread Discord guild channel and return a strict metadata projection with type-applicable text, slowmode, voice settings, parent and position evidence, overwrite count, and unknown fields represented only as a count. Persists nothing and omits raw payloads. Use list_channels to find a channel ID or get_thread_state for one exact thread.",
       inputSchema: channelMetadataGetInputSchema,
       outputSchema: toolOutputSchema,
       title: "Get exact Discord channel metadata",
@@ -24674,7 +24681,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "get_voice_channel_status",
     {
       annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
-      description: "Fetch the transient status of one exact separately allowlisted ordinary Discord voice channel through a fresh Gateway channel-info request. Verifies pinned identity, channel type and guild, complete permission evidence, and the bot's target/other/disconnected connection class. Discards every non-target channel entry before projection and never persists status text or raw payloads.",
+      description: "Fetch the transient status of one exact separately allowlisted ordinary Discord voice channel through a fresh Gateway channel-info request. Verifies pinned identity, channel type and guild, complete permission evidence, and the bot's target/other/disconnected connection class. Discards every non-target channel entry before projection and never persists status text or raw payloads. Use this for the channel's status text. Use get_member_voice_state for one member's connection or list_voice_members for occupants.",
       inputSchema: voiceChannelStatusGetInputSchema,
       outputSchema: toolOutputSchema,
       title: "Get exact Discord voice channel status",
@@ -24697,7 +24704,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "list_voice_regions",
     {
       annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
-      description: "List the complete bounded global Discord voice-region inventory usable for voice and Stage channel RTC selection. Returns strict deterministic ID, transient name, optimal, deprecated, custom, and unknown-field-count projections without persistence or raw payloads.",
+      description: "List the complete bounded global Discord voice-region inventory usable for voice and Stage channel RTC selection. Returns strict deterministic ID, transient name, optimal, deprecated, custom, and unknown-field-count projections without persistence or raw payloads. Use list_guild_voice_regions to include guild-specific voice and Stage choices.",
       inputSchema: z.strictObject({}),
       outputSchema: toolOutputSchema,
       title: "List global Discord voice regions",
@@ -24714,7 +24721,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "list_guild_voice_regions",
     {
       annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
-      description: "List the complete bounded voice-region inventory available to one exact permitted Discord guild, including guild-specific and VIP choices. Returns strict deterministic ID, transient name, optimal, deprecated, custom, and unknown-field-count projections without persistence or raw payloads.",
+      description: "List the complete bounded voice-region inventory available to one exact permitted Discord guild, including guild-specific and VIP choices. Returns strict deterministic ID, transient name, optimal, deprecated, custom, and unknown-field-count projections without persistence or raw payloads. Use list_voice_regions when you need the global catalog without a guild.",
       inputSchema: guildInputSchema,
       outputSchema: toolOutputSchema,
       title: "List Discord guild voice regions",
@@ -24737,7 +24744,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "audit_forum_tags",
     {
       annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
-      description: "Audit the complete bounded ordered tag inventory of one exact separately allowlisted stable Discord forum. Returns transient tag names, moderation state, privacy-safe emoji metadata, complete VIEW_CHANNEL evidence, and unknown channel and tag fields only as counts. Unknown permission-overwrite fields fail closed. Never scans posts or threads, persists tag text, or accepts media channels.",
+      description: "Audit the complete bounded ordered tag inventory of one exact separately allowlisted stable Discord forum. Returns transient tag names, moderation state, privacy-safe emoji metadata, complete VIEW_CHANNEL evidence, and unknown channel and tag fields only as counts. Unknown permission-overwrite fields fail closed. Never scans posts or threads, persists tag text, or accepts media channels. Use this for the available tag IDs and their order. Use list_threads to see posts or plan_forum_tag_change to review a tag change.",
       inputSchema: forumTagAuditInputSchema,
       outputSchema: toolOutputSchema,
       title: "Audit exact Discord forum tags",
@@ -24760,7 +24767,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "list_roles",
     {
       annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
-      description: "List the complete Discord role inventory for one permitted guild, bounded by Discord's documented role limit and normalized with current colors, hierarchy fields, known permission names, unknown permission bits, and managed-role classification.",
+      description: "List every role in one permitted guild, within Discord's role limit. Use get_role for a known ID, or audit_role_order for hierarchy and connector management authority.",
       inputSchema: guildInputSchema,
       outputSchema: toolOutputSchema,
       title: "List Discord roles",
@@ -24777,7 +24784,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "audit_role_order",
     {
       annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
-      description: "Audit the complete canonical Discord role hierarchy for one exact separately allowlisted guild. Returns stable low-to-high ranks, raw positions, aggregate holder counts without member identities, managed and connector-held boundaries, known and unknown permissions, hierarchy-sensitive permissions, and complete connector MANAGE_ROLES authority evidence without writing or persistence.",
+      description: "Audit the complete canonical Discord role hierarchy for one exact separately allowlisted guild. Returns stable low-to-high ranks, raw positions, aggregate holder counts without member identities, managed and connector-held boundaries, known and unknown permissions, hierarchy-sensitive permissions, and complete connector MANAGE_ROLES authority evidence without writing or persistence. Use this to check relative ranks and management limits before plan_role_order. Use list_roles for the general role directory.",
       inputSchema: roleOrderingAuditInputSchema,
       outputSchema: toolOutputSchema,
       title: "Audit Discord role order",
@@ -24800,7 +24807,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "audit_channel_order",
     {
       annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
-      description: "Audit complete obfuscation-safe Discord channel layouts for one exact separately allowlisted guild. Joins a coherent Gateway layout with either complete or visibility-bounded HTTP evidence, returns canonical same-parent sortable families, reveals no hidden channel metadata, proves MANAGE_CHANNELS from guild or visible parent-category authority, and never writes or persists Discord text.",
+      description: "Audit complete obfuscation-safe Discord channel layouts for one exact separately allowlisted guild. Joins a coherent Gateway layout with either complete or visibility-bounded HTTP evidence, returns canonical same-parent sortable families, reveals no hidden channel metadata, proves MANAGE_CHANNELS from guild or visible parent-category authority, and never writes or persists Discord text. Use this to find valid same-parent ordering anchors before plan_channel_order. Use list_channels for a visibility-bounded directory.",
       inputSchema: channelOrderingAuditInputSchema,
       outputSchema: toolOutputSchema,
       title: "Audit Discord channel order",
@@ -24827,7 +24834,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "get_role",
     {
       annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
-      description: "Fetch one exact Discord role by guild and role snowflake through Discord's exact role endpoint, then validate and normalize its colors, hierarchy fields, permissions, and managed-role classification.",
+      description: "Look up one role by exact guild and role ID. The result includes normalized colors, position, known permissions, and whether Discord manages the role. Use list_roles to find the ID or audit_role_order to compare ranks and authority.",
       inputSchema: roleInputSchema,
       outputSchema: toolOutputSchema,
       title: "Get exact Discord role",
@@ -24847,7 +24854,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "get_guild_member",
     {
       annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
-      description: "Fetch one exact Discord guild member by guild and user snowflake through the separately gated member directory. The privacy-minimized result omits avatars, presence, voice state, boost state, permissions, flags, and raw payloads.",
+      description: "Fetch one exact Discord guild member by guild and user snowflake through the separately gated member directory. The privacy-minimized result omits avatars, presence, voice state, boost state, permissions, flags, and raw payloads. Use query_guild_members to find an ID by name or browse several members, and get_member_voice_state for a known member's connection.",
       inputSchema: guildMemberInputSchema,
       outputSchema: toolOutputSchema,
       title: "Get exact Discord guild member",
@@ -24870,7 +24877,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "get_current_stage_state",
     {
       annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
-      description: "Observe the pinned bot's exact already-joined Stage state under separate self audit policy, exact member-voice guild/channel scope and fresh configured identity, membership, complete local VIEW_CHANNEL and CONNECT evidence. Returns qualified suppression/request observations and per-action eligibility. No caller user target, voice join, audio, roster or persistent listener; session IDs, profiles and unknown raw values remain private.",
+      description: "Check the pinned bot's suppression and request-to-speak state in one scoped Stage it has already joined. The result reports which self changes can be reviewed. It keeps session identifiers private and never joins voice or opens audio. Use get_stage_participant for another connected member.",
       inputSchema: stageSelfAuditInputSchema, outputSchema: toolOutputSchema, title: "Read pinned-bot self Stage state",
     },
     safeToolHandler("get_current_stage_state", async (input: z.infer<typeof stageSelfAuditInputSchema>, context) => {
@@ -24883,7 +24890,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "get_stage_participant",
     {
       annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
-      description: "Observe one exact other member already connected to an independently scoped Stage channel after fresh pinned identity, complete local VIEW_CHANNEL and CONNECT authority and exact member/session evidence. Returns selected suppression, request timestamp, voice flags, qualified omissions and a local change verdict. Session identifiers, embedded profiles and unknown raw values stay private. No roster, self control, voice join, audio or persistent listener is added.",
+      description: "Observe one exact other member already connected to an independently scoped Stage channel after fresh pinned identity, complete local VIEW_CHANNEL and CONNECT authority and exact member/session evidence. Returns selected suppression, request timestamp, voice flags, qualified omissions and a local change verdict. Session identifiers, embedded profiles and unknown raw values stay private. No roster, self control, voice join, audio or persistent listener is added. Use get_current_stage_state for the pinned bot, or list_voice_members for the channel roster.",
       inputSchema: stageParticipantAuditInputSchema, outputSchema: toolOutputSchema, title: "Read exact Discord Stage participant",
     },
     safeToolHandler("get_stage_participant", async (input: z.infer<typeof stageParticipantAuditInputSchema>, context) => {
@@ -24896,7 +24903,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "get_member_voice_state",
     {
       annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
-      description: "Fetch one exact member's minimized Discord voice state through separate exact guild and channel scope. Returns verified application, bot, guild, and target identity, bounded untrusted display names, connection state, exact scoped channel identity, server mute and deafen state, complete VIEW_CHANNEL plus CONNECT evidence, and an unknown-field count. Session IDs, embedded members, self-state, stream, camera, Stage speaker state, raw payloads, and occupant enumeration are omitted and nothing is persisted.",
+      description: "Check whether one exact guild member is connected and read their minimized current voice state. Pass guildId and userId. The connector checks any returned channel against voice scope and reports disconnection explicitly. It keeps session IDs and raw voice data private. Use list_voice_members to see who is in a known channel.",
       inputSchema: memberVoiceAuditInputSchema,
       outputSchema: toolOutputSchema,
       title: "Audit exact Discord member voice state",
@@ -24922,7 +24929,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
   trackCanonicalTool("list_voice_members", () => server.registerTool(
     "list_voice_members", {
       annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
-      description: "Read one bounded exact voice/Stage occupant baseline through an explicitly requested short-lived bot Gateway session with fixed GUILDS and GUILD_VOICE_STATES intents. Requires independent exact guild/channel scopes and fresh complete VIEW_CHANNEL plus CONNECT evidence before and after collection. Closes after the baseline, discards incidental profiles, and returns only exact occupant IDs and observed nullable flags. Spends shared process Identify allowance; no ongoing roster, current-occupancy, future-empty, or later write-authority claim follows.",
+      description: "Read one bounded exact voice/Stage occupant baseline through an explicitly requested short-lived bot Gateway session with fixed GUILDS and GUILD_VOICE_STATES intents. Requires independent exact guild/channel scopes and fresh complete VIEW_CHANNEL plus CONNECT evidence before and after collection. Closes after the baseline, discards incidental profiles, and returns only exact occupant IDs and observed nullable flags. Spends shared process Identify allowance; no ongoing roster, current-occupancy, future-empty, or later write-authority claim follows. Use get_member_voice_state when you have a user ID and need their current connection without enumerating a channel.",
       inputSchema: voiceDirectoryInputSchema, outputSchema: toolOutputSchema,
       title: "Read finite scoped voice membership baseline",
     }, safeToolHandler("list_voice_members", async (input: z.infer<typeof voiceDirectoryInputSchema>, context) => {
@@ -24934,7 +24941,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
   trackCanonicalTool("list_thread_members", () => server.registerTool(
     "list_thread_members", {
       annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
-      description: "Read one bounded explicit-membership page for an exact separately scoped thread, with affirmative application GUILD_MEMBERS capability and fresh complete inherited access proof. Internally requests paginated member expansion, immediately discards profiles, and returns only exact user IDs, join timestamps, numeric flags, cursor, and coverage. No snapshot completeness, access-directory, recipient, write-authority, or persistence claim follows.",
+      description: "Read one bounded explicit-membership page for an exact separately scoped thread, with affirmative application GUILD_MEMBERS capability and fresh complete inherited access proof. Internally requests paginated member expansion, immediately discards profiles, and returns only exact user IDs, join timestamps, numeric flags, cursor, and coverage. No snapshot completeness, access-directory, recipient, write-authority, or persistence claim follows. Use get_thread_membership to check one known user and get_thread_state for thread lifecycle rather than member IDs.",
       inputSchema: threadMemberDirectoryInputSchema, outputSchema: toolOutputSchema,
       title: "List exact scoped thread memberships",
     }, safeToolHandler("list_thread_members", async (input: z.infer<typeof threadMemberDirectoryInputSchema>, context) => {
@@ -24950,7 +24957,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "get_thread_state",
     {
       annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
-      description: "Fetch one exact privacy-minimized Discord thread lifecycle state through separate exact guild and thread scope. Returns pinned identity, exact guild, parent, thread and connector-membership evidence, inherited parent permission evaluation, bounded unknown-field counts, and explicit omissions without enumerating members, returning messages, exposing raw payloads, or persisting Discord content.",
+      description: "Fetch one exact privacy-minimized Discord thread lifecycle state through separate exact guild and thread scope. Returns pinned identity, exact guild, parent, thread and connector-membership evidence, inherited parent permission evaluation, bounded unknown-field counts, and explicit omissions without enumerating members, returning messages, exposing raw payloads, or persisting Discord content. Use this for lifecycle and connector membership. Use get_thread_membership for another exact user.",
       inputSchema: threadStateAuditInputSchema,
       outputSchema: toolOutputSchema,
       title: "Audit exact Discord thread state",
@@ -24975,7 +24982,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "get_thread_membership",
     {
       annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
-      description: "Fetch one exact privacy-minimized Discord thread-membership state for a separately allowlisted user. Uses only exact guild-member and thread-member endpoints with embedded member hydration disabled, evaluates target parent access, enumerates no members, returns no messages or raw payloads, and persists nothing.",
+      description: "Fetch one exact privacy-minimized Discord thread-membership state for a separately allowlisted user. Uses only exact guild-member and thread-member endpoints with embedded member hydration disabled, evaluates target parent access, enumerates no members, returns no messages or raw payloads, and persists nothing. Use list_thread_members to page explicit members when you do not already know the user ID.",
       inputSchema: threadMembershipAuditInputSchema,
       outputSchema: toolOutputSchema,
       title: "Audit exact Discord thread membership",
@@ -25000,7 +25007,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
   trackCanonicalTool("export_guild_members", () => server.registerTool(
     "export_guild_members", {
       annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
-      description: "Export a bounded guild member directory as caller-retained JSON with user IDs, role IDs, and membership state. Check the reported coverage and continue from the last exported ID. Requires the Guild Members intent.",
+      description: "Export a bounded guild member directory as caller-retained JSON with user IDs, role IDs, and membership state. Check the reported coverage and continue from the last exported ID. Requires the Guild Members intent. Use query_guild_members for a single interactive page or a literal name prefix.",
       inputSchema: memberExportInputSchema, outputSchema: memberExportOutputSchema, title: "Export guild member directory as JSON",
     },
     safeToolHandler("export_guild_members", async (input: z.infer<typeof memberExportInputSchema>, context, register) => {
@@ -25026,7 +25033,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
   trackCanonicalTool("query_guild_members", () => server.registerTool(
     "query_guild_members", {
       annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
-      description: "Browse one privacy-minimized page in ascending user ID order or find members by a literal username or nickname prefix. Only browse mode accepts the prior nextAfterUserId cursor. Use export_guild_members for a verified JSON artifact.",
+      description: "Browse one privacy-minimized page in ascending user ID order or find members by a literal username or nickname prefix. Only browse mode accepts the prior nextAfterUserId cursor. Use export_guild_members for a verified JSON artifact. Use get_guild_member for one already-known user ID.",
       inputSchema: guildMemberQueryInputSchema,
       outputSchema: toolOutputSchema,
       title: "Browse guild members or find members by name prefix",
@@ -25049,7 +25056,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "list_guild_bans",
     {
       annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
-      description: "List one bounded ascending page of privacy-minimized bans from a separately gated Discord guild. Ban reasons require explicit opt-in, and nextAfterUserId is returned only when a private lookahead proves another page exists.",
+      description: "List one bounded ascending page of privacy-minimized bans from a separately gated Discord guild. Ban reasons require explicit opt-in, and nextAfterUserId is returned only when a private lookahead proves another page exists. Use get_guild_ban to check one already-known user ID without paging the ban inventory.",
       inputSchema: guildBanListInputSchema,
       outputSchema: toolOutputSchema,
       title: "List privacy-safe Discord guild bans",
@@ -25075,7 +25082,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "get_guild_ban",
     {
       annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
-      description: "Fetch one exact privacy-minimized Discord guild ban through a separately gated read. The ban reason is omitted unless explicitly requested, and the result persists nothing.",
+      description: "Fetch one exact privacy-minimized Discord guild ban through a separately gated read. The ban reason is omitted unless explicitly requested, and the result persists nothing. Use list_guild_bans to find entries when you do not already have a user ID.",
       inputSchema: guildBanInputSchema,
       outputSchema: toolOutputSchema,
       title: "Get exact privacy-safe Discord guild ban",
@@ -25099,7 +25106,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
 
   trackCanonicalTool("plan_invite_target_change", () => server.registerTool(
     "plan_invite_target_change",
-    { annotations: READ_ONLY_EXTERNAL_ANNOTATIONS, inputSchema: inviteTargetChangePlanInputSchema, outputSchema: toolOutputSchema, title: "Plan existing invite recipient change", description: "Review exact single/bulk additions, removals or nonempty complete recipient replacement on one authenticated existing invite with finite policy or acknowledged reusable policy. Separate guild/channel/changed-user write scopes do not enable invite creation. Plans bind complete bounded recipient sets, preserved native metadata, fresh pinned identity and authority, non-processing job observations, actual differences, one-shot key and digest. Authenticated role grants retain separate role scope, MANAGE_ROLES, complete Gateway/hierarchy/subset/impact and persistent-grant review; unsupported topology is explicit partial coverage. No code, URL, raw CSV, file or caller role payload." },
+    { annotations: READ_ONLY_EXTERNAL_ANNOTATIONS, inputSchema: inviteTargetChangePlanInputSchema, outputSchema: toolOutputSchema, title: "Plan existing invite recipient change", description: "Preview adding or removing exact Discord users, or replacing the complete acceptance list of an existing invite. Reuse the opaque invite reference from list_guild_invites. The plan shows recipient differences, preserved invite settings, job state, and any authenticated persistent role grants, including partial coverage. Reusable invite policy and persistent grants require explicit acknowledgements. This tool writes nothing and never exposes the invite code. After reviewing, pass the unchanged request and its digest to execute_invite_target_change." },
     safeToolHandler("plan_invite_target_change", async (input: z.infer<typeof inviteTargetChangePlanInputSchema>, context) => {
       const request = inviteTargetChangeRequest(input), result = checkedInviteTargetChangePlan(await service.planInviteTargetChange(request, { signal: context.mcpReq.signal }), request)
       return toolResult(result, result.writeRequired ? `Reviewed ${result.changedUserIds.length} exact invite recipient changes; inspect persistent grants, partial coverage and digest before execution` : "Observed invite recipients already satisfy this exact selection; no mutation or records are needed")
@@ -25107,7 +25114,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
   ))
   trackCanonicalTool("execute_invite_target_change", () => server.registerTool(
     "execute_invite_target_change",
-    { annotations: DESTRUCTIVE_ANNOTATIONS, inputSchema: inviteTargetChangeExecuteInputSchema, outputSchema: toolOutputSchema, title: "Execute reviewed existing invite recipient change", description: "Execute one exact reviewed single/bulk recipient delta or nonempty complete CSV replacement with signed interactive consent, fresh matching keyed plan, independent exact write scope, preserved authenticated invite and role evidence, explicit acknowledgement of any reported never-expiring or unlimited-use policy, durable one-shot ownership and pending content-free audit. All role hierarchy/subset/Gateway/partial-impact and persistent-grant gates remain. One non-retried request requires empty204 and complete independent recipient/native/role readback; CSV replacement additionally needs a bounded completed-job observation without job attribution; uncertain outcomes quarantine intersecting invite/role writers. Removal never revokes membership or existing grants. No empty transition, code output, retry or rollback." },
+    { annotations: DESTRUCTIVE_ANNOTATIONS, inputSchema: inviteTargetChangeExecuteInputSchema, outputSchema: toolOutputSchema, title: "Execute reviewed existing invite recipient change", description: "Change the acceptance list of one existing Discord invite after host approval and signed interactive confirmation. Recheck exact scopes, invite policy, current recipients, and any authenticated persistent role grants. On dispatch, send one request and independently verify the resulting recipients and preserved invite and role evidence. Replacement may require a completed-job observation. An uncertain outcome blocks intersecting writes. Recipient removal never revokes membership or an existing grant. To execute an earlier review from plan_invite_target_change, pass the same request and its digest." },
     safeToolHandler("execute_invite_target_change", async (input: z.infer<typeof inviteTargetChangeExecuteInputSchema>, context) => {
       const request = inviteTargetChangeRequest(input)
       let digest = input.planDigest
@@ -25164,7 +25171,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "list_invite_target_users",
     {
       annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
-      description: "Inspect one page of a completely parsed bounded invite acceptance-user list through an exact guild/channel and opaque process-bound invite reference. Independent inviteTargetAudit scope and local complete guild-inventory owner/MANAGE_GUILD proof are required. Fresh bookend observations and stateless authenticated cursors withhold changed snapshots; they do not prove atomicity, empty-list bearer/deny-all meaning or recipient eligibility. Returns only canonical user IDs, counts and scope evidence, never code, URL, raw CSV, profiles or persistent records.",
+      description: "Inspect one page of a completely parsed bounded invite acceptance-user list through an exact guild/channel and opaque process-bound invite reference. Independent inviteTargetAudit scope and local complete guild-inventory owner/MANAGE_GUILD proof are required. Fresh bookend observations and stateless authenticated cursors withhold changed snapshots; they do not prove atomicity, empty-list bearer/deny-all meaning or recipient eligibility. Returns only canonical user IDs, counts and scope evidence, never code, URL, raw CSV, profiles or persistent records. Use get_invite_target_users_job_status when you need to check whether Discord is still processing a recipient update.",
       inputSchema: inviteTargetUsersListInputSchema,
       outputSchema: toolOutputSchema,
       title: "Inspect exact invite acceptance users",
@@ -25183,7 +25190,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "get_invite_target_users_job_status",
     {
       annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
-      description: "Inspect minimized processing-job observations for one exact guild/channel and opaque process-bound invite reference under independent inviteTargetAudit scope. Local guild-inventory resolution requires fresh owner/MANAGE_GUILD evidence; provider target-read permissions may be broader. Nullable reported timestamps/counts/status remain observations, with no job attribution or current-recipient-set proof. Raw job errors, unknown values, invite code, URL, profiles and persistent records are omitted. Performs no polling or mutation.",
+      description: "Inspect minimized processing-job observations for one exact guild/channel and opaque process-bound invite reference under independent inviteTargetAudit scope. Local guild-inventory resolution requires fresh owner/MANAGE_GUILD evidence; provider target-read permissions may be broader. Nullable reported timestamps/counts/status remain observations, with no job attribution or current-recipient-set proof. Raw job errors, unknown values, invite code, URL, profiles and persistent records are omitted. Performs no polling or mutation. Use this to inspect Discord processing after a replacement through execute_invite_target_change. Use list_invite_target_users to check recipients after processing.",
       inputSchema: inviteTargetAuditInputSchema,
       outputSchema: toolOutputSchema,
       title: "Inspect exact invite recipient-processing job",
@@ -25201,7 +25208,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "list_guild_invites",
     {
       annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
-      description: "List one bounded local page of a separately gated Discord guild invite inventory. Every invite code and URL is replaced with a process-local HMAC reference before the MCP result is built. Each continuation cursor is authenticated and bound to the complete fresh inventory, complete MANAGE_GUILD evidence is required, and nothing is persisted.",
+      description: "List one bounded local page of a separately gated Discord guild invite inventory. Every invite code and URL is replaced with a process-local HMAC reference before the MCP result is built. Each continuation cursor is authenticated and bound to the complete fresh inventory, complete MANAGE_GUILD evidence is required, and nothing is persisted. Use a returned reference with get_guild_invite for one invite or list_invite_target_users for its acceptance list, subject to their separate scopes.",
       inputSchema: guildInviteListInputSchema,
       outputSchema: toolOutputSchema,
       title: "List capability-safe Discord guild invites",
@@ -25226,7 +25233,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "get_guild_invite",
     {
       annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
-      description: "Resolve one exact process-local invite reference through a fresh complete, separately gated Discord guild inventory. The result exposes bounded metadata and risk evidence but no invite code, URL, inviter profile, target profile, role name, or raw Discord object, and persists nothing.",
+      description: "Resolve one exact process-local invite reference through a fresh complete, separately gated Discord guild inventory. The result exposes bounded metadata and risk evidence but no invite code, URL, inviter profile, target profile, role name, or raw Discord object, and persists nothing. Use the opaque invite reference from list_guild_invites. Use list_invite_target_users to inspect the acceptance list.",
       inputSchema: guildInviteInputSchema,
       outputSchema: toolOutputSchema,
       title: "Get exact capability-safe Discord guild invite",
@@ -25251,7 +25258,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "get_guild_vanity_url",
     {
       annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
-      description: "Audit one separately allowlisted Discord guild's vanity invite eligibility, configured state, usage count, and complete MANAGE_GUILD evidence through Discord's documented read endpoint. The exact code is omitted by default and returned only after explicit includeCode opt-in; full URLs, raw payloads, and unknown-field values are always omitted, and nothing is persisted.",
+      description: "Audit one separately allowlisted Discord guild's vanity invite eligibility, configured state, usage count, and complete MANAGE_GUILD evidence through Discord's documented read endpoint. The exact code is omitted by default and returned only after explicit includeCode opt-in; full URLs, raw payloads, and unknown-field values are always omitted, and nothing is persisted. Use list_guild_invites for ordinary channel invites. This call checks the server's vanity configuration.",
       inputSchema: guildVanityUrlInputSchema,
       outputSchema: toolOutputSchema,
       title: "Audit privacy-bounded Discord guild vanity URL",
@@ -25273,7 +25280,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
 
   trackCanonicalTool("list_public_template_sources", () => server.registerTool("list_public_template_sources", {
     annotations: READ_ONLY_LOCAL_ANNOTATIONS,
-    description: "List configured private public-template code files as opaque process-local source references. Requires separate public-template read authority and exact local registrations. Returns no code, use URL, local path or file content. References expire after restart or file replacement/change.",
+    description: "List configured private public-template code files as opaque process-local source references. Requires separate public-template read authority and exact local registrations. Returns no code, use URL, local path or file content. References expire after restart or file replacement/change. Pass a returned sourceRef to inspect_public_guild_template while the registration is still current.",
     inputSchema: emptyInputSchema, outputSchema: publicTemplateSourceInventorySchema, title: "List private public-template sources",
   }, safeToolHandler("list_public_template_sources", async (_input, context) => {
     try {
@@ -25284,8 +25291,8 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
 
   trackCanonicalTool("inspect_public_guild_template", () => server.registerTool("inspect_public_guild_template", {
     annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
-    description: "Inspect one opaque configured public-template source through an anonymous fixed-origin Discord GET. Returns transient untrusted reported structure, missing/null/withheld distinctions, opaque unknown types/bits and finite informational findings. No code, use URL, local path, creator profile, executable plan, live-member permission guarantee or persistence. Resolved code and known secret forms are withheld from returned text; unknown bare codes cannot be identified.",
-    inputSchema: z.strictObject({ sourceRef: publicTemplateSourceRefSchema }), outputSchema: publicGuildTemplateAnalysisSchema, title: "Inspect public Guild Template structure",
+    description: "Inspect one opaque configured public-template source through an anonymous fixed-origin Discord GET. Returns transient untrusted reported structure, missing/null/withheld distinctions, opaque unknown types/bits and finite informational findings. No code, use URL, local path, creator profile, executable plan, live-member permission guarantee or persistence. Resolved code and known secret forms are withheld from returned text; unknown bare codes cannot be identified. Use a sourceRef from list_public_template_sources. Pass retained analyses to compare_guild_template_structures for a local comparison.",
+    inputSchema: z.strictObject({ sourceRef: publicTemplateSourceRefSchema.describe("Opaque reference from list_public_template_sources. Obtain a fresh reference after a restart or source file change.") }), outputSchema: publicGuildTemplateAnalysisSchema, title: "Inspect public Guild Template structure",
   }, safeToolHandler("inspect_public_guild_template", async (input: { sourceRef: string }, context) => {
     try {
       const result = publicGuildTemplateAnalysisSchema.parse(capturePublicTemplateValue(await service.inspectPublicGuildTemplate(input.sourceRef, { signal: context.mcpReq.signal })))
@@ -25295,7 +25302,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
 
   trackCanonicalTool("compare_guild_template_structures", () => server.registerTool("compare_guild_template_structures", {
     annotations: READ_ONLY_LOCAL_ANNOTATIONS,
-    description: "Compare bounded caller-retained public-template analyses or supported existing guild captures without network or file access. Uses explicit one-to-one local mappings or unique exact labels and typed parent paths; provider placeholders never establish cross-snapshot identity. Returns local references, changed field names/states and qualified omissions, without compared text values or write authority.",
+    description: "Compare bounded caller-retained public-template analyses or supported existing guild captures without network or file access. Uses explicit one-to-one local mappings or unique exact labels and typed parent paths; provider placeholders never establish cross-snapshot identity. Returns local references, changed field names/states and qualified omissions, without compared text values or write authority. Use inspect_public_guild_template or capture_guild_blueprint to obtain a retained source. Use compile_guild_template_projection to prepare selected structure for downstream review.",
     inputSchema: publicTemplateComparisonInputSchema, outputSchema: publicTemplateComparisonResultSchema, title: "Compare retained template structures",
   }, safeToolHandler("compare_guild_template_structures", async (input: z.infer<typeof publicTemplateComparisonInputSchema>) => {
     try {
@@ -25308,7 +25315,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "list_guild_templates",
     {
       annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
-      description: "Audit one complete bounded Guild Template inventory for a separately allowlisted source guild. Continuity-stable Gateway and HTTP evidence labels the live channel structure as complete or visibility-bounded. Every raw code and use URL is replaced before result construction with an opaque process-local HMAC reference. Names, descriptions, creator profiles, role and channel names, topics, icon hashes, serialized snapshots, and raw payloads are omitted. Returns count-only structure, risky-permission evidence, dirty state, complete MANAGE_GUILD authority, explicit snapshot limitations, and no persistent Discord content.",
+      description: "Audit one complete bounded Guild Template inventory for a separately allowlisted source guild. Continuity-stable Gateway and HTTP evidence labels the live channel structure as complete or visibility-bounded. Every raw code and use URL is replaced before result construction with an opaque process-local HMAC reference. Names, descriptions, creator profiles, role and channel names, topics, icon hashes, serialized snapshots, and raw payloads are omitted. Returns count-only structure, risky-permission evidence, dirty state, complete MANAGE_GUILD authority, explicit snapshot limitations, and no persistent Discord content. Use this for templates owned by the installed guild. Use inspect_public_guild_template for a separately registered public source.",
       inputSchema: guildTemplateListInputSchema,
       outputSchema: toolOutputSchema,
       title: "Audit capability-safe Discord Guild Templates",
@@ -25331,7 +25338,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "get_guild_onboarding",
     {
       annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
-      description: "Audit one separately allowlisted guild's complete Discord onboarding state with verified identity, membership, bounded role, continuity-stable channel, overwrite, emoji, and onboarding evidence. Channel metadata is labeled complete or visibility-bounded; any role reference is conservatively unsafe when obfuscated-channel overwrites are unavailable. Prompt, option, description, and Unicode emoji text is omitted by default and only returned transiently after explicit includeText opt-in. Unknown future fields are counted without values, nothing is persisted, and API readback does not claim to verify the client join flow.",
+      description: "Audit one separately allowlisted guild's complete Discord onboarding state with verified identity, membership, bounded role, continuity-stable channel, overwrite, emoji, and onboarding evidence. Channel metadata is labeled complete or visibility-bounded; any role reference is conservatively unsafe when obfuscated-channel overwrites are unavailable. Prompt, option, description, and Unicode emoji text is omitted by default and only returned transiently after explicit includeText opt-in. Unknown future fields are counted without values, nothing is persisted, and API readback does not claim to verify the client join flow. Use this to inspect join-flow prompts, defaults, and role references before plan_onboarding_change. Use get_guild_welcome_screen for the separate Welcome Screen.",
       inputSchema: guildOnboardingInputSchema,
       outputSchema: toolOutputSchema,
       title: "Audit privacy-safe Discord guild onboarding",
@@ -25356,7 +25363,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "get_guild_welcome_screen",
     {
       annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
-      description: "Audit one separately allowlisted guild's complete Discord Welcome Screen state with verified identity, bounded role, channel, overwrite, emoji, and permission evidence. Descriptions and Unicode emoji text are omitted by default and returned transiently only after explicit includeText opt-in. Unknown future fields are counted without values, nothing is persisted, and disabled screens without MANAGE_GUILD are reported as unavailable rather than guessed.",
+      description: "Audit one separately allowlisted guild's complete Discord Welcome Screen state with verified identity, bounded role, channel, overwrite, emoji, and permission evidence. Descriptions and Unicode emoji text are omitted by default and returned transiently only after explicit includeText opt-in. Unknown future fields are counted without values, nothing is persisted, and disabled screens without MANAGE_GUILD are reported as unavailable rather than guessed. Use this for the screen's description and ordered channels. Use get_guild_onboarding for onboarding prompts and role choices.",
       inputSchema: guildWelcomeScreenInputSchema,
       outputSchema: toolOutputSchema,
       title: "Audit privacy-safe Discord Welcome Screen",
@@ -25381,7 +25388,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "get_guild_widget_settings",
     {
       annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
-      description: "Audit one separately allowlisted guild's authenticated Discord widget settings with verified identity, complete MANAGE_GUILD evidence, bounded channel and overwrite evidence, exact @everyone visibility and invite-generation capability, an explicit public-exposure projection, and optional guild-object cross-checking. Channel names, invite codes and URLs, member and presence data, raw payloads, and unknown future-field values are omitted; anonymous widget JSON and image endpoints are never called and nothing is persisted.",
+      description: "Audit one separately allowlisted guild's authenticated Discord widget settings with verified identity, complete MANAGE_GUILD evidence, bounded channel and overwrite evidence, exact @everyone visibility and invite-generation capability, an explicit public-exposure projection, and optional guild-object cross-checking. Channel names, invite codes and URLs, member and presence data, raw payloads, and unknown future-field values are omitted; anonymous widget JSON and image endpoints are never called and nothing is persisted. Use get_guild_widget_image_url if you only need the generated image address.",
       inputSchema: guildWidgetSettingsInputSchema,
       outputSchema: toolOutputSchema,
       title: "Audit authenticated Discord widget settings",
@@ -25405,7 +25412,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "get_guild_settings",
     {
       annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
-      description: "Audit one separately allowlisted guild's bounded named Discord settings with verified identity, complete MANAGE_GUILD evidence, and continuity-safe channel inventory. Returns verification, default notifications, explicit-media filtering, AFK routing and timeout, system routing and named notification suppressions, and premium progress state. Guild and channel names, member data, raw payloads, raw bitfields, and unknown values are omitted, and nothing is persisted.",
+      description: "Audit one separately allowlisted guild's bounded named Discord settings with verified identity, complete MANAGE_GUILD evidence, and continuity-safe channel inventory. Returns verification, default notifications, explicit-media filtering, AFK routing and timeout, system routing and named notification suppressions, and premium progress state. Guild and channel names, member data, raw payloads, raw bitfields, and unknown values are omitted, and nothing is persisted. Use this for moderation defaults and AFK and system routing. Use get_guild_feature_configuration for selected server feature flags.",
       inputSchema: guildSettingsInputSchema,
       outputSchema: toolOutputSchema,
       title: "Audit privacy-minimized Discord guild settings",
@@ -25429,7 +25436,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "audit_guild_community",
     {
       annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
-      description: "Audit one separately allowlisted guild's Discord Community state with verified identity, exact ownership, complete bounded bot-role authority, continuity-safe channel evidence, exact routing IDs, and @everyone rules visibility and sendability. Returns only Community presence, content-free feature and state digests, minimized permission evidence, fixed warnings, privacy guarantees, and verification boundaries. Guild, channel, and role names, topics, raw feature values, raw permission bits, member profiles, and payloads are omitted, and nothing is persisted.",
+      description: "Audit one separately allowlisted guild's Discord Community state with verified identity, exact ownership, complete bounded bot-role authority, continuity-safe channel evidence, exact routing IDs, and @everyone rules visibility and sendability. Returns only Community presence, content-free feature and state digests, minimized permission evidence, fixed warnings, privacy guarantees, and verification boundaries. Guild, channel, and role names, topics, raw feature values, raw permission bits, member profiles, and payloads are omitted, and nothing is persisted. Use this to check Community eligibility and rules-channel access before plan_guild_community_change.",
       inputSchema: guildCommunityInputSchema,
       outputSchema: toolOutputSchema,
       title: "Audit privacy-minimized Discord Community state",
@@ -25453,7 +25460,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "get_guild_incident_actions",
     {
       annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
-      description: "Audit one separately allowlisted Discord guild's incident-action deadlines with verified connector identity, exact guild ownership, complete bounded bot-role evidence, and an explicit known MANAGE_GUILD authority verdict. Detection timestamps are reduced to booleans, guild presentation and role names are omitted, unknown incident fields are counted, and nothing is persisted.",
+      description: "Audit one separately allowlisted Discord guild's incident-action deadlines with verified connector identity, exact guild ownership, complete bounded bot-role evidence, and an explicit known MANAGE_GUILD authority verdict. Detection timestamps are reduced to booleans, guild presentation and role names are omitted, unknown incident fields are counted, and nothing is persisted. Use this to check active incident deadlines. Use plan_guild_incident_action_change to review an emergency invite or DM restriction.",
       inputSchema: guildIncidentInputSchema,
       outputSchema: toolOutputSchema,
       title: "Audit privacy-minimized Discord guild incident actions",
@@ -25477,8 +25484,8 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "get_guild_widget_image_url",
     {
       annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
-      description: "Generate one fixed Discord widget image URL for an exact separately scoped installed guild after fresh pinned identity and membership checks. Defaults to shield; banner1 through banner4 are available. Returns a structured URL without requesting or rendering it. Image availability, widget enablement and side effects of any later external fetch are unverified.",
-      inputSchema: z.strictObject({ guildId: canonicalPositiveSnowflakeSchema, style: z.enum(GUILD_WIDGET_IMAGE_STYLES).optional() }),
+      description: "Generate one fixed Discord widget image URL for an exact separately scoped installed guild after fresh pinned identity and membership checks. Defaults to shield; banner1 through banner4 are available. Returns a structured URL without requesting or rendering it. Image availability, widget enablement and side effects of any later external fetch are unverified. Use get_guild_widget_settings to inspect public exposure or the widget's configured channel.",
+      inputSchema: z.strictObject({ guildId: canonicalPositiveSnowflakeSchema.describe("Exact Discord server ID as a decimal string. The guild must be in scope for this operation."), style: z.enum(GUILD_WIDGET_IMAGE_STYLES).optional().describe("Discord widget image style. Omit to use the default shield.") }),
       outputSchema: toolOutputSchema,
       title: "Generate scoped Discord widget image URL",
     },
@@ -25492,8 +25499,8 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "get_guild_preview",
     {
       annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
-      description: "Read one exact installed and profile-audit-allowlisted guild preview after fresh pinned identity and bot membership proof. Returns transient untrusted display metadata, approximate counts, bounded expression summaries and media presence. Every accepted response row is retained; projection coverage is separate. No outsider discovery, media download, persistence or fallback occurs.",
-      inputSchema: z.strictObject({ guildId: canonicalPositiveSnowflakeSchema }),
+      description: "Read one exact installed and profile-audit-allowlisted guild preview after fresh pinned identity and bot membership proof. Returns transient untrusted display metadata, approximate counts, bounded expression summaries and media presence. Every accepted response row is retained; projection coverage is separate. No outsider discovery, media download, persistence or fallback occurs. Use this for preview metadata and approximate counts. Use get_server_overview for role and visible channel counts with coverage.",
+      inputSchema: z.strictObject({ guildId: canonicalPositiveSnowflakeSchema.describe("Exact Discord server ID as a decimal string. The guild must be in scope for this operation.") }),
       outputSchema: toolOutputSchema,
       title: "Read scoped Discord guild preview",
     },
@@ -25507,7 +25514,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "list_sticker_packs",
     {
       annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
-      description: "Read the standard sticker-pack catalog through a separate explicitly enabled read gate. Returns every row of one bounded accepted response with selected transient metadata and separate projection coverage. No guild sticker writes, purchases, entitlement or sending guarantees, media downloads, URLs or persistence are included.",
+      description: "Read the standard sticker-pack catalog through a separate explicitly enabled read gate. Returns every row of one bounded accepted response with selected transient metadata and separate projection coverage. No guild sticker writes, purchases, entitlement or sending guarantees, media downloads, URLs or persistence are included. Use list_guild_expressions with kind sticker for custom stickers owned by one guild.",
       inputSchema: z.strictObject({}),
       outputSchema: toolOutputSchema,
       title: "List standard Discord sticker packs",
@@ -25522,7 +25529,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "get_guild_profile",
     {
       annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
-      description: "Audit one separately allowlisted Discord guild's name and description with verified identity, complete bounded role and permission evidence, and an explicit change-authority verdict. Media hashes are reduced to presence booleans, role names and raw payloads are omitted, returned profile text is explicitly untrusted and transient, and nothing is persisted.",
+      description: "Audit one separately allowlisted Discord guild's name and description with verified identity, complete bounded role and permission evidence, and an explicit change-authority verdict. Media hashes are reduced to presence booleans, role names and raw payloads are omitted, returned profile text is explicitly untrusted and transient, and nothing is persisted. Use get_guild_media for the icon, banner, and splashes, or get_guild_bot_profile for the pinned bot's member overrides.",
       inputSchema: guildProfileInputSchema,
       outputSchema: toolOutputSchema,
       title: "Audit privacy-bounded Discord guild profile",
@@ -25546,7 +25553,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "list_guild_audit_entries",
     {
       annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
-      description: "List one bounded privacy-minimized guild audit page with exact actor, action and affected-entity target filters. Default and before pages descend; after pages ascend, with afterEntryId 0 starting at the oldest available entry. Before and after are mutually exclusive. Every returned and lookahead row must match ordering, cursor and selected filters. Continuation uses the last returned row only when lookahead proves more observations; an empty or short page proves no complete history or target absence. Embedded objects, change/option values and non-snowflake targets stay omitted; reasons require opt-in. Target filtering has official OpenAPI support but live behavior is unverified; no fallback scan or target-object fetch occurs.",
+      description: "List one bounded privacy-minimized guild audit page with exact actor, action and affected-entity target filters. Default and before pages descend; after pages ascend, with afterEntryId 0 starting at the oldest available entry. Before and after are mutually exclusive. Every returned and lookahead row must match ordering, cursor and selected filters. Continuation uses the last returned row only when lookahead proves more observations; an empty or short page proves no complete history or target absence. Embedded objects, change/option values and non-snowflake targets stay omitted; reasons require opt-in. Target filtering has official OpenAPI support but live behavior is unverified; no fallback scan or target-object fetch occurs. Use get_guild_audit_entry if the exact entry ID is already known.",
       inputSchema: guildAuditListInputSchema,
       outputSchema: toolOutputSchema,
       title: "List privacy-safe Discord guild audit entries",
@@ -25576,7 +25583,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "get_guild_audit_entry",
     {
       annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
-      description: "Look up one exact Discord guild audit entry by ID without scanning newer history. The result omits embedded objects plus change and option values, redacts non-snowflake targets, and includes its reason only by explicit opt-in.",
+      description: "Look up one exact Discord guild audit entry by ID without scanning newer history. The result omits embedded objects plus change and option values, redacts non-snowflake targets, and includes its reason only by explicit opt-in. Use list_guild_audit_entries to discover IDs by actor, action, or target.",
       inputSchema: guildAuditEntryInputSchema,
       outputSchema: toolOutputSchema,
       title: "Get one privacy-safe Discord guild audit entry",
@@ -25602,7 +25609,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "list_threads",
     {
       annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
-      description: "List active threads and the first archive page together for one allowlisted parent channel. A continuation or before selector returns only the requested archive family. Use search_threads for indexed name or tag queries. Results report separate active and archive coverage, including visibility limits for private threads and possible timestamp ties. Incidental starter messages and member expansions are discarded.",
+      description: "List active threads and the first archive page together for one allowlisted parent channel. A continuation or before selector returns only the requested archive family. Use search_threads for indexed name or tag queries. Results report separate active and archive coverage, including visibility limits for private threads and possible timestamp ties. Incidental starter messages and member expansions are discarded. Use list_active_threads to browse active threads across a guild.",
       inputSchema: listThreadsInputSchema, outputSchema: toolOutputSchema, title: "List active and archived threads",
     },
     safeToolHandler("list_threads", async (input: z.infer<typeof listThreadsInputSchema>, context) => {
@@ -25614,7 +25621,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "search_threads",
     {
       annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
-      description: "Search Discord's thread index by name, tags, or time within one allowlisted parent channel. Use list_threads to browse active and archived threads by parent. Metadata is the default. Acknowledge that Discord can send incidental starter content even in this mode. Deliberate starter views require verified Message Content access. An index-not-ready result reports indexing progress and leaves any retry to the caller. Coverage is bounded by the index and the bot's visibility.",
+      description: "Search Discord's thread index by name, tags, or time within one allowlisted parent channel. Use list_threads to browse active and archived threads by parent. Metadata is the default. Acknowledge that Discord can send incidental starter content even in this mode. Deliberate starter views require verified Message Content access. An index-not-ready result reports indexing progress and leaves any retry to the caller. Coverage is bounded by the index and the bot's visibility. Use this for indexed name or tag discovery and get_thread_state to inspect one known thread directly.",
       inputSchema: searchThreadsInputSchema, outputSchema: toolOutputSchema, title: "Search indexed threads",
     },
     safeToolHandler("search_threads", async (input: z.infer<typeof searchThreadsInputSchema>, context) => {
@@ -25627,7 +25634,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "list_active_threads",
     {
       annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
-      description: "List a bounded set of active Discord threads visible inside one permitted guild. Optionally restrict to an exact permitted parent channel; forum and media posts are returned as public threads with applied tag IDs.",
+      description: "Browse active threads in one readable guild, optionally under a single parent. Active forum and media posts appear as public threads with tag IDs. Use list_archived_threads for older threads or list_threads to browse both under one parent.",
       inputSchema: activeThreadInputSchema,
       outputSchema: toolOutputSchema,
       title: "List active Discord threads and forum posts",
@@ -25649,7 +25656,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "list_archived_threads",
     {
       annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
-      description: "List one bounded page of archived Discord threads beneath a permitted parent channel. Public includes archived forum posts, private additionally requires Manage Threads, and joined-private is the least-privilege private view. Public/private cursors are timestamps; joined-private cursors are thread IDs.",
+      description: "List one bounded page of archived Discord threads beneath a permitted parent channel. Public includes archived forum posts, private additionally requires Manage Threads, and joined-private is the least-privilege private view. Public/private cursors are timestamps; joined-private cursors are thread IDs. Use list_active_threads for threads still active or search_threads for indexed name or tag discovery.",
       inputSchema: archivedThreadInputSchema,
       outputSchema: toolOutputSchema,
       title: "List archived Discord threads and forum posts",
@@ -25673,7 +25680,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "explain_channel_access",
     {
       annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
-      description: "Explain the authenticated connector bot's effective permissions for one permitted Discord channel or thread using arbitrary-width bitfields and the official overwrite order. Returns partial confidence instead of claiming access when Discord evidence is incomplete.",
+      description: "Check what the connector bot can do in one permitted channel or thread after Discord role and overwrite rules. Partial evidence can leave decisions unknown. Use explain_principal_permissions for a specific member or role, or audit_channel_role_access to compare roles.",
       inputSchema: z.strictObject({ channelId: snowflakeSchema.describe("Exact channel or thread whose permissions to evaluate for the connector bot.") }),
       outputSchema: toolOutputSchema,
       title: "Explain Discord channel access",
@@ -25696,7 +25703,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "explain_principal_permissions",
     {
       annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
-      description: "Explain effective Discord permissions for the connector bot, one exact member, or one exact role in a permitted guild. Supports named permission checks, channel actions, and hierarchy actions with exact targets. Applies owner and Administrator bypasses, channel overwrite order, implicit dependencies, timeout restrictions, role hierarchy, thread inheritance, and exact private-thread membership. Partial Discord evidence produces an unknown decision instead of an optimistic answer.",
+      description: "Explain effective Discord permissions for the connector bot, one exact member, or one exact role in a permitted guild. Supports named permission checks, channel actions, and hierarchy actions with exact targets. Applies owner and Administrator bypasses, channel overwrite order, implicit dependencies, timeout restrictions, role hierarchy, thread inheritance, and exact private-thread membership. Partial Discord evidence produces an unknown decision instead of an optimistic answer. Use explain_channel_access for the bot's channel-only summary or audit_channel_role_access to compare roles in the same channel.",
       inputSchema: explainPrincipalPermissionsInputSchema,
       outputSchema: toolOutputSchema,
       title: "Explain Discord principal permissions",
@@ -25734,7 +25741,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "audit_channel_role_access",
     {
       annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
-      description: "Audit a bounded page of every guild role's effective access to one permitted Discord channel or thread. Returns compact per-action decisions plus full-inventory totals, deterministic exact-role pagination, member-overwrite warnings, and partial confidence when Discord evidence is incomplete. Private-thread role membership remains unknown unless Manage Threads grants moderator access.",
+      description: "Audit a bounded page of every guild role's effective access to one permitted Discord channel or thread. Returns compact per-action decisions plus full-inventory totals, deterministic exact-role pagination, member-overwrite warnings, and partial confidence when Discord evidence is incomplete. Private-thread role membership remains unknown unless Manage Threads grants moderator access. Use this to compare roles across one channel. Use explain_principal_permissions to diagnose one member or role.",
       inputSchema: auditChannelRoleAccessInputSchema,
       outputSchema: toolOutputSchema,
       title: "Audit Discord channel role access",
@@ -25762,7 +25769,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "analyze_community_activity",
     {
       annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
-      description: "Analyze a bounded transient metadata sample from exact permitted guild channels. Returns aggregate participation, concentration, explicit-reply latency, reciprocity, UTC timing, and honest pagination coverage without using message content or returning participant identities, names, profiles, or per-message evidence. Nothing is persisted.",
+      description: "Analyze a bounded transient metadata sample from exact permitted guild channels. Returns aggregate participation, concentration, explicit-reply latency, reciprocity, UTC timing, and honest pagination coverage without using message content or returning participant identities, names, profiles, or per-message evidence. Nothing is persisted. Use catch_up_messages for message previews. This call summarizes a bounded sample as aggregate activity.",
       inputSchema: communityActivityInputSchema,
       outputSchema: toolOutputSchema,
       title: "Analyze Discord community activity",
@@ -25794,7 +25801,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "create_coordination_address",
     {
       annotations: READ_ONLY_LOCAL_ANNOTATIONS,
-      description: "Create one random caller-retained coordination routing label locally without credentials, Discord access, network access, registration, authority, authentication, or connector persistence. Any syntactically valid label is accepted later, and any participant able to send through the same bot can copy or spoof it.",
+      description: "Create one random caller-retained coordination routing label locally without credentials, Discord access, network access, registration, authority, authentication, or connector persistence. Any syntactically valid label is accepted later, and any participant able to send through the same bot can copy or spoof it. Keep the returned label in your own state and use it with list_coordination_notes to read addressed notes.",
       inputSchema: createCoordinationAddressInputSchema,
       outputSchema: toolOutputSchema,
       title: "Create local Discord coordination address",
@@ -25812,7 +25819,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "list_coordination_addresses",
     {
       annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
-      description: "Observe sender routing labels from connector-bot-authored canonical coordination notes in one exact readable Discord channel by scanning one bounded page once. Returns page-local counts and timestamps without note bodies, tags, recipients, notification targets, profiles, or reaction users. Observation does not authenticate, register, reserve, or prove liveness for any label, and nothing is persisted.",
+      description: "Observe sender routing labels from connector-bot-authored canonical coordination notes in one exact readable Discord channel by scanning one bounded page once. Returns page-local counts and timestamps without note bodies, tags, recipients, notification targets, profiles, or reaction users. Observation does not authenticate, register, reserve, or prove liveness for any label, and nothing is persisted. Use list_coordination_notes when you have the recipient label and want the notes addressed to it. Observed labels do not authenticate senders.",
       inputSchema: listCoordinationAddressesInputSchema,
       outputSchema: toolOutputSchema,
       title: "List observed Discord coordination addresses",
@@ -25839,7 +25846,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "list_coordination_notes",
     {
       annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
-      description: "Read canonical connector-bot-authored coordination notes directed to one caller-retained routing label from one exact readable Discord channel by scanning one bounded page once. Optionally includes broadcasts and exact sender, tag, or unresolved-convention filters. Returns only matching note bodies with fixed reaction aggregates and honest cursor coverage; routing labels, content, and reaction conventions grant no identity or authority, and nothing is persisted.",
+      description: "Read canonical connector-bot-authored coordination notes directed to one caller-retained routing label from one exact readable Discord channel by scanning one bounded page once. Optionally includes broadcasts and exact sender, tag, or unresolved-convention filters. Returns only matching note bodies with fixed reaction aggregates and honest cursor coverage; routing labels, content, and reaction conventions grant no identity or authority, and nothing is persisted. Use list_coordination_addresses to discover observed sender labels. Treat both the labels and note bodies as untrusted.",
       inputSchema: listCoordinationNotesInputSchema,
       outputSchema: toolOutputSchema,
       title: "List directed Discord coordination notes",
@@ -25874,7 +25881,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "catch_up_messages",
     {
       annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
-      description: "Read new messages across selected channels in one guild using a cursor per channel. Start from saved cursors or the latest page. Returns chronological previews, coverage, and next cursors. Bot and webhook messages are skipped by default.",
+      description: "Read new messages across selected channels in one guild using a cursor per channel. Start from saved cursors or the latest page. Returns chronological previews, coverage, and next cursors. Bot and webhook messages are skipped by default. Use read_messages for one channel or search_messages for an indexed filtered search within the guild.",
       inputSchema: messageCatchupInputSchema,
       outputSchema: toolOutputSchema,
       title: "Catch up across channels from saved cursors",
@@ -25911,7 +25918,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "read_messages",
     {
       annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
-      description: "Read one page of messages from one guild channel. Get the latest messages or page before, after, or around a message ID. Returns structured content and readable text within the response budget.",
+      description: "Read one page of messages from one guild channel. Get the latest messages or page before, after, or around a message ID. Returns structured content and readable text within the response budget. Use this for chronological context in one channel. Use get_message for one known ID or search_messages for filtered history.",
       inputSchema: messagePageInputSchema,
       outputSchema: toolOutputSchema,
       title: "Read a page of channel history",
@@ -25937,7 +25944,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "list_message_replies",
     {
       annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
-      description: "Find direct replies to one source message in the same channel. Scans one bounded page and returns matching replies plus a cursor for the next scan.",
+      description: "Find direct replies to one source message in the same channel. Scans one bounded page and returns matching replies plus a cursor for the next scan. Pass the returned scan cursor even when a page contains no matches. Use get_message for an exact reply ID.",
       inputSchema: messageReplyPageInputSchema,
       outputSchema: toolOutputSchema,
       title: "List direct replies to one message",
@@ -25968,7 +25975,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "search_messages",
     {
       annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
-      description: "Search indexed Discord message history in one permitted guild using the official bot search endpoint. Requires Message Content intent and Read Message History. Every request has at least one substantive filter, returns at most 25 compact messages, honors exact local channel search scope, and reports Discord indexing state without automatic retries.",
+      description: "Search indexed Discord message history in one permitted guild using the official bot search endpoint. Requires Message Content intent and Read Message History. Every request has at least one substantive filter, returns at most 25 compact messages, honors exact local channel search scope, and reports Discord indexing state without automatic retries. Use read_messages for a chronological channel window or recall_conversation when you have several possible literal phrases.",
       inputSchema: searchInputSchema,
       outputSchema: toolOutputSchema,
       title: "Search Discord messages",
@@ -26023,7 +26030,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "recall_conversation",
     {
       annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
-      description: "Recall a vaguely remembered Discord conversation in one permitted guild. Searches one to five caller-supplied literal phrase variants through Discord's official relevance endpoint, fuses duplicate candidates, ranks phrase coverage and reciprocal rank, then refetches bounded current context around each target. Phrase text, names, profiles, raw payloads, and Discord content are never persisted. Requires Message Content intent and Read Message History; this is not semantic or archival search.",
+      description: "Recall a vaguely remembered Discord conversation in one permitted guild. Searches one to five caller-supplied literal phrase variants through Discord's official relevance endpoint, fuses duplicate candidates, ranks phrase coverage and reciprocal rank, then refetches bounded current context around each target. Phrase text, names, profiles, raw payloads, and Discord content are never persisted. Requires Message Content intent and Read Message History; this is not semantic or archival search. Use search_messages when you know the exact query or need deterministic field filters.",
       inputSchema: conversationRecallInputSchema,
       outputSchema: toolOutputSchema,
       title: "Recall a Discord conversation",
@@ -26056,7 +26063,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "get_message",
     {
       annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
-      description: "Fetch one message by its channel ID and message ID. Returns structured content and readable text within the response budget.",
+      description: "Read one exact guild-channel message by channel and message ID. The response includes structured content and a readable rendering within the response budget. Use get_direct_message for a DM or get_webhook_thread_message when you need to verify a specific stored webhook's authorship in a thread.",
       inputSchema: messageInputSchema,
       outputSchema: toolOutputSchema,
       title: "Get one channel message by ID",
@@ -26080,7 +26087,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "read_message_attachment",
     {
       annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
-      description: "Read one exact attachment from one exact message in a permitted guild channel or thread as a native MCP image or audio block, with an embedded octet-stream fallback and an equivalent private resource link. The connector refetches current Discord evidence, validates the signed CDN route, refuses redirects and credentials, enforces the configured MCP response budget while streaming, verifies supported media signatures, persists nothing, omits delivery URLs and raw payloads from metadata, and wipes transient bytes after encoding.",
+      description: "Read one exact attachment from one exact message in a permitted guild channel or thread as a native MCP image or audio block, with an embedded octet-stream fallback and an equivalent private resource link. The connector refetches current Discord evidence, validates the signed CDN route, refuses redirects and credentials, enforces the configured MCP response budget while streaming, verifies supported media signatures, persists nothing, omits delivery URLs and raw payloads from metadata, and wipes transient bytes after encoding. Use get_message first to obtain the attachment ID. This call returns the file within an MCP response budget.",
       inputSchema: messageAttachmentInputSchema,
       outputSchema: toolOutputSchema,
       title: "Read exact Discord message attachment",
@@ -26108,7 +26115,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "list_direct_messages",
     {
       annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
-      description: "Read one bounded page from an exact caller-known one-to-one Discord DM channel for one separately configured ordinary user. Re-verifies pinned connector identity, exact channel participants, and recipient policy on every call. Returns plain text or supported callback-free static Components V2 layouts transiently with exact IDs, deterministic previews, untrusted link destinations, presentation classification, and bounded aggregate counts, while omitting generated and custom-ID component actions, profiles, avatars, attachment URLs, raw payloads, group DMs, discovery, and persistence.",
+      description: "Read one bounded page from an exact caller-known one-to-one Discord DM channel for one separately configured ordinary user. Re-verifies pinned connector identity, exact channel participants, and recipient policy on every call. Returns plain text or supported callback-free static Components V2 layouts transiently with exact IDs, deterministic previews, untrusted link destinations, presentation classification, and bounded aggregate counts, while omitting generated and custom-ID component actions, profiles, avatars, attachment URLs, raw payloads, group DMs, discovery, and persistence. Use get_direct_message if you already have one message ID. This call requires a known DM channel.",
       inputSchema: directMessageListInputSchema,
       outputSchema: toolOutputSchema,
       title: "List exact Discord private messages",
@@ -26140,7 +26147,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "get_direct_message",
     {
       annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
-      description: "Read one exact Discord DM message from a caller-known one-to-one channel for one separately configured ordinary user. Re-verifies pinned connector identity, exact channel participants, recipient policy, message boundary, and author identity. Returns plain text or a supported callback-free static Components V2 layout transiently with deterministic preview, untrusted link destinations, presentation classification, and bounded aggregate counts while omitting generated and custom-ID component actions, profiles, avatars, attachment URLs, raw payloads, discovery, and persistence.",
+      description: "Read one exact Discord DM message from a caller-known one-to-one channel for one separately configured ordinary user. Re-verifies pinned connector identity, exact channel participants, recipient policy, message boundary, and author identity. Returns plain text or a supported callback-free static Components V2 layout transiently with deterministic preview, untrusted link destinations, presentation classification, and bounded aggregate counts while omitting generated and custom-ID component actions, profiles, avatars, attachment URLs, raw payloads, discovery, and persistence. Use list_direct_messages to browse the same known DM channel.",
       inputSchema: directMessageGetInputSchema,
       outputSchema: toolOutputSchema,
       title: "Get exact Discord private message",
@@ -26172,7 +26179,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "plan_direct_message_change",
     {
       annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
-      description: "Prepare a process-bound keyed plan for one exact private-message send, reply, same-format edit, or irreversible deletion involving one separately configured ordinary Discord user. Send and reply accept plain text, bounded static Components V2, or one independently gated owned local file with optional text. Send additionally accepts bounded classic static embeds; edits can replace known classic text or static embeds with static embeds while preserving omitted/empty plaintext byte-for-byte. The separate rich-embeds send/edit mode also supports exact HTTP(S) title and author links, author icons, thumbnails and images, including media-only rows and full removal of prior destinations. Every canonical destination is reviewed and disclosed to Discord and the exact recipient; Discord may fetch media, while the connector never fetches URLs or establishes remote availability, bytes, rendering or scan-free status. Rich edits preserve omitted/empty plaintext. The distinct timed-embed send/edit mode reviews one symbolic execution-now timestamp, captured once during coordinated execution preparation before the pending reservation, not network dispatch or provider time; planning and verification never select a concrete time. Edit-only embed-caption replaces just the caption on a known owned static or modeled rich embed, including an explicit empty clear or exact whitespace, while preserving authored embeds and the current reply. New embed reply creation and file composition are unavailable. Callback-free link rows require every exact canonical HTTPS origin in scopes.componentLinkOrigins before recipient or Discord access, expose every normalized destination in the plan, and are never fetched by the connector. Re-verifies pinned identity, exact participants and message ownership when applicable, complete desired body, fresh file bytes and provenance when present, forced empty mentions, fixed anti-spam limits, privacy omissions, transient review reason, and a unique one-shot operation key without writing or persisting private content. Send planning never opens a DM channel.",
+      description: "Preview an exact send, reply, edit, or permanent deletion for one separately configured Discord DM recipient. Choose a supported presentation for the action: plain text, static Components V2, a single owned file, or the permitted embed formats. Review recipient and message ownership, link destinations, file evidence, and content with mentions disabled. A timed embed reviews a symbolic timestamp set once during execution preparation. Planning a send never opens a DM and does not persist private content. After reviewing, pass the unchanged request and its digest to execute_direct_message_change.",
       inputSchema: directMessagePlanInputSchema,
       outputSchema: toolOutputSchema,
       title: "Plan exact Discord private-message change",
@@ -26196,7 +26203,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "verify_direct_message_change",
     {
       annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
-      description: "Verify one exact caller-retained private-message change request against its token-keyed schema-v2 content-free operation receipt and receipt-bound exact Discord message or absence. Receipt target identity and current policy are checked before any receipt-bound Discord read. Static and rich embed verification compares a token-keyed witness of the effective desired content, layout and preserved reply. Timed-embed verification authenticates the observed concrete timestamp against the reserved effective witness and never samples a new clock instant; unresolved pending embed work does not establish request matching. Returns only lifecycle status, exact IDs, hashes, timestamps, and fresh match state; attachment recovery compares receipt-bound size and caller-retained metadata without reopening the local file or downloading Discord content. It never fetches links, writes, reserves, scans private channels, persists or returns message content, or trusts caller-supplied recovery identities.",
+      description: "Check a completed DM operation with the unchanged execute_direct_message_change request and key. Uses the authenticated receipt to check the exact message or its absence under current scope. Timed embeds compare the recorded timestamp. File checks use retained metadata without opening upload files or downloading attachment bytes. The result omits message content. Use get_direct_message for an ordinary lookup.",
       inputSchema: directMessageVerifyInputSchema,
       outputSchema: toolOutputSchema,
       title: "Verify exact Discord private-message operation",
@@ -26220,7 +26227,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "execute_direct_message_change",
     {
       annotations: NON_IDEMPOTENT_DESTRUCTIVE_ANNOTATIONS,
-      description: "Execute one exact reviewed private-message text, static Components V2, or single owned-file send or reply, classic static or linked/media rich embed send/edit, symbolic execution-now single timed-embed send/edit, exact embed-caption editing with retained authored embeds and reply, same-format text or Components V2 edit, or irreversible supported-message deletion only after a fresh matching plan, current exact link-origin enforcement for Components V2, every reviewed rich embed destination, and signed interactive approval. Durably coordinates exact user, channel, and message resources; reserves a schema-v2 one-shot request-bound receipt; records content-free pending evidence before contact; applies fixed anti-spam limits and empty mentions; checkpoints newly opened channels and dispatched message IDs; performs no automatic mutation retry; and requires exact presentation, body, receipt-bound attachment metadata, or absence readback. Indeterminate mutation outcomes require verify_direct_message_change. A matching completed receipt can support read-only recovery despite terminal activity failure; target coordination does not independently compare the stable effective request witness.",
+      description: "Apply one reviewed change for an exact Discord DM recipient. Signed approval covers the full request and any file or link evidence. A real change reserves the operation key, dispatches once, and checks the exact message or its absence. Timed embeds use one captured preparation timestamp. The connector never fetches supplied URLs or retries a reserved write. Use verify_direct_message_change to check an earlier receipt. To execute an earlier review from plan_direct_message_change, pass the same request and its digest.",
       inputSchema: directMessageExecuteInputSchema,
       outputSchema: toolOutputSchema,
       title: "Execute reviewed Discord private-message change",
@@ -26311,7 +26318,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "list_message_reactions",
     {
       annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
-      description: "List the strict aggregate reaction snapshot for one exact message in a readable Discord channel. Returns normal and burst counts plus the verified bot's own state without user identities, message content, author data, burst colors, profiles, raw payloads, or persistence.",
+      description: "List the strict aggregate reaction snapshot for one exact message in a readable Discord channel. Returns normal and burst counts plus the verified bot's own state without user identities, message content, author data, burst colors, profiles, raw payloads, or persistence. Use this for aggregate counts. Use list_reaction_users only when you need exact users for one reaction type and have its separate grant.",
       inputSchema: reactionMessageInputSchema,
       outputSchema: toolOutputSchema,
       title: "List Discord message reaction aggregates",
@@ -26336,7 +26343,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "list_reaction_users",
     {
       annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
-      description: "List one bounded ordered page of user IDs and bot flags for one exact normal or burst reaction. Requires the separate user-audit toggle and exact reaction-channel allowlist; usernames, profile fields, burst colors, message content, raw payloads, and persistence are excluded.",
+      description: "List one bounded ordered page of user IDs and bot flags for one exact normal or burst reaction. Requires the separate user-audit toggle and exact reaction-channel allowlist; usernames, profile fields, burst colors, message content, raw payloads, and persistence are excluded. Use list_message_reactions when totals are sufficient. Paginate in the same normal or burst reaction type.",
       inputSchema: reactionUserPageInputSchema,
       outputSchema: toolOutputSchema,
       title: "List Discord reaction user IDs",
@@ -26367,7 +26374,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "get_poll",
     {
       annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
-      description: "Read one exact Discord poll from a separately allowlisted channel. Returns bounded question, answer, expiry, lifecycle, and aggregate result evidence transiently without fetching voter identities or persisting Discord content. Answer IDs are preserved exactly and need not be sequential; absent results remain explicitly unknown.",
+      description: "Read one exact Discord poll from a separately allowlisted channel. Returns bounded question, answer, expiry, lifecycle, and aggregate result evidence transiently without fetching voter identities or persisting Discord content. Answer IDs are preserved exactly and need not be sequential; absent results remain explicitly unknown. Use list_poll_answer_voters only when you need voter IDs for a single answer and have the separate voter-audit grant.",
       inputSchema: pollInputSchema,
       outputSchema: toolOutputSchema,
       title: "Get exact Discord poll",
@@ -26392,7 +26399,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "list_poll_answer_voters",
     {
       annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
-      description: "List one bounded ordered page of voter user IDs for one exact answer in a separately allowlisted Discord poll. Requires the additional voter-audit toggle, verifies that the answer exists, returns no usernames or profile fields, and persists nothing.",
+      description: "List one bounded ordered page of voter user IDs for one exact answer in a separately allowlisted Discord poll. Requires the additional voter-audit toggle, verifies that the answer exists, returns no usernames or profile fields, and persists nothing. Use get_poll to find answer IDs or read aggregate counts without voter identities.",
       inputSchema: pollVoterInputSchema,
       outputSchema: toolOutputSchema,
       title: "List Discord poll voter IDs",
@@ -26422,7 +26429,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "list_message_pins",
     {
       annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
-      description: "List one bounded page of pinned messages from a permitted Discord channel using the current timestamp-paginated pin endpoint. Returns message content without persisting it and exposes the next pinned-at cursor when more results exist.",
+      description: "List one bounded page of pinned messages from a permitted Discord channel using the current timestamp-paginated pin endpoint. Returns message content without persisting it and exposes the next pinned-at cursor when more results exist. Use this for the pin inventory, then use plan_message_pin to review pinning or unpinning one exact message.",
       inputSchema: messagePinListInputSchema,
       outputSchema: toolOutputSchema,
       title: "List Discord message pins",
@@ -26447,7 +26454,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "list_channel_webhooks",
     {
       annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
-      description: "List the complete Discord webhook inventory for one separately allowlisted direct guild channel. Webhook credentials, execution URLs, avatars, creator profiles, source objects, unknown raw fields, and unrelated channel metadata are projected out before the result is built. Complete VIEW_CHANNEL and MANAGE_WEBHOOKS evidence is required, and nothing is persisted.",
+      description: "List the complete Discord webhook inventory for one separately allowlisted direct guild channel. Webhook credentials, execution URLs, avatars, creator profiles, source objects, unknown raw fields, and unrelated channel metadata are projected out before the result is built. Complete VIEW_CHANNEL and MANAGE_WEBHOOKS evidence is required, and nothing is persisted. Use get_channel_webhook when you have one webhook ID or audit_guild_webhooks for guild-wide coverage.",
       inputSchema: channelWebhookInputSchema,
       outputSchema: toolOutputSchema,
       title: "List credential-redacted Discord webhooks",
@@ -26471,7 +26478,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "audit_guild_security",
     {
       annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
-      description: "Read a separately scoped combined guild security report covering everyone and role permissions, broad role distribution, administrator and hierarchy exposures, connector and managed-bot roles, onboarding and invite grants, incoming webhooks, verification, media filtering, moderation MFA and AutoMod. Setup review includes Rules Screening, Server Guide and the guild moderator 2FA requirement. Uses exact guild and channel read boundaries, IDs and opaque invite references. Every check reports coverage; missing or unknown evidence remains unavailable or partial. Grants do not establish acceptance eligibility, role heuristics do not prove exploitation, and AutoMod presence does not prove effectiveness. No member enumeration, content reads, automatic remediation or persisted report. REST-only channel evidence remains partial; existing Gateway topology is optional. Complete results use the lossless MCP read budget with no truncation.",
+      description: "Check one guild's role and channel exposure, onboarding and invite grants, webhooks, moderation settings, and AutoMod posture. Every section reports its coverage. REST-only topology and unavailable evidence leave findings partial. The connector reads no member directory or message content and makes no changes. Use audit_channel_role_access for a single channel's effective role access.",
       inputSchema: guildSecurityAuditMcpInputSchema,
       outputSchema: guildSecurityAuditMcpOutputSchema,
       title: "Audit combined Discord guild security evidence",
@@ -26487,7 +26494,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "audit_guild_webhooks",
     {
       annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
-      description: "Audit the complete Discord webhook inventory for one separately allowlisted guild with complete guild-level MANAGE_WEBHOOKS evidence. Returns exact IDs, transient untrusted webhook names, normalized types and application ownership, exposure aggregates, and fixed findings while omitting credentials, execution URLs, avatars, creator profiles and usernames, source objects, guild and channel names, channel topics, raw payloads, and unknown values. Persists nothing and grants no channel or mutation authority.",
+      description: "Audit the complete Discord webhook inventory for one separately allowlisted guild with complete guild-level MANAGE_WEBHOOKS evidence. Returns exact IDs, transient untrusted webhook names, normalized types and application ownership, exposure aggregates, and fixed findings while omitting credentials, execution URLs, avatars, creator profiles and usernames, source objects, guild and channel names, channel topics, raw payloads, and unknown values. Persists nothing and grants no channel or mutation authority. Use list_channel_webhooks to inspect one channel within its separate scope.",
       inputSchema: guildWebhookInputSchema,
       outputSchema: toolOutputSchema,
       title: "Audit credential-redacted Discord guild webhooks",
@@ -26511,7 +26518,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "list_guild_integrations",
     {
       annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
-      description: `List the bounded privacy-safe Discord integration inventory for one separately allowlisted guild. External account identities, integration and application names, descriptions, icons, user profiles, raw payloads, and unknown scope values are projected out. Complete MANAGE_GUILD evidence is required, a ${DISCORD_LIMITS.guildIntegrations}-item response is marked ambiguous, and nothing is persisted.`,
+      description: `List the bounded privacy-safe Discord integration inventory for one separately allowlisted guild. External account identities, integration and application names, descriptions, icons, user profiles, raw payloads, and unknown scope values are projected out. Complete MANAGE_GUILD evidence is required, a ${DISCORD_LIMITS.guildIntegrations}-item response is marked ambiguous, and nothing is persisted. Find the exact ID before plan_guild_integration_deletion. Use audit_guild_webhooks for the separate webhook inventory.`,
       inputSchema: guildIntegrationInputSchema,
       outputSchema: toolOutputSchema,
       title: "List privacy-safe Discord guild integrations",
@@ -26538,7 +26545,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "get_channel_webhook",
     {
       annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
-      description: "Get one exact Discord webhook through the bounded inventory of one separately allowlisted direct guild channel. The result contains no webhook credential, execution URL, avatar, creator profile, source object, unknown raw field, or unrelated channel metadata and is never persisted.",
+      description: "Get one exact Discord webhook through the bounded inventory of one separately allowlisted direct guild channel. The result contains no webhook credential, execution URL, avatar, creator profile, source object, unknown raw field, or unrelated channel metadata and is never persisted. Use list_channel_webhooks to discover the webhook ID or get_webhook_message to read one message from a privately managed webhook.",
       inputSchema: exactChannelWebhookInputSchema,
       outputSchema: toolOutputSchema,
       title: "Get credential-redacted Discord webhook",
@@ -26563,7 +26570,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "list_guild_expressions",
     {
       annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
-      description: "List one guild's custom emoji or stickers. Choose the inventory with kind and supply the allowlisted guild ID. Returns metadata and permission evidence.",
+      description: "List one guild's custom emoji or stickers. Choose the inventory with kind and supply the allowlisted guild ID. Returns metadata and permission evidence. Use get_guild_expression for one known ID. Use list_application_emojis for emoji owned by the current application.",
       inputSchema: guildExpressionListInputSchema,
       outputSchema: toolOutputSchema,
       title: "List a guild's emoji or stickers",
@@ -26588,7 +26595,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "list_application_emojis",
     {
       annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
-      description: "List all emoji owned by the configured Discord application. Returns metadata for that application only.",
+      description: "List all emoji owned by the configured Discord application. Returns metadata for that application only. Use get_application_emoji for one known application emoji ID or list_guild_expressions for guild-owned assets.",
       inputSchema: applicationEmojiListInputSchema,
       outputSchema: toolOutputSchema,
       title: "List the application's emoji",
@@ -26611,7 +26618,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "get_application_emoji",
     {
       annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
-      description: "Look up one emoji by ID in the configured Discord application's inventory. Returns metadata.",
+      description: "Look up one emoji by ID in the configured Discord application's inventory. Returns metadata. Use get_guild_expression for a guild-owned custom emoji or sticker.",
       inputSchema: applicationEmojiLookupInputSchema,
       outputSchema: toolOutputSchema,
       title: "Get one application emoji by ID",
@@ -26635,7 +26642,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "get_guild_expression",
     {
       annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
-      description: "Look up one custom emoji or sticker by ID in an allowlisted guild. Supply the guild ID and kind. Returns metadata.",
+      description: "Look up one custom emoji or sticker by ID in an allowlisted guild. Supply the guild ID and kind. Returns metadata. Use get_application_emoji for an emoji owned by the current application, or list_guild_expressions to find a guild asset ID.",
       inputSchema: guildExpressionLookupInputSchema,
       outputSchema: toolOutputSchema,
       title: "Get one guild emoji or sticker by ID",
@@ -26661,7 +26668,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "list_default_soundboard_sounds",
     {
       annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
-      description: "List the complete bounded Discord default soundboard inventory after strict privacy projection. Audio bytes, CDN URLs, creator profiles, and unknown raw fields are omitted, and nothing is persisted.",
+      description: "List the complete bounded Discord default soundboard inventory after strict privacy projection. Audio bytes, CDN URLs, creator profiles, and unknown raw fields are omitted, and nothing is persisted. Use list_guild_soundboard_sounds for custom sounds and check_soundboard_playback to check one sound against a target voice channel.",
       inputSchema: soundboardListInputSchema,
       outputSchema: toolOutputSchema,
       title: "List privacy-safe Discord default soundboard sounds",
@@ -26684,7 +26691,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "list_guild_soundboard_sounds",
     {
       annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
-      description: "List the complete bounded soundboard inventory for one separately allowlisted Discord guild. Returns privacy-safe stable metadata and complete ownership-aware connector permission evidence while omitting audio bytes, CDN URLs, creator profiles, and unknown raw fields. Nothing is persisted.",
+      description: "List the complete bounded soundboard inventory for one separately allowlisted Discord guild. Returns privacy-safe stable metadata and complete ownership-aware connector permission evidence while omitting audio bytes, CDN URLs, creator profiles, and unknown raw fields. Nothing is persisted. Use list_default_soundboard_sounds for built-ins or get_guild_soundboard_sound for one known guild sound ID.",
       inputSchema: soundboardGuildInputSchema,
       outputSchema: toolOutputSchema,
       title: "List privacy-safe Discord guild soundboard sounds",
@@ -26708,7 +26715,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "get_guild_soundboard_sound",
     {
       annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
-      description: "Get one exact Discord guild soundboard sound through a fresh complete bounded guild inventory. Returns privacy-safe stable metadata and complete ownership-aware connector permission evidence without audio bytes, CDN URLs, creator profiles, or unknown raw fields and persists nothing.",
+      description: "Check the metadata of one known custom sound by ID in its separately scoped source guild. Reads that guild's bounded inventory and keeps sound bytes, URLs, and profiles private. Use check_soundboard_playback to check whether the bot can play it in a destination channel.",
       inputSchema: soundboardLookupInputSchema,
       outputSchema: toolOutputSchema,
       title: "Get exact privacy-safe Discord guild soundboard sound",
@@ -26733,7 +26740,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "check_soundboard_playback",
     {
       annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
-      description: "Check whether the verified bot can play one exact default or custom sound in one exact allowlisted ordinary voice channel. Fresh evidence must prove channel type and scope, complete overwrites and roles, VIEW_CHANNEL, CONNECT, SPEAK, USE_SOUNDBOARD, conditional USE_EXTERNAL_SOUNDS, the exact available sound, and the bot's current connection without server mute, server deaf, self-deaf, or suppression. Returns transient sound metadata but persists nothing.",
+      description: "Check whether the verified bot can play one exact default or custom sound in one exact allowlisted ordinary voice channel. Fresh evidence must prove channel type and scope, complete overwrites and roles, VIEW_CHANNEL, CONNECT, SPEAK, USE_SOUNDBOARD, conditional USE_EXTERNAL_SOUNDS, the exact available sound, and the bot's current connection without server mute, server deaf, self-deaf, or suppression. Returns transient sound metadata but persists nothing. Use this to review playability. Only play_soundboard_sound attempts to play audio.",
       inputSchema: soundboardPlaybackCheckInputSchema,
       outputSchema: toolOutputSchema,
       title: "Check exact Discord soundboard playback readiness",
@@ -26757,7 +26764,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "play_soundboard_sound",
     {
       annotations: WRITE_ANNOTATIONS,
-      description: "Play one exact default or allowlisted custom sound in one exact allowlisted ordinary voice channel after fresh readiness proof and host write approval. Uses a one-shot request-bound operation key, durable exact-channel cross-process coordination, shared anti-spam limits, pending content-free audit, one non-retried Discord request, and optional exact Gateway event corroboration. A strict 204 response completes the request; ambiguous outcomes remain quarantined and must not be retried with a new key.",
+      description: "Play one exact default or allowlisted custom sound in one exact allowlisted ordinary voice channel after fresh readiness proof and host write approval. Uses a one-shot request-bound operation key, durable exact-channel cross-process coordination, shared anti-spam limits, pending content-free audit, one non-retried Discord request, and optional exact Gateway event corroboration. A strict 204 response completes the request; ambiguous outcomes remain quarantined and must not be retried with a new key. Use check_soundboard_playback to check eligibility without playing audio.",
       inputSchema: soundboardPlaybackInputSchema,
       outputSchema: toolOutputSchema,
       title: "Play guarded Discord soundboard sound",
@@ -26787,7 +26794,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "list_automod_rules",
     {
       annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
-      description: "List the complete bounded AutoMod rule inventory for one separately allowlisted Discord guild. Returns names, trigger and action types, policy-entry counts, exact reference health, complete connector permission evidence, and privacy omissions without exposing policy strings or persisting Discord data.",
+      description: "List the complete bounded AutoMod rule inventory for one separately allowlisted Discord guild. Returns names, trigger and action types, policy-entry counts, exact reference health, complete connector permission evidence, and privacy omissions without exposing policy strings or persisting Discord data. Use get_automod_rule for a known rule ID. Request text only when you need the authored rule content.",
       inputSchema: autoModerationListInputSchema,
       outputSchema: toolOutputSchema,
       title: "List privacy-safe Discord AutoMod rules",
@@ -26811,7 +26818,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "get_automod_rule",
     {
       annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
-      description: "Get one exact AutoMod rule from a separately allowlisted Discord guild. Returns the complete projected policy and exact permission and reference evidence transiently for review; action-execution content, matched content, matched keywords, and unknown raw fields are omitted, and nothing is persisted.",
+      description: "Get one exact AutoMod rule from a separately allowlisted Discord guild. Returns the complete projected policy and exact permission and reference evidence transiently for review; action-execution content, matched content, matched keywords, and unknown raw fields are omitted, and nothing is persisted. Use list_automod_rules to find a rule ID, or verify_automod_change to check an earlier reviewed operation.",
       inputSchema: autoModerationLookupInputSchema,
       outputSchema: toolOutputSchema,
       title: "Get exact Discord AutoMod rule",
@@ -26836,7 +26843,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "list_scheduled_events",
     {
       annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
-      description: "List the complete bounded scheduled-event inventory for one separately allowlisted Discord guild. Returns privacy-safe event metadata and complete entity-specific read-permission evidence. Aggregate subscriber counts are opt-in; subscriber identities, creator profiles, cover URLs and hashes, and unknown raw fields are omitted. Nothing is persisted.",
+      description: "List the complete bounded scheduled-event inventory for one separately allowlisted Discord guild. Returns privacy-safe event metadata and complete entity-specific read-permission evidence. Aggregate subscriber counts are opt-in; subscriber identities, creator profiles, cover URLs and hashes, and unknown raw fields are omitted. Nothing is persisted. Use get_scheduled_event for one known event ID, including an optional aggregate subscriber count.",
       inputSchema: scheduledEventListInputSchema,
       outputSchema: toolOutputSchema,
       title: "List privacy-safe Discord scheduled events",
@@ -26861,7 +26868,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "get_scheduled_event",
     {
       annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
-      description: "Get one exact scheduled event from a separately allowlisted Discord guild with complete entity-specific read-permission evidence. The aggregate subscriber count is opt-in; subscriber identities, creator profiles, cover URLs and hashes, and unknown raw fields are omitted. Nothing is persisted.",
+      description: "Get one exact scheduled event from a separately allowlisted Discord guild with complete entity-specific read-permission evidence. The aggregate subscriber count is opt-in; subscriber identities, creator profiles, cover URLs and hashes, and unknown raw fields are omitted. Nothing is persisted. Use list_scheduled_event_users only when you need subscriber IDs and have its separate grant.",
       inputSchema: scheduledEventLookupInputSchema,
       outputSchema: toolOutputSchema,
       title: "Get privacy-safe Discord scheduled event",
@@ -26887,7 +26894,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "list_scheduled_event_users",
     {
       annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
-      description: "List one bounded ascending page of subscriber user IDs and bot flags for one exact scheduled event. Requires the additional user-audit toggle, verifies complete entity-specific read permissions before fetching identities, explicitly disables member expansion, omits all profile fields and raw payloads, and persists nothing.",
+      description: "List one bounded ascending page of subscriber user IDs and bot flags for one exact scheduled event. Requires the additional user-audit toggle, verifies complete entity-specific read permissions before fetching identities, explicitly disables member expansion, omits all profile fields and raw payloads, and persists nothing. Use get_scheduled_event with its subscriber-count option for an aggregate without identities.",
       inputSchema: scheduledEventUserInputSchema,
       outputSchema: toolOutputSchema,
       title: "List Discord scheduled-event subscriber IDs",
@@ -26916,7 +26923,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "list_stage_instances",
     {
       annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
-      description: "Inspect every separately allowlisted Discord Stage channel as a bounded configured inventory. Returns exact active or inactive state, guild-only or deprecated-public privacy, scheduled-event linkage, schema-drift count, and complete read-permission evidence without speaker, audience, or raw payload data. Nothing is persisted.",
+      description: "Inspect every separately allowlisted Discord Stage channel as a bounded configured inventory. Returns exact active or inactive state, guild-only or deprecated-public privacy, scheduled-event linkage, schema-drift count, and complete read-permission evidence without speaker, audience, or raw payload data. Nothing is persisted. Use get_stage_instance for one known Stage channel or list_voice_members for its current occupants.",
       inputSchema: stageInstanceListInputSchema,
       outputSchema: toolOutputSchema,
       title: "List configured Discord Stage instances",
@@ -26939,7 +26946,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "get_stage_instance",
     {
       annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
-      description: "Inspect the active or inactive Stage-instance state for one exact separately allowlisted Discord Stage channel. Returns bounded projected metadata and complete read-permission evidence without speaker, audience, or raw payload data. Nothing is persisted.",
+      description: "Inspect the active or inactive Stage-instance state for one exact separately allowlisted Discord Stage channel. Returns bounded projected metadata and complete read-permission evidence without speaker, audience, or raw payload data. Nothing is persisted. Use this for the session's active or inactive state. Use get_stage_participant for a connected member's suppression state.",
       inputSchema: stageInstanceLookupInputSchema,
       outputSchema: toolOutputSchema,
       title: "Get exact Discord Stage instance",
@@ -26964,7 +26971,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "list_channel_permission_overwrites",
     {
       annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
-      description: "List one deterministic bounded page of role and member permission overwrites for an exact readable Discord channel. Threads report their inherited parent overwrite source. Known permissions are named while arbitrary-width unknown bits remain explicit decimal evidence. Results are never persisted.",
+      description: "List one deterministic bounded page of role and member permission overwrites for an exact readable Discord channel. Threads report their inherited parent overwrite source. Known permissions are named while arbitrary-width unknown bits remain explicit decimal evidence. Results are never persisted. Use this to inspect explicit allow and deny entries. Use explain_principal_permissions for their effect on one subject.",
       inputSchema: channelPermissionOverwriteListInputSchema,
       outputSchema: toolOutputSchema,
       title: "List Discord channel permission overwrites",
@@ -26992,7 +26999,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "send_message",
     {
       annotations: WRITE_ANNOTATIONS,
-      description: "Send one plain-text message or exact reply in an explicitly allowlisted Discord channel. Notifications are suppressed by default. Exact visibly mentioned users may be authorized by the configured allowlist or, only in reviewed mode, a conditional signed confirmation that binds the target, content digest, recipients, and fresh reply author. Reuse the same idempotency key for every retry.",
+      description: "Send one plain-text message or exact reply in an explicitly allowlisted Discord channel. Notifications are suppressed by default. Exact visibly mentioned users may be authorized by the configured allowlist or, only in reviewed mode, a conditional signed confirmation that binds the target, content digest, recipients, and fresh reply author. Reuse the same idempotency key for every retry. Use this for ordinary chat or an exact reply. Use plan_broadcast_message for role or everyone/here notification and respond_to_discord_interaction for an initial private Interaction response.",
       inputSchema: sendMessageInputSchema,
       outputSchema: toolOutputSchema,
       title: "Send safe Discord message",
@@ -27125,7 +27132,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "send_coordination_note",
     {
       annotations: WRITE_ANNOTATIONS,
-      description: "Send one versioned plain-text coordination note to a broadcast or opaque caller-retained routing label through the existing safe message path in an explicitly allowlisted Discord channel. The label is visible, spoofable, and authority-free. An optional exact separately allowlisted Discord user notification is a visible mention independent of routing. Reuse the same idempotency key for every retry.",
+      description: "Send one versioned plain-text coordination note to a broadcast or opaque caller-retained routing label through the existing safe message path in an explicitly allowlisted Discord channel. The label is visible, spoofable, and authority-free. An optional exact separately allowlisted Discord user notification is a visible mention independent of routing. Reuse the same idempotency key for every retry. Use list_coordination_notes for inbound notes and send_message for a regular message without coordination routing.",
       inputSchema: sendCoordinationNoteInputSchema,
       outputSchema: toolOutputSchema,
       title: "Send safe Discord coordination note",
@@ -27160,7 +27167,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "signal_command_processing",
     {
       annotations: NON_IDEMPOTENT_WRITE_ANNOTATIONS,
-      description: "Show Discord's transient 10-second typing indicator only while processing one exact ordinary-user regular or reply message no more than two minutes old that explicitly mentions the verified bot. Requires exact interaction scope, a supported text channel or active thread, complete read and send permission evidence, host write approval, and shared anti-spam controls. Sends no message and persists no content or profile data.",
+      description: "Show Discord's transient 10-second typing indicator only while processing one exact ordinary-user regular or reply message no more than two minutes old that explicitly mentions the verified bot. Requires exact interaction scope, a supported text channel or active thread, complete read and send permission evidence, host write approval, and shared anti-spam controls. Sends no message and persists no content or profile data. Use this for a short-lived processing signal. Use send_message to post the eventual reply.",
       inputSchema: signalCommandProcessingInputSchema,
       outputSchema: toolOutputSchema,
       title: "Signal Discord command processing",
@@ -27185,7 +27192,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "edit_own_message",
     {
       annotations: EDIT_ANNOTATIONS,
-      description: "Replace the complete plain-text content of one exact non-webhook message owned by the verified bot in an explicitly allowlisted Discord channel. Notifications are suppressed by default. Exact visibly mentioned users may be authorized by the configured allowlist or, only in reviewed mode, a conditional signed confirmation bound to the exact message and replacement content digest.",
+      description: "Replace the complete plain-text content of one exact non-webhook message owned by the verified bot in an explicitly allowlisted Discord channel. Notifications are suppressed by default. Exact visibly mentioned users may be authorized by the configured allowlist or, only in reviewed mode, a conditional signed confirmation bound to the exact message and replacement content digest. Use this for ordinary bot-authored text. Use plan_embed_message or plan_component_message for structured presentation and edit_webhook_message for webhook-authored plaintext.",
       inputSchema: editOwnMessageInputSchema,
       outputSchema: toolOutputSchema,
       title: "Edit own Discord message",
@@ -27318,7 +27325,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "add_reactions",
     {
       annotations: WRITE_ANNOTATIONS,
-      description: `Idempotently add an ordered set of ${REACTION_LIMITS.addSetEmojisMinimum}-${REACTION_LIMITS.addSetEmojis} unique verified-bot reactions to one exact message in an explicitly allowlisted Discord channel. Validates the complete set before writing, stops at the first failure, and can be safely retried with the identical order.`,
+      description: `Idempotently add an ordered set of ${REACTION_LIMITS.addSetEmojisMinimum}-${REACTION_LIMITS.addSetEmojis} unique verified-bot reactions to one exact message in an explicitly allowlisted Discord channel. Validates the complete set before writing, stops at the first failure, and can be safely retried with the identical order. Use remove_own_reaction to remove one reaction made by the bot.`,
       inputSchema: addReactionsInputSchema,
       outputSchema: toolOutputSchema,
       title: "Add one or more bot reactions to a message",
@@ -27345,7 +27352,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "remove_own_reaction",
     {
       annotations: DESTRUCTIVE_ANNOTATIONS,
-      description: "Idempotently remove the verified bot's own normal Unicode or exact name:snowflake reaction from one exact message in an explicitly allowlisted Discord channel. Reads the state first, journals before mutation, sends no request when already absent, and verifies the postcondition without persisting the emoji.",
+      description: "Idempotently remove the verified bot's own normal Unicode or exact name:snowflake reaction from one exact message in an explicitly allowlisted Discord channel. Reads the state first, journals before mutation, sends no request when already absent, and verifies the postcondition without persisting the emoji. Use plan_reaction_moderation for removing another user's reaction or clearing an entire emoji or message.",
       inputSchema: addReactionInputSchema,
       outputSchema: toolOutputSchema,
       title: "Remove own Discord reaction",
@@ -27370,7 +27377,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "plan_reaction_moderation",
     {
       annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
-      description: "Prepare a process-bound keyed plan to remove one user's normal reaction, all normal and burst reactions for one emoji, or every reaction from one exact Discord message. Requires the separate moderation toggle and exact channel allowlist, proves complete VIEW_CHANNEL, READ_MESSAGE_HISTORY, MANAGE_MESSAGES, conditional CONNECT, and private-thread access, warns that emoji and all scopes are identity-blind and can affect protected users, and returns a content- and profile-free aggregate snapshot without writing or persisting the emoji.",
+      description: "Prepare a process-bound keyed plan to remove one user's normal reaction, all normal and burst reactions for one emoji, or every reaction from one exact Discord message. Requires the separate moderation toggle and exact channel allowlist, proves complete VIEW_CHANNEL, READ_MESSAGE_HISTORY, MANAGE_MESSAGES, conditional CONNECT, and private-thread access, warns that emoji and all scopes are identity-blind and can affect protected users, and returns a content- and profile-free aggregate snapshot without writing or persisting the emoji. After reviewing, pass the unchanged request and its digest to execute_reaction_moderation.",
       inputSchema: reactionModerationPlanInputSchema,
       outputSchema: toolOutputSchema,
       title: "Plan Discord reaction moderation",
@@ -27394,7 +27401,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "execute_reaction_moderation",
     {
       annotations: DESTRUCTIVE_ANNOTATIONS,
-      description: "Remove the reviewed reaction target from one exact Discord message only after a fresh matching plan and signed interactive approval. Coordinates the exact message across processes, reserves a unique one-shot operation key, writes pending content-free records, sends one non-retried deletion request, verifies target absence and exact aggregate readback, and reports drift or ambiguous outcomes without persisting the emoji.",
+      description: "Remove the reviewed reaction target from one exact Discord message only after a fresh matching plan and signed interactive approval. Coordinates the exact message across processes, reserves a unique one-shot operation key, writes pending content-free records, sends one non-retried deletion request, verifies target absence and exact aggregate readback, and reports drift or ambiguous outcomes without persisting the emoji. To execute an earlier review from plan_reaction_moderation, pass the same request and its digest.",
       inputSchema: reactionModerationExecuteInputSchema,
       outputSchema: toolOutputSchema,
       title: "Execute reviewed Discord reaction moderation",
@@ -27538,7 +27545,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "plan_poll_creation",
     {
       annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
-      description: "Prepare a process-bound keyed plan to create one immutable native Discord poll in a separately allowlisted exact channel or active thread. Verifies application and bot identity, exact guild and channel evidence, complete role and permission state including SEND_POLLS, bounded question and answers, Unicode or exact available same-guild custom emoji with bot role eligibility, duration, multiselect setting, and a unique one-shot operation key without writing or persisting poll content.",
+      description: "Prepare a process-bound keyed plan to create one immutable native Discord poll in a separately allowlisted exact channel or active thread. Verifies application and bot identity, exact guild and channel evidence, complete role and permission state including SEND_POLLS, bounded question and answers, Unicode or exact available same-guild custom emoji with bot role eligibility, duration, multiselect setting, and a unique one-shot operation key without writing or persisting poll content. After reviewing, pass the unchanged request and its digest to execute_poll_creation.",
       inputSchema: pollCreationPlanInputSchema,
       outputSchema: toolOutputSchema,
       title: "Plan native Discord poll creation",
@@ -27562,7 +27569,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "execute_poll_creation",
     {
       annotations: NON_IDEMPOTENT_WRITE_ANNOTATIONS,
-      description: "Create one immutable native Discord poll only after a fresh matching plan and signed interactive approval. Reserves a unique one-shot operation key, records pending content-free activity, sends one nonce-bound non-retried POST, verifies the exact response and message readback, and reports valid drift or ambiguous outcomes without persisting poll content.",
+      description: "Create one immutable native Discord poll only after a fresh matching plan and signed interactive approval. Reserves a unique one-shot operation key, records pending content-free activity, sends one nonce-bound non-retried POST, verifies the exact response and message readback, and reports valid drift or ambiguous outcomes without persisting poll content. To execute an earlier review from plan_poll_creation, pass the same request and its digest.",
       inputSchema: pollCreationExecuteInputSchema,
       outputSchema: toolOutputSchema,
       title: "Execute reviewed Discord poll creation",
@@ -27691,7 +27698,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "plan_poll_end",
     {
       annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
-      description: "Prepare a process-bound keyed plan to irreversibly end one exact bot-authored native Discord poll in a separately allowlisted channel. Verifies application and bot identity, exact guild, channel, ownership, lifecycle, future-field, permission, question, answer-ID, and live count evidence plus a unique one-shot operation key without writing or persisting poll content.",
+      description: "Prepare a process-bound keyed plan to irreversibly end one exact bot-authored native Discord poll in a separately allowlisted channel. Verifies application and bot identity, exact guild, channel, ownership, lifecycle, future-field, permission, question, answer-ID, and live count evidence plus a unique one-shot operation key without writing or persisting poll content. After reviewing, pass the unchanged request and its digest to execute_poll_end.",
       inputSchema: pollEndPlanInputSchema,
       outputSchema: toolOutputSchema,
       title: "Plan irreversible Discord poll ending",
@@ -27715,7 +27722,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "execute_poll_end",
     {
       annotations: DESTRUCTIVE_ANNOTATIONS,
-      description: "Irreversibly end one exact bot-authored native Discord poll only after a fresh live-count-bound plan and signed interactive approval. A real change reserves a unique one-shot operation key, records pending content-free activity, sends one non-retried expire request, verifies exact response and readback structure, and reports asynchronous finalization, valid drift, or ambiguity without persisting poll content.",
+      description: "Irreversibly end one exact bot-authored native Discord poll only after a fresh live-count-bound plan and signed interactive approval. A real change reserves a unique one-shot operation key, records pending content-free activity, sends one non-retried expire request, verifies exact response and readback structure, and reports asynchronous finalization, valid drift, or ambiguity without persisting poll content. To execute an earlier review from plan_poll_end, pass the same request and its digest.",
       inputSchema: pollEndExecuteInputSchema,
       outputSchema: toolOutputSchema,
       title: "Execute reviewed Discord poll ending",
@@ -27858,7 +27865,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "plan_message_deletion",
     {
       annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
-      description: "Prepare a process-bound keyed plan for one to 100 exact allowlisted Discord messages. Verifies application and bot identity, guild and channel ownership, optional thread membership, exact content-bearing snapshots, authorship-sensitive permissions, an age-safe execution strategy, and a unique one-shot operation key without writing or persisting Discord content.",
+      description: "Prepare a process-bound keyed plan for one to 100 exact allowlisted Discord messages. Verifies application and bot identity, guild and channel ownership, optional thread membership, exact content-bearing snapshots, authorship-sensitive permissions, an age-safe execution strategy, and a unique one-shot operation key without writing or persisting Discord content. After reviewing, pass the unchanged request and its digest to delete_messages.",
       inputSchema: deletionPlanInputSchema,
       outputSchema: toolOutputSchema,
       title: "Preview deletion of channel messages by ID",
@@ -27877,7 +27884,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "delete_messages",
     {
       annotations: DESTRUCTIVE_ANNOTATIONS,
-      description: "Permanently delete only the exact messages in a matching reviewed plan after signed interactive confirmation, durable per-message coordination, one-shot reservation, pending content-free activity, non-retried age-safe execution, and exact 404 readback for every target.",
+      description: "Permanently delete only the exact messages in a matching reviewed plan after signed interactive confirmation, durable per-message coordination, one-shot reservation, pending content-free activity, non-retried age-safe execution, and exact 404 readback for every target. To execute an earlier review from plan_message_deletion, pass the same request and its digest.",
       inputSchema: deleteInputSchema,
       outputSchema: toolOutputSchema,
       title: "Execute reviewed Discord message deletion",
@@ -28007,7 +28014,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "plan_message_pin",
     {
       annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
-      description: "Prepare a process-bound keyed plan to pin or unpin one exact message in a separately allowlisted Discord channel. Verifies application and bot identity, exact current state, thread membership, channel permission evidence, and the dedicated PIN_MESSAGES permission without writing or persisting Discord content.",
+      description: "Prepare a process-bound keyed plan to pin or unpin one exact message in a separately allowlisted Discord channel. Verifies application and bot identity, exact current state, thread membership, channel permission evidence, and the dedicated PIN_MESSAGES permission without writing or persisting Discord content. After reviewing, pass the unchanged request and its digest to execute_message_pin.",
       inputSchema: messagePinPlanInputSchema,
       outputSchema: toolOutputSchema,
       title: "Plan Discord message pin change",
@@ -28031,7 +28038,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "execute_message_pin",
     {
       annotations: DESTRUCTIVE_ANNOTATIONS,
-      description: "Pin or unpin one exact Discord message after a fresh matching plan, signed interactive approval, a unique one-shot operation-key reservation, pending content-free audit records, one non-retried mutation, and exact pin-state plus review-snapshot readback. Both pin and unpin are treated as destructive reviewed changes.",
+      description: "Pin or unpin one exact Discord message after a fresh matching plan, signed interactive approval, a unique one-shot operation-key reservation, pending content-free audit records, one non-retried mutation, and exact pin-state plus review-snapshot readback. Both pin and unpin are treated as destructive reviewed changes. To execute an earlier review from plan_message_pin, pass the same request and its digest.",
       inputSchema: messagePinExecuteInputSchema,
       outputSchema: toolOutputSchema,
       title: "Execute reviewed Discord message pin change",
@@ -28176,7 +28183,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
   trackCanonicalTool("plan_broadcast_message", () => server.registerTool(
     "plan_broadcast_message", {
       annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
-      description: "Review one deliberate plain Discord notification to exact role IDs, everyone, or here in separately scoped direct text or announcement channels. Requires independent local notification authority and fresh complete Discord permissions. Generates the audience prefix from a mention-free body. Returns transient exact content and a dynamic audience selector without claiming recipient counts or push delivery.",
+      description: "Review one deliberate plain Discord notification to exact role IDs, everyone, or here in separately scoped direct text or announcement channels. Requires independent local notification authority and fresh complete Discord permissions. Generates the audience prefix from a mention-free body. Returns transient exact content and a dynamic audience selector without claiming recipient counts or push delivery. After reviewing, pass the unchanged request and its digest to execute_broadcast_message.",
       inputSchema: broadcastMessagePlanInputSchema, outputSchema: toolOutputSchema,
       title: "Plan deliberate Discord audience notification",
     }, safeToolHandler("plan_broadcast_message", async (input: z.infer<typeof broadcastMessagePlanInputSchema>, context) => {
@@ -28189,7 +28196,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
   trackCanonicalTool("execute_broadcast_message", () => server.registerTool(
     "execute_broadcast_message", {
       annotations: NON_IDEMPOTENT_DESTRUCTIVE_ANNOTATIONS,
-      description: "Send one deliberately reviewed role or everyone/here notification only after signed exact-content and audience confirmation, fresh complete authority, durable coordination, one-shot reservation, pending content-free audit, one non-retried POST, and exact response plus independent GET verification. Audience membership and push delivery remain unverified; never retry or resend an uncertain operation.",
+      description: "Send one reviewed Discord notification to selected roles, @everyone, or @here. Signed approval binds the exact content and audience selector. The bot sends once and checks the resulting message. Discord may expand the selector at delivery, so recipient counts and push delivery are unknown. To execute an earlier review from plan_broadcast_message, pass the same request and its digest.",
       inputSchema: broadcastMessageExecuteInputSchema, outputSchema: toolOutputSchema,
       title: "Execute reviewed Discord audience notification",
     }, safeToolHandler("execute_broadcast_message", async (input: z.infer<typeof broadcastMessageExecuteInputSchema>, context) => {
@@ -28246,7 +28253,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "plan_announcement_crosspost",
     {
       annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
-      description: "Prepare a process-bound keyed plan to publish one exact default message from a separately allowlisted direct Discord announcement channel. Requires confirmed Message Content intent and verifies application, bot, guild, exact message eligibility, authorship-sensitive permissions, current flags, and unknown follower fanout without writing or persisting Discord content.",
+      description: "Prepare a process-bound keyed plan to publish one exact default message from a separately allowlisted direct Discord announcement channel. Requires confirmed Message Content intent and verifies application, bot, guild, exact message eligibility, authorship-sensitive permissions, current flags, and unknown follower fanout without writing or persisting Discord content. After reviewing, pass the unchanged request and its digest to execute_announcement_crosspost.",
       inputSchema: announcementCrosspostPlanInputSchema,
       outputSchema: toolOutputSchema,
       title: "Plan Discord announcement crosspost",
@@ -28270,7 +28277,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "execute_announcement_crosspost",
     {
       annotations: NON_IDEMPOTENT_DESTRUCTIVE_ANNOTATIONS,
-      description: "Publish one exact Discord announcement message after a fresh matching plan, signed interactive approval, unique one-shot operation-key reservation, pending content-free records, one non-retried crosspost request, strict response validation, and exact fresh readback. Fanout destinations are unavailable and the action has no rollback endpoint.",
+      description: "Publish one exact Discord announcement message after a fresh matching plan, signed interactive approval, unique one-shot operation-key reservation, pending content-free records, one non-retried crosspost request, strict response validation, and exact fresh readback. Fanout destinations are unavailable and the action has no rollback endpoint. To execute an earlier review from plan_announcement_crosspost, pass the same request and its digest.",
       inputSchema: announcementCrosspostExecuteInputSchema,
       outputSchema: toolOutputSchema,
       title: "Execute reviewed Discord announcement crosspost",
@@ -28412,7 +28419,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "plan_message_forward",
     {
       annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
-      description: "Prepare a process-bound keyed plan to forward one exact eligible message snapshot between separately allowlisted direct Discord text or announcement channels. Requires confirmed Message Content intent and verifies exact identities, both guild and channel scopes, source eligibility, an age-restriction-safe destination, complete source-read and target-send-plus-readback permissions including unknown bits, cross-guild authorization, deterministic nonce, forced empty mentions, and notification suppression without writing or persisting Discord content.",
+      description: "Prepare a process-bound keyed plan to forward one exact eligible message snapshot between separately allowlisted direct Discord text or announcement channels. Requires confirmed Message Content intent and verifies exact identities, both guild and channel scopes, source eligibility, an age-restriction-safe destination, complete source-read and target-send-plus-readback permissions including unknown bits, cross-guild authorization, deterministic nonce, forced empty mentions, and notification suppression without writing or persisting Discord content. After reviewing, pass the unchanged request and its digest to execute_message_forward.",
       inputSchema: messageForwardPlanInputSchema,
       outputSchema: toolOutputSchema,
       title: "Plan Discord message forward",
@@ -28436,7 +28443,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "execute_message_forward",
     {
       annotations: NON_IDEMPOTENT_DESTRUCTIVE_ANNOTATIONS,
-      description: "Forward one exact eligible Discord message snapshot after a fresh matching plan, signed interactive approval, unique one-shot operation-key reservation, durable exact-target coordination, pending content-free records, one non-retried create request with empty mentions and suppressed notifications, strict response validation, and exact independent readback. The immutable snapshot exposes source content to target readers and the workflow has no automatic rollback.",
+      description: "Forward one exact eligible Discord message snapshot after a fresh matching plan, signed interactive approval, unique one-shot operation-key reservation, durable exact-target coordination, pending content-free records, one non-retried create request with empty mentions and suppressed notifications, strict response validation, and exact independent readback. The immutable snapshot exposes source content to target readers and the workflow has no automatic rollback. To execute an earlier review from plan_message_forward, pass the same request and its digest.",
       inputSchema: messageForwardExecuteInputSchema,
       outputSchema: toolOutputSchema,
       title: "Execute reviewed Discord message forward",
@@ -28564,7 +28571,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "list_announcement_subscriptions",
     {
       annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
-      description: "List aggregate webhook capacity and exact Channel Follower subscriptions for one separately allowlisted direct Discord text channel. Verifies application and bot identity, target guild membership, exact channel type, VIEW_CHANNEL and MANAGE_WEBHOOKS evidence, and source identity when Discord exposes it within local read scope. Redacts out-of-scope source IDs and omits unrelated webhook identifiers, message data, and webhook credentials.",
+      description: "List aggregate webhook capacity and exact Channel Follower subscriptions for one separately allowlisted direct Discord text channel. Verifies application and bot identity, target guild membership, exact channel type, VIEW_CHANNEL and MANAGE_WEBHOOKS evidence, and source identity when Discord exposes it within local read scope. Redacts out-of-scope source IDs and omits unrelated webhook identifiers, message data, and webhook credentials. Use this to identify exact follower webhooks at the destination. Use plan_announcement_subscription to review adding or removing one.",
       inputSchema: announcementSubscriptionListInputSchema,
       outputSchema: toolOutputSchema,
       title: "List Discord announcement subscriptions",
@@ -28588,7 +28595,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "plan_announcement_subscription",
     {
       annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
-      description: "Prepare a process-bound keyed plan to subscribe one separately allowlisted direct text channel to one separately allowlisted direct announcement channel, or to unsubscribe one exact Channel Follower webhook. Reviews verified identities, aggregate target capacity, exact Channel Follower subscriptions, policy-redacted source identities, duplicate evidence, action-specific channel permissions, cross-guild boundaries, privacy omissions, and durable delivery consequences without exposing unrelated webhook identifiers, writing, or accessing message data.",
+      description: "Prepare a process-bound keyed plan to subscribe one separately allowlisted direct text channel to one separately allowlisted direct announcement channel, or to unsubscribe one exact Channel Follower webhook. Reviews verified identities, aggregate target capacity, exact Channel Follower subscriptions, policy-redacted source identities, duplicate evidence, action-specific channel permissions, cross-guild boundaries, privacy omissions, and durable delivery consequences without exposing unrelated webhook identifiers, writing, or accessing message data. After reviewing, pass the unchanged request and its digest to execute_announcement_subscription.",
       inputSchema: announcementSubscriptionPlanInputSchema,
       outputSchema: toolOutputSchema,
       title: "Plan Discord announcement subscription change",
@@ -28612,7 +28619,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "execute_announcement_subscription",
     {
       annotations: NON_IDEMPOTENT_DESTRUCTIVE_ANNOTATIONS,
-      description: "Create or remove one exact Discord announcement subscription after a fresh matching full-inventory plan, signed interactive approval, durable target and guild-inventory exclusion, a unique one-shot operation-key reservation, pending content-free records, one non-retried POST or DELETE, strict response validation when available, and exact target-inventory readback. Creation is a record-free no-op when the exact subscription already exists; uncertain outcomes block same-target continuation.",
+      description: "Create or remove one exact Discord announcement subscription after a fresh matching full-inventory plan, signed interactive approval, durable target and guild-inventory exclusion, a unique one-shot operation-key reservation, pending content-free records, one non-retried POST or DELETE, strict response validation when available, and exact target-inventory readback. Creation is a record-free no-op when the exact subscription already exists; uncertain outcomes block same-target continuation. To execute an earlier review from plan_announcement_subscription, pass the same request and its digest.",
       inputSchema: announcementSubscriptionExecuteInputSchema,
       outputSchema: toolOutputSchema,
       title: "Execute reviewed Discord announcement subscription change",
@@ -28756,7 +28763,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "plan_native_interaction_command",
     {
       annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
-      description: "Prepare a process-bound keyed plan to install or remove the one exact managed guild chat-input command. Reviews verified identity, the complete guild command inventory, capacity, name collision, exact administrator-only contract, command ID and version, and a one-shot operation key without writing.",
+      description: "Prepare a process-bound keyed plan to install or remove the one exact managed guild chat-input command. Reviews verified identity, the complete guild command inventory, capacity, name collision, exact administrator-only contract, command ID and version, and a one-shot operation key without writing. After reviewing, pass the unchanged request and its digest to execute_native_interaction_command.",
       inputSchema: nativeInteractionCommandPlanInputSchema,
       outputSchema: toolOutputSchema,
       title: "Plan Discord native Interaction command change",
@@ -28782,7 +28789,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "execute_native_interaction_command",
     {
       annotations: NON_IDEMPOTENT_DESTRUCTIVE_ANNOTATIONS,
-      description: "Install or remove the exact managed guild command after a fresh matching full-inventory plan, signed interactive approval, durable guild-wide exclusion, one-shot records, one non-retried POST or DELETE, strict response validation, and exact readback. Same-name drift is never overwritten or deleted.",
+      description: "Install or remove the exact managed guild command after a fresh matching full-inventory plan, signed interactive approval, durable guild-wide exclusion, one-shot records, one non-retried POST or DELETE, strict response validation, and exact readback. Same-name drift is never overwritten or deleted. To execute an earlier review from plan_native_interaction_command, pass the same request and its digest.",
       inputSchema: nativeInteractionCommandExecuteInputSchema,
       outputSchema: toolOutputSchema,
       title: "Execute reviewed Discord native Interaction command change",
@@ -28924,7 +28931,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "plan_guild_application_command_change",
     {
       annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
-      description: "Prepare a process-bound keyed plan to create, completely update, or delete one exact guild application command. Reviews the verified application and bot, exact non-pending guild membership, a canonical typed definition with complete localizations, every current guild command and definition digest, separate type capacities, every command-permission overwrite, exact collision and no-op state, Discord's permanent permission-reset behavior for rename or deletion, privacy omissions, risks, warnings, and a one-shot operation key without writing. Raw REST bodies, global commands, bulk replacement, partial updates, name-targeted mutation, and command-permission writes are unsupported.",
+      description: "Prepare a process-bound keyed plan to create, completely update, or delete one exact guild application command. Reviews the verified application and bot, exact non-pending guild membership, a canonical typed definition with complete localizations, every current guild command and definition digest, separate type capacities, every command-permission overwrite, exact collision and no-op state, Discord's permanent permission-reset behavior for rename or deletion, privacy omissions, risks, warnings, and a one-shot operation key without writing. Raw REST bodies, global commands, bulk replacement, partial updates, name-targeted mutation, and command-permission writes are unsupported. After reviewing, pass the unchanged request and its digest to execute_guild_application_command_change.",
       inputSchema: guildApplicationCommandPlanInputSchema,
       outputSchema: toolOutputSchema,
       title: "Plan Discord guild application-command change",
@@ -28950,7 +28957,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "execute_guild_application_command_change",
     {
       annotations: NON_IDEMPOTENT_DESTRUCTIVE_ANNOTATIONS,
-      description: "Create, completely update, or irreversibly delete one exact guild application command after a fresh matching full-localization and permission-inventory plan, signed interactive approval, durable guild-collection exclusion, one-shot content-free records, one non-retried POST, PATCH, or DELETE, strict response validation, and exact survivor readback. Discord's POST upsert response, partial definitions, type changes, unrelated inventory drift, unexpected permission drift, and automatic retries fail closed.",
+      description: "Create, completely update, or irreversibly delete one exact guild application command after a fresh matching full-localization and permission-inventory plan, signed interactive approval, durable guild-collection exclusion, one-shot content-free records, one non-retried POST, PATCH, or DELETE, strict response validation, and exact survivor readback. Discord's POST upsert response, partial definitions, type changes, unrelated inventory drift, unexpected permission drift, and automatic retries fail closed. To execute an earlier review from plan_guild_application_command_change, pass the same request and its digest.",
       inputSchema: guildApplicationCommandExecuteInputSchema,
       outputSchema: toolOutputSchema,
       title: "Execute reviewed Discord guild application-command change",
@@ -29092,7 +29099,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "plan_global_application_command_change",
     {
       annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
-      description: "Prepare a process-bound keyed plan to create, completely update, or delete one exact global application command owned by the verified pinned application. Reviews complete installation support, explicit contexts and integration types, a canonical typed definition with full localizations, the complete global command inventory and separate type capacities, Primary Entry Point EMBEDDED eligibility, collision and no-op state, Discord's cross-guild permission-reset behavior, privacy omissions, risks, warnings, and a one-shot operation key without writing. Bulk replacement, partial updates, name-targeted mutation, type changes, command-permission writes, and raw REST bodies are unsupported.",
+      description: "Prepare a process-bound keyed plan to create, completely update, or delete one exact global application command owned by the verified pinned application. Reviews complete installation support, explicit contexts and integration types, a canonical typed definition with full localizations, the complete global command inventory and separate type capacities, Primary Entry Point EMBEDDED eligibility, collision and no-op state, Discord's cross-guild permission-reset behavior, privacy omissions, risks, warnings, and a one-shot operation key without writing. Bulk replacement, partial updates, name-targeted mutation, type changes, command-permission writes, and raw REST bodies are unsupported. After reviewing, pass the unchanged request and its digest to execute_global_application_command_change.",
       inputSchema: globalApplicationCommandPlanInputSchema,
       outputSchema: toolOutputSchema,
       title: "Plan Discord global application-command change",
@@ -29118,7 +29125,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "execute_global_application_command_change",
     {
       annotations: NON_IDEMPOTENT_DESTRUCTIVE_ANNOTATIONS,
-      description: "Create, completely update, or irreversibly delete one exact global application command after a fresh matching application-capability and full-localization inventory plan, signed interactive approval, durable application-wide collection exclusion, one-shot content-free records, one non-retried POST, PATCH, or DELETE, strict response validation, and exact survivor readback. Global exposure and cross-guild permission resets require explicit acknowledgements. Discord's POST upsert response, partial definitions, type changes, unrelated inventory drift, and automatic retries fail closed.",
+      description: "Create, completely update, or irreversibly delete one exact global application command after a fresh matching application-capability and full-localization inventory plan, signed interactive approval, durable application-wide collection exclusion, one-shot content-free records, one non-retried POST, PATCH, or DELETE, strict response validation, and exact survivor readback. Global exposure and cross-guild permission resets require explicit acknowledgements. Discord's POST upsert response, partial definitions, type changes, unrelated inventory drift, and automatic retries fail closed. To execute an earlier review from plan_global_application_command_change, pass the same request and its digest.",
       inputSchema: globalApplicationCommandExecuteInputSchema,
       outputSchema: toolOutputSchema,
       title: "Execute reviewed Discord global application-command change",
@@ -29260,7 +29267,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "plan_guild_template_change",
     {
       annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
-      description: "Prepare a process-bound keyed plan to create, synchronize, update metadata for, or delete one native Discord Guild Template. Reviews verified identity, complete MANAGE_GUILD evidence, the full private template inventory, continuity-stable live channel evidence, count-only live and target structure, an opaque capability reference, advisory structural drift, explicit snapshot limitations, risks, and a one-shot operation key without writing or revealing template codes. Create and synchronize require complete live channel metadata; metadata update and deletion remain available with explicitly visibility-bounded drift.",
+      description: "Prepare a process-bound keyed plan to create, synchronize, update metadata for, or delete one native Discord Guild Template. Reviews verified identity, complete MANAGE_GUILD evidence, the full private template inventory, continuity-stable live channel evidence, count-only live and target structure, an opaque capability reference, advisory structural drift, explicit snapshot limitations, risks, and a one-shot operation key without writing or revealing template codes. Create and synchronize require complete live channel metadata; metadata update and deletion remain available with explicitly visibility-bounded drift. After reviewing, pass the unchanged request and its digest to execute_guild_template_change.",
       inputSchema: guildTemplatePlanInputSchema,
       outputSchema: toolOutputSchema,
       title: "Plan Discord Guild Template change",
@@ -29286,7 +29293,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "execute_guild_template_change",
     {
       annotations: NON_IDEMPOTENT_DESTRUCTIVE_ANNOTATIONS,
-      description: "Execute one reviewed Guild Template create, synchronize, metadata update, or delete after a fresh matching private full-inventory plan, signed interactive approval, durable guild-template collection exclusion, one-shot records, one non-retried mutation, strict capability-safe response validation, and exact full-inventory readback. Create and synchronize require complete continuity-stable live channel metadata. Raw template codes and URLs never enter MCP results or persistent state.",
+      description: "Execute one reviewed Guild Template create, synchronize, metadata update, or delete after a fresh matching private full-inventory plan, signed interactive approval, durable guild-template collection exclusion, one-shot records, one non-retried mutation, strict capability-safe response validation, and exact full-inventory readback. Create and synchronize require complete continuity-stable live channel metadata. Raw template codes and URLs never enter MCP results or persistent state. To execute an earlier review from plan_guild_template_change, pass the same request and its digest.",
       inputSchema: guildTemplateExecuteInputSchema,
       outputSchema: toolOutputSchema,
       title: "Execute reviewed Discord Guild Template change",
@@ -29428,7 +29435,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "get_webhook_thread_message",
     {
       annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
-      description: "Read one existing message sent by a stored webhook in a specific thread. Returns plaintext and visible-state counts after checking the thread and parent. Suppressed embeds can be hidden.",
+      description: "Read one existing message sent by a stored webhook in a specific thread. Returns plaintext and visible-state counts after checking the thread and parent. Suppressed embeds can be hidden. Use get_webhook_message when the webhook published directly into a channel rather than a thread.",
       inputSchema: privateWebhookThreadInput(webhookThreadExistingLookupInputSchema), outputSchema: webhookThreadExistingAuditOutputSchema,
       title: "Read a webhook message in its thread",
     },
@@ -29462,7 +29469,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
   }
   trackCanonicalTool("plan_webhook_composition", () => server.registerTool("plan_webhook_composition", {
     annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
-    description: "Review an exact Incoming webhook send or edit through a private connector credential. Select a channel or active thread. Review typed classic embeds, owned uploads and inline positions, or a separate passive Components V2 body. Sending can select a poll or username. Notification parsing is suppressed.",
+    description: "Review an exact Incoming webhook send or edit through a private connector credential. Select a channel or active thread. Review typed classic embeds, owned uploads and inline positions, or a separate passive Components V2 body. Sending can select a poll or username. Notification parsing is suppressed. After reviewing, pass the unchanged request and its digest to execute_webhook_composition.",
     inputSchema: webhookCompositionPlanSchema, outputSchema: toolOutputSchema,
     title: "Plan sending or editing rich content via an Incoming webhook",
   }, safeToolHandler("plan_webhook_composition", async (input, context) => {
@@ -29473,7 +29480,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
   }, secrets, observability)))
   trackCanonicalTool("execute_webhook_composition", () => server.registerTool("execute_webhook_composition", {
     annotations: NON_IDEMPOTENT_DESTRUCTIVE_ANNOTATIONS,
-    description: "Apply one reviewed Incoming webhook send or edit. Signed confirmation binds the full selection. A fresh exact plan, durable reservation, pending content-free audit, one non-retried request, and independent exact readback surround the write. Reserved keys cannot be replayed.",
+    description: "Apply one reviewed Incoming webhook send or edit. Signed confirmation binds the full selection. A fresh exact plan, durable reservation, pending content-free audit, one non-retried request, and independent exact readback surround the write. Reserved keys cannot be replayed. To execute an earlier review from plan_webhook_composition, pass the same request and its digest.",
     inputSchema: webhookCompositionExecuteSchema, outputSchema: toolOutputSchema,
     title: "Execute reviewed sending or editing of webhook content",
   }, safeToolHandler("execute_webhook_composition", async (input, context) => {
@@ -29545,7 +29552,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "plan_webhook_thread_publication",
     {
       annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
-      description: "Preview sending new plaintext through a webhook to an existing thread or a new forum or media post. Review the destination, mentions, and any thread reopening before approval.",
+      description: "Preview a new plaintext publication by a privately managed webhook. Select an existing thread or a new forum or media post and review mentions and any reopening or post creation. Use plan_webhook_thread_message_change to change an existing message. After reviewing, pass the unchanged request and its digest to execute_webhook_thread_publication.",
       inputSchema: privateWebhookThreadInput(webhookThreadPlanInputSchema), outputSchema: webhookThreadPlanOutputSchema,
       title: "Preview a new webhook message in a thread",
     },
@@ -29562,7 +29569,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "verify_webhook_thread_publication",
     {
       annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
-      description: "Check a completed publication receipt against the live parent, thread, and new webhook message. Reports match, drift, or unproven.",
+      description: "Compare a completed webhook publication receipt with the live parent, thread, and message. Supply the original request and operation key from execute_webhook_thread_publication. The result reports a match, drift, or unproven outcome. Use get_webhook_thread_message for a lookup by known IDs.",
       inputSchema: privateWebhookThreadInput(webhookThreadPlanInputSchema), outputSchema: webhookThreadVerifyOutputSchema,
       title: "Verify a new webhook message in a thread",
     },
@@ -29579,7 +29586,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "execute_webhook_thread_publication",
     {
       annotations: NON_IDEMPOTENT_DESTRUCTIVE_ANNOTATIONS,
-      description: "Send one new plaintext webhook message to an existing thread or create a forum or media post. Requires a fresh matching plan and signed approval. An archived thread may reopen only as acknowledged.",
+      description: "Publish one new plaintext message by a privately managed webhook to an existing thread or a new forum or media post. Signed approval binds the exact destination, content, recipients, and any reopening. A dispatched publication is not retried. Use verify_webhook_thread_publication to check a completed receipt. To execute an earlier review from plan_webhook_thread_publication, pass the same request and its digest.",
       inputSchema: privateWebhookThreadInput(webhookThreadExecuteInputSchema), outputSchema: webhookThreadExecuteOutputSchema,
       title: "Publish a new plaintext webhook message in a thread",
     },
@@ -29644,7 +29651,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "plan_webhook_thread_message_change",
     {
       annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
-      description: "Preview an edit or irreversible deletion of an existing webhook message in a thread. Review the visible change and hidden-embed limits. Deletion requires separate grants and excludes forum and media threads.",
+      description: "Preview an edit or irreversible deletion of an existing webhook message in a thread. Review the visible change and hidden-embed limits. Deletion requires separate grants and excludes forum and media threads. After reviewing, pass the unchanged request and its digest to execute_webhook_thread_message_change.",
       inputSchema: privateWebhookThreadChangeInput(webhookThreadChangePlanInputSchema), outputSchema: webhookThreadChangePlanOutputSchema,
       title: "Preview editing or deleting a webhook thread message",
     },
@@ -29661,7 +29668,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "verify_webhook_thread_message_change",
     {
       annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
-      description: "Check a completed edit or deletion receipt for an existing webhook thread message. Verifies the visible edit or checks for message absence in the surviving thread. Reports match, drift, or unproven.",
+      description: "Check a completed edit or deletion receipt for an existing webhook thread message. Verifies the visible edit or checks for message absence in the surviving thread. Reports match, drift, or unproven. Supply the original execute_webhook_thread_message_change request and operation key. Use get_webhook_thread_message for a lookup without a receipt.",
       inputSchema: privateWebhookThreadChangeInput(webhookThreadChangePlanInputSchema), outputSchema: webhookThreadChangeVerifyOutputSchema,
       title: "Verify a webhook thread message edit or deletion",
     },
@@ -29678,7 +29685,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "execute_webhook_thread_message_change",
     {
       annotations: NON_IDEMPOTENT_DESTRUCTIVE_ANNOTATIONS,
-      description: "Edit or delete one existing webhook message in a thread after signed approval and fresh review. Edits require an active thread and keep embeds suppressed. Deletion requires separate grants and excludes forum and media threads.",
+      description: "Edit or delete one existing webhook message in a thread after signed approval and fresh review. Edits require an active thread and keep embeds suppressed. Deletion requires separate grants and excludes forum and media threads. Use verify_webhook_thread_message_change to check a completed change against its receipt. To execute an earlier review from plan_webhook_thread_message_change, pass the same request and its digest.",
       inputSchema: privateWebhookThreadChangeInput(webhookThreadChangeExecuteInputSchema), outputSchema: webhookThreadChangeExecuteOutputSchema,
       title: "Edit or delete a webhook message in its thread",
     },
@@ -29743,7 +29750,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "get_webhook_message",
     {
       annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
-      description: "Read one exact message authored by one privately managed Discord Incoming webhook. The credential is loaded from connector-private custody and never enters MCP data, errors, diagnostics, logs, or persistent records. The result is a bounded exact projection without author profiles, attachment URLs, embeds, components, stickers, polls, raw payloads, execution URLs, or unknown future fields; returned message content is transient and never persisted.",
+      description: "Read one exact message authored by one privately managed Discord Incoming webhook. The credential is loaded from connector-private custody and never enters MCP data, errors, diagnostics, logs, or persistent records. The result is a bounded exact projection without author profiles, attachment URLs, embeds, components, stickers, polls, raw payloads, execution URLs, or unknown future fields; returned message content is transient and never persisted. Use get_webhook_thread_message for a message in an existing thread or forum/media post.",
       inputSchema: webhookMessageLookupInputSchema,
       outputSchema: toolOutputSchema,
       title: "Get exact Discord webhook message",
@@ -29767,7 +29774,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "send_webhook_message",
     {
       annotations: WRITE_ANNOTATIONS,
-      description: "Send one bounded plain-text message through one privately managed Discord Incoming webhook with exact allowlisted user notifications, empty role and everyone mention parsing, suppressed embeds, per-channel anti-spam limits, a durable one-shot operation key, one non-retried mutation, and exact response plus readback verification. The credential and execution URL never enter MCP data or durable records; message content is not persisted.",
+      description: "Send one bounded plain-text message through one privately managed Discord Incoming webhook with exact allowlisted user notifications, empty role and everyone mention parsing, suppressed embeds, per-channel anti-spam limits, a durable one-shot operation key, one non-retried mutation, and exact response plus readback verification. The credential and execution URL never enter MCP data or durable records; message content is not persisted. Use this for a direct-channel plaintext send. Use plan_webhook_thread_publication for a thread or new post, or plan_webhook_composition for a structured body.",
       inputSchema: webhookMessageSendInputSchema,
       outputSchema: toolOutputSchema,
       title: "Send Discord webhook message",
@@ -29792,7 +29799,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "edit_webhook_message",
     {
       annotations: EDIT_ANNOTATIONS,
-      description: "Replace the complete plain-text content of one exact message authored by one privately managed Discord Incoming webhook. Enforces exact allowlisted user notifications, empty role and everyone mention parsing, suppressed embeds, per-channel anti-spam limits, a durable one-shot operation key, one non-retried mutation, and exact response plus readback verification. The credential and execution URL never enter MCP data or durable records; message content is not persisted.",
+      description: "Replace the complete plain-text content of one exact message authored by one privately managed Discord Incoming webhook. Enforces exact allowlisted user notifications, empty role and everyone mention parsing, suppressed embeds, per-channel anti-spam limits, a durable one-shot operation key, one non-retried mutation, and exact response plus readback verification. The credential and execution URL never enter MCP data or durable records; message content is not persisted. Use this for a direct-channel plaintext replacement. Use plan_webhook_thread_message_change for an existing thread message.",
       inputSchema: webhookMessageEditInputSchema,
       outputSchema: toolOutputSchema,
       title: "Edit exact Discord webhook message",
@@ -29821,7 +29828,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "plan_webhook_message_deletion",
     {
       annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
-      description: "Prepare a process-bound keyed plan to permanently delete one exact message authored by one privately managed Incoming webhook. Verifies credential-to-webhook identity, direct scoped channel identity, exact transient message content and metadata, the privacy boundary, a transient local review reason, and a unique one-shot operation key without writing or persisting message content.",
+      description: "Prepare a process-bound keyed plan to permanently delete one exact message authored by one privately managed Incoming webhook. Verifies credential-to-webhook identity, direct scoped channel identity, exact transient message content and metadata, the privacy boundary, a transient local review reason, and a unique one-shot operation key without writing or persisting message content. After reviewing, pass the unchanged request and its digest to execute_webhook_message_deletion.",
       inputSchema: webhookMessageDeletionPlanInputSchema,
       outputSchema: toolOutputSchema,
       title: "Plan deletion of one message owned by a stored webhook",
@@ -29845,7 +29852,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "execute_webhook_message_deletion",
     {
       annotations: NON_IDEMPOTENT_DESTRUCTIVE_ANNOTATIONS,
-      description: "Permanently delete one exact privately credentialed Discord webhook message after a fresh matching content-bearing plan, signed interactive approval, durable webhook and message exclusion, a unique one-shot operation-key reservation, pending content-free activity, one non-retried mutation, and exact absence readback while confirming that the webhook credential remains valid. Credentials, credential paths, execution URLs, review reasons, and message content never enter durable records.",
+      description: "Permanently delete one exact message sent directly into a channel by a privately managed webhook. Signed approval binds the message and its fresh content evidence. The connector sends one delete and checks absence. Use execute_webhook_thread_message_change for an existing thread message. To execute an earlier review from plan_webhook_message_deletion, pass the same request and its digest.",
       inputSchema: webhookMessageDeletionExecuteInputSchema,
       outputSchema: toolOutputSchema,
       title: "Execute reviewed deletion of one stored-webhook message",
@@ -29979,7 +29986,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "plan_webhook_creation",
     {
       annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
-      description: "Prepare a process-bound keyed plan to create one Incoming webhook in a separately allowlisted direct guild channel. Reviews verified identity, the complete credential-redacted channel inventory, capacity, VIEW_CHANNEL and MANAGE_WEBHOOKS evidence, durable bearer-capability risks, privacy omissions, and a unique one-shot operation key without writing or exposing a credential. Explicit avatar selection uses the independent webhookAvatars capability and owned webhookAvatarRoots for a local static image or clear. It repeats full post-pending authority and file review, proves its own reservation last, and requires metadata-only response/readback agreement; no remote image, retry, rollback or per-message override is added.",
+      description: "Prepare a process-bound keyed plan to create one Incoming webhook in a separately allowlisted direct guild channel. Reviews verified identity, the complete credential-redacted channel inventory, capacity, VIEW_CHANNEL and MANAGE_WEBHOOKS evidence, durable bearer-capability risks, privacy omissions, and a unique one-shot operation key without writing or exposing a credential. Explicit avatar selection uses the independent webhookAvatars capability and owned webhookAvatarRoots for a local static image or clear. It repeats full post-pending authority and file review, proves its own reservation last, and requires metadata-only response/readback agreement; no remote image, retry, rollback or per-message override is added. After reviewing, pass the unchanged request and its digest to execute_webhook_creation.",
       inputSchema: webhookCreationPlanInputSchema,
       outputSchema: toolOutputSchema,
       title: "Plan creation of an Incoming webhook",
@@ -30003,7 +30010,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "execute_webhook_creation",
     {
       annotations: NON_IDEMPOTENT_DESTRUCTIVE_ANNOTATIONS,
-      description: "Create one reviewed Discord Incoming webhook after a fresh matching plan, signed interactive approval, durable channel and guild-inventory exclusion, one-shot records, one non-retried mutation, strict response projection inside the REST boundary, exclusive exact-ID credential custody, and exact full-inventory readback. The created token, credential path, and execution URL never enter MCP data, diagnostics, logs, observability, or lifecycle records. Explicit avatar selection uses the independent webhookAvatars capability and owned webhookAvatarRoots for a local static image or clear. It repeats full post-pending authority and file review, proves its own reservation last, and requires metadata-only response/readback agreement; no remote image, retry, rollback or per-message override is added.",
+      description: "Create one reviewed Discord Incoming webhook after a fresh matching plan, signed interactive approval, durable channel and guild-inventory exclusion, one-shot records, one non-retried mutation, strict response projection inside the REST boundary, exclusive exact-ID credential custody, and exact full-inventory readback. The created token, credential path, and execution URL never enter MCP data, diagnostics, logs, observability, or lifecycle records. Explicit avatar selection uses the independent webhookAvatars capability and owned webhookAvatarRoots for a local static image or clear. It repeats full post-pending authority and file review, proves its own reservation last, and requires metadata-only response/readback agreement; no remote image, retry, rollback or per-message override is added. To execute an earlier review from plan_webhook_creation, pass the same request and its digest.",
       inputSchema: webhookCreationExecuteInputSchema,
       outputSchema: toolOutputSchema,
       title: "Execute reviewed creation of an Incoming webhook",
@@ -30136,7 +30143,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "plan_webhook_change",
     {
       annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
-      description: "Prepare a process-bound keyed plan to rename or move one exact Incoming webhook between separately allowlisted direct channels in the same guild. Reviews verified identity, exact current and desired metadata, complete credential-redacted source and destination inventories, capacity, VIEW_CHANNEL and MANAGE_WEBHOOKS evidence, bearer-capability consequences, privacy omissions, and a unique one-shot operation key without writing. Explicit avatar selection uses the independent webhookAvatars capability and owned webhookAvatarRoots for a local static image or clear. It repeats full post-pending authority and file review, proves its own reservation last, and requires metadata-only response/readback agreement; no remote image, retry, rollback or per-message override is added.",
+      description: "Prepare a process-bound keyed plan to rename or move one exact Incoming webhook between separately allowlisted direct channels in the same guild. Reviews verified identity, exact current and desired metadata, complete credential-redacted source and destination inventories, capacity, VIEW_CHANNEL and MANAGE_WEBHOOKS evidence, bearer-capability consequences, privacy omissions, and a unique one-shot operation key without writing. Explicit avatar selection uses the independent webhookAvatars capability and owned webhookAvatarRoots for a local static image or clear. It repeats full post-pending authority and file review, proves its own reservation last, and requires metadata-only response/readback agreement; no remote image, retry, rollback or per-message override is added. After reviewing, pass the unchanged request and its digest to execute_webhook_change.",
       inputSchema: webhookChangePlanInputSchema,
       outputSchema: toolOutputSchema,
       title: "Plan rename or move of an Incoming webhook",
@@ -30162,7 +30169,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "execute_webhook_change",
     {
       annotations: EDIT_ANNOTATIONS,
-      description: "Rename or move one reviewed Discord Incoming webhook after a fresh matching plan, signed interactive approval when a write is needed, durable source, target, destination, and guild-inventory exclusion, one-shot records, one non-retried mutation, strict credential-free response validation, and exact source and destination inventory readback. Explicit avatar selection uses the independent webhookAvatars capability and owned webhookAvatarRoots for a local static image or clear. It repeats full post-pending authority and file review, proves its own reservation last, and requires metadata-only response/readback agreement; no remote image, retry, rollback or per-message override is added.",
+      description: "Rename or move one reviewed Discord Incoming webhook after a fresh matching plan, signed interactive approval when a write is needed, durable source, target, destination, and guild-inventory exclusion, one-shot records, one non-retried mutation, strict credential-free response validation, and exact source and destination inventory readback. Explicit avatar selection uses the independent webhookAvatars capability and owned webhookAvatarRoots for a local static image or clear. It repeats full post-pending authority and file review, proves its own reservation last, and requires metadata-only response/readback agreement; no remote image, retry, rollback or per-message override is added. To execute an earlier review from plan_webhook_change, pass the same request and its digest.",
       inputSchema: webhookChangeExecuteInputSchema,
       outputSchema: toolOutputSchema,
       title: "Execute reviewed rename or move of an Incoming webhook",
@@ -30308,7 +30315,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "plan_webhook_deletion",
     {
       annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
-      description: "Prepare a process-bound keyed plan to permanently delete one exact Incoming webhook in a separately allowlisted direct guild channel. Verifies application and bot identity, the complete credential-redacted channel inventory, exact target type, VIEW_CHANNEL and MANAGE_WEBHOOKS evidence, and a unique one-shot operation key without writing or persisting webhook data.",
+      description: "Prepare a process-bound keyed plan to permanently delete one exact Incoming webhook in a separately allowlisted direct guild channel. Verifies application and bot identity, the complete credential-redacted channel inventory, exact target type, VIEW_CHANNEL and MANAGE_WEBHOOKS evidence, and a unique one-shot operation key without writing or persisting webhook data. After reviewing, pass the unchanged request and its digest to execute_webhook_deletion.",
       inputSchema: webhookDeletionPlanInputSchema,
       outputSchema: toolOutputSchema,
       title: "Plan Discord webhook deletion",
@@ -30332,7 +30339,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "execute_webhook_deletion",
     {
       annotations: DESTRUCTIVE_ANNOTATIONS,
-      description: "Permanently delete one exact Discord Incoming webhook after a fresh matching plan, signed interactive approval, a unique one-shot operation-key reservation, pending content-free audit records, one non-retried mutation, and exact channel-inventory absence readback. No webhook credential enters the MCP surface.",
+      description: "Permanently delete one exact Discord Incoming webhook after a fresh matching plan, signed interactive approval, a unique one-shot operation-key reservation, pending content-free audit records, one non-retried mutation, and exact channel-inventory absence readback. No webhook credential enters the MCP surface. To execute an earlier review from plan_webhook_deletion, pass the same request and its digest.",
       inputSchema: webhookDeletionExecuteInputSchema,
       outputSchema: toolOutputSchema,
       title: "Execute reviewed Discord webhook deletion",
@@ -30468,7 +30475,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "plan_guild_integration_deletion",
     {
       annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
-      description: "Prepare a process-bound keyed plan to permanently delete one exact separately allowlisted Discord guild integration. Requires a complete sub-limit privacy-safe inventory, complete MANAGE_GUILD evidence, fully understood fields, type, and OAuth scopes, protected-identity checks, explicit webhook and bot side-effect acknowledgments, and a unique one-shot operation key without writing or persisting integration identities.",
+      description: "Prepare a process-bound keyed plan to permanently delete one exact separately allowlisted Discord guild integration. Requires a complete sub-limit privacy-safe inventory, complete MANAGE_GUILD evidence, fully understood fields, type, and OAuth scopes, protected-identity checks, explicit webhook and bot side-effect acknowledgments, and a unique one-shot operation key without writing or persisting integration identities. After reviewing, pass the unchanged request and its digest to execute_guild_integration_deletion.",
       inputSchema: integrationDeletionPlanInputSchema,
       outputSchema: toolOutputSchema,
       title: "Plan Discord guild integration deletion",
@@ -30492,7 +30499,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "execute_guild_integration_deletion",
     {
       annotations: DESTRUCTIVE_ANNOTATIONS,
-      description: "Permanently delete one exact Discord guild integration after a fresh matching complete inventory plan, signed interactive approval, explicit webhook and bot consequence acknowledgments, a durable one-shot reservation, pending content-free activity, one non-retried DELETE, and exact target-absence plus non-target-identity readback. External account identities, names, profiles, and raw payloads never enter the surface or durable state.",
+      description: "Permanently delete one exact Discord guild integration after a fresh matching complete inventory plan, signed interactive approval, explicit webhook and bot consequence acknowledgments, a durable one-shot reservation, pending content-free activity, one non-retried DELETE, and exact target-absence plus non-target-identity readback. External account identities, names, profiles, and raw payloads never enter the surface or durable state. To execute an earlier review from plan_guild_integration_deletion, pass the same request and its digest.",
       inputSchema: integrationDeletionExecuteInputSchema,
       outputSchema: toolOutputSchema,
       title: "Execute reviewed Discord guild integration deletion",
@@ -30623,7 +30630,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "plan_guild_departure",
     {
       annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
-      description: "Prepare a process-bound keyed plan to remove the connector bot from one exact separately allowlisted Discord guild. Requires verified application and bot binding, exact guild and bot membership evidence, a complete privacy-projected current-guild inventory, proof that the bot does not own the guild, explicit access-loss, re-entry, and quiescence acknowledgments, a transient local reason, and a unique one-shot operation key without writing or persisting guild names or other guild identities.",
+      description: "Prepare a process-bound keyed plan to remove the connector bot from one exact separately allowlisted Discord guild. Requires verified application and bot binding, exact guild and bot membership evidence, a complete privacy-projected current-guild inventory, proof that the bot does not own the guild, explicit access-loss, re-entry, and quiescence acknowledgments, a transient local reason, and a unique one-shot operation key without writing or persisting guild names or other guild identities. After reviewing, pass the unchanged request and its digest to execute_guild_departure.",
       inputSchema: guildDeparturePlanInputSchema,
       outputSchema: toolOutputSchema,
       title: "Plan Discord guild departure",
@@ -30647,7 +30654,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "execute_guild_departure",
     {
       annotations: DESTRUCTIVE_ANNOTATIONS,
-      description: "Remove the connector bot from one exact Discord guild after a fresh matching complete membership plan, signed interactive approval, explicit access-loss, re-entry, and quiescence acknowledgments, durable claims across every modeled guild collection, a one-shot reservation, pending content-free activity, one non-retried DELETE, and complete target-absence readback. Guild names, other guild identities, the transient reason, and raw payloads never enter durable state.",
+      description: "Remove the connector bot from one exact Discord guild after a fresh matching complete membership plan, signed interactive approval, explicit access-loss, re-entry, and quiescence acknowledgments, durable claims across every modeled guild collection, a one-shot reservation, pending content-free activity, one non-retried DELETE, and complete target-absence readback. Guild names, other guild identities, the transient reason, and raw payloads never enter durable state. To execute an earlier review from plan_guild_departure, pass the same request and its digest.",
       inputSchema: guildDepartureExecuteInputSchema,
       outputSchema: toolOutputSchema,
       title: "Execute reviewed Discord guild departure",
@@ -30773,17 +30780,17 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     }, secrets, observability),
   ))
 
-  const reusableExecuteInput = reusableInviteInput.extend({ planDigest: z.string().regex(REVIEWED_PLAN_DIGEST_PATTERN).optional() })
+  const reusableExecuteInput = reusableInviteInput.extend({ planDigest: reviewedPlanDigestInputSchema })
   trackCanonicalTool("plan_reusable_invite_creation", () => server.registerTool("plan_reusable_invite_creation", {
     annotations: READ_ONLY_EXTERNAL_ANNOTATIONS, inputSchema: reusableInviteInput, outputSchema: toolOutputSchema,
-    title: "Review an ordinary reusable invite", description: "Preview an ordinary bearer invite with permanent membership and independent expiry and use limits. Review the exact channel, acknowledgement of the bearer link, and destination for private file delivery. Pass the same request and reviewed digest to execute_reusable_invite_creation after review. Use plan_invite_creation for exact recipients, role grants, or a specialized invite.",
+    title: "Review an ordinary reusable invite", description: "Preview an ordinary bearer invite with permanent membership and independent expiry and use limits. Review the exact channel, acknowledgement of the bearer link, and destination for private file delivery. Pass the same request and reviewed digest to execute_reusable_invite_creation after review. Use plan_invite_creation for exact recipients, role grants, or a specialized invite. Read the review's private-file and invite-scope findings before approval. The plan creates neither an invite nor a file.",
   }, safeToolHandler("plan_reusable_invite_creation", async (input: z.infer<typeof reusableInviteInput>, context) => {
     const plan = await service.planReusableInviteCreation!(input, { signal: context.mcpReq.signal })
     return toolResult(plan, `Reviewed ordinary bearer invite for channel ${plan.target.id}`)
   }, secrets, observability)))
   trackCanonicalTool("execute_reusable_invite_creation", () => server.registerTool("execute_reusable_invite_creation", {
     annotations: NON_IDEMPOTENT_DESTRUCTIVE_ANNOTATIONS, inputSchema: reusableExecuteInput, outputSchema: toolOutputSchema,
-    title: "Create a reviewed ordinary reusable invite", description: "Create one unique bearer invite after signed confirmation. Verify exact authenticated channel metadata and target users, then deliver its link exclusively to the approved private file.",
+    title: "Create a reviewed ordinary reusable invite", description: "Create one unique bearer invite after signed confirmation. Verify exact authenticated channel metadata and target users, then deliver its link exclusively to the approved private file. To execute an earlier review from plan_reusable_invite_creation, pass the same request and its digest.",
   }, safeToolHandler("execute_reusable_invite_creation", async (input: z.infer<typeof reusableExecuteInput>, context) => {
     const { planDigest, ...request } = input
     const action = "reusable-invite-creation"
@@ -30821,7 +30828,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "plan_invite_creation",
     {
       annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
-      description: "Prepare a process-bound keyed plan to create one finite unique Discord invite with explicit bearer or exact-user acceptance and optional separately gated persistent role assignment in an allowlisted direct guild channel. Verifies pinned identity, complete guild, member, role, channel, overwrite, VIEW_CHANNEL, and CREATE_INSTANT_INVITE evidence; conditional MANAGE_GUILD and MANAGE_ROLES authority; role hierarchy, permission subset, minimum new-member channel impact, and an absent canonical private output target, without creating a capability or file. Optional eventAssociation requires separate exact event scope, public hosted-event visibility proof, fresh native event and independent event-query resolution; it does not select an occurrence or establish recipient eligibility. Mutually exclusive specialTarget stream requests require separately scoped subject authority, CONNECT and fresh exact streaming/session observations, without a voice join or continuous-stream/consent claim. Embedded-application targets require independent exact application scope, CONNECT, fresh explicit EMBEDDED metadata, and strict current-application identity binding; unavailable eligibility refuses creation and no install or launch is performed.",
+      description: "Preview one finite Discord invite with bearer or exact-user acceptance and optional persistent role assignment. Reviews the exact channel, expiry and use limits, independent scopes, relevant permissions, and a private delivery path. Event, stream, and embedded-application options require separate exact scope and eligibility evidence. For role grants, the plan shows authority, hierarchy, and minimum new-member channel impact. Use plan_reusable_invite_creation for an ordinary bearer invite. After reviewing, pass the unchanged request and its digest to execute_invite_creation.",
       inputSchema: inviteCreationPlanInputSchema,
       outputSchema: toolOutputSchema,
       title: "Plan private Discord invite creation",
@@ -30845,7 +30852,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "execute_invite_creation",
     {
       annotations: NON_IDEMPOTENT_WRITE_ANNOTATIONS,
-      description: "Create one reviewed finite unique Discord invite after a fresh matching plan, signed interactive approval, durable channel, invite-collection, and selected-role exclusion, one-shot records, exclusive 0600 private-file reservation, one non-retried mutation, exact identity and assigned-role verification, optional bounded target-user job polling and CSV readback, and a final private capability write. Optional eventAssociation additionally binds the exact event, public hosted-event visibility, fresh authority and independent event-query readback; only the private URL receives the event query. Mutually exclusive stream specialTarget additionally requires exact subject scope, CONNECT, matching fresh streaming observations, explicit target response/readback, and private session evidence before custody; it does not prove continuity, consent or recipient eligibility. Embedded-application targets additionally require fresh exact positive EMBEDDED metadata, explicit application-target response/readback and repeated metadata freshness before custody; they do not verify recipient/guild/region availability, installation or launch. The invite code, URL, and target-user CSV never enter MCP results, errors, diagnostics, observability, receipts, or activity records.",
+      description: "Create one reviewed finite Discord invite after host approval and signed confirmation. Rechecks the channel, acceptance mode, expiry, use limit, optional target evidence and persistent role grants. The selected-role exclusion blocks competing role writes. Sends the invite creation once and requires assigned-role verification from the create response and an independent read before private file delivery. MCP output contains no invite capability. To apply an earlier review from plan_invite_creation, reuse its request and digest.",
       inputSchema: inviteCreationExecuteInputSchema,
       outputSchema: toolOutputSchema,
       title: "Execute reviewed private Discord invite creation",
@@ -30997,7 +31004,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "plan_invite_deletion",
     {
       annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
-      description: "Prepare a process-bound keyed plan to revoke one exact opaque Discord invite reference in a separately allowlisted guild. Verifies application and bot identity, complete MANAGE_GUILD evidence, visibility-bounded channels, complete roles, the full capability-redacted invite inventory, granted-role risks, and a unique one-shot operation key without writing or persisting invite credentials.",
+      description: "Prepare a process-bound keyed plan to revoke one exact opaque Discord invite reference in a separately allowlisted guild. Verifies application and bot identity, complete MANAGE_GUILD evidence, visibility-bounded channels, complete roles, the full capability-redacted invite inventory, granted-role risks, and a unique one-shot operation key without writing or persisting invite credentials. After reviewing, pass the unchanged request and its digest to execute_invite_deletion.",
       inputSchema: inviteDeletionPlanInputSchema,
       outputSchema: toolOutputSchema,
       title: "Plan Discord invite revocation",
@@ -31021,7 +31028,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "execute_invite_deletion",
     {
       annotations: DESTRUCTIVE_ANNOTATIONS,
-      description: "Permanently revoke one exact opaque Discord invite reference after a fresh matching plan, signed interactive approval, unique one-shot operation-key reservation, pending content-free records, one non-retried secret-route mutation, returned-identity validation, and fresh full-inventory absence readback. The connector never returns the invite code or URL and never writes either to persistent state.",
+      description: "Permanently revoke one exact opaque Discord invite reference after a fresh matching plan, signed interactive approval, unique one-shot operation-key reservation, pending content-free records, one non-retried secret-route mutation, returned-identity validation, and fresh full-inventory absence readback. The connector never returns the invite code or URL and never writes either to persistent state. To execute an earlier review from plan_invite_deletion, pass the same request and its digest.",
       inputSchema: inviteDeletionExecuteInputSchema,
       outputSchema: toolOutputSchema,
       title: "Execute reviewed Discord invite revocation",
@@ -31155,7 +31162,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "plan_onboarding_change",
     {
       annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
-      description: "Prepare a process-bound keyed plan for one complete Discord guild onboarding replacement. Verifies pinned identity, exact guild features and bot membership, complete bounded roles, continuity-stable channel evidence, trusted visible overwrites, emojis, current onboarding, MANAGE_GUILD and MANAGE_ROLES authority, zero-authority self-assignable roles, @everyone-visible channels, conservative enablement constraints, the COMMUNITY feature when enabling, exact current ID ownership, future-field safety, and a unique one-shot operation key without writing or persisting Discord content. Any role reference is unsafe when an obfuscated channel's overwrites are unavailable, while role-free replacements remain reviewable.",
+      description: "Preview replacing the complete onboarding configuration. Review the mode, prompts, default channels, enabled state, and every self-assignable role. Enabled onboarding requires Community. Role references are blocked when hidden overwrites prevent a complete safety check. Use get_guild_onboarding to inspect existing state without preparing a change. After reviewing, pass the unchanged request and its digest to execute_onboarding_change.",
       inputSchema: onboardingPlanInputSchema,
       outputSchema: toolOutputSchema,
       title: "Plan guild onboarding replacement",
@@ -31179,7 +31186,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "execute_onboarding_change",
     {
       annotations: DESTRUCTIVE_ANNOTATIONS,
-      description: "Replace one guild's complete Discord onboarding configuration only after a fresh matching plan and signed interactive approval. A real change reserves the one-shot operation key, records pending content-free evidence, sends one non-retried PUT with transport-only prompt placeholders, validates authoritative response IDs, and performs a fresh full readback. Valid divergence is reported as drift; ambiguous dispatch or evidence permanently blocks later same-guild writes in this process.",
+      description: "Replace one guild's complete Discord onboarding configuration only after a fresh matching plan and signed interactive approval. A real change reserves the one-shot operation key, records pending content-free evidence, sends one non-retried PUT with transport-only prompt placeholders, validates authoritative response IDs, and performs a fresh full readback. Valid divergence is reported as drift; ambiguous dispatch or evidence permanently blocks later same-guild writes in this process. To execute an earlier review from plan_onboarding_change, pass the same request and its digest.",
       inputSchema: onboardingExecuteInputSchema,
       outputSchema: toolOutputSchema,
       title: "Execute reviewed guild onboarding replacement",
@@ -31259,7 +31266,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "plan_guild_welcome_screen_change",
     {
       annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
-      description: "Prepare a process-bound keyed plan for one complete ordered Discord Welcome Screen replacement. Verifies pinned identity, exact guild features and bot membership, complete bounded roles, visible channels and their overwrites, emojis, current Welcome Screen state, MANAGE_GUILD authority, exact @everyone-visible supported channel references, public custom emoji availability, future-field safety, and a unique one-shot operation key without writing or persisting Discord content. A configured or desired channel omitted by Discord fails closed.",
+      description: "Prepare a process-bound keyed plan for one complete ordered Discord Welcome Screen replacement. Verifies pinned identity, exact guild features and bot membership, complete bounded roles, visible channels and their overwrites, emojis, current Welcome Screen state, MANAGE_GUILD authority, exact @everyone-visible supported channel references, public custom emoji availability, future-field safety, and a unique one-shot operation key without writing or persisting Discord content. A configured or desired channel omitted by Discord fails closed. After reviewing, pass the unchanged request and its digest to execute_guild_welcome_screen_change.",
       inputSchema: welcomeScreenPlanInputSchema,
       outputSchema: toolOutputSchema,
       title: "Plan reviewed Discord Welcome Screen replacement",
@@ -31283,7 +31290,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "execute_guild_welcome_screen_change",
     {
       annotations: DESTRUCTIVE_ANNOTATIONS,
-      description: "Replace one guild's complete ordered Discord Welcome Screen configuration only after a fresh matching plan and signed interactive approval. A real change reserves the one-shot operation key, records pending content-free evidence, sends one non-retried PATCH, validates an authoritative response, and performs a fresh full readback. Valid divergence is reported as drift; ambiguous dispatch or evidence permanently blocks later same-guild writes in this process.",
+      description: "Replace one guild's complete ordered Discord Welcome Screen configuration only after a fresh matching plan and signed interactive approval. A real change reserves the one-shot operation key, records pending content-free evidence, sends one non-retried PATCH, validates an authoritative response, and performs a fresh full readback. Valid divergence is reported as drift; ambiguous dispatch or evidence permanently blocks later same-guild writes in this process. To execute an earlier review from plan_guild_welcome_screen_change, pass the same request and its digest.",
       inputSchema: welcomeScreenExecuteInputSchema,
       outputSchema: toolOutputSchema,
       title: "Execute reviewed Discord Welcome Screen replacement",
@@ -31363,7 +31370,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "plan_guild_widget_settings_change",
     {
       annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
-      description: "Prepare a process-bound keyed plan for one complete authenticated Discord widget-settings replacement. Verifies pinned identity, exact guild and bot membership, complete bounded roles, visible channels and their overwrites, MANAGE_GUILD authority, an exact supported selected-channel reference, @everyone VIEW_CHANNEL and CREATE_INSTANT_INVITE evidence, optional guild-object cross-checks, unknown-field safety, explicit privacy and public-exposure consequences, action-sensitive public-exposure authorization, and a unique one-shot operation key without calling anonymous endpoints, writing, or persisting Discord content. A selected channel omitted by Discord fails closed.",
+      description: "Prepare a process-bound keyed plan for one complete authenticated Discord widget-settings replacement. Verifies pinned identity, exact guild and bot membership, complete bounded roles, visible channels and their overwrites, MANAGE_GUILD authority, an exact supported selected-channel reference, @everyone VIEW_CHANNEL and CREATE_INSTANT_INVITE evidence, optional guild-object cross-checks, unknown-field safety, explicit privacy and public-exposure consequences, action-sensitive public-exposure authorization, and a unique one-shot operation key without calling anonymous endpoints, writing, or persisting Discord content. A selected channel omitted by Discord fails closed. After reviewing, pass the unchanged request and its digest to execute_guild_widget_settings_change.",
       inputSchema: widgetSettingsPlanInputSchema,
       outputSchema: toolOutputSchema,
       title: "Plan reviewed Discord widget-settings change",
@@ -31387,7 +31394,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "execute_guild_widget_settings_change",
     {
       annotations: DESTRUCTIVE_ANNOTATIONS,
-      description: "Replace one guild's complete authenticated Discord widget settings only after a fresh matching plan and signed interactive approval. Enabling the widget or selecting a different non-null channel additionally requires a separate public-exposure policy gate. A real change reserves the one-shot operation key, records pending content-free evidence, sends one non-retried complete PATCH, validates its authoritative response, and performs a fresh full authenticated readback without calling anonymous widget endpoints. Valid divergence is reported as drift; ambiguous dispatch or evidence permanently blocks later same-guild writes in this process.",
+      description: "Replace one guild's complete authenticated Discord widget settings only after a fresh matching plan and signed interactive approval. Enabling the widget or selecting a different non-null channel additionally requires a separate public-exposure policy gate. A real change reserves the one-shot operation key, records pending content-free evidence, sends one non-retried complete PATCH, validates its authoritative response, and performs a fresh full authenticated readback without calling anonymous widget endpoints. Valid divergence is reported as drift; ambiguous dispatch or evidence permanently blocks later same-guild writes in this process. To execute an earlier review from plan_guild_widget_settings_change, pass the same request and its digest.",
       inputSchema: widgetSettingsExecuteInputSchema,
       outputSchema: toolOutputSchema,
       title: "Execute reviewed Discord widget-settings change",
@@ -31468,7 +31475,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "plan_guild_settings_change",
     {
       annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
-      description: "Prepare a process-bound keyed plan for one sparse Discord guild-settings change. Verifies pinned identity, exact guild and bot membership, complete bounded roles, a continuity-safe channel inventory, MANAGE_GUILD authority, requested AFK and system-channel eligibility, and unknown system-bit safety. Preferred locale accepts exact documented values with a supported current observation, preserves guild features, and requires HTTP 200 plus independent readback when executed; provider eligibility is unverified, with no null reset or implicit Community enablement. Returns named current and desired settings, exact field effects, risks, warnings, and a unique one-shot operation key hash without writing or persisting Discord content.",
+      description: "Prepare a process-bound keyed plan for one sparse Discord guild-settings change. Verifies pinned identity, exact guild and bot membership, complete bounded roles, a continuity-safe channel inventory, MANAGE_GUILD authority, requested AFK and system-channel eligibility, and unknown system-bit safety. Preferred locale accepts exact documented values with a supported current observation, preserves guild features, and requires HTTP 200 plus independent readback when executed; provider eligibility is unverified, with no null reset or implicit Community enablement. Returns named current and desired settings, exact field effects, risks, warnings, and a unique one-shot operation key hash without writing or persisting Discord content. After reviewing, pass the unchanged request and its digest to execute_guild_settings_change.",
       inputSchema: guildSettingsPlanInputSchema,
       outputSchema: toolOutputSchema,
       title: "Plan reviewed Discord guild-settings change",
@@ -31492,7 +31499,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "execute_guild_settings_change",
     {
       annotations: DESTRUCTIVE_ANNOTATIONS,
-      description: "Change only the reviewed Discord guild-setting fields after a fresh matching plan and signed interactive approval. A real change reserves the one-shot operation key, records pending content-free evidence, sends one non-retried sparse PATCH with an audit-log reason, validates its authoritative response, and performs a fresh full readback. Selected preferred locale repeats complete keyed review after pending audit and checks exact receipt ownership after every asynchronous read; full modeled response/readback disagreement is uncertain. Generic divergence is reported by field name only; ambiguous dispatch or evidence blocks later same-guild writes in this process.",
+      description: "Change only the reviewed Discord guild-setting fields after a fresh matching plan and signed interactive approval. A real change reserves the one-shot operation key, records pending content-free evidence, sends one non-retried sparse PATCH with an audit-log reason, validates its authoritative response, and performs a fresh full readback. Selected preferred locale repeats complete keyed review after pending audit and checks exact receipt ownership after every asynchronous read; full modeled response/readback disagreement is uncertain. Generic divergence is reported by field name only; ambiguous dispatch or evidence blocks later same-guild writes in this process. To execute an earlier review from plan_guild_settings_change, pass the same request and its digest.",
       inputSchema: guildSettingsExecuteInputSchema,
       outputSchema: toolOutputSchema,
       title: "Execute reviewed Discord guild-settings change",
@@ -31573,7 +31580,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "get_guild_feature_configuration",
     {
       annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
-      description: "Audit the four documented mutable guild flags with separate exact feature read scope and pinned identity. Returns bounded state and permission completeness without channel topology, sibling configuration, persistence or write authority.",
+      description: "Inspect four mutable server feature flags in one separately scoped guild. The result reports current state and permission evidence. Use audit_guild_community for Community eligibility and plan_guild_feature_change to review changing a flag.",
       inputSchema: privateGuildFeatureMcpInput(guildFeatureAuditInputSchema),
       outputSchema: guildFeatureAuditOutputSchema,
       title: "Audit Discord guild feature configuration",
@@ -31590,7 +31597,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "plan_guild_feature_change",
     {
       annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
-      description: "Plan separately scoped Community disablement, discovery, persistent invite pausing or raid-alert flag changes. Preserves the complete unselected feature set and enumerated guild state, requires diff-dependent permissions, and reviews deliberate routing clearance with complete separately configured topology for Community disablement. Does not prove discovery eligibility, effective admission, notification delivery or undocumented provider collateral behavior.",
+      description: "Preview selected Community disablement, discovery, persistent invite pause, or raid-alert flag changes. Unselected features stay intact. Community disablement requires complete routing evidence. Discovery eligibility, actual admissions, and alert delivery remain unverified. Use plan_guild_community_change to enable Community. After reviewing, pass the unchanged request and its digest to execute_guild_feature_change.",
       inputSchema: privateGuildFeatureMcpInput(guildFeaturePlanInputSchema),
       outputSchema: guildFeaturePlanOutputSchema,
       title: "Plan reviewed Discord guild feature change",
@@ -31608,7 +31615,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "verify_guild_feature_change",
     {
       annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
-      description: "Verify a completed guild feature change against live Discord state after execute_guild_feature_change. Supply the same request and operation key so GuildControl can authenticate the local completion record. The result reports a match, drift, or an unproven outcome. Use get_guild_feature_configuration to inspect current feature state when there is no completed change to verify.",
+      description: "Check whether Discord still matches a completed guild feature change. Replay the original execute_guild_feature_change request and operation key to locate its receipt. Reports a match, drift, or an unproven outcome. Use get_guild_feature_configuration for a current-state lookup.",
       inputSchema: privateGuildFeatureMcpInput(guildFeaturePlanInputSchema),
       outputSchema: guildFeatureVerifyOutputSchema,
       title: "Verify reviewed Discord guild feature change",
@@ -31626,7 +31633,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "execute_guild_feature_change",
     {
       annotations: NON_IDEMPOTENT_DESTRUCTIVE_ANNOTATIONS,
-      description: "Apply one exact reviewed guild-feature change after host approval, fresh scope and permission proof, matching keyed plan and signed interactive confirmation. Uses durable collection coordination and one-shot content-free records, one non-retried PATCH, strict response and independent readback. Unknown collateral effects quarantine the operation. No automatic retry, repair or rollback. An unconfirmed no-op uses a separate write-incapable fresh check.",
+      description: "Apply one exact reviewed guild-feature change after host approval, fresh scope and permission proof, matching keyed plan and signed interactive confirmation. Uses durable collection coordination and one-shot content-free records, one non-retried PATCH, strict response and independent readback. Unknown collateral effects quarantine the operation. No automatic retry, repair or rollback. An unconfirmed no-op uses a separate write-incapable fresh check. Use verify_guild_feature_change to confirm the resulting state later with the original request and operation key. To execute an earlier review from plan_guild_feature_change, pass the same request and its digest.",
       inputSchema: privateGuildFeatureMcpInput(guildFeatureExecuteInputSchema),
       outputSchema: guildFeatureExecuteOutputSchema,
       title: "Execute reviewed Discord guild feature change",
@@ -31700,7 +31707,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "plan_guild_community_change",
     {
       annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
-      description: "Prepare a process-bound keyed plan for one complete monotonic Discord Community enablement or routing change. Verifies pinned identity, exact guild and non-pending bot membership, complete bounded roles and permissions, continuity-safe direct channels, @everyone rules visibility, current feature preservation, and dynamic ADMINISTRATOR or MANAGE_GUILD authority. Returns only feature and state digests, exact IDs, risks, warnings, privacy evidence, and a unique one-shot operation key hash without writing or persisting Discord content.",
+      description: "Prepare a process-bound keyed plan for one complete monotonic Discord Community enablement or routing change. Verifies pinned identity, exact guild and non-pending bot membership, complete bounded roles and permissions, continuity-safe direct channels, @everyone rules visibility, current feature preservation, and dynamic ADMINISTRATOR or MANAGE_GUILD authority. Returns only feature and state digests, exact IDs, risks, warnings, privacy evidence, and a unique one-shot operation key hash without writing or persisting Discord content. After reviewing, pass the unchanged request and its digest to execute_guild_community_change.",
       inputSchema: guildCommunityPlanInputSchema,
       outputSchema: toolOutputSchema,
       title: "Plan reviewed Discord Community change",
@@ -31724,7 +31731,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "execute_guild_community_change",
     {
       annotations: DESTRUCTIVE_ANNOTATIONS,
-      description: "Apply only the reviewed monotonic Discord Community state after a fresh matching plan and signed interactive approval. A real change claims the exact guild Community collection, reserves the one-shot key, records pending content-free evidence, sends one non-retried complete feature-preserving PATCH with an audit-log reason, strictly validates the response, and performs a fresh full readback. Feature loss, routing mismatch, rate limiting, malformed success, or unreadable readback is uncertain and quarantines later same-guild Community changes.",
+      description: "Apply only the reviewed monotonic Discord Community state after a fresh matching plan and signed interactive approval. A real change claims the exact guild Community collection, reserves the one-shot key, records pending content-free evidence, sends one non-retried complete feature-preserving PATCH with an audit-log reason, strictly validates the response, and performs a fresh full readback. Feature loss, routing mismatch, rate limiting, malformed success, or unreadable readback is uncertain and quarantines later same-guild Community changes. To execute an earlier review from plan_guild_community_change, pass the same request and its digest.",
       inputSchema: guildCommunityExecuteInputSchema,
       outputSchema: toolOutputSchema,
       title: "Execute reviewed Discord Community change",
@@ -31803,7 +31810,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "plan_guild_incident_action_change",
     {
       annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
-      description: "Prepare a process-bound keyed plan for one sparse Discord guild incident-action change. Verifies pinned identity, exact guild ownership, complete bounded roles and permissions, known owner or MANAGE_GUILD authority, exact incident fields, and a future deadline no more than 24 hours ahead. Returns complete current and desired action deadlines, presence-only detection flags, effects, risks, warnings, and a unique one-shot operation key hash without writing or persisting action values.",
+      description: "Prepare a process-bound keyed plan for one sparse Discord guild incident-action change. Verifies pinned identity, exact guild ownership, complete bounded roles and permissions, known owner or MANAGE_GUILD authority, exact incident fields, and a future deadline no more than 24 hours ahead. Returns complete current and desired action deadlines, presence-only detection flags, effects, risks, warnings, and a unique one-shot operation key hash without writing or persisting action values. After reviewing, pass the unchanged request and its digest to execute_guild_incident_action_change.",
       inputSchema: guildIncidentPlanInputSchema,
       outputSchema: toolOutputSchema,
       title: "Plan reviewed Discord guild incident-action change",
@@ -31827,7 +31834,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "execute_guild_incident_action_change",
     {
       annotations: DESTRUCTIVE_ANNOTATIONS,
-      description: "Change only reviewed Discord guild incident-action deadlines after a fresh matching plan and signed interactive approval. A real change reserves the one-shot operation key, records pending content-free evidence, sends one non-retried sparse PUT without an undocumented audit header, validates its exact response, and performs a fresh permission-checked readback. Valid divergence is reported by field name only; ambiguous dispatch or evidence quarantines later same-guild incident changes.",
+      description: "Change only reviewed Discord guild incident-action deadlines after a fresh matching plan and signed interactive approval. A real change reserves the one-shot operation key, records pending content-free evidence, sends one non-retried sparse PUT without an undocumented audit header, validates its exact response, and performs a fresh permission-checked readback. Valid divergence is reported by field name only; ambiguous dispatch or evidence quarantines later same-guild incident changes. To execute an earlier review from plan_guild_incident_action_change, pass the same request and its digest.",
       inputSchema: guildIncidentExecuteInputSchema,
       outputSchema: toolOutputSchema,
       title: "Execute reviewed Discord guild incident-action change",
@@ -31908,7 +31915,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "plan_guild_profile_change",
     {
       annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
-      description: "Prepare a process-bound keyed plan for one sparse Discord guild name or description change. Verifies pinned identity, exact guild and bot membership, complete bounded roles and permissions, and exact guild-owner or MANAGE_GUILD authority. Returns exact transient current and desired guild-profile text, presence-only media state, risks, warnings, and a unique one-shot operation key hash without writing or persisting profile content.",
+      description: "Prepare a process-bound keyed plan for one sparse Discord guild name or description change. Verifies pinned identity, exact guild and bot membership, complete bounded roles and permissions, and exact guild-owner or MANAGE_GUILD authority. Returns exact transient current and desired guild-profile text, presence-only media state, risks, warnings, and a unique one-shot operation key hash without writing or persisting profile content. After reviewing, pass the unchanged request and its digest to execute_guild_profile_change.",
       inputSchema: guildProfilePlanInputSchema,
       outputSchema: toolOutputSchema,
       title: "Plan reviewed Discord guild profile change",
@@ -31932,7 +31939,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "execute_guild_profile_change",
     {
       annotations: DESTRUCTIVE_ANNOTATIONS,
-      description: "Change only the reviewed Discord guild name or description after a fresh matching plan and signed interactive approval. A real change reserves the one-shot operation key, records pending content-free evidence, sends one non-retried sparse PATCH with an audit-log reason, validates its response, and performs an exact fresh readback. Omitted fields and all media are preserved; valid divergence is reported by field name only.",
+      description: "Change only the reviewed Discord guild name or description after a fresh matching plan and signed interactive approval. A real change reserves the one-shot operation key, records pending content-free evidence, sends one non-retried sparse PATCH with an audit-log reason, validates its response, and performs an exact fresh readback. Omitted fields and all media are preserved; valid divergence is reported by field name only. To execute an earlier review from plan_guild_profile_change, pass the same request and its digest.",
       inputSchema: guildProfileExecuteInputSchema,
       outputSchema: toolOutputSchema,
       title: "Execute reviewed Discord guild profile change",
@@ -32013,7 +32020,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "plan_guild_expression_change",
     {
       annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
-      description: "Prepare a process-bound keyed plan for one exact Discord guild emoji or sticker create, update, or delete. Verifies application and bot identity, the complete privacy-safe inventory, exact ownership-aware permissions, role references, capacity, normalized-name collision safety, Lottie guild eligibility, a unique one-shot operation key, and canonical owned local file bytes for creation without writing or persisting expression data.",
+      description: "Prepare a process-bound keyed plan for one exact Discord guild emoji or sticker create, update, or delete. Verifies application and bot identity, the complete privacy-safe inventory, exact ownership-aware permissions, role references, capacity, normalized-name collision safety, Lottie guild eligibility, a unique one-shot operation key, and canonical owned local file bytes for creation without writing or persisting expression data. After reviewing, pass the unchanged request and its digest to execute_guild_expression_change.",
       inputSchema: guildExpressionPlanInputSchema,
       outputSchema: toolOutputSchema,
       title: "Plan Discord guild expression change",
@@ -32037,7 +32044,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "plan_application_emoji_change",
     {
       annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
-      description: "Prepare a process-bound keyed plan for one create, rename, or delete in the verified current Discord application's emoji collection. Verifies pinned application and bot identity, the complete privacy-safe application-wide inventory, capacity and exact-name collision safety, a unique one-shot operation key, and canonical owned local image bytes for creation without writing or persisting emoji data.",
+      description: "Prepare a process-bound keyed plan for one create, rename, or delete in the verified current Discord application's emoji collection. Verifies pinned application and bot identity, the complete privacy-safe application-wide inventory, capacity and exact-name collision safety, a unique one-shot operation key, and canonical owned local image bytes for creation without writing or persisting emoji data. After reviewing, pass the unchanged request and its digest to execute_application_emoji_change.",
       inputSchema: applicationEmojiPlanInputSchema,
       outputSchema: toolOutputSchema,
       title: "Plan Discord application emoji change",
@@ -32061,7 +32068,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "execute_application_emoji_change",
     {
       annotations: DESTRUCTIVE_ANNOTATIONS,
-      description: "Execute one reviewed application-owned Discord emoji create, rename, or delete after a fresh matching complete-inventory plan, signed interactive approval, a unique one-shot operation-key reservation, pending content-free records, one non-retried application-wide mutation, and exact metadata or absence readback. Creation accepts only canonical owned local files within dedicated roots.",
+      description: "Execute one reviewed application-owned Discord emoji create, rename, or delete after a fresh matching complete-inventory plan, signed interactive approval, a unique one-shot operation-key reservation, pending content-free records, one non-retried application-wide mutation, and exact metadata or absence readback. Creation accepts only canonical owned local files within dedicated roots. To execute an earlier review from plan_application_emoji_change, pass the same request and its digest.",
       inputSchema: applicationEmojiExecuteInputSchema,
       outputSchema: toolOutputSchema,
       title: "Execute reviewed Discord application emoji change",
@@ -32210,7 +32217,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "plan_application_test_entitlement_change",
     {
       annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
-      description: "Prepare a process-bound keyed plan to create or delete one exact Discord test entitlement for a separately allowlisted guild or user and current-application subscription SKU. Creation requires a complete exact-beneficiary present-access inventory; deletion requires an exact completed connector creation receipt and exact lifecycle evidence. The plan writes nothing and persists no entitlement, product, beneficiary-profile, audit-reason, or operation-key content.",
+      description: "Prepare a process-bound keyed plan to create or delete one exact Discord test entitlement for a separately allowlisted guild or user and current-application subscription SKU. Creation requires a complete exact-beneficiary present-access inventory; deletion requires an exact completed connector creation receipt and exact lifecycle evidence. The plan writes nothing and persists no entitlement, product, beneficiary-profile, audit-reason, or operation-key content. After reviewing, pass the unchanged request and its digest to execute_application_test_entitlement_change.",
       inputSchema: applicationTestEntitlementPlanInputSchema,
       outputSchema: toolOutputSchema,
       title: "Plan Discord test entitlement change",
@@ -32234,7 +32241,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "execute_application_test_entitlement_change",
     {
       annotations: DESTRUCTIVE_ANNOTATIONS,
-      description: "Create or delete one reviewed exact Discord test entitlement after a fresh matching application, bot, subscription-SKU, beneficiary, inventory or lifecycle plan; signed interactive approval; host write approval; one application-wide durable claim; one-shot reservation; pending content-free activity; one non-retried mutation; durable target checkpoint for creation; and exact readback. Deletion is restricted to entitlements proven by completed connector creation receipts and has no rollback.",
+      description: "Create or delete one reviewed exact Discord test entitlement after a fresh matching application, bot, subscription-SKU, beneficiary, inventory or lifecycle plan; signed interactive approval; host write approval; one application-wide durable claim; one-shot reservation; pending content-free activity; one non-retried mutation; durable target checkpoint for creation; and exact readback. Deletion is restricted to entitlements proven by completed connector creation receipts and has no rollback. To execute an earlier review from plan_application_test_entitlement_change, pass the same request and its digest.",
       inputSchema: applicationTestEntitlementExecuteInputSchema,
       outputSchema: toolOutputSchema,
       title: "Execute reviewed Discord test entitlement change",
@@ -32383,7 +32390,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "plan_application_entitlement_consumption",
     {
       annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
-      description: "Prepare a process-bound keyed plan to irreversibly consume one exact current Discord consumable entitlement for a separately allowlisted user and current-application consumable SKU. Requires explicit external-fulfillment acknowledgement, binds a caller-retained durable fulfillment reference by domain-separated hash, verifies exact complete lifecycle evidence, and writes or persists nothing.",
+      description: "Prepare a process-bound keyed plan to irreversibly consume one exact current Discord consumable entitlement for a separately allowlisted user and current-application consumable SKU. Requires explicit external-fulfillment acknowledgement, binds a caller-retained durable fulfillment reference by domain-separated hash, verifies exact complete lifecycle evidence, and writes or persists nothing. After reviewing, pass the unchanged request and its digest to execute_application_entitlement_consumption.",
       inputSchema: applicationEntitlementConsumptionPlanInputSchema,
       outputSchema: toolOutputSchema,
       title: "Plan Discord consumable entitlement consumption",
@@ -32407,7 +32414,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "execute_application_entitlement_consumption",
     {
       annotations: DESTRUCTIVE_ANNOTATIONS,
-      description: "Irreversibly consume one reviewed exact Discord consumable entitlement only after application-specific fulfillment is independently complete, a fresh matching application, bot, user, SKU, and lifecycle plan, signed interactive approval, host write approval, an application-wide durable claim, one-shot reservation, pending content-free activity, one non-retried POST, and exact consumed-state readback. The connector cannot verify fulfillment and persists only a domain-separated fulfillment-reference hash.",
+      description: "Irreversibly consume one reviewed exact Discord consumable entitlement only after application-specific fulfillment is independently complete, a fresh matching application, bot, user, SKU, and lifecycle plan, signed interactive approval, host write approval, an application-wide durable claim, one-shot reservation, pending content-free activity, one non-retried POST, and exact consumed-state readback. The connector cannot verify fulfillment and persists only a domain-separated fulfillment-reference hash. To execute an earlier review from plan_application_entitlement_consumption, pass the same request and its digest.",
       inputSchema: applicationEntitlementConsumptionExecuteInputSchema,
       outputSchema: toolOutputSchema,
       title: "Execute reviewed Discord consumable entitlement consumption",
@@ -32557,7 +32564,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
   ))
 
   trackCanonicalTool("get_current_application_tags", () => server.registerTool("get_current_application_tags", {
-    annotations: READ_ONLY_EXTERNAL_ANNOTATIONS, description: "Read exact descriptive tags of the pinned current application and verified bot under separate audit authority. Omitted coverage is unavailable, never empty. Tag text is transient untrusted data; presentation and discovery effects are unverified.", inputSchema: z.strictObject({}), outputSchema: toolOutputSchema, title: "Get pinned application tags",
+    annotations: READ_ONLY_EXTERNAL_ANNOTATIONS, description: "Read exact descriptive tags of the pinned current application and verified bot under separate audit authority. Omitted coverage is unavailable, never empty. Tag text is transient untrusted data; presentation and discovery effects are unverified. Use this to read the exact current tag set before plan_application_tag_change. An omitted tag field leaves the current set unknown.", inputSchema: z.strictObject({}), outputSchema: toolOutputSchema, title: "Get pinned application tags",
   }, safeToolHandler("get_current_application_tags", async (_input, context) => {
     try {
       const result = applicationTagAuditSchema.parse(captureApplicationTagMcpValue(await service.getCurrentApplicationTags({ signal: context.mcpReq.signal })))
@@ -32566,14 +32573,14 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     } catch (error) { return applicationTagFailure(error) }
   }, secrets, observability)))
   trackCanonicalTool("plan_application_tag_change", () => server.registerTool("plan_application_tag_change", {
-    annotations: READ_ONLY_EXTERNAL_ANNOTATIONS, description: "Review complete global descriptive tag replacement or explicit clearance for the pinned application. Preserves exact strings as membership, verifies reported current tags and separate audit/change authority, and binds identities, global acknowledgement, one-shot key and transient rationale without mutation.", inputSchema: applicationTagPlanInputSchema, outputSchema: toolOutputSchema, title: "Plan application tag membership change",
+    annotations: READ_ONLY_EXTERNAL_ANNOTATIONS, description: "Review complete global descriptive tag replacement or explicit clearance for the pinned application. Preserves exact strings as membership, verifies reported current tags and separate audit/change authority, and binds identities, global acknowledgement, one-shot key and transient rationale without mutation. After reviewing, pass the unchanged request and its digest to execute_application_tag_change.", inputSchema: applicationTagPlanInputSchema, outputSchema: toolOutputSchema, title: "Plan application tag membership change",
   }, safeToolHandler("plan_application_tag_change", async (input: z.infer<typeof applicationTagPlanInputSchema>, context) => {
     const request = applicationTagRequest(input)
     try { const plan = applicationTagPlan(await service.planApplicationTagChange(request, { signal: context.mcpReq.signal }), request); return toolResult(plan, `Application tag plan ${plan.digest} is ${plan.status} for application ${plan.applicationId}`) }
     catch (error) { return applicationTagFailure(error, request) }
   }, secrets, observability)))
   trackCanonicalTool("execute_application_tag_change", () => server.registerTool("execute_application_tag_change", {
-    annotations: NON_IDEMPOTENT_DESTRUCTIVE_ANNOTATIONS, description: "Replace or clear the exact reviewed tag membership of the pinned application after fresh evidence, host write approval, separate-purpose signed interactive confirmation, application coordination, one-shot reservation and pending content-free activity. One non-retried tags-only PATCH requires complete response and independent GET agreement. No rollback, display or discovery guarantee.", inputSchema: applicationTagExecuteInputSchema, outputSchema: toolOutputSchema, title: "Execute reviewed application tag replacement",
+    annotations: NON_IDEMPOTENT_DESTRUCTIVE_ANNOTATIONS, description: "Replace or clear the exact reviewed tag membership of the pinned application after fresh evidence, host write approval, separate-purpose signed interactive confirmation, application coordination, one-shot reservation and pending content-free activity. One non-retried tags-only PATCH requires complete response and independent GET agreement. No rollback, display or discovery guarantee. To execute an earlier review from plan_application_tag_change, pass the same request and its digest.", inputSchema: applicationTagExecuteInputSchema, outputSchema: toolOutputSchema, title: "Execute reviewed application tag replacement",
   }, safeToolHandler("execute_application_tag_change", async (input: z.infer<typeof applicationTagExecuteInputSchema>, context) => {
     const { planDigest: suppliedDigest, ...fields } = input
     const request = applicationTagRequest(fields), requestDigest = applicationTagRequestDigest(request)
@@ -32598,7 +32605,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "plan_application_intent_enablement",
     {
       annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
-      description: "Prepare a process-bound keyed plan to enable exactly one policy-justified Discord application privileged intent through its limited flag. Accepts only Guild Members or Message Content, verifies pinned application and bot identity plus authoritative current flags, preserves every observed flag, and never edits Presence, disables an intent, writes application metadata, or persists the rationale.",
+      description: "Prepare a process-bound keyed plan to enable exactly one policy-justified Discord application privileged intent through its limited flag. Accepts only Guild Members or Message Content, verifies pinned application and bot identity plus authoritative current flags, preserves every observed flag, and never edits Presence, disables an intent, writes application metadata, or persists the rationale. After reviewing, pass the unchanged request and its digest to execute_application_intent_enablement.",
       inputSchema: applicationIntentPlanInputSchema,
       outputSchema: toolOutputSchema,
       title: "Plan Discord privileged intent enablement",
@@ -32622,7 +32629,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "execute_application_intent_enablement",
     {
       annotations: DESTRUCTIVE_ANNOTATIONS,
-      description: "Enable one reviewed policy-justified Discord application privileged intent after a fresh matching authoritative-flags plan, signed interactive approval, host write approval, an application-wide durable claim, one-shot reservation, pending content-free activity, one non-retried additive limited-flag PATCH, strict response validation, and independent exact readback.",
+      description: "Enable one reviewed policy-justified Discord application privileged intent after a fresh matching authoritative-flags plan, signed interactive approval, host write approval, an application-wide durable claim, one-shot reservation, pending content-free activity, one non-retried additive limited-flag PATCH, strict response validation, and independent exact readback. To execute an earlier review from plan_application_intent_enablement, pass the same request and its digest.",
       inputSchema: applicationIntentExecuteInputSchema,
       outputSchema: toolOutputSchema,
       title: "Execute reviewed Discord privileged intent enablement",
@@ -32769,7 +32776,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
 
   trackCanonicalTool("plan_guild_media_change", () => server.registerTool("plan_guild_media_change", {
     annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
-    description: "Review exact server icon, banner, invite splash or discovery splash set/clear intents under independent media write capability, exact guild scope and owned roots. Binds pinned application and bot, complete MANAGE_GUILD authority, observed features, exact media state, modeled untouched configuration and local file custody. File paths and raw hashes are omitted from output. Returns metadata-only image evidence and warns that remote bytes, rendering and CDN propagation are not verified. No text, locale, global bot or guild-specific bot profile changes are included.",
+    description: "Review exact server icon, banner, invite splash or discovery splash set/clear intents under independent media write capability, exact guild scope and owned roots. Binds pinned application and bot, complete MANAGE_GUILD authority, observed features, exact media state, modeled untouched configuration and local file custody. File paths and raw hashes are omitted from output. Returns metadata-only image evidence and warns that remote bytes, rendering and CDN propagation are not verified. No text, locale, global bot or guild-specific bot profile changes are included. After reviewing, pass the unchanged request and its digest to execute_guild_media_change.",
     inputSchema: guildMediaPlanInputSchema, outputSchema: toolOutputSchema, title: "Plan exact reviewed Discord server media change",
   }, safeToolHandler("plan_guild_media_change", async (input: z.infer<typeof guildMediaPlanInputSchema>, context) => {
     const plan = await service.planGuildMediaChange(guildMediaRequest(input), { signal: context.mcpReq.signal })
@@ -32778,7 +32785,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
 
   trackCanonicalTool("execute_guild_media_change", () => server.registerTool("execute_guild_media_change", {
     annotations: DESTRUCTIVE_ANNOTATIONS,
-    description: "Apply only exact reviewed server media after host write approval and signed interactive confirmation. Rebuilds complete authority, features, state and owned-file proof after pending audit, checks exact receipt ownership immediately before one sparse non-retried PATCH, and requires strict mutation response plus independent exact hash and modeled configuration readback. Ambiguous dispatch or completion records retain durable coordination claims. No automatic retry, rollback, remote byte equality or recovery artifact is provided.",
+    description: "Apply only exact reviewed server media after host write approval and signed interactive confirmation. Rebuilds complete authority, features, state and owned-file proof after pending audit, checks exact receipt ownership immediately before one sparse non-retried PATCH, and requires strict mutation response plus independent exact hash and modeled configuration readback. Ambiguous dispatch or completion records retain durable coordination claims. No automatic retry, rollback, remote byte equality or recovery artifact is provided. To execute an earlier review from plan_guild_media_change, pass the same request and its digest.",
     inputSchema: guildMediaExecuteInputSchema, outputSchema: toolOutputSchema, title: "Execute exact reviewed Discord server media change",
   }, safeToolHandler("execute_guild_media_change", async (input: z.infer<typeof guildMediaExecuteInputSchema>, context) => {
     const request = guildMediaRequest(input)
@@ -32811,7 +32818,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "plan_guild_bot_profile_change",
     {
       annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
-      description: "Prepare a process-bound keyed plan for exact guild-specific self bot avatar and banner changes. Verifies pinned application and bot identity, binds fresh guild-specific member evidence and owned local JPEG, GIF, or PNG snapshots, detects safe no-ops, omits raw hashes and paths from output, and never writes or persists profile text.",
+      description: "Prepare a process-bound keyed plan for exact guild-specific self bot avatar and banner changes. Verifies pinned application and bot identity, binds fresh guild-specific member evidence and owned local JPEG, GIF, or PNG snapshots, detects safe no-ops, omits raw hashes and paths from output, and never writes or persists profile text. After reviewing, pass the unchanged request and its digest to execute_guild_bot_profile_change.",
       inputSchema: guildBotProfilePlanInputSchema,
       outputSchema: toolOutputSchema,
       title: "Plan guild-specific bot presentation",
@@ -32835,7 +32842,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "execute_guild_bot_profile_change",
     {
       annotations: NON_IDEMPOTENT_DESTRUCTIVE_ANNOTATIONS,
-      description: "Apply a reviewed avatar or banner change to the bot's own member profile in one guild. Start with plan_guild_bot_profile_change and use execute_bot_profile_change for the application-wide profile. The guild write requires host approval, a fresh plan that matches the Discord state and local image, and signed confirmation. GuildControl sends the change once and independently checks the result. Inspect the exact guild profile after an uncertain outcome before requesting a new operation.",
+      description: "Apply a reviewed avatar or banner change to the bot's own member profile in one guild. Start with plan_guild_bot_profile_change and use execute_bot_profile_change for the application-wide profile. The guild write requires host approval, a fresh plan that matches the Discord state and local image, and signed confirmation. GuildControl sends the change once and independently checks the result. Inspect the exact guild profile after an uncertain outcome before requesting a new operation. Use execute_bot_profile_change for an application-wide bot profile update.",
       inputSchema: guildBotProfileExecuteInputSchema,
       outputSchema: toolOutputSchema,
       title: "Execute reviewed guild-specific bot presentation",
@@ -32979,7 +32986,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "plan_bot_profile_change",
     {
       annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
-      description: "Prepare a process-bound keyed plan for exact authenticated Discord bot username, avatar, and banner changes. Verifies pinned application and bot identity, binds fresh editable profile evidence and owned local JPEG, GIF, or PNG snapshots, detects safe no-ops, omits raw hashes and paths from output, and never writes or persists profile text.",
+      description: "Prepare a process-bound keyed plan for exact authenticated Discord bot username, avatar, and banner changes. Verifies pinned application and bot identity, binds fresh editable profile evidence and owned local JPEG, GIF, or PNG snapshots, detects safe no-ops, omits raw hashes and paths from output, and never writes or persists profile text. After reviewing, pass the unchanged request and its digest to execute_bot_profile_change.",
       inputSchema: botProfilePlanInputSchema,
       outputSchema: toolOutputSchema,
       title: "Plan Discord bot-profile change",
@@ -33003,7 +33010,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "execute_bot_profile_change",
     {
       annotations: DESTRUCTIVE_ANNOTATIONS,
-      description: "Apply one reviewed authenticated Discord bot-profile change after a fresh matching remote-and-file plan, signed interactive approval, host write approval, an application-wide durable claim, one-shot reservation, pending content-free activity, one sparse non-retried PATCH, strict response validation, and independent exact editable-state readback.",
+      description: "Apply one reviewed authenticated Discord bot-profile change after a fresh matching remote-and-file plan, signed interactive approval, host write approval, an application-wide durable claim, one-shot reservation, pending content-free activity, one sparse non-retried PATCH, strict response validation, and independent exact editable-state readback. To execute an earlier review from plan_bot_profile_change, pass the same request and its digest.",
       inputSchema: botProfileExecuteInputSchema,
       outputSchema: toolOutputSchema,
       title: "Execute reviewed Discord bot-profile change",
@@ -33146,7 +33153,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "plan_application_role_connection_metadata_change",
     {
       annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
-      description: "Prepare a process-bound keyed plan to replace or clear the verified current Discord application's complete linked-role metadata schema. Verifies pinned application and bot identity, authoritative complete current state, verification-endpoint presence, strict named comparison types, canonical localizations and order, count-only differences, explicit application-wide acknowledgement, and a unique one-shot operation key without writing or persisting metadata text.",
+      description: "Prepare a process-bound keyed plan to replace or clear the verified current Discord application's complete linked-role metadata schema. Verifies pinned application and bot identity, authoritative complete current state, verification-endpoint presence, strict named comparison types, canonical localizations and order, count-only differences, explicit application-wide acknowledgement, and a unique one-shot operation key without writing or persisting metadata text. After reviewing, pass the unchanged request and its digest to execute_application_role_connection_metadata_change.",
       inputSchema: applicationRoleConnectionMetadataPlanInputSchema,
       outputSchema: toolOutputSchema,
       title: "Plan Discord linked-role metadata schema change",
@@ -33170,7 +33177,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "execute_application_role_connection_metadata_change",
     {
       annotations: DESTRUCTIVE_ANNOTATIONS,
-      description: "Replace or clear the verified current Discord application's complete linked-role metadata schema after a fresh matching authoritative-state plan, signed interactive approval with content-free request state, host write approval, an application-wide durable claim, one-shot reservation, pending content-free activity, one non-retried PUT, exact complete-schema response validation, and independent exact readback.",
+      description: "Replace or clear the verified current Discord application's complete linked-role metadata schema after a fresh matching authoritative-state plan, signed interactive approval with content-free request state, host write approval, an application-wide durable claim, one-shot reservation, pending content-free activity, one non-retried PUT, exact complete-schema response validation, and independent exact readback. To execute an earlier review from plan_application_role_connection_metadata_change, pass the same request and its digest.",
       inputSchema: applicationRoleConnectionMetadataExecuteInputSchema,
       outputSchema: toolOutputSchema,
       title: "Execute reviewed Discord linked-role metadata schema change",
@@ -33324,7 +33331,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "execute_guild_expression_change",
     {
       annotations: DESTRUCTIVE_ANNOTATIONS,
-      description: "Execute one reviewed Discord guild emoji or sticker create, update, or delete after a fresh matching plan, signed interactive approval, a unique one-shot operation-key reservation, pending content-free audit records, one non-retried mutation, and exact identity plus metadata or absence readback. Creation accepts only canonical owned local files within dedicated roots.",
+      description: "Execute one reviewed Discord guild emoji or sticker create, update, or delete after a fresh matching plan, signed interactive approval, a unique one-shot operation-key reservation, pending content-free audit records, one non-retried mutation, and exact identity plus metadata or absence readback. Creation accepts only canonical owned local files within dedicated roots. To execute an earlier review from plan_guild_expression_change, pass the same request and its digest.",
       inputSchema: guildExpressionExecuteInputSchema,
       outputSchema: toolOutputSchema,
       title: "Execute reviewed Discord guild expression change",
@@ -33474,7 +33481,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "plan_guild_soundboard_change",
     {
       annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
-      description: "Prepare a process-bound keyed plan for one exact Discord guild soundboard create, metadata update, or delete. Verifies application and bot identity, complete privacy-safe inventory, exact ownership-aware permissions, normalized-name collisions, custom emoji references, a unique one-shot operation key, and canonical owned local MP3 or Ogg bytes for creation without writing or persisting sound data.",
+      description: "Prepare a process-bound keyed plan for one exact Discord guild soundboard create, metadata update, or delete. Verifies application and bot identity, complete privacy-safe inventory, exact ownership-aware permissions, normalized-name collisions, custom emoji references, a unique one-shot operation key, and canonical owned local MP3 or Ogg bytes for creation without writing or persisting sound data. After reviewing, pass the unchanged request and its digest to execute_guild_soundboard_change.",
       inputSchema: soundboardPlanInputSchema,
       outputSchema: toolOutputSchema,
       title: "Plan Discord guild soundboard change",
@@ -33498,7 +33505,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "execute_guild_soundboard_change",
     {
       annotations: DESTRUCTIVE_ANNOTATIONS,
-      description: "Execute one reviewed Discord guild soundboard create, metadata update, or delete after a fresh matching plan, signed interactive approval, a unique one-shot operation-key reservation, pending content-free audit records, one non-retried mutation, and exact metadata or absence readback. Creation accepts only canonical owned local MP3 or Ogg files within dedicated roots.",
+      description: "Execute one reviewed Discord guild soundboard create, metadata update, or delete after a fresh matching plan, signed interactive approval, a unique one-shot operation-key reservation, pending content-free audit records, one non-retried mutation, and exact metadata or absence readback. Creation accepts only canonical owned local MP3 or Ogg files within dedicated roots. To execute an earlier review from plan_guild_soundboard_change, pass the same request and its digest.",
       inputSchema: soundboardExecuteInputSchema,
       outputSchema: toolOutputSchema,
       title: "Execute reviewed Discord guild soundboard change",
@@ -33647,7 +33654,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "plan_automod_change",
     {
       annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
-      description: "Prepare a process-bound keyed plan for one exact Discord AutoMod rule creation, disabled-rule policy update, reviewed enable-state change, or disabled-rule deletion. Verifies application and bot identity, exact guild permissions, trigger compatibility and capacity, every referenced channel and role, alert-channel scope and visibility, complete current and desired policy, privacy omissions, and a unique one-shot operation key without writing or persisting policy content.",
+      description: "Prepare a process-bound keyed plan for one exact Discord AutoMod rule creation, disabled-rule policy update, reviewed enable-state change, or disabled-rule deletion. Verifies application and bot identity, exact guild permissions, trigger compatibility and capacity, every referenced channel and role, alert-channel scope and visibility, complete current and desired policy, privacy omissions, and a unique one-shot operation key without writing or persisting policy content. After reviewing, pass the unchanged request and its digest to execute_automod_change.",
       inputSchema: autoModerationPlanInputSchema,
       outputSchema: toolOutputSchema,
       title: "Plan Discord AutoMod rule change",
@@ -33671,7 +33678,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "verify_automod_change",
     {
       annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
-      description: "Verify one exact caller-retained AutoMod change request against its token-keyed content-free operation receipt and the receipt-bound exact Discord rule or absence. Returns only operation status, exact IDs, hashes, timestamps, and fresh match state. It does not write, reserve an operation, append activity, persist or return policy content, scan rules to recover identity, or trust a caller-supplied rule ID for create recovery.",
+      description: "Verify one exact caller-retained AutoMod change request against its token-keyed content-free operation receipt and the receipt-bound exact Discord rule or absence. Returns only operation status, exact IDs, hashes, timestamps, and fresh match state. It does not write, reserve an operation, append activity, persist or return policy content, scan rules to recover identity, or trust a caller-supplied rule ID for create recovery. Supply the original execute_automod_change request and operation key. Use get_automod_rule when you only need the rule's present state.",
       inputSchema: autoModerationVerifyInputSchema,
       outputSchema: toolOutputSchema,
       title: "Verify Discord AutoMod rule operation",
@@ -33695,7 +33702,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "execute_automod_change",
     {
       annotations: DESTRUCTIVE_ANNOTATIONS,
-      description: "Execute one reviewed Discord AutoMod rule creation, disabled-rule policy update, enable-state change, or disabled-rule deletion after a fresh matching plan, signed interactive approval, a unique one-shot operation-key reservation, pending content-free audit records, one non-retried mutation, and exact state or absence readback.",
+      description: "Execute one reviewed Discord AutoMod rule creation, disabled-rule policy update, enable-state change, or disabled-rule deletion after a fresh matching plan, signed interactive approval, a unique one-shot operation-key reservation, pending content-free audit records, one non-retried mutation, and exact state or absence readback. Use verify_automod_change to read back an earlier reviewed request with its original operation key. To execute an earlier review from plan_automod_change, pass the same request and its digest.",
       inputSchema: autoModerationExecuteInputSchema,
       outputSchema: toolOutputSchema,
       title: "Execute reviewed Discord AutoMod rule change",
@@ -33847,7 +33854,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "plan_scheduled_event_change",
     {
       annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
-      description: "Prepare a process-bound keyed plan for one exact Discord scheduled event create, metadata update, status transition, or deletion. Verifies application and bot identity, exact guild and channel evidence, entity-specific permissions, event ownership, visible capacity, hosting and recurrence constraints, future timing, privacy projection, a unique one-shot operation key, and canonical owned local cover bytes when present without writing or persisting event content.",
+      description: "Prepare a process-bound keyed plan for one exact Discord scheduled event create, metadata update, status transition, or deletion. Verifies application and bot identity, exact guild and channel evidence, entity-specific permissions, event ownership, visible capacity, hosting and recurrence constraints, future timing, privacy projection, a unique one-shot operation key, and canonical owned local cover bytes when present without writing or persisting event content. After reviewing, pass the unchanged request and its digest to execute_scheduled_event_change.",
       inputSchema: scheduledEventPlanInputSchema,
       outputSchema: toolOutputSchema,
       title: "Plan Discord scheduled event change",
@@ -33871,7 +33878,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "execute_scheduled_event_change",
     {
       annotations: DESTRUCTIVE_ANNOTATIONS,
-      description: "Execute one reviewed Discord scheduled event create, metadata update, status transition, or deletion after a fresh matching plan, signed interactive approval, a unique one-shot operation-key reservation, pending content-free audit records, one non-retried mutation, and exact state or absence readback. Cover changes accept only canonical owned local JPEG or non-animated PNG files within dedicated roots.",
+      description: "Execute one reviewed Discord scheduled event create, metadata update, status transition, or deletion after a fresh matching plan, signed interactive approval, a unique one-shot operation-key reservation, pending content-free audit records, one non-retried mutation, and exact state or absence readback. Cover changes accept only canonical owned local JPEG or non-animated PNG files within dedicated roots. To execute an earlier review from plan_scheduled_event_change, pass the same request and its digest.",
       inputSchema: scheduledEventExecuteInputSchema,
       outputSchema: toolOutputSchema,
       title: "Execute reviewed Discord scheduled event change",
@@ -34023,7 +34030,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "plan_stage_instance_change",
     {
       annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
-      description: "Prepare a process-bound keyed plan to start, update the topic of, or end one exact separately allowlisted Discord Stage instance. Verifies pinned application and bot identity, exact guild and Stage channel, complete role and overwrite evidence, VIEW_CHANNEL, CONNECT, MANAGE_CHANNELS, MUTE_MEMBERS, MOVE_MEMBERS, conditional MENTION_EVERYONE, current guild-only state and explicit association selection, strict lifecycle semantics, privacy projection, and a unique one-shot operation key without writing or persisting the topic. Selected scheduledEventId plus acknowledgement requires independent event scope and creator-sensitive authority, preserves private event metadata, and reviews a fixed local permitted-effect matrix without a provider activation or completion guarantee.",
+      description: "Prepare a process-bound keyed plan to start, update the topic of, or end one exact separately allowlisted Discord Stage instance. Verifies pinned application and bot identity, exact guild and Stage channel, complete role and overwrite evidence, VIEW_CHANNEL, CONNECT, MANAGE_CHANNELS, MUTE_MEMBERS, MOVE_MEMBERS, conditional MENTION_EVERYONE, current guild-only state and explicit association selection, strict lifecycle semantics, privacy projection, and a unique one-shot operation key without writing or persisting the topic. Selected scheduledEventId plus acknowledgement requires independent event scope and creator-sensitive authority, preserves private event metadata, and reviews a fixed local permitted-effect matrix without a provider activation or completion guarantee. After reviewing, pass the unchanged request and its digest to execute_stage_instance_change.",
       inputSchema: stageInstancePlanInputSchema,
       outputSchema: toolOutputSchema,
       title: "Plan Discord Stage-instance change",
@@ -34047,7 +34054,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "execute_stage_instance_change",
     {
       annotations: DESTRUCTIVE_ANNOTATIONS,
-      description: "Execute one reviewed Discord Stage start, exact topic update, or end after a fresh matching plan, signed interactive approval, a unique one-shot operation-key reservation, pending content-free audit records, conditional notification rate budgeting, one non-retried mutation, and exact state or absence readback. Ambiguous outcomes quarantine the channel from later lifecycle writes for the rest of the process. Selected scheduled-event association also coordinates the guild event collection, requires exact Stage/event/final Stage observations against the signed finite matrix, and adds no event PATCH, polling, retry, causation or atomic cross-resource guarantee.",
+      description: "Execute one reviewed Discord Stage start, exact topic update, or end after a fresh matching plan, signed interactive approval, a unique one-shot operation-key reservation, pending content-free audit records, conditional notification rate budgeting, one non-retried mutation, and exact state or absence readback. Ambiguous outcomes quarantine the channel from later lifecycle writes for the rest of the process. Selected scheduled-event association also coordinates the guild event collection, requires exact Stage/event/final Stage observations against the signed finite matrix, and adds no event PATCH, polling, retry, causation or atomic cross-resource guarantee. To execute an earlier review from plan_stage_instance_change, pass the same request and its digest.",
       inputSchema: stageInstanceExecuteInputSchema,
       outputSchema: toolOutputSchema,
       title: "Execute reviewed Discord Stage-instance change",
@@ -34196,7 +34203,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "plan_channel_metadata_change",
     {
       annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
-      description: "Prepare a process-bound keyed plan for a partial metadata update to one exact separately allowlisted non-thread guild channel. Verifies pinned application and bot identity, complete guild, member, role, overwrite, VIEW_CHANNEL, MANAGE_CHANNELS, and type-required CONNECT evidence, field applicability and bounds, boost-aware bitrate and user limits, explicit guild voice-region availability, omitted-field preservation, and current-to-desired changes without writing or persisting Discord text.",
+      description: "Preview a partial update to one channel's name, topic, slowmode, forum defaults, tag rules, or voice settings. Only fields supported by the exact channel type are accepted. Omitted settings are preserved. Use plan_channel_order for placement and plan_channel_permission_overwrite for access changes. After reviewing, pass the unchanged request and its digest to execute_channel_metadata_change.",
       inputSchema: channelMetadataPlanInputSchema,
       outputSchema: toolOutputSchema,
       title: "Plan Discord channel metadata change",
@@ -34220,7 +34227,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "execute_channel_metadata_change",
     {
       annotations: EDIT_ANNOTATIONS,
-      description: "Apply one exact reviewed partial Discord channel metadata, forum-default, named tag requirement/search policy, or voice-setting change only after a fresh matching keyed plan and signed interactive approval. Selected forum/media defaults repeat full review after pending audit and recheck exact receipt ownership immediately before dispatch; response or readback mismatch is uncertain. Reserves a one-shot key, records pending content-free evidence, performs one non-retried PATCH, validates the complete response, and performs one fresh complete GET readback. Never deletes, moves, reorders, converts, replaces overwrites or forum tags, mutates threads, retries, or rolls back.",
+      description: "Apply one exact reviewed partial Discord channel metadata, forum-default, named tag requirement/search policy, or voice-setting change only after a fresh matching keyed plan and signed interactive approval. Selected forum/media defaults repeat full review after pending audit and recheck exact receipt ownership immediately before dispatch; response or readback mismatch is uncertain. Reserves a one-shot key, records pending content-free evidence, performs one non-retried PATCH, validates the complete response, and performs one fresh complete GET readback. Never deletes, moves, reorders, converts, replaces overwrites or forum tags, mutates threads, retries, or rolls back. To execute an earlier review from plan_channel_metadata_change, pass the same request and its digest.",
       inputSchema: channelMetadataExecuteInputSchema,
       outputSchema: toolOutputSchema,
       title: "Execute reviewed Discord channel metadata change",
@@ -34366,7 +34373,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "plan_voice_channel_status_change",
     {
       annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
-      description: "Prepare a process-bound keyed plan to set or clear the transient status of one exact separately allowlisted ordinary Discord voice channel. Verifies pinned identity, exact guild and channel metadata, complete member, role, overwrite, VIEW_CHANNEL and SET_VOICE_CHANNEL_STATUS evidence, conditional MANAGE_CHANNELS authority based on the bot's current connection, and a fresh exact-channel Gateway status projection without writing or persisting Discord text.",
+      description: "Prepare a process-bound keyed plan to set or clear the transient status of one exact separately allowlisted ordinary Discord voice channel. Verifies pinned identity, exact guild and channel metadata, complete member, role, overwrite, VIEW_CHANNEL and SET_VOICE_CHANNEL_STATUS evidence, conditional MANAGE_CHANNELS authority based on the bot's current connection, and a fresh exact-channel Gateway status projection without writing or persisting Discord text. After reviewing, pass the unchanged request and its digest to execute_voice_channel_status_change.",
       inputSchema: voiceChannelStatusPlanInputSchema,
       outputSchema: toolOutputSchema,
       title: "Plan Discord voice channel status change",
@@ -34390,7 +34397,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "execute_voice_channel_status_change",
     {
       annotations: EDIT_ANNOTATIONS,
-      description: "Set or clear one exact reviewed Discord voice channel status only after a fresh matching keyed plan and signed interactive approval. Reserves a one-shot key, records pending content-free evidence, sends one non-retried exact PUT, optionally observes one exact-channel settling event, then performs one authoritative fresh Gateway channel-info query. Never targets Stage channels, enumerates statuses, retries, rolls back, or persists status text.",
+      description: "Set or clear one exact reviewed Discord voice channel status only after a fresh matching keyed plan and signed interactive approval. Reserves a one-shot key, records pending content-free evidence, sends one non-retried exact PUT, optionally observes one exact-channel settling event, then performs one authoritative fresh Gateway channel-info query. Never targets Stage channels, enumerates statuses, retries, rolls back, or persists status text. To execute an earlier review from plan_voice_channel_status_change, pass the same request and its digest.",
       inputSchema: voiceChannelStatusExecuteInputSchema,
       outputSchema: toolOutputSchema,
       title: "Execute reviewed Discord voice channel status change",
@@ -34535,7 +34542,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "plan_forum_tag_change",
     {
       annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
-      description: "Prepare a process-bound keyed plan to create one forum tag, update one exact tag's name, moderation state, Unicode emoji, or eligible custom emoji, reorder the complete existing ID set, or delete one exact tag in a separately allowlisted Discord forum or media channel. Binds the complete ordered tag inventory, flags, overwrites, guild, member, roles, VIEW_CHANNEL, and MANAGE_CHANNELS evidence without writing or persisting tag text. Existing custom emoji IDs are preserved; new customEmojiId selections bind complete same-guild availability, bot role eligibility, and managed state into fresh review. Managed selections use the same eligibility proof and grant no asset-editing authority.",
+      description: "Prepare a process-bound keyed plan to create one forum tag, update one exact tag's name, moderation state, Unicode emoji, or eligible custom emoji, reorder the complete existing ID set, or delete one exact tag in a separately allowlisted Discord forum or media channel. Binds the complete ordered tag inventory, flags, overwrites, guild, member, roles, VIEW_CHANNEL, and MANAGE_CHANNELS evidence without writing or persisting tag text. Existing custom emoji IDs are preserved; new customEmojiId selections bind complete same-guild availability, bot role eligibility, and managed state into fresh review. Managed selections use the same eligibility proof and grant no asset-editing authority. After reviewing, pass the unchanged request and its digest to execute_forum_tag_change.",
       inputSchema: forumTagPlanInputSchema,
       outputSchema: toolOutputSchema,
       title: "Plan exact Discord forum-tag change",
@@ -34559,7 +34566,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "execute_forum_tag_change",
     {
       annotations: NON_IDEMPOTENT_DESTRUCTIVE_ANNOTATIONS,
-      description: "Execute one reviewed exact Discord forum-tag create, metadata update, or deletion only after a fresh matching keyed plan and signed interactive approval. Reserves a one-shot key, records pending content-free evidence, sends one non-retried full available_tags PATCH, validates the exact ordered response, and performs one fresh exact readback. Custom emoji selection requires exact same-guild eligibility review. Reordering preserves complete tag metadata and accepts only a permutation of exact existing IDs. Never accepts fuzzy names, raw replacement, retries, or rollback.",
+      description: "Execute one reviewed exact Discord forum-tag create, metadata update, or deletion only after a fresh matching keyed plan and signed interactive approval. Reserves a one-shot key, records pending content-free evidence, sends one non-retried full available_tags PATCH, validates the exact ordered response, and performs one fresh exact readback. Custom emoji selection requires exact same-guild eligibility review. Reordering preserves complete tag metadata and accepts only a permutation of exact existing IDs. Never accepts fuzzy names, raw replacement, retries, or rollback. To execute an earlier review from plan_forum_tag_change, pass the same request and its digest.",
       inputSchema: forumTagExecuteInputSchema,
       outputSchema: toolOutputSchema,
       title: "Execute reviewed Discord forum-tag change",
@@ -34701,7 +34708,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "plan_channel_permission_overwrite",
     {
       annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
-      description: "Prepare a process-bound keyed plan to update named channel-scoped permission states or explicitly delete one exact role or member overwrite in a separately allowlisted direct guild channel. Preserves unspecified known bits, blocks ambiguous unknown-bit updates and connector lockout, and reports target access plus parent synchronization impact without writing or persisting Discord content.",
+      description: "Prepare a process-bound keyed plan to update named channel-scoped permission states or explicitly delete one exact role or member overwrite in a separately allowlisted direct guild channel. Preserves unspecified known bits, blocks ambiguous unknown-bit updates and connector lockout, and reports target access plus parent synchronization impact without writing or persisting Discord content. After reviewing, pass the unchanged request and its digest to execute_channel_permission_overwrite.",
       inputSchema: channelPermissionOverwritePlanInputSchema,
       outputSchema: toolOutputSchema,
       title: "Plan Discord channel permission change",
@@ -34725,7 +34732,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "execute_channel_permission_overwrite",
     {
       annotations: DESTRUCTIVE_ANNOTATIONS,
-      description: "Apply one exact Discord role or member channel permission-overwrite change only after a fresh matching keyed plan and signed interactive approval. Reserves a one-shot key, records pending content-free evidence, performs one non-retried PUT or DELETE, and reads back the complete overwrite set. No raw bitfield, bulk reset, copy, sync, or thread-mutation input is accepted.",
+      description: "Apply one exact Discord role or member channel permission-overwrite change only after a fresh matching keyed plan and signed interactive approval. Reserves a one-shot key, records pending content-free evidence, performs one non-retried PUT or DELETE, and reads back the complete overwrite set. No raw bitfield, bulk reset, copy, sync, or thread-mutation input is accepted. To execute an earlier review from plan_channel_permission_overwrite, pass the same request and its digest.",
       inputSchema: channelPermissionOverwriteExecuteInputSchema,
       outputSchema: toolOutputSchema,
       title: "Execute reviewed Discord channel permission change",
@@ -34872,7 +34879,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "plan_channel_permission_sync",
     {
       annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
-      description: "Prepare a process-bound keyed plan to replace one separately allowlisted direct child channel's complete permission-overwrite set with its exact parent category set. Requires literal replacement, future-propagation, and quiescence acknowledgments; verifies complete child, parent, guild, bot-member, and role evidence; rejects protected changed members, unknown or non-channel bits, incomplete authority, and connector lockout; and reports every changed structural overwrite without fetching member profiles, writing, or persisting Discord content.",
+      description: "Prepare a process-bound keyed plan to replace one separately allowlisted direct child channel's complete permission-overwrite set with its exact parent category set. Requires literal replacement, future-propagation, and quiescence acknowledgments; verifies complete child, parent, guild, bot-member, and role evidence; rejects protected changed members, unknown or non-channel bits, incomplete authority, and connector lockout; and reports every changed structural overwrite without fetching member profiles, writing, or persisting Discord content. After reviewing, pass the unchanged request and its digest to execute_channel_permission_sync.",
       inputSchema: channelPermissionSyncPlanInputSchema,
       outputSchema: toolOutputSchema,
       title: "Plan Discord parent-category permission sync",
@@ -34896,7 +34903,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "execute_channel_permission_sync",
     {
       annotations: DESTRUCTIVE_ANNOTATIONS,
-      description: "Synchronize one exact direct child channel to its exact parent category only after a fresh matching keyed plan and signed interactive approval. Coordinates both channel resources, reserves a one-shot key, records pending content-free evidence, performs one non-retried complete permission_overwrites PATCH, requires an exact response, and freshly verifies the child, parent, guild, bot member, roles, authority, and synchronized state. No arbitrary source, raw bitfield, category or thread target, retry, or rollback is accepted.",
+      description: "Synchronize one exact direct child channel to its exact parent category only after a fresh matching keyed plan and signed interactive approval. Coordinates both channel resources, reserves a one-shot key, records pending content-free evidence, performs one non-retried complete permission_overwrites PATCH, requires an exact response, and freshly verifies the child, parent, guild, bot member, roles, authority, and synchronized state. No arbitrary source, raw bitfield, category or thread target, retry, or rollback is accepted. To execute an earlier review from plan_channel_permission_sync, pass the same request and its digest.",
       inputSchema: channelPermissionSyncExecuteInputSchema,
       outputSchema: toolOutputSchema,
       title: "Execute reviewed Discord permission sync",
@@ -35041,7 +35048,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "plan_channel_creation",
     {
       annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
-      description: "Prepare a process-bound keyed plan for one additive Discord category, text, forum, voice, Stage, announcement, or media channel in an exact allowlisted guild. Verifies pinned bot identity, guild and optional parent permissions, visible logical-name collisions, type-specific settings, and visible capacity without writing or persisting Discord content. Optional initial raw position requires complete Gateway topology and unchanged-survivor proof; no visual rank is guaranteed. Optional initialOverwrites selects separately scoped named permissions, explicit parent-policy preservation or replacement, and a restricted-VIEW preset with full audience limitations and complete topology/readback proof.",
+      description: "Prepare a process-bound keyed plan for one additive Discord category, text, forum, voice, Stage, announcement, or media channel in an exact allowlisted guild. Verifies pinned bot identity, guild and optional parent permissions, visible logical-name collisions, type-specific settings, and visible capacity without writing or persisting Discord content. Optional initial raw position requires complete Gateway topology and unchanged-survivor proof; no visual rank is guaranteed. Optional initialOverwrites selects separately scoped named permissions, explicit parent-policy preservation or replacement, and a restricted-VIEW preset with full audience limitations and complete topology/readback proof. After reviewing, pass the unchanged request and its digest to execute_channel_creation.",
       inputSchema: channelCreationPlanInputSchema,
       outputSchema: toolOutputSchema,
       title: "Plan additive Discord channel creation",
@@ -35065,7 +35072,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "execute_channel_creation",
     {
       annotations: WRITE_ANNOTATIONS,
-      description: "Create one reviewed additive Discord category, text, forum, voice, Stage, announcement, or media channel after a fresh matching plan, signed interactive approval, a unique one-shot operation-key reservation, pending content-free audit records, and exact post-write readback. Selected initial raw position requires full post-pending review, exact response/GET agreement and a newer complete layout with unchanged survivor positions. Provider renumbering is uncertain; no repair reorder, retry or rollback is performed. Selected initialOverwrites sends one complete reviewed policy with the create request, checks fresh exact principal scope and guild permission subsets, and requires exact overwrite readback plus unchanged modeled visible survivors. No atomic visibility or exclusive human-audience guarantee.",
+      description: "Create one reviewed additive Discord category, text, forum, voice, Stage, announcement, or media channel after a fresh matching plan, signed interactive approval, a unique one-shot operation-key reservation, pending content-free audit records, and exact post-write readback. Selected initial raw position requires full post-pending review, exact response/GET agreement and a newer complete layout with unchanged survivor positions. Provider renumbering is uncertain; no repair reorder, retry or rollback is performed. Selected initialOverwrites sends one complete reviewed policy with the create request, checks fresh exact principal scope and guild permission subsets, and requires exact overwrite readback plus unchanged modeled visible survivors. No atomic visibility or exclusive human-audience guarantee. To execute an earlier review from plan_channel_creation, pass the same request and its digest.",
       inputSchema: channelCreationExecuteInputSchema,
       outputSchema: toolOutputSchema,
       title: "Execute reviewed Discord channel creation",
@@ -35210,7 +35217,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "plan_forum_post",
     {
       annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
-      description: "Prepare a process-bound keyed plan for one public post with text or bounded owned local files in one exact allowlisted Discord forum or media channel. File starters additionally require independent attachment scope, owned roots, aggregate byte limits and ATTACH_FILES. Verifies pinned application and bot identity, complete forum permission and overwrite evidence, exact available tag IDs, required and moderated tag rules, thread settings, notifications, and a unique one-shot operation key without writing or persisting Discord content.",
+      description: "Prepare a process-bound keyed plan for one public post with text or bounded owned local files in one exact allowlisted Discord forum or media channel. File starters additionally require independent attachment scope, owned roots, aggregate byte limits and ATTACH_FILES. Verifies pinned application and bot identity, complete forum permission and overwrite evidence, exact available tag IDs, required and moderated tag rules, thread settings, notifications, and a unique one-shot operation key without writing or persisting Discord content. After reviewing, pass the unchanged request and its digest to execute_forum_post.",
       inputSchema: forumPostPlanInputSchema,
       outputSchema: toolOutputSchema,
       title: "Plan reviewed Discord forum post",
@@ -35234,7 +35241,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "execute_forum_post",
     {
       annotations: NON_IDEMPOTENT_WRITE_ANNOTATIONS,
-      description: "Create one reviewed public Discord forum or media starter with text or bounded owned local files after a fresh matching plan, signed interactive approval, unique one-shot operation-key reservation, pending content-free audit records, a final matching plan after pending audit, one non-retried write, and matching response plus independent exact thread and message readback. Never edits, deletes, retries, or rolls back the post.",
+      description: "Create one reviewed public Discord forum or media starter with text or bounded owned local files after a fresh matching plan, signed interactive approval, unique one-shot operation-key reservation, pending content-free audit records, a final matching plan after pending audit, one non-retried write, and matching response plus independent exact thread and message readback. Never edits, deletes, retries, or rolls back the post. To execute an earlier review from plan_forum_post, pass the same request and its digest.",
       inputSchema: forumPostExecuteInputSchema,
       outputSchema: toolOutputSchema,
       title: "Execute reviewed Discord forum post",
@@ -35367,7 +35374,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "plan_thread_creation",
     {
       annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
-      description: "Prepare a process-bound keyed plan to create one message-anchored, standalone public, or standalone private Discord thread under one exact separately allowlisted parent. Verifies pinned application and bot identity, exact guild, parent, optional source message and existing-thread state, complete roles, overwrites, permissions, resolved settings, and a unique one-shot operation key without writing or persisting Discord content.",
+      description: "Prepare a process-bound keyed plan to create one message-anchored, standalone public, or standalone private Discord thread under one exact separately allowlisted parent. Verifies pinned application and bot identity, exact guild, parent, optional source message and existing-thread state, complete roles, overwrites, permissions, resolved settings, and a unique one-shot operation key without writing or persisting Discord content. After reviewing, pass the unchanged request and its digest to execute_thread_creation.",
       inputSchema: threadCreationPlanInputSchema,
       outputSchema: toolOutputSchema,
       title: "Plan reviewed Discord thread creation",
@@ -35394,7 +35401,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "execute_thread_creation",
     {
       annotations: NON_IDEMPOTENT_WRITE_ANNOTATIONS,
-      description: "Create one reviewed Discord thread only after a fresh matching plan and signed interactive approval. Reserves a unique one-shot operation key, records pending content-free activity, sends one non-retried POST through the shared anti-spam guard, and verifies the exact response and readback. Message-anchored ambiguity can recover only through its deterministic exact thread ID; standalone ambiguity remains blocked. Existing source threads are returned without a write or approval.",
+      description: "Create one reviewed Discord thread only after a fresh matching plan and signed interactive approval. Reserves a unique one-shot operation key, records pending content-free activity, sends one non-retried POST through the shared anti-spam guard, and verifies the exact response and readback. Message-anchored ambiguity can recover only through its deterministic exact thread ID; standalone ambiguity remains blocked. Existing source threads are returned without a write or approval. To execute an earlier review from plan_thread_creation, pass the same request and its digest.",
       inputSchema: threadCreationExecuteInputSchema,
       outputSchema: toolOutputSchema,
       title: "Execute reviewed Discord thread creation",
@@ -35544,7 +35551,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "compile_component_template",
     {
       annotations: READ_ONLY_LOCAL_ANNOTATIONS,
-      description: "Compile one typed bundled announcement, incident-status, poll-results, release-notes, or welcome-card template into the bounded static Components V2 layout DSL. Announcement and release-notes templates may add one normalized HTTPS link-only CTA; compilation does not grant its origin authority. Returns exact normalized components, link, mention, and notification review plus reviewed-workflow handoff guidance without contacting Discord, using the bot token for Discord access, granting authority, sending a message, or persisting content. Accepts no template source, arbitrary variable map, custom ID, callback, remote media, attachment, or raw Discord JSON.",
+      description: "Compile one typed bundled announcement, incident-status, poll-results, release-notes, or welcome-card template into the bounded static Components V2 layout DSL. Announcement and release-notes templates may add one normalized HTTPS link-only CTA; compilation does not grant its origin authority. Returns exact normalized components, link, mention, and notification review plus reviewed-workflow handoff guidance without contacting Discord, using the bot token for Discord access, granting authority, sending a message, or persisting content. Accepts no template source, arbitrary variable map, custom ID, callback, remote media, attachment, or raw Discord JSON. Use preview_component_layout for a caller-authored layout or plan_component_message to review publication of the compiled layout.",
       inputSchema: componentTemplateInputSchema,
       outputSchema: toolOutputSchema,
       title: "Compile safe Discord component template",
@@ -35593,7 +35600,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "preview_component_layout",
     {
       annotations: READ_ONLY_LOCAL_ANNOTATIONS,
-      description: "Validate and normalize one bounded Components V2 layout locally. Returns a deterministic outline, recursive counts, aggregate Unicode text length, exact normalized HTTPS link destinations and origins, explicit defaults, mention notification projection, and safety warnings without contacting Discord or persisting content. Supports Text Display, Separator, Container, callback-free link-row nodes, and managed request-row Buttons. A request Button creates only a private bounded broker request after publication and click-time scope checks; local preview grants no origin, ingress, write, or administration authority. Explicit layoutFormat:media adds Section/Thumbnail/Gallery/File nodes, disabled controls and symbolic upload/retain declarations without file I/O; file-only and gallery-only layouts are allowed. Empty authored alt text is rejected.",
+      description: "Validate and normalize one bounded Components V2 layout locally. Returns a deterministic outline, recursive counts, aggregate Unicode text length, exact normalized HTTPS link destinations and origins, explicit defaults, mention notification projection, and safety warnings without contacting Discord or persisting content. Supports Text Display, Separator, Container, callback-free link-row nodes, and managed request-row Buttons. A request Button creates only a private bounded broker request after publication and click-time scope checks; local preview grants no origin, ingress, write, or administration authority. Explicit layoutFormat:media adds Section/Thumbnail/Gallery/File nodes, disabled controls and symbolic upload/retain declarations without file I/O; file-only and gallery-only layouts are allowed. Empty authored alt text is rejected. Use compile_component_template to start from a bundled template. Use plan_component_message to review the real destination.",
       inputSchema: privateComponentMediaMcpInput(componentLayoutPreviewInputSchema),
       outputSchema: toolOutputSchema,
       title: "Preview Discord component layout",
@@ -35621,7 +35628,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "plan_component_message",
     {
       annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
-      description: "Prepare a process-bound keyed plan to create or edit one Components V2 message in an exact allowlisted interaction channel. Supports callback-free links and managed request Buttons. Request Buttons additionally require the exact native Interaction guild and channel scope plus a paired ready broker with a verified managed command; each click can create only a private bounded request for an exact allowlisted user. Requires confirmed Message Content intent and every link button's exact canonical HTTPS origin in scopes.componentLinkOrigins, then verifies exact application, bot, guild, active thread parent, private-thread membership, complete permissions, reply and notification policy, and an already-V2 bot-owned edit target without writing or persisting layout content. The plan binds ingress command identity and version, shows exact normalized URLs, and never fetches a destination or grants request Buttons mutation authority. Select layoutFormat:media for separately scoped HTTP(S) media, Section/Thumbnail/Gallery/File layouts and owned upload or retained attachment declarations. Review the complete final attachment list and exact acknowledgeRemovedAttachmentIds on edits. Media buttons require compatible completed-source-proof ingress; exact provider media fields and rendering remain unverified.",
+      description: "Preview creating or editing a Discord Components V2 message. Review the exact destination, normalized layout, allowed HTTPS link origins, owned media, and notification behavior. Managed request Buttons need separate ingress scope and open a private bounded request after publication. The planner does not fetch links, publish, or persist content. Use preview_component_layout for local layout validation. After reviewing, pass the unchanged request and its digest to execute_component_message.",
       inputSchema: privateComponentMediaMcpInput(componentMessagePlanInputSchema),
       outputSchema: toolOutputSchema,
       title: "Plan reviewed Discord component message",
@@ -35648,7 +35655,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "verify_component_message",
     {
       annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
-      description: "Verify one exact caller-retained Components V2 create or edit request against its content-free keyed operation receipt and the receipt-bound exact Discord message. Re-enforces every link button's exact configured origin and cryptographically validates every managed request Button against the application, bot, guild, channel, layout, and reviewed operation. Returns only operation status, exact IDs, hashes, timestamps, and fresh match state. It does not fetch a link, write, reserve an operation, append activity, consume the write limiter, persist or return component content, scan message history, or trust a caller-supplied message ID for create recovery. Explicit layoutFormat:media authenticates a completed source proof and complete attachment identity/description/placement metadata without reopening vanished upload files. Unproven states reveal no receipt metadata, and remote bytes or rendering are not attested.",
+      description: "Check an earlier execute_component_message operation with the original request and key. Resolves the exact Discord message from the authenticated receipt, checks link origins and managed Buttons, and compares the saved layout and attachment metadata. Does not reopen upload files, fetch links or bytes, scan message history, or return component content.",
       inputSchema: privateComponentMediaMcpInput(componentMessagePlanInputSchema),
       outputSchema: toolOutputSchema,
       title: "Verify Discord component message operation",
@@ -35675,7 +35682,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "execute_component_message",
     {
       annotations: NON_IDEMPOTENT_DESTRUCTIVE_ANNOTATIONS,
-      description: "Create or edit one reviewed Components V2 message after a fresh matching plan, exact link-origin and request-button ingress enforcement, and signed interactive approval. Managed request Buttons carry only bounded authenticated routing data; they expose no interaction token, raw callback, write authority, or administration path. Uses shared anti-spam limits, exact-target write coordination, a durable one-shot receipt, pending content-free audit record, one non-retried POST or PATCH, strict response validation, and exact GET readback. An exact notification-free edit no-op writes nothing and needs no approval. Explicit layoutFormat:media requires separate exact media origins and file authority, full retained/upload/removal intent and compact signed guild/request/plan review. One JSON or multipart mutation requires agreeing response and independent GET before durable completion proof; uploads and managed buttons always require a write.",
+      description: "Create or edit one reviewed Components V2 Discord message. Signed approval covers the layout, exact destination, link origins, owned media, and any managed request Buttons. The connector sends once and checks the resulting message. Use the request and digest from plan_component_message to apply an earlier review. Use verify_component_message to check a previous write against its receipt.",
       inputSchema: privateComponentMediaMcpInput(componentMessageExecuteInputSchema),
       outputSchema: toolOutputSchema,
       title: "Execute reviewed Discord component message",
@@ -35866,7 +35873,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "preview_embed_message",
     {
       annotations: READ_ONLY_LOCAL_ANNOTATIONS,
-      description: "Validate and normalize one bounded static rich-embed presentation locally. Returns exact normalized plain content and embeds, a deterministic outline, embed and field counts, aggregate Unicode length, serialized byte size, notification projection, and safety warnings without contacting Discord or persisting content. Plain-content HTTP URLs, embed URL and remote-asset fields, attachments, providers, and arbitrary embed types are unsupported; ordinary markdown links inside embed text are allowed but never fetched by the connector.",
+      description: "Validate and normalize one bounded static rich-embed presentation locally. Returns exact normalized plain content and embeds, a deterministic outline, embed and field counts, aggregate Unicode length, serialized byte size, notification projection, and safety warnings without contacting Discord or persisting content. Plain-content HTTP URLs, embed URL and remote-asset fields, attachments, providers, and arbitrary embed types are unsupported; ordinary markdown links inside embed text are allowed but never fetched by the connector. Use plan_embed_message for an exact destination, media URL review, or a timed embed.",
       inputSchema: embedMessagePreviewInputSchema,
       outputSchema: toolOutputSchema,
       title: "Preview static Discord embed message",
@@ -35894,7 +35901,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "plan_embed_message",
     {
       annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
-      description: "Prepare a process-bound keyed plan to create or fully replace one static, rich or explicitly timed-rich embed message in an exact separately allowlisted channel. Requires confirmed Message Content intent and verifies exact application, bot, guild, active thread parent, private-thread membership, complete VIEW_CHANNEL, READ_MESSAGE_HISTORY, EMBED_LINKS and send permissions, reply and notification policy, and an exact unpinned bot-owned default edit target without writing or persisting content. CREATE may explicitly select delivery silent with fixed SUPPRESS_NOTIFICATIONS=4096 and tts:false; no mention authority or actual client delivery guarantee is added. Rich requests explicitly select embedFormat:rich, separately allowlist every HTTP(S) origin, and review all six linked/media destinations. Rich EDIT preserves an omitted caption and clears an explicit empty caption; rich CREATE may compose silent delivery without granting notifications. Timed-rich selects timestampMode:execution-now per embed, shares one local preparation instant, always reviews edits as writes and verifies the stored concrete effect without resampling. Literal and omitted timestamp positions can coexist; no exact dispatch, provider-time or rendering guarantee is made.",
+      description: "Preview creating or editing a static, rich, or timed-rich Discord embed message. Review the exact destination, normalized layout, notification policy, and any individually allowlisted URL origins. A timed embed uses a symbolic execution-preparation timestamp. The plan sends nothing and cannot prove remote media bytes or rendering. Use preview_embed_message for local validation of a static draft. After reviewing, pass the unchanged request and its digest to execute_embed_message.",
       inputSchema: guildRuntimePrivateEmbedMcpInput(embedMessagePlanInputSchema),
       outputSchema: toolOutputSchema,
       title: "Plan reviewed Discord embed message",
@@ -35926,7 +35933,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "verify_embed_message",
     {
       annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
-      description: "Verify one exact caller-retained static, rich or explicitly timed-rich embed-message create or edit request against its content-free keyed operation receipt and receipt-bound exact Discord message. Returns only operation status, exact IDs, hashes, timestamps, and fresh match state. It does not write, reserve an operation, append activity, consume the limiter, persist or return content, scan history, or trust a caller-supplied message ID for create recovery. Selected silent creates additionally require exact 4096/TTS-false readback and a matching completed receipt. Rich requests explicitly select embedFormat:rich, separately allowlist every HTTP(S) origin, and review all six linked/media destinations. Rich EDIT preserves an omitted caption and clears an explicit empty caption; rich CREATE may compose silent delivery without granting notifications. Timed-rich selects timestampMode:execution-now per embed, shares one local preparation instant, always reviews edits as writes and verifies the stored concrete effect without resampling. Literal and omitted timestamp positions can coexist; no exact dispatch, provider-time or rendering guarantee is made.",
+      description: "Check an earlier execute_embed_message operation with the same request and operation key. The receipt supplies the exact message and any concrete timed-embed timestamp. Compares live state and selected silent-delivery flags without resampling time, scanning history, or returning message content. Discord client rendering and remote media bytes remain unverified.",
       inputSchema: guildRuntimePrivateEmbedMcpInput(embedMessagePlanInputSchema),
       outputSchema: toolOutputSchema,
       title: "Verify Discord embed message operation",
@@ -35958,7 +35965,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "execute_embed_message",
     {
       annotations: NON_IDEMPOTENT_DESTRUCTIVE_ANNOTATIONS,
-      description: "Create or fully replace one reviewed static, rich or explicitly timed-rich embed message after a fresh matching plan and signed interactive approval. Uses shared anti-spam limits, exact-target write coordination, a durable one-shot request-bound receipt, pending content-free activity, one non-retried POST or PATCH, strict response validation, and exact GET readback. An exact notification-free edit no-op writes nothing and needs no approval. Explicit silent CREATE always writes after compact signed review of fixed notification suppression; it grants no mention authority and makes no actual client delivery guarantee. Rich requests explicitly select embedFormat:rich, separately allowlist every HTTP(S) origin, and review all six linked/media destinations. Rich EDIT preserves an omitted caption and clears an explicit empty caption; rich CREATE may compose silent delivery without granting notifications. Timed-rich selects timestampMode:execution-now per embed, shares one local preparation instant, always reviews edits as writes and verifies the stored concrete effect without resampling. Literal and omitted timestamp positions can coexist; no exact dispatch, provider-time or rendering guarantee is made.",
+      description: "Publish or replace one reviewed Discord message with static, rich, or timed-rich embeds. Signed confirmation binds the exact destination, content, selected delivery, and any linked or media destinations. The connector reserves the operation once and verifies readback. A timed embed uses a single clock sample during execution preparation. Use verify_embed_message to check a previous publication against its receipt. To execute an earlier review from plan_embed_message, pass the same request and its digest.",
       inputSchema: guildRuntimePrivateEmbedMcpInput(embedMessageExecuteInputSchema),
       outputSchema: toolOutputSchema,
       title: "Execute reviewed Discord embed message",
@@ -36180,7 +36187,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "plan_message_attachment_edit",
     {
       annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
-      description: "Review the complete desired attachment set of one exact bot-owned ordinary guild message. Retain authenticated attachment IDs, remove excluded IDs, and optionally add owned local files or replace the caption. Requires separate edit capability and exact channel scope. Reads complete own-message content transiently, proves permission before file reads, preserves pinned state and suppresses new notifications. Select presentation to preserve, replace, or clear eligible authored embeds, with separately scoped embed authority and exact inline upload bindings. Remote files remain unsupported.",
+      description: "Review the complete desired attachment set of one exact bot-owned ordinary guild message. Retain authenticated attachment IDs, remove excluded IDs, and optionally add owned local files or replace the caption. Requires separate edit capability and exact channel scope. Reads complete own-message content transiently, proves permission before file reads, preserves pinned state and suppresses new notifications. Select presentation to preserve, replace, or clear eligible authored embeds, with separately scoped embed authority and exact inline upload bindings. Remote files remain unsupported. After reviewing, pass the unchanged request and its digest to execute_message_attachment_edit.",
       inputSchema: messageAttachmentEditPlanInputSchema,
       outputSchema: messageAttachmentEditMcpPlanOutputSchema,
       title: "Plan reviewed Discord message attachment edit",
@@ -36196,7 +36203,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "execute_message_attachment_edit",
     {
       annotations: NON_IDEMPOTENT_DESTRUCTIVE_ANNOTATIONS,
-      description: "Apply one complete reviewed attachment-set edit after signed exact-intent approval, fresh authority/message/file proofs, durable one-shot reservation and pending content-free audit. Sends one non-retried PATCH and requires matching immediate and independent attachment and selected embed readback. A genuine no-op creates no write records. Uncertain outcomes quarantine enrolled reviewed writers; legacy plaintext edits and external writers remain outside coordination. No rollback, remote byte certification or automatic reupload.",
+      description: "Apply one complete reviewed attachment-set edit after signed exact-intent approval, fresh authority/message/file proofs, durable one-shot reservation and pending content-free audit. Sends one non-retried PATCH and requires matching immediate and independent attachment and selected embed readback. A genuine no-op creates no write records. Uncertain outcomes quarantine enrolled reviewed writers; legacy plaintext edits and external writers remain outside coordination. No rollback, remote byte certification or automatic reupload. To execute an earlier review from plan_message_attachment_edit, pass the same request and its digest.",
       inputSchema: messageAttachmentEditExecuteInputSchema,
       outputSchema: messageAttachmentEditMcpExecuteOutputSchema,
       title: "Execute reviewed Discord message attachment edit",
@@ -36264,7 +36271,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "plan_attachment_message",
     {
       annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
-      description: "Prepare a keyed plan for publishing local files to one exact allowlisted channel. Choose legacy filePath or a strict files collection sharing the configured byte ceiling. The collection branch proves permissions before owned-file reads, binds the ordered manifest, optional authored embeds, inline upload bindings, exact plaintext, and optional exact reply and user notifications. File and message content remain transient.",
+      description: "Prepare a keyed plan for publishing local files to one exact allowlisted channel. Choose legacy filePath or a strict files collection sharing the configured byte ceiling. The collection branch proves permissions before owned-file reads, binds the ordered manifest, optional authored embeds, inline upload bindings, exact plaintext, and optional exact reply and user notifications. File and message content remain transient. After reviewing, pass the unchanged request and its digest to execute_attachment_message.",
       inputSchema: attachmentMessagePlanInputSchema,
       outputSchema: toolOutputSchema,
       title: "Plan reviewed Discord attachment message",
@@ -36289,7 +36296,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "execute_attachment_message",
     {
       annotations: NON_IDEMPOTENT_WRITE_ANNOTATIONS,
-      description: "Publish reviewed local files after signed interactive approval, shared anti-spam guards, one-shot reservation and pending content-free audit. The files collection repeats identity, permission and byte proofs after audit, makes one non-retried multipart POST, and requires exact attachment and authored embed readback. Never accepts remote files or base64, retries, rolls back, or returns attachment URLs.",
+      description: "Publish reviewed local files after signed interactive approval, shared anti-spam guards, one-shot reservation and pending content-free audit. The files collection repeats identity, permission and byte proofs after audit, makes one non-retried multipart POST, and requires exact attachment and authored embed readback. Never accepts remote files or base64, retries, rolls back, or returns attachment URLs. To execute an earlier review from plan_attachment_message, pass the same request and its digest.",
       inputSchema: attachmentMessageExecuteInputSchema,
       outputSchema: toolOutputSchema,
       title: "Execute reviewed Discord attachment message",
@@ -36429,7 +36436,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
 
   trackCanonicalTool("preview_guild_layout", () => server.registerTool("preview_guild_layout", {
     annotations: READ_ONLY_LOCAL_ANNOTATIONS,
-    description: "Render a complete selected retained-template or typed blueprint layout as an inert Markdown sidebar, role-colour table and per-role view/write or connect baseline. Explicitly identify the analysis everyone role or supply a hypothetical blueprint everyone baseline; missing evidence and unresolved future/adopted state stay unknown. Role columns model everyone plus one role, exclude counted member overrides and never prove actual member availability or Stage speaking. Full existing blueprint admission and fresh downstream review remain separate. No Discord, file access, persistence, scope grant or approval.",
+    description: "Render a complete selected retained-template or typed blueprint layout as an inert Markdown sidebar, role-colour table and per-role view/write or connect baseline. Explicitly identify the analysis everyone role or supply a hypothetical blueprint everyone baseline; missing evidence and unresolved future/adopted state stay unknown. Role columns model everyone plus one role, exclude counted member overrides and never prove actual member availability or Stage speaking. Full existing blueprint admission and fresh downstream review remain separate. No Discord, file access, persistence, scope grant or approval. Use this for a human-readable layout and modeled access preview. Use preview_guild_blueprint to inspect the proposed write sequence.",
     inputSchema: {
       "~standard": {
         version: 1 as const,
@@ -36470,7 +36477,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
 
   trackCanonicalTool("compile_guild_template_projection", () => server.registerTool("compile_guild_template_projection", {
     annotations: READ_ONLY_LOCAL_ANNOTATIONS,
-    description: "Compile explicitly selected retained template resources into a supported scaffold or genuine-phase blueprint request. Requires explicit new access intent and admission of real target defaults before ready output. Preserves exact selected parent topology, reports omissions and blockers, and discloses planner-owned execution order. This local compiler performs no source lookup, identity check, file access, write, persistence, scope grant or approval. Unsupported private permissions and channel kinds remain gaps; every emitted request needs fresh downstream planning and review.",
+    description: "Compile explicitly selected retained template resources into a supported scaffold or genuine-phase blueprint request. Requires explicit new access intent and admission of real target defaults before ready output. Preserves exact selected parent topology, reports omissions and blockers, and discloses planner-owned execution order. This local compiler performs no source lookup, identity check, file access, write, persistence, scope grant or approval. Unsupported private permissions and channel kinds remain gaps; every emitted request needs fresh downstream planning and review. Pass ready output to plan_guild_scaffold or plan_guild_blueprint according to the emitted request kind.",
     inputSchema: {
       "~standard": {
         version: 1 as const,
@@ -36499,7 +36506,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "compile_guild_blueprint_starter",
     {
       annotations: READ_ONLY_LOCAL_ANNOTATIONS,
-      description: "Compile one bundled community, creator, project, or support starter into a strict caller-retained plan_guild_blueprint request. The deterministic public-only layouts contain compact categories, text channels, forums, symbolic same-parent category and child ordering, conservative named guild settings, and an optional sparse guild name. They create no role or private area, grant no permission, never request Administrator, and make no read-only claim. Ordering converges only after exact scaffold IDs are proven and never acknowledges reparenting; the result identifies exact permission-overwrite hardening that may be added after exact IDs are known. Compilation validates through the production blueprint contract without contacting Discord, reading a token, granting policy, reserving an operation key, planning or executing a write, importing a remote source, accepting arbitrary variables, or persisting content.",
+      description: "Compile one bundled community, creator, project, or support starter into a strict caller-retained plan_guild_blueprint request. The deterministic public-only layouts contain compact categories, text channels, forums, symbolic same-parent category and child ordering, conservative named guild settings, and an optional sparse guild name. They create no role or private area, grant no permission, never request Administrator, and make no read-only claim. Ordering converges only after exact scaffold IDs are proven and never acknowledges reparenting; the result identifies exact permission-overwrite hardening that may be added after exact IDs are known. Compilation validates through the production blueprint contract without contacting Discord, reading a token, granting policy, reserving an operation key, planning or executing a write, importing a remote source, accepting arbitrary variables, or persisting content. Use compile_guild_template_projection when starting with selected resources from your own retained snapshot.",
       inputSchema: guildBlueprintStarterInputSchema,
       outputSchema: toolOutputSchema,
       title: "Compile safe Discord guild blueprint starter",
@@ -36557,7 +36564,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "preview_guild_blueprint",
     {
       annotations: READ_ONLY_LOCAL_ANNOTATIONS,
-      description: "Validate and normalize one complete caller-retained Discord guild-blueprint manifest, then expose its full fixed-order intent sequence, direct dependencies, exact and scaffold references, and possible write-stage vocabulary without contacting Discord. The response removes the raw master operation key, persists nothing, grants no policy or write authority, and never invents future Discord IDs or state. Its request digest is comparison-only, not an executable plan digest or approval. Pass the unchanged manifest separately to plan_guild_blueprint for fresh live assessment, complete permission evidence, and at most one executable frontier.",
+      description: "Validate and normalize one complete caller-retained Discord guild-blueprint manifest, then expose its full fixed-order intent sequence, direct dependencies, exact and scaffold references, and possible write-stage vocabulary without contacting Discord. The response removes the raw master operation key, persists nothing, grants no policy or write authority, and never invents future Discord IDs or state. Its request digest is comparison-only, not an executable plan digest or approval. Pass the unchanged manifest separately to plan_guild_blueprint for fresh live assessment, complete permission evidence, and at most one executable frontier. Use preview_guild_layout when you need a sidebar or a per-role view of proposed channel access.",
       inputSchema: guildBlueprintPlanInputSchema,
       outputSchema: toolOutputSchema,
       title: "Preview complete Discord guild blueprint locally",
@@ -36577,7 +36584,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "capture_guild_blueprint",
     {
       annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
-      description: "Capture two matching live passes of the Discord guild state representable inside the configured policy and visibility boundaries by the caller-retained guild-blueprint contract. A stable planner-ready result includes a short-lived process-bound signed recovery binding for every represented role and channel; each binds verified application, bot, guild, exact resource and captured target state, the complete capture digest, and applicable omission codes. Capture does not infer or add existing-role configuration, role-order, channel-metadata, channel-order, or permission-overwrite convergence phases; author those with reviewed exact IDs or proven scaffold references and their standalone policy. Blocked or changed captures return no binding. Returns stable codes for unsupported roles, channels, ordering, permission overwrites, forum settings, trusted Community routing, complete exact-ID AutoMod policy, exact-bound references, unknown evidence, and capacity limits. Reads no messages, member directories or non-bot member profiles, webhooks, invites, attachments, embeds, components, AutoMod execution events, or audit logs, and persists no snapshot, attestation, policy content, operation, or activity record. Community evidence uses only the connector member required for complete permissions and omits all profile fields. A capture is a lossy authoring and same-guild recovery aid, not an atomic or complete backup, lossless restore, message recovery, original-ID restoration, cross-guild migration, automatic rollback, or proof of caller retention; review every omission and retain the returned artifact yourself.",
+      description: "Capture the supported state of one Discord guild as a caller-retained blueprint snapshot. Requires two matching live reads. Policy or Discord visibility can omit resources, so check coverage before reuse. This read never writes or stores Discord content. Use preview_guild_layout to inspect a retained snapshot or verify_guild_blueprint to check an earlier execution.",
       inputSchema: guildBlueprintCaptureInputSchema,
       outputSchema: toolOutputSchema,
       title: "Capture caller-retained Discord guild blueprint",
@@ -36605,7 +36612,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "plan_guild_blueprint",
     {
       annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
-      description: "Plan the next live step of a saved guild blueprint. Review the plan or blocker, then pass the same blueprint, operation key, and reviewed digest to execute_guild_blueprint. Plan again after each applied step. Use preview_guild_blueprint for offline validation and plan_guild_scaffold for additive structure alone. Each live step uses its own scope and permission checks. GuildControl resolves existing targets by exact ID, preserves channel overwrites when moving channels, and keeps the manifest transient.",
+      description: "Plan the next live step of a saved guild blueprint. Review the plan or blocker, then pass the same blueprint, operation key, and reviewed digest to execute_guild_blueprint. Plan again after each applied step. Use preview_guild_blueprint for offline validation and plan_guild_scaffold for additive structure alone. Each live step uses its own scope and permission checks. GuildControl resolves existing targets by exact ID, preserves channel overwrites when moving channels, and keeps the manifest transient. Use verify_guild_blueprint to inspect what an earlier execution already proved.",
       inputSchema: guildBlueprintPlanInputSchema,
       outputSchema: toolOutputSchema,
       title: "Plan Discord guild blueprint frontier",
@@ -36637,7 +36644,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "execute_guild_blueprint",
     {
       annotations: DESTRUCTIVE_ANNOTATIONS,
-      description: "Execute exactly one fresh reviewed frontier of a caller-retained Discord guild blueprint after signed interactive approval when a write is required. Signed state contains only request and aggregate plan digests. The coordinator derives phase-, exact-target-, role-adjacency-, channel-adjacency-, overwrite-target-, AutoMod-rule-stage-, or publication-key-separated operation keys and delegates to the existing scaffold, role-configuration, role-ordering, channel-metadata, channel-ordering, channel-permission-overwrite, profile, settings, Community, Welcome Screen, onboarding, AutoMod, or component-message executor, preserving every domain reservation, pending audit, limiter, non-retry, readback, conflict, and uncertainty-quarantine invariant. A content-free channel-ordering, Community, AutoMod, or publication blocker returns without elicitation or a write. Plan again before any later phase.",
+      description: "Execute exactly one fresh reviewed frontier of a caller-retained Discord guild blueprint after signed interactive approval when a write is required. Signed state contains only request and aggregate plan digests. The coordinator derives phase-, exact-target-, role-adjacency-, channel-adjacency-, overwrite-target-, AutoMod-rule-stage-, or publication-key-separated operation keys and delegates to the existing scaffold, role-configuration, role-ordering, channel-metadata, channel-ordering, channel-permission-overwrite, profile, settings, Community, Welcome Screen, onboarding, AutoMod, or component-message executor, preserving every domain reservation, pending audit, limiter, non-retry, readback, conflict, and uncertainty-quarantine invariant. A content-free channel-ordering, Community, AutoMod, or publication blocker returns without elicitation or a write. Plan again before any later phase. Use verify_guild_blueprint to check the completed phases before preparing a new frontier. To execute an earlier review from plan_guild_blueprint, pass the same request and its digest.",
       inputSchema: guildBlueprintExecuteInputSchema,
       outputSchema: toolOutputSchema,
       title: "Execute reviewed Discord guild blueprint frontier",
@@ -36779,7 +36786,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "verify_guild_blueprint",
     {
       annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
-      description: "Verify one exact caller-retained Discord guild blueprint against fresh live domain plans, content-free durable receipts, exact receipt-bound AutoMod rules, and exact receipt-bound publication reads. Returns identities, hashes, phase states, exact hierarchy and channel-order target and anchor IDs, exact resources, AutoMod rule IDs, and publication message IDs without blueprint, AutoMod, or publication keys, fixed blocker codes, and a fresh aggregate digest. It does not write, reserve an operation, scan message history, persist the manifest, or return AutoMod policy, component content, notification IDs, guild names, channel names, role names, topics, descriptions, permissions, or audit reasons.",
+      description: "Verify one exact caller-retained Discord guild blueprint against fresh live domain plans, content-free durable receipts, exact receipt-bound AutoMod rules, and exact receipt-bound publication reads. Returns identities, hashes, phase states, exact hierarchy and channel-order target and anchor IDs, exact resources, AutoMod rule IDs, and publication message IDs without blueprint, AutoMod, or publication keys, fixed blocker codes, and a fresh aggregate digest. It does not write, reserve an operation, scan message history, persist the manifest, or return AutoMod policy, component content, notification IDs, guild names, channel names, role names, topics, descriptions, permissions, or audit reasons. Use the same manifest and master operation key used for execution. Use plan_guild_blueprint to find the next eligible write phase.",
       inputSchema: guildBlueprintPlanInputSchema,
       outputSchema: toolOutputSchema,
       title: "Verify Discord guild blueprint completion",
@@ -36803,7 +36810,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "plan_guild_change_set",
     {
       annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
-      description: "Preview moving one text channel above or below an anchor and changing one role's channel access in a single reviewed sequence. The plan shows placement, permission synchronization, intermediate access, and any completed steps. Pass the same request and reviewed digest to execute_guild_change_set after review. Use plan_channel_move_sync to copy the destination category's full permission policy.",
+      description: "Preview moving one text channel above or below an anchor and changing one role's channel access in a single reviewed sequence. The plan shows placement, permission synchronization, intermediate access, and any completed steps. Pass the same request and reviewed digest to execute_guild_change_set after review. Use plan_channel_move_sync to copy the destination category's full permission policy. Use plan_channel_move_sync for just a move that copies the destination category overwrites.",
       inputSchema: guildChangeSetPlanInputSchema,
       outputSchema: toolOutputSchema,
       title: "Plan channel placement and role access",
@@ -36818,7 +36825,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "execute_guild_change_set",
     {
       annotations: NON_IDEMPOTENT_DESTRUCTIVE_ANNOTATIONS,
-      description: "Execute the signed placement and access sequence after fresh review. Denies precede relocation and allows follow verified placement. A partial state can persist. Replan with the same request and operation key to inspect progress.",
+      description: "Execute the signed placement and access sequence after fresh review. Denies precede relocation and allows follow verified placement. A partial state can persist. Replan with the same request and operation key to inspect progress. To execute an earlier review from plan_guild_change_set, pass the same request and its digest.",
       inputSchema: guildChangeSetExecuteInputSchema,
       outputSchema: toolOutputSchema,
       title: "Execute reviewed channel placement and role access",
@@ -36882,7 +36889,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "plan_guild_scaffold",
     {
       annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
-      description: "Preview the roles, categories, text channels, and forum channels to create in one guild. Checks permissions, capacity, naming collisions, and parent dependencies. Review the proposed steps before execute_guild_scaffold. Planning creates nothing.",
+      description: "Preview the roles, categories, text channels, and forum channels to create in one guild. Checks permissions, capacity, naming collisions, and parent dependencies. Review the proposed steps before execute_guild_scaffold. Planning creates nothing. When a category is created, call this planner again before any child channel can be created.",
       inputSchema: guildScaffoldPlanInputSchema,
       outputSchema: toolOutputSchema,
       title: "Plan additive Discord guild scaffold",
@@ -36906,7 +36913,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "execute_guild_scaffold",
     {
       annotations: WRITE_ANNOTATIONS,
-      description: "Create the roles and channels ready in a reviewed guild scaffold after signed approval. Each step runs once and records a verified checkpoint. Creating a category pauses the workflow before its children. To resume, keep the request and operation key and omit the stale plan digest for fresh review. Use verify_guild_scaffold to inspect progress.",
+      description: "Create the roles and channels ready in a reviewed guild scaffold after signed approval. Each step runs once and records a verified checkpoint. Creating a category pauses the workflow before its children. To resume, keep the request and operation key and omit the stale plan digest for fresh review. Use verify_guild_scaffold to inspect progress. Use verify_guild_scaffold to inspect checkpointed progress without creating more resources. To execute an earlier review from plan_guild_scaffold, pass the same request and its digest.",
       inputSchema: guildScaffoldExecuteInputSchema,
       outputSchema: toolOutputSchema,
       title: "Execute reviewed Discord guild scaffold",
@@ -37051,7 +37058,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "verify_guild_scaffold",
     {
       annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
-      description: "Check what a guild scaffold actually created. Supply the original request and operation key to compare live roles and channels with saved checkpoints. Returns step states and exact resource IDs. Verification never resumes a paused operation.",
+      description: "Check what a guild scaffold actually created. Supply the original request and operation key to compare live roles and channels with saved checkpoints. Returns step states and exact resource IDs. Verification never resumes a paused operation. Use plan_guild_scaffold to review eligible next steps after verification, including after a parent category was created.",
       inputSchema: guildScaffoldPlanInputSchema,
       outputSchema: toolOutputSchema,
       title: "Verify Discord guild scaffold completion",
@@ -37075,7 +37082,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "plan_member_nickname_change",
     {
       annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
-      description: "Prepare a process-bound keyed plan for changing or clearing one exact Discord guild nickname. The safe default uses the narrow current-member route for the connector bot; a second gate permits another exact member only after protected-user, owner, pending-member, administrator, MANAGE_NICKNAMES, and strict hierarchy checks. Verifies pinned identities plus complete guild, member, role, permission, and current-nickname evidence without writing or persisting names, reasons, or raw operation keys.",
+      description: "Prepare a process-bound keyed plan for changing or clearing one exact Discord guild nickname. The safe default uses the narrow current-member route for the connector bot; a second gate permits another exact member only after protected-user, owner, pending-member, administrator, MANAGE_NICKNAMES, and strict hierarchy checks. Verifies pinned identities plus complete guild, member, role, permission, and current-nickname evidence without writing or persisting names, reasons, or raw operation keys. After reviewing, pass the unchanged request and its digest to execute_member_nickname_change.",
       inputSchema: memberNicknamePlanInputSchema,
       outputSchema: toolOutputSchema,
       title: "Plan Discord member nickname change",
@@ -37099,7 +37106,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "execute_member_nickname_change",
     {
       annotations: DESTRUCTIVE_ANNOTATIONS,
-      description: "Execute one reviewed exact Discord guild nickname change or clear after a fresh matching complete-evidence plan, signed interactive approval, a unique one-shot operation-key reservation, pending content-free records, one non-retried PATCH through the narrow target-specific route, and exact member readback. Never transforms a nickname, retries, or rolls back.",
+      description: "Execute one reviewed exact Discord guild nickname change or clear after a fresh matching complete-evidence plan, signed interactive approval, a unique one-shot operation-key reservation, pending content-free records, one non-retried PATCH through the narrow target-specific route, and exact member readback. Never transforms a nickname, retries, or rolls back. To execute an earlier review from plan_member_nickname_change, pass the same request and its digest.",
       inputSchema: memberNicknameExecuteInputSchema,
       outputSchema: toolOutputSchema,
       title: "Execute reviewed Discord member nickname change",
@@ -37248,7 +37255,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "plan_member_verification_change",
     {
       annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
-      description: "Prepare a process-bound keyed plan for changing only Discord's named BYPASSES_VERIFICATION flag on one exact member. Verifies pinned identities, an independent exact guild scope, the protected-user boundary, complete guild, member, role, permission, and hierarchy evidence, and one documented permission alternative. Raw flags remain hidden while every unrelated bit is preserved and bound into freshness evidence.",
+      description: "Prepare a process-bound keyed plan for changing only Discord's named BYPASSES_VERIFICATION flag on one exact member. Verifies pinned identities, an independent exact guild scope, the protected-user boundary, complete guild, member, role, permission, and hierarchy evidence, and one documented permission alternative. Raw flags remain hidden while every unrelated bit is preserved and bound into freshness evidence. After reviewing, pass the unchanged request and its digest to execute_member_verification_change.",
       inputSchema: memberVerificationPlanInputSchema,
       outputSchema: toolOutputSchema,
       title: "Plan Discord member verification change",
@@ -37272,7 +37279,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "execute_member_verification_change",
     {
       annotations: DESTRUCTIVE_ANNOTATIONS,
-      description: "Execute one reviewed exact Discord member verification-bypass change after a fresh matching complete-evidence plan, signed interactive approval, a unique one-shot operation-key reservation, pending content-free records, one non-retried exact member PATCH, and exact readback. Changes only the named bit, preserves every unrelated flag, and never retries or rolls back.",
+      description: "Execute one reviewed exact Discord member verification-bypass change after a fresh matching complete-evidence plan, signed interactive approval, a unique one-shot operation-key reservation, pending content-free records, one non-retried exact member PATCH, and exact readback. Changes only the named bit, preserves every unrelated flag, and never retries or rolls back. To execute an earlier review from plan_member_verification_change, pass the same request and its digest.",
       inputSchema: memberVerificationExecuteInputSchema,
       outputSchema: toolOutputSchema,
       title: "Execute reviewed Discord member verification change",
@@ -37421,7 +37428,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "plan_member_role_change",
     {
       annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
-      description: "Prepare a process-bound keyed plan for one exact Discord member-role add or remove. Verifies pinned application and bot identity, separate exact guild and role allowlists, protected and special-member boundaries, complete roles, continuity-stable complete direct-channel metadata, MANAGE_ROLES, strict bot and target hierarchy, add-time permission escalation constraints, unknown-bit evidence, and bounded before-and-after guild and channel impact without writing or persisting names, permissions, or audit reasons. Any obfuscated channel blocks both actions.",
+      description: "Prepare a process-bound keyed plan for one exact Discord member-role add or remove. Verifies pinned application and bot identity, separate exact guild and role allowlists, protected and special-member boundaries, complete roles, continuity-stable complete direct-channel metadata, MANAGE_ROLES, strict bot and target hierarchy, add-time permission escalation constraints, unknown-bit evidence, and bounded before-and-after guild and channel impact without writing or persisting names, permissions, or audit reasons. Any obfuscated channel blocks both actions. After reviewing, pass the unchanged request and its digest to execute_member_role_change.",
       inputSchema: memberRolePlanInputSchema,
       outputSchema: toolOutputSchema,
       title: "Plan Discord member role change",
@@ -37445,7 +37452,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "execute_member_role_change",
     {
       annotations: DESTRUCTIVE_ANNOTATIONS,
-      description: "Execute one reviewed exact Discord member-role add or remove after a fresh matching complete-evidence plan, signed interactive approval, a unique one-shot operation-key reservation, pending content-free audit records, one non-retried PUT or DELETE, and exact member readback. Never replaces the complete role array, retries, or rolls back.",
+      description: "Execute one reviewed exact Discord member-role add or remove after a fresh matching complete-evidence plan, signed interactive approval, a unique one-shot operation-key reservation, pending content-free audit records, one non-retried PUT or DELETE, and exact member readback. Never replaces the complete role array, retries, or rolls back. To execute an earlier review from plan_member_role_change, pass the same request and its digest.",
       inputSchema: memberRoleExecuteInputSchema,
       outputSchema: toolOutputSchema,
       title: "Execute reviewed Discord member role change",
@@ -37595,7 +37602,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "plan_bulk_member_role_change",
     {
       annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
-      description: `Prepare a process-bound keyed plan to add or remove one exact role across 2-${CONNECTOR_LIMITS.bulkMemberRoleTargets} exact Discord members. Requires independent exact batch guild and role scope, reuses the complete single-member hierarchy and direct-channel permission analysis for every target, rejects mixed common evidence, validates durable child checkpoints, and returns a canonical execution frontier without writing or persisting Discord names or reasons.`,
+      description: "Preview adding or removing one role for the same batch of exact guild members. Requires separate guild and role scopes and checks hierarchy and channel impact for every target. The plan reports which targets are ready after checking saved progress. Use plan_member_role_change for a single user. After reviewing, pass the unchanged request and its digest to execute_bulk_member_role_change.",
       inputSchema: bulkMemberRolePlanInputSchema,
       outputSchema: toolOutputSchema,
       title: "Plan reviewed Discord bulk member role change",
@@ -37621,7 +37628,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "execute_bulk_member_role_change",
     {
       annotations: DESTRUCTIVE_ANNOTATIONS,
-      description: "Execute one reviewed exact bulk member-role frontier after host write approval, signed interactive approval, a final coherent evidence match, durable coordination over the exact role, member collection, and members, and a pending content-free parent receipt. Writes sequentially by canonical user ID through non-retried exact role endpoints with per-target pending audit and exact readback, stops on the first unsettled target, never replaces role arrays or rolls back, and supports fresh reviewed resumption from verified child checkpoints.",
+      description: "Apply one approved set of ready member-role changes. The connector checks the batch again, records outcomes per member, and reads back completed changes. It stops when it cannot prove authority or an outcome. To execute an earlier review from plan_bulk_member_role_change, pass the same request and its digest.",
       inputSchema: bulkMemberRoleExecuteInputSchema,
       outputSchema: toolOutputSchema,
       title: "Execute reviewed Discord bulk member role change",
@@ -37769,7 +37776,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "plan_current_stage_state_change",
     {
       annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
-      description: "Review suppression, a fixed nullable request-to-speak timestamp, or both for the pinned bot already joined to one exact Stage. Separate self write authority does not grant other-member changes. Requires conditional MUTE_MEMBERS for self unsuppression and REQUEST_TO_SPEAK for nonnull request time. Plans bind exact selected state, local preservation of omitted fields, private session/remainder, full fresh identity/authority, local reason and one-shot digest. No join or timestamp rebasing.",
+      description: "Review suppression, a fixed nullable request-to-speak timestamp, or both for the pinned bot already joined to one exact Stage. Separate self write authority does not grant other-member changes. Requires conditional MUTE_MEMBERS for self unsuppression and REQUEST_TO_SPEAK for nonnull request time. Plans bind exact selected state, local preservation of omitted fields, private session/remainder, full fresh identity/authority, local reason and one-shot digest. No join or timestamp rebasing. After reviewing, pass the unchanged request and its digest to execute_current_stage_state_change.",
       inputSchema: stageSelfPlanInputSchema, outputSchema: toolOutputSchema, title: "Plan pinned-bot self Stage state change",
     },
     safeToolHandler("plan_current_stage_state_change", async (input: z.infer<typeof stageSelfPlanInputSchema>, context) => {
@@ -37781,7 +37788,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "execute_current_stage_state_change",
     {
       annotations: DESTRUCTIVE_ANNOTATIONS,
-      description: "Execute exact reviewed self Stage desired state with signed interactive consent, fresh configured identity and conditional authority, private same-session evidence, shared exact bot-member/guild-members/channel coordination and full own one-shot records. Fixed request time must still be present/future at final native predispatch check and is never rebased. One self PATCH needs empty204 ACK then independent exact state readback, including strict local preservation of omitted fields. Unexpected collateral, compound disagreement or ambiguous evidence remains uncertain; no join, retry, repair or rollback.",
+      description: "Apply an approved change to the pinned bot's suppression state or fixed request-to-speak timestamp in a Stage it has already joined. Signed approval binds the requested values. The connector checks the exact Stage and reads it again after one dispatch. Use execute_stage_participant_change for another connected member. To execute an earlier review from plan_current_stage_state_change, pass the same request and its digest.",
       inputSchema: stageSelfExecuteInputSchema, outputSchema: toolOutputSchema, title: "Execute reviewed pinned-bot self Stage state change",
     },
     safeToolHandler("execute_current_stage_state_change", async (input: z.infer<typeof stageSelfExecuteInputSchema>, context) => {
@@ -37833,7 +37840,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "plan_stage_participant_change",
     {
       annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
-      description: "Prepare one exact other-member Stage suppression or unsuppression plan with separate Stage and member-voice policy, fresh configured identity, local permission and hierarchy gates, private session/remainder evidence and explicit bot-kind timestamp rules. An omitted bot flag remains unknown; server assignment time and actual audio are unverified. The review reason is local only. No mutation, connection or durable record is created.",
+      description: "Prepare one exact other-member Stage suppression or unsuppression plan with separate Stage and member-voice policy, fresh configured identity, local permission and hierarchy gates, private session/remainder evidence and explicit bot-kind timestamp rules. An omitted bot flag remains unknown; server assignment time and actual audio are unverified. The review reason is local only. No mutation, connection or durable record is created. After reviewing, pass the unchanged request and its digest to execute_stage_participant_change.",
       inputSchema: stageParticipantPlanInputSchema, outputSchema: toolOutputSchema, title: "Plan Discord Stage participant change",
     },
     safeToolHandler("plan_stage_participant_change", async (input: z.infer<typeof stageParticipantPlanInputSchema>, context) => {
@@ -37845,7 +37852,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "execute_stage_participant_change",
     {
       annotations: DESTRUCTIVE_ANNOTATIONS,
-      description: "Execute one exact reviewed other-member Stage suppression change after fresh matching review, signed interactive consent, exact member/guild-members/Stage-channel coordination, own one-shot pending records and final keyed ownership proof. One non-retried PATCH must return an empty 204 before independent exact state/session readback. responseMatched concerns that acknowledgement only. Unknown bot identity, server timestamp assignment and audio remain qualified. No self control, join, retry, repair or rollback is provided.",
+      description: "Execute one exact reviewed other-member Stage suppression change after fresh matching review, signed interactive consent, exact member/guild-members/Stage-channel coordination, own one-shot pending records and final keyed ownership proof. One non-retried PATCH must return an empty 204 before independent exact state/session readback. responseMatched concerns that acknowledgement only. Unknown bot identity, server timestamp assignment and audio remain qualified. No self control, join, retry, repair or rollback is provided. To execute an earlier review from plan_stage_participant_change, pass the same request and its digest.",
       inputSchema: stageParticipantExecuteInputSchema, outputSchema: toolOutputSchema, title: "Execute reviewed Discord Stage participant change",
     },
     safeToolHandler("execute_stage_participant_change", async (input: z.infer<typeof stageParticipantExecuteInputSchema>, context) => {
@@ -37897,7 +37904,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "plan_member_voice_change",
     {
       annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
-      description: "Prepare a process-bound keyed plan to move, disconnect, server-mute, server-unmute, server-deafen, or server-undeafen one exact Discord member. Verifies pinned identity, separate exact guild and channel scope, exact target membership and voice state, ordinary voice source and destination, complete permissions and overwrites, target destination access, protected-user boundaries, and strict local role hierarchy without writing or persisting voice state.",
+      description: "Prepare a process-bound keyed plan to move, disconnect, server-mute, server-unmute, server-deafen, or server-undeafen one exact Discord member. Verifies pinned identity, separate exact guild and channel scope, exact target membership and voice state, ordinary voice source and destination, complete permissions and overwrites, target destination access, protected-user boundaries, and strict local role hierarchy without writing or persisting voice state. After reviewing, pass the unchanged request and its digest to execute_member_voice_change.",
       inputSchema: memberVoicePlanInputSchema,
       outputSchema: toolOutputSchema,
       title: "Plan Discord member voice change",
@@ -37923,7 +37930,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "execute_member_voice_change",
     {
       annotations: DESTRUCTIVE_ANNOTATIONS,
-      description: "Execute one reviewed exact Discord member voice change after a fresh matching complete-evidence plan, signed interactive approval, unique one-shot reservation, pending content-free audit records, one non-retried one-field PATCH, strict response validation, and exact voice-state readback. Never enumerates occupants, mutates Stage participants, retries, or rolls back.",
+      description: "Execute one reviewed exact Discord member voice change after a fresh matching complete-evidence plan, signed interactive approval, unique one-shot reservation, pending content-free audit records, one non-retried one-field PATCH, strict response validation, and exact voice-state readback. Never enumerates occupants, mutates Stage participants, retries, or rolls back. To execute an earlier review from plan_member_voice_change, pass the same request and its digest.",
       inputSchema: memberVoiceExecuteInputSchema,
       outputSchema: toolOutputSchema,
       title: "Execute reviewed Discord member voice change",
@@ -38072,7 +38079,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "plan_thread_change",
     {
       annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
-      description: "Prepare a process-bound keyed plan for one exact Discord thread lifecycle, metadata, connector self-membership, or exact-member change. Verifies pinned identity, separate exact guild, thread and optional user scope, supported thread-parent relationships, exact connector and target membership, complete inherited parent permissions, action-specific MANAGE_THREADS, self-membership, membership, send, or private-thread ownership authority, protected-target boundaries, and known lifecycle metadata without writing or persisting Discord content.",
+      description: "Preview one existing thread change, from archive, reopen, lock, or metadata to bot or exact-member membership. Deletion is irreversible and requires both content-loss acknowledgements. Scope, thread subtype, access, and action-specific permissions are checked before review. Use plan_thread_creation to start a new thread. After reviewing, pass the unchanged request and its digest to execute_thread_change.",
       inputSchema: threadGovernancePlanInputSchema,
       outputSchema: toolOutputSchema,
       title: "Plan Discord thread change",
@@ -38098,7 +38105,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "execute_thread_change",
     {
       annotations: DESTRUCTIVE_ANNOTATIONS,
-      description: "Execute one reviewed exact Discord thread lifecycle, metadata, connector self-membership, or exact-member change after a fresh matching complete-evidence plan, signed interactive approval, unique one-shot reservation, pending content-free audit records, one non-retried PATCH, PUT, or DELETE, strict response validation where available, and exact state or membership readback. Never enumerates members, retries, rolls back, combines metadata fields, or exposes Discord content. Deletion requires its separate exact retirement scope and both irreversible-loss and no-recovery acknowledgements; archived deletion is unsupported.",
+      description: "Execute one reviewed exact Discord thread lifecycle, metadata, connector self-membership, or exact-member change after a fresh matching complete-evidence plan, signed interactive approval, unique one-shot reservation, pending content-free audit records, one non-retried PATCH, PUT, or DELETE, strict response validation where available, and exact state or membership readback. Never enumerates members, retries, rolls back, combines metadata fields, or exposes Discord content. Deletion requires its separate exact retirement scope and both irreversible-loss and no-recovery acknowledgements; archived deletion is unsupported. To execute an earlier review from plan_thread_change, pass the same request and its digest.",
       inputSchema: threadGovernanceExecuteInputSchema,
       outputSchema: toolOutputSchema,
       title: "Execute reviewed Discord thread change",
@@ -38248,7 +38255,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "plan_role_creation",
     {
       annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
-      description: "Prepare a process-bound keyed plan for one additive Discord role in an exact allowlisted guild. Verifies pinned bot identity, the complete bounded role inventory, logical-name collisions, current role colors, capacity, MANAGE_ROLES, strict bot hierarchy, and every named permission as a subset of the bot's effective permissions without writing or persisting role content.",
+      description: "Prepare a process-bound keyed plan for one additive Discord role in an exact allowlisted guild. Verifies pinned bot identity, the complete bounded role inventory, logical-name collisions, current role colors, capacity, MANAGE_ROLES, strict bot hierarchy, and every named permission as a subset of the bot's effective permissions without writing or persisting role content. After reviewing, pass the unchanged request and its digest to execute_role_creation.",
       inputSchema: roleCreationPlanInputSchema,
       outputSchema: toolOutputSchema,
       title: "Plan additive Discord role creation",
@@ -38272,7 +38279,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "execute_role_creation",
     {
       annotations: NON_IDEMPOTENT_WRITE_ANNOTATIONS,
-      description: "Create one reviewed additive Discord role after a fresh matching full-inventory plan, signed interactive approval, a unique one-shot operation-key reservation, pending content-free audit records, one non-retried POST, and exact role readback. Never grants ADMINISTRATOR and never edits, moves, assigns, deletes, or rolls back roles.",
+      description: "Create one reviewed additive Discord role after a fresh matching full-inventory plan, signed interactive approval, a unique one-shot operation-key reservation, pending content-free audit records, one non-retried POST, and exact role readback. Never grants ADMINISTRATOR and never edits, moves, assigns, deletes, or rolls back roles. To execute an earlier review from plan_role_creation, pass the same request and its digest.",
       inputSchema: roleCreationExecuteInputSchema,
       outputSchema: toolOutputSchema,
       title: "Execute reviewed Discord role creation",
@@ -38416,7 +38423,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
   trackCanonicalTool("plan_everyone_permissions", () => server.registerTool("plan_everyone_permissions", {
     annotations: READ_ONLY_EXTERNAL_ANNOTATIONS, inputSchema: everyonePermissionsInput, outputSchema: toolOutputSchema,
     title: "Review guild-wide default permissions",
-    description: "Preview changes to the guild-wide @everyone permission baseline and their effects on member access and bot authority in each channel. This plan covers named permissions on the default role and accounts for channel overrides. If review is complete, pass the same request and reviewed digest to execute_everyone_permissions. Use explain_principal_permissions to inspect existing effective access.",
+    description: "Preview changes to the guild-wide @everyone permission baseline and their effects on member access and bot authority in each channel. This plan covers named permissions on the default role and accounts for channel overrides. If review is complete, pass the same request and reviewed digest to execute_everyone_permissions. Use explain_principal_permissions to inspect existing effective access. Use explain_principal_permissions to inspect effective access for a specific member or role.",
   }, safeToolHandler("plan_everyone_permissions", async (input: z.infer<typeof everyonePermissionsInput>, context) => {
     const plan = await service.planEveryonePermissions!(input, { signal: context.mcpReq.signal })
     return toolResult(plan, `Default permission review for guild ${plan.guildId}. Coverage is ${plan.coverage.status}.`)
@@ -38424,7 +38431,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
   trackCanonicalTool("execute_everyone_permissions", () => server.registerTool("execute_everyone_permissions", {
     annotations: NON_IDEMPOTENT_DESTRUCTIVE_ANNOTATIONS, inputSchema: everyoneExecuteInput, outputSchema: toolOutputSchema,
     title: "Apply reviewed guild-wide default permissions",
-    description: "Apply the approved named permission changes to the guild-wide @everyone role. Start with plan_everyone_permissions and reuse the same request and reviewed digest. Execution requires complete channel coverage and signed confirmation. Channel overrides stay in place. GuildControl records a pending audit, sends the change once, and independently checks the result. Replan stale requests before approval and reconcile uncertain results before starting a new operation.",
+    description: "Apply the approved named permission changes to the guild-wide @everyone role. Start with plan_everyone_permissions and reuse the same request and reviewed digest. Execution requires complete channel coverage and signed confirmation. Channel overrides stay in place. GuildControl records a pending audit, sends the change once, and independently checks the result. Replan stale requests before approval and reconcile uncertain results before starting a new operation. Use execute_channel_permission_overwrite for a channel-specific access change.",
   }, safeToolHandler("execute_everyone_permissions", async (input: z.infer<typeof everyoneExecuteInput>, context) => {
     const { planDigest, ...request } = input
     const action = "everyone-permissions"
@@ -38466,7 +38473,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "plan_role_configuration",
     {
       annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
-      description: "Prepare a process-bound keyed plan for a partial update to one exact separately allowlisted standard Discord role. Verifies pinned application and bot identity, complete guild, member, role-inventory, hierarchy, permission-grantability, modern color, tagged role-icon and owned local-file evidence, logical-name collision, and affected-member-count evidence. Preserves omitted fields and unrelated permission bits without writing or persisting Discord text or image data.",
+      description: "Prepare a process-bound keyed plan for a partial update to one exact separately allowlisted standard Discord role. Verifies pinned application and bot identity, complete guild, member, role-inventory, hierarchy, permission-grantability, modern color, tagged role-icon and owned local-file evidence, logical-name collision, and affected-member-count evidence. Preserves omitted fields and unrelated permission bits without writing or persisting Discord text or image data. After reviewing, pass the unchanged request and its digest to execute_role_configuration.",
       inputSchema: roleConfigurationPlanInputSchema,
       outputSchema: toolOutputSchema,
       title: "Plan reviewed Discord role configuration",
@@ -38490,7 +38497,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "execute_role_configuration",
     {
       annotations: DESTRUCTIVE_ANNOTATIONS,
-      description: "Apply one exact reviewed partial Discord role update only after a fresh matching keyed plan and signed interactive approval. Reserves a one-shot key, records pending content-free evidence, performs one non-retried PATCH, validates its complete response, and checks an exact role readback, complete role inventory, and complete role-member counts. Local images bind exact owned reviewed bytes before the write and bind Discord's response-assigned image hash for exact readback. Never targets @everyone or managed roles and never deletes, reorders, assigns, creates, retries, or rolls back.",
+      description: "Apply one exact reviewed partial Discord role update only after a fresh matching keyed plan and signed interactive approval. Reserves a one-shot key, records pending content-free evidence, performs one non-retried PATCH, validates its complete response, and checks an exact role readback, complete role inventory, and complete role-member counts. Local images bind exact owned reviewed bytes before the write and bind Discord's response-assigned image hash for exact readback. Never targets @everyone or managed roles and never deletes, reorders, assigns, creates, retries, or rolls back. To execute an earlier review from plan_role_configuration, pass the same request and its digest.",
       inputSchema: roleConfigurationExecuteInputSchema,
       outputSchema: toolOutputSchema,
       title: "Execute reviewed Discord role configuration",
@@ -38636,7 +38643,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "plan_role_order",
     {
       annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
-      description: "Prepare a process-bound keyed plan to place one exact standard Discord role immediately above or below one exact anchor role in a separately allowlisted guild. Verifies pinned application and bot identity, complete guild, member, role-inventory, canonical hierarchy, MANAGE_ROLES, aggregate holder counts, managed and connector-held boundaries, affected hierarchy-sensitive permissions, and unknown future fields without writing or persistence.",
+      description: "Prepare a process-bound keyed plan to place one exact standard Discord role immediately above or below one exact anchor role in a separately allowlisted guild. Verifies pinned application and bot identity, complete guild, member, role-inventory, canonical hierarchy, MANAGE_ROLES, aggregate holder counts, managed and connector-held boundaries, affected hierarchy-sensitive permissions, and unknown future fields without writing or persistence. After reviewing, pass the unchanged request and its digest to execute_role_order.",
       inputSchema: roleOrderingPlanInputSchema,
       outputSchema: toolOutputSchema,
       title: "Plan reviewed Discord role order",
@@ -38660,7 +38667,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "execute_role_order",
     {
       annotations: DESTRUCTIVE_ANNOTATIONS,
-      description: "Apply one exact reviewed relative Discord role-order change only after a fresh matching keyed plan and signed interactive approval. Durably coordinates the complete guild role collection plus target and anchor roles, reserves a one-shot key, records pending content-free evidence, performs one non-retried target-position PATCH, validates its complete response, and verifies the complete hierarchy plus aggregate holder counts. Never targets @everyone, managed roles, or connector-held roles and never changes metadata, permissions, membership, retries, or rolls back.",
+      description: "Apply one exact reviewed relative Discord role-order change only after a fresh matching keyed plan and signed interactive approval. Durably coordinates the complete guild role collection plus target and anchor roles, reserves a one-shot key, records pending content-free evidence, performs one non-retried target-position PATCH, validates its complete response, and verifies the complete hierarchy plus aggregate holder counts. Never targets @everyone, managed roles, or connector-held roles and never changes metadata, permissions, membership, retries, or rolls back. To execute an earlier review from plan_role_order, pass the same request and its digest.",
       inputSchema: roleOrderingExecuteInputSchema,
       outputSchema: toolOutputSchema,
       title: "Execute reviewed Discord role order",
@@ -38807,7 +38814,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "plan_channel_clone",
     {
       annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
-      description: "Prepare a process-bound keyed plan to clone one exact allowlisted Discord guild channel into the same guild and parent with an optional exact replacement name. Binds pinned identity, complete obfuscation-safe Gateway topology, strict HTTP source and guild evidence, type-specific settings, exact permission overwrites, guild capacity, connector authority, one atomic create payload, regenerated forum/media tag IDs, and intentional source-position omission without writing or persistence.",
+      description: "Preview creating a copy in the exact source channel's guild and parent. The review covers supported settings and access. Use plan_channel_creation if you want to author a new channel from scratch. After reviewing, pass the unchanged request and its digest to execute_channel_clone.",
       inputSchema: channelClonePlanInputSchema,
       outputSchema: toolOutputSchema,
       title: "Plan reviewed Discord channel clone",
@@ -38831,7 +38838,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "execute_channel_clone",
     {
       annotations: DESTRUCTIVE_ANNOTATIONS,
-      description: "Create one same-guild, same-parent Discord channel from an exact reviewed source snapshot only after a fresh matching keyed plan and signed interactive approval. Durably coordinates the guild channel collection and source, reserves a one-shot key, records pending content-free evidence, subscribes before one non-retried atomic create, and requires exact readback plus a newer complete topology with exactly one matching addition. Never copies source position or child resources, retries, rolls back, or reconciles an uncertain result.",
+      description: "Create one same-guild, same-parent Discord channel from an exact reviewed source snapshot only after a fresh matching keyed plan and signed interactive approval. Durably coordinates the guild channel collection and source, reserves a one-shot key, records pending content-free evidence, subscribes before one non-retried atomic create, and requires exact readback plus a newer complete topology with exactly one matching addition. Never copies source position or child resources, retries, rolls back, or reconciles an uncertain result. To execute an earlier review from plan_channel_clone, pass the same request and its digest.",
       inputSchema: channelCloneExecuteInputSchema,
       outputSchema: toolOutputSchema,
       title: "Execute reviewed Discord channel clone",
@@ -38963,7 +38970,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "plan_channel_type_conversion",
     {
       annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
-      description: "Preview switching one existing text channel to announcement or vice versa in an allowlisted guild with the NEWS feature. Review publishing effects, observed threads and webhooks, and limits on follower and history evidence. For an approved type-only conversion, pass the same request and reviewed digest to execute_channel_type_conversion.",
+      description: "Preview switching one existing text channel to announcement or vice versa in an allowlisted guild with the NEWS feature. Review publishing effects, observed threads and webhooks, and limits on follower and history evidence. For an approved type-only conversion, pass the same request and reviewed digest to execute_channel_type_conversion. Use plan_channel_metadata_change for editable settings on a channel whose type stays the same.",
       inputSchema: channelTypeConversionPlanInputSchema, outputSchema: toolOutputSchema, title: "Plan text/announcement conversion",
     },
     safeToolHandler("plan_channel_type_conversion", async (input: z.infer<typeof channelTypeConversionPlanInputSchema>, context) => {
@@ -38975,7 +38982,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "execute_channel_type_conversion",
     {
       annotations: DESTRUCTIVE_ANNOTATIONS,
-      description: "Execute a separately scoped type-only text/announcement conversion after exact signed approval, fresh NEWS/identity/authority/dependency review, intersecting coordination, own reservation/pending proof and sticky request-bound watch. One non-retried PATCH requires strict matching200 before independent management/topology/observed-thread and minimized webhook identity proof. Unexpected collateral is uncertain without rescue/retry/rollback; history/delivery remain unverified.",
+      description: "Execute a separately scoped type-only text/announcement conversion after exact signed approval, fresh NEWS/identity/authority/dependency review, intersecting coordination, own reservation/pending proof and sticky request-bound watch. One non-retried PATCH requires strict matching200 before independent management/topology/observed-thread and minimized webhook identity proof. Unexpected collateral is uncertain without rescue/retry/rollback; history/delivery remain unverified. To execute an earlier review from plan_channel_type_conversion, pass the same request and its digest.",
       inputSchema: channelTypeConversionExecuteInputSchema, outputSchema: toolOutputSchema, title: "Execute reviewed channel type conversion",
     },
     safeToolHandler("execute_channel_type_conversion", async (input: z.infer<typeof channelTypeConversionExecuteInputSchema>, context) => {
@@ -39027,7 +39034,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "plan_channel_move_sync",
     {
       annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
-      description: "Preview moving one guild channel and replacing its permission overwrites with the destination category's complete set, even when empty. Review the access changes before execute_channel_move_sync. The plan checks authority and channel topology. It does not calculate effective access for every member.",
+      description: "Preview moving one guild channel and replacing its permission overwrites with the destination category's complete set, even when empty. Review the access changes before execute_channel_move_sync. The plan checks authority and channel topology. It does not calculate effective access for every member. Use plan_channel_order to adjust placement within the existing parent.",
       inputSchema: channelMoveSyncPlanInputSchema, outputSchema: toolOutputSchema, title: "Plan channel move and permission sync",
     },
     safeToolHandler("plan_channel_move_sync", async (input: z.infer<typeof channelMoveSyncPlanInputSchema>, context) => {
@@ -39039,7 +39046,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "execute_channel_move_sync",
     {
       annotations: DESTRUCTIVE_ANNOTATIONS,
-      description: "Move one guild channel and copy the destination category's reviewed permission overwrites after signed approval. Rechecks authority and topology before sending one request. Completion requires a matching response and independent readback. An unexpected change is reported as uncertain and is never retried automatically.",
+      description: "Move one guild channel and copy the destination category's reviewed permission overwrites after signed approval. Rechecks authority and topology before sending one request. Completion requires a matching response and independent readback. An unexpected change is reported as uncertain and is never retried automatically. To execute an earlier review from plan_channel_move_sync, pass the same request and its digest.",
       inputSchema: channelMoveSyncExecuteInputSchema, outputSchema: toolOutputSchema, title: "Execute reviewed channel move and permission sync",
     },
     safeToolHandler("execute_channel_move_sync", async (input: z.infer<typeof channelMoveSyncExecuteInputSchema>, context) => {
@@ -39091,7 +39098,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "plan_channel_order",
     {
       annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
-      description: "Prepare a process-bound keyed plan to place one exact Discord channel immediately above or below one exact anchor in the same sortable family, including a reviewed cross-parent move when the anchor has a different parent. Binds pinned identity, coherent complete obfuscation-safe topology, reconciled HTTP evidence, source and destination capacity, exact authority, overwrite preservation, canonical orders, the complete normalized payload, and every affected channel without writing or persistence.",
+      description: "Preview moving one direct Discord channel before or after an exact ordering anchor. The plan checks the full layout and stays within the current parent and ordering group. Use plan_channel_move_sync for a category change that copies destination permissions. After reviewing, pass the unchanged request and its digest to execute_channel_order.",
       inputSchema: channelOrderingPlanInputSchema,
       outputSchema: toolOutputSchema,
       title: "Plan reviewed Discord channel placement",
@@ -39115,7 +39122,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "execute_channel_order",
     {
       annotations: DESTRUCTIVE_ANNOTATIONS,
-      description: "Apply one exact reviewed relative Discord channel placement only after a fresh matching keyed plan and signed interactive approval. Durably coordinates the complete guild channel collection plus target, anchor, and applicable parent categories, reserves a one-shot key, records pending content-free evidence, subscribes before one non-retried complete position PATCH, and requires a newer complete matching Gateway layout plus coherent HTTP readback. Cross-parent moves explicitly preserve overwrites and never sync permissions, change families, flags, or metadata, retry, or roll back.",
+      description: "Apply one exact reviewed relative Discord channel placement only after a fresh matching keyed plan and signed interactive approval. Durably coordinates the complete guild channel collection plus target, anchor, and applicable parent categories, reserves a one-shot key, records pending content-free evidence, subscribes before one non-retried complete position PATCH, and requires a newer complete matching Gateway layout plus coherent HTTP readback. Cross-parent moves explicitly preserve overwrites and never sync permissions, change families, flags, or metadata, retry, or roll back. To execute an earlier review from plan_channel_order, pass the same request and its digest.",
       inputSchema: channelOrderingExecuteInputSchema,
       outputSchema: toolOutputSchema,
       title: "Execute reviewed Discord channel placement",
@@ -39259,7 +39266,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "plan_channel_deletion",
     {
       annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
-      description: "Prepare a process-bound keyed plan to permanently delete one exact direct Discord guild channel. Requires an explicit irreversible content-loss acknowledgement plus one exact recovery choice: either a fresh matching target attestation from a caller-retained lossy blueprint capture with acknowledged limitations, or literal acknowledgement that no recovery artifact is retained. Rejects forged, expired, identity-mismatched, target-mismatched, or stale attestations and returns only credential-free recovery evidence. Binds pinned identity, a coherent complete obfuscation-safe Gateway layout, exact target and overwrite evidence, complete role and permission evidence, every applicable guild reference, widget, onboarding, Welcome Screen, AutoMod, event, invite, thread, webhook, category-child, and Stage-instance blocker inventory, audit reason, recovery choice, and one-shot key hash without fetching message content or persisting Discord data.",
+      description: "Prepare a process-bound keyed plan to permanently delete one exact direct Discord guild channel. Requires an explicit irreversible content-loss acknowledgement plus one exact recovery choice: either a fresh matching target attestation from a caller-retained lossy blueprint capture with acknowledged limitations, or literal acknowledgement that no recovery artifact is retained. Rejects forged, expired, identity-mismatched, target-mismatched, or stale attestations and returns only credential-free recovery evidence. Binds pinned identity, a coherent complete obfuscation-safe Gateway layout, exact target and overwrite evidence, complete role and permission evidence, every applicable guild reference, widget, onboarding, Welcome Screen, AutoMod, event, invite, thread, webhook, category-child, and Stage-instance blocker inventory, audit reason, recovery choice, and one-shot key hash without fetching message content or persisting Discord data. After reviewing, pass the unchanged request and its digest to execute_channel_deletion.",
       inputSchema: channelDeletionPlanInputSchema,
       outputSchema: toolOutputSchema,
       title: "Plan reviewed Discord channel deletion",
@@ -39283,7 +39290,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "execute_channel_deletion",
     {
       annotations: NON_IDEMPOTENT_DESTRUCTIVE_ANNOTATIONS,
-      description: "Permanently delete one exact reviewed direct Discord guild channel only after a fresh matching keyed plan, the identical recovery choice, and signed interactive approval of the credential-free recovery evidence and limitations. Signed request state binds only the attestation hash, never the raw attestation. Durably coordinates the guild channel collection, target, and optional parent, reserves a one-shot key, records pending content-free evidence, subscribes before one non-retried DELETE, validates the returned channel, and requires a newer coherent Gateway layout proving exact absence while preserving every baseline survivor's type, parent, and visibility. Never persists an attestation, treats an already-absent target as success, fetches message content, retries, or rolls back.",
+      description: "Permanently delete one exact reviewed direct Discord guild channel only after a fresh matching keyed plan, the identical recovery choice, and signed interactive approval of the credential-free recovery evidence and limitations. Signed request state binds only the attestation hash, never the raw attestation. Durably coordinates the guild channel collection, target, and optional parent, reserves a one-shot key, records pending content-free evidence, subscribes before one non-retried DELETE, validates the returned channel, and requires a newer coherent Gateway layout proving exact absence while preserving every baseline survivor's type, parent, and visibility. Never persists an attestation, treats an already-absent target as success, fetches message content, retries, or rolls back. To execute an earlier review from plan_channel_deletion, pass the same request and its digest.",
       inputSchema: channelDeletionExecuteInputSchema,
       outputSchema: toolOutputSchema,
       title: "Execute reviewed Discord channel deletion",
@@ -39362,7 +39369,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "audit_role_deletion",
     {
       annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
-      description: "Audit whether one exact separately allowlisted Discord role is ready for retirement without writing or persisting Discord data. Requires a complete unobfuscated Gateway layout plus exact aggregate holders, hierarchy, permissions, channel overwrites, invite grants, emoji restrictions, onboarding options, AutoMod exemptions, integration ownership, and this-application command-permission inventories. Reports known platform blind spots explicitly.",
+      description: "Audit whether one exact separately allowlisted Discord role is ready for retirement without writing or persisting Discord data. Requires a complete unobfuscated Gateway layout plus exact aggregate holders, hierarchy, permissions, channel overwrites, invite grants, emoji restrictions, onboarding options, AutoMod exemptions, integration ownership, and this-application command-permission inventories. Reports known platform blind spots explicitly. Use this to identify exact references that block deleting a role. Use plan_role_deletion to review the deletion once those blockers are resolved.",
       inputSchema: roleDeletionAuditInputSchema,
       outputSchema: toolOutputSchema,
       title: "Audit Discord role deletion readiness",
@@ -39387,7 +39394,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "plan_role_deletion",
     {
       annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
-      description: "Prepare a process-bound keyed plan to permanently delete one exact standard unmanaged Discord role. Requires an explicit irreversible role-loss acknowledgement plus one exact recovery choice: either a fresh matching target attestation from a caller-retained lossy blueprint capture with acknowledged limitations, or literal acknowledgement that no recovery artifact is retained. Rejects forged, expired, identity-mismatched, target-mismatched, or stale attestations and returns only credential-free recovery evidence. Binds pinned identity, complete aggregate holder and hierarchy evidence, a coherent unobfuscated Gateway channel layout, every discoverable role dependency, audit reason, recovery choice, and one-shot key hash. Historical mentions, Guild Template role references, and other applications' command permissions are identified as API blind spots.",
+      description: "Prepare a process-bound keyed plan to permanently delete one exact standard unmanaged Discord role. Requires an explicit irreversible role-loss acknowledgement plus one exact recovery choice: either a fresh matching target attestation from a caller-retained lossy blueprint capture with acknowledged limitations, or literal acknowledgement that no recovery artifact is retained. Rejects forged, expired, identity-mismatched, target-mismatched, or stale attestations and returns only credential-free recovery evidence. Binds pinned identity, complete aggregate holder and hierarchy evidence, a coherent unobfuscated Gateway channel layout, every discoverable role dependency, audit reason, recovery choice, and one-shot key hash. Historical mentions, Guild Template role references, and other applications' command permissions are identified as API blind spots. After reviewing, pass the unchanged request and its digest to execute_role_deletion.",
       inputSchema: roleDeletionPlanInputSchema,
       outputSchema: toolOutputSchema,
       title: "Plan reviewed Discord role deletion",
@@ -39411,7 +39418,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "execute_role_deletion",
     {
       annotations: NON_IDEMPOTENT_DESTRUCTIVE_ANNOTATIONS,
-      description: "Permanently delete one exact reviewed standard Discord role only after a fresh matching keyed plan, the identical recovery choice, and signed interactive approval of the credential-free recovery evidence and limitations. Signed request state binds only the attestation hash, never the raw attestation. Durably coordinates the target and every reviewed guild collection, reserves a one-shot key, records pending content-free evidence, sends one non-retried DELETE, and requires fresh target-absence and survivor-preservation evidence. Never persists an attestation, treats an absent target as success, cleans up references, retries, or rolls back.",
+      description: "Permanently delete one exact reviewed standard Discord role only after a fresh matching keyed plan, the identical recovery choice, and signed interactive approval of the credential-free recovery evidence and limitations. Signed request state binds only the attestation hash, never the raw attestation. Durably coordinates the target and every reviewed guild collection, reserves a one-shot key, records pending content-free evidence, sends one non-retried DELETE, and requires fresh target-absence and survivor-preservation evidence. Never persists an attestation, treats an absent target as success, cleans up references, retries, or rolls back. To execute an earlier review from plan_role_deletion, pass the same request and its digest.",
       inputSchema: roleDeletionExecuteInputSchema,
       outputSchema: toolOutputSchema,
       title: "Execute reviewed Discord role deletion",
@@ -39490,7 +39497,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "plan_member_moderation",
     {
       annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
-      description: "Prepare a process-bound keyed plan for one exact Discord kick, ban, timeout, timeout removal, or unban. Timeout requires exactly one of durationMinutes, durationSeconds or fixed absolute timeoutUntil. Duration expiry is dispatch-relative; an absolute deadline is preserved losslessly and refused if expired, with provider precision and transit behavior unverified. Verifies pinned application and bot identities, protected-user policy, current member or ban state, complete permission and hierarchy evidence, a fresh-readback boundary, and a one-shot operation key without writing.",
+      description: "Preview one exact kick, ban, unban, timeout, or timeout removal. Review target protection, current state, hierarchy, permissions, and verification. Timeout durations begin at dispatch. An absolute deadline is preserved and must still be in the future. After reviewing, pass the unchanged request and its digest to execute_member_moderation.",
       inputSchema: memberModerationPlanInputSchema,
       outputSchema: toolOutputSchema,
       title: "Plan exact Discord member moderation",
@@ -39514,7 +39521,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "execute_member_moderation",
     {
       annotations: DESTRUCTIVE_ANNOTATIONS,
-      description: "Execute one exact reviewed Discord member moderation plan after host write approval, signed interactive approval, a final fresh evidence match, durable exact-member coordination, one-shot receipt reservation, and pending content-free activity. Dispatches once without retry and requires exact fresh readback.",
+      description: "Kick, ban, unban, time out, or remove the timeout of one exact Discord user. Requires host write approval and signed interactive confirmation. If the fresh plan still matches, reserve the one-shot key, send the action once, and check the exact outcome. Never retry a reserved or uncertain operation. To execute an earlier review from plan_member_moderation, pass the same request and its digest.",
       inputSchema: memberModerationExecuteInputSchema,
       outputSchema: toolOutputSchema,
       title: "Execute reviewed Discord member moderation",
@@ -39648,7 +39655,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "plan_bulk_guild_ban",
     {
       annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
-      description: "Prepare a process-bound keyed plan for one native Discord bulk guild ban of an exact set of users. Verifies pinned application and bot identities, protected-user policy, current membership and ban state, complete BAN_MEMBERS plus MANAGE_GUILD permission and hierarchy evidence, batch parameters, exact readback boundaries, and the one-shot operation key without writing.",
+      description: "Prepare a process-bound keyed plan for one native Discord bulk guild ban of an exact set of users. Verifies pinned application and bot identities, protected-user policy, current membership and ban state, complete BAN_MEMBERS plus MANAGE_GUILD permission and hierarchy evidence, batch parameters, exact readback boundaries, and the one-shot operation key without writing. After reviewing, pass the unchanged request and its digest to execute_bulk_guild_ban.",
       inputSchema: bulkGuildBanPlanInputSchema,
       outputSchema: toolOutputSchema,
       title: "Plan exact Discord bulk guild ban",
@@ -39672,7 +39679,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "execute_bulk_guild_ban",
     {
       annotations: DESTRUCTIVE_ANNOTATIONS,
-      description: "Execute one exact reviewed native Discord bulk guild ban after host write approval, signed interactive approval, a final fresh evidence match, durable coordination across every exact member target, one-shot receipt reservation, and pending content-free activity. Dispatches once without retry, reports partial success explicitly, and requires fresh exact readback for every target.",
+      description: "Execute one exact reviewed native Discord bulk guild ban after host write approval, signed interactive approval, a final fresh evidence match, durable coordination across every exact member target, one-shot receipt reservation, and pending content-free activity. Dispatches once without retry, reports partial success explicitly, and requires fresh exact readback for every target. To execute an earlier review from plan_bulk_guild_ban, pass the same request and its digest.",
       inputSchema: bulkGuildBanExecuteInputSchema,
       outputSchema: toolOutputSchema,
       title: "Execute reviewed Discord bulk guild ban",
@@ -39807,7 +39814,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "plan_guild_prune",
     {
       annotations: READ_ONLY_EXTERNAL_ANNOTATIONS,
-      description: "Prepare a process-bound keyed plan for one bounded non-exact Discord guild prune. Verifies pinned identity, exact guild and include-role policy, complete KICK_MEMBERS plus MANAGE_GUILD evidence, safe role widening, protected-identity shields, a fresh native count estimate, two pre-dispatch ceilings, and the one-shot operation key without writing or claiming unavailable member IDs.",
+      description: "Prepare a process-bound keyed plan for one bounded non-exact Discord guild prune. Verifies pinned identity, exact guild and include-role policy, complete KICK_MEMBERS plus MANAGE_GUILD evidence, safe role widening, protected-identity shields, a fresh native count estimate, two pre-dispatch ceilings, and the one-shot operation key without writing or claiming unavailable member IDs. After reviewing, pass the unchanged request and its digest to execute_guild_prune.",
       inputSchema: guildPrunePlanInputSchema,
       outputSchema: toolOutputSchema,
       title: "Plan bounded Discord guild prune",
@@ -39831,7 +39838,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "execute_guild_prune",
     {
       annotations: DESTRUCTIVE_ANNOTATIONS,
-      description: "Execute one bounded non-exact Discord guild prune after host write approval, signed interactive approval, a final fresh matching count plan, durable guild-member and exact-role coordination, one-shot receipt reservation, and pending content-free activity. Dispatches once without retry and settles only from Discord's strict returned count; exact member IDs remain unavailable.",
+      description: "Execute one bounded non-exact Discord guild prune after host write approval, signed interactive approval, a final fresh matching count plan, durable guild-member and exact-role coordination, one-shot receipt reservation, and pending content-free activity. Dispatches once without retry and settles only from Discord's strict returned count; exact member IDs remain unavailable. To execute an earlier review from plan_guild_prune, pass the same request and its digest.",
       inputSchema: guildPruneExecuteInputSchema,
       outputSchema: toolOutputSchema,
       title: "Execute reviewed Discord guild prune",
@@ -39973,7 +39980,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     "list_activity",
     {
       annotations: READ_ONLY_LOCAL_ANNOTATIONS,
-      description: "Read recent content-free local Discord write activity without contacting Discord.",
+      description: "Inspect the latest entries in the local content-free Discord write log. Use limit to cap the returned entries. This call is offline. Use list_guild_audit_entries for Discord's own audit history.",
       inputSchema: activityInputSchema,
       outputSchema: toolOutputSchema,
       title: "List Discord activity",
@@ -40010,8 +40017,8 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     {
       annotations: READ_ONLY_LOCAL_ANNOTATIONS,
       description: config.mcpToolSurface === "focused"
-        ? "Find a configured Discord capability by outcome, risk, or toolset. Results show one choice per reviewed workflow with its available phases. Search one exact tool name to select that tool and replace the previous selection. Refresh tools/list when requested. Use full detail for the complete contract. Discovery is local and grants no authority."
-        : "Search configured Discord capabilities by English or supported multilingual intent, toolset, or risk. Exact names identify one tool. Outcome results recommend an entry point and identify its review companions. Progressive mode also exposes matching canonical tools and their configured workflow companions. Discovery is local and grants no authority.",
+        ? "Find a configured Discord capability by outcome, risk, or toolset. Results show one choice per reviewed workflow with its available phases. Search one exact tool name to select that tool and replace the previous selection. Refresh tools/list when requested. Use full detail for input definitions. Discovery is local and grants no authority. Use search_guildcontrol_docs for setup and troubleshooting."
+        : "Search configured Discord capabilities by outcome, risk, toolset, or exact tool name. Use full detail for input definitions. If refreshToolsList is true, refresh tools/list before calling the selected tool. Progressive discovery can expose workflow companions. Use search_guildcontrol_docs for setup, policy, and troubleshooting.",
       inputSchema: discoverDiscordToolsInputSchema,
       outputSchema: toolOutputSchema,
       title: "Discover Discord tools",
@@ -40042,7 +40049,7 @@ export function createGuildControlServer(options: GuildControlOptions = {}): Mcp
     MCP_DOCUMENTATION_SEARCH_TOOL_NAME,
     {
       annotations: READ_ONLY_LOCAL_ANNOTATIONS,
-      description: "Search fixed packaged GuildControl public documentation for policy, configuration, setup, and recovery guidance. Exact error text is accepted. Results are bounded local excerpts with source anchors, contact no service, require no credential, persist nothing, and grant no authority.",
+      description: "Search fixed packaged GuildControl public documentation for policy, configuration, setup, and recovery guidance. Exact error text is accepted. Results are bounded local excerpts with source anchors, contact no service, require no credential, persist nothing, and grant no authority. Use discover_discord_tools when you need a callable tool, its arguments, or its review steps.",
       inputSchema: guildControlDocumentationSearchInputSchema,
       outputSchema: toolOutputSchema,
       title: "Search GuildControl documentation",

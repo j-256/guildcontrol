@@ -38,7 +38,7 @@ const setupReview = z.tuple([
   z.strictObject({ ...guidance(GUILD_SETUP_GUIDANCE.mfa), state: z.enum(["enabled", "disabled", "unknown"]) }),
 ])
 
-export const guildSecurityAuditMcpInputSchema = z.strictObject({ guildId: id })
+export const guildSecurityAuditMcpInputSchema = z.strictObject({ guildId: id.describe("Exact Discord server ID as a decimal string. The guild must be in scope for this operation.") })
 export const guildSecurityAuditMcpOutputSchema = z.strictObject({
   schemaVersion: z.literal(SCHEMA_VERSION), status: z.literal("ok"), applicationId: id, botId: id, guildId: id,
   ruleVersion: z.literal(GUILD_SECURITY_AUDIT_RULE_VERSION), setupReview,

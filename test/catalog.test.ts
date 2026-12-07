@@ -53,6 +53,8 @@ import {
   createMcpToolAccessDocument,
   createMcpToolAccessIndex,
   createMcpToolAccessManifest,
+  isMcpToolName,
+  mcpToolAccessContract,
   selectedCanonicalMcpToolNames,
 } from "../src/mcp-tool-catalog.js"
 import { stableString } from "../src/normalize.js"
@@ -234,6 +236,33 @@ test("credential-free catalog exposes every exact production contract with compl
         assert.equal(tool._meta?.ui, undefined, tool.name)
       }
       assert.equal(tool._meta?.["ui/resourceUri"], undefined, tool.name)
+    }
+  })
+})
+
+test("advertised reviewed tools name their workflow counterparts and explain critical inputs", async () => {
+  await withCatalogClient(async (client) => {
+    const { tools } = await client.listTools()
+    const byName = new Map(tools.map((tool) => [tool.name, tool]))
+    for (const tool of tools) {
+      if (!isMcpToolName(tool.name)) continue
+      const { stage, companions } = mcpToolAccessContract(tool.name)
+      const next = stage === "review-plan" ? companions.execute
+        : stage === "review-execute" ? companions.plan : []
+      for (const name of next) {
+        assert.ok(tool.description?.includes(name), `${tool.name} should name ${name}`)
+      }
+    }
+    const criticalInputs = [
+      ["execute_member_moderation", "planDigest", /unchanged request/],
+      ["execute_member_moderation", "durationMinutes", /exactly one timeout field/],
+      ["plan_invite_target_change", "userIds", /complete nonempty desired acceptance list/],
+      ["verify_webhook_thread_publication", "operationKey", /receipt verification/],
+      ["verify_webhook_thread_publication", "target", /existing thread.*new forum or media post/],
+    ] as const
+    for (const [tool, field, expected] of criticalInputs) {
+      const schema = byName.get(tool)?.inputSchema.properties?.[field] as { description?: string } | undefined
+      assert.match(schema?.description ?? "", expected, `${tool}.${field}`)
     }
   })
 })

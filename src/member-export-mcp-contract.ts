@@ -27,11 +27,11 @@ import {
 
 const bounds = MEMBER_EXPORT_LIMITS
 export const memberExportInputSchema = z.strictObject({
-  guildId: id,
-  afterUserId: id.optional(),
-  memberLimit: memberLimit.optional(),
-  pageLimit: pageLimit.optional(),
-  maxBytes: maxBytes.optional(),
+  guildId: id.describe("Exact Discord server ID as a decimal string. The guild must be in scope for this operation."),
+  afterUserId: id.optional().describe("Exact user ID to resume after. Use the last exported user ID from the prior result."),
+  memberLimit: memberLimit.optional().describe("Maximum members to include in this export."),
+  pageLimit: pageLimit.optional().describe("Maximum directory pages to fetch for this export."),
+  maxBytes: maxBytes.optional().describe("Maximum UTF-8 bytes of the exported JSON."),
 })
 const observedTime = z.string().min(EXACT_ISO_TIMESTAMP_LIMITS.minimumCharacters).max(
   EXACT_ISO_TIMESTAMP_LIMITS.maximumCharacters,
