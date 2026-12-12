@@ -246,5 +246,16 @@
       "Document exact identifiers, paging, acknowledgements, and conditional inputs in the advertised schemas.",
       "Reuse the staged npm archive, MCP bundle, catalog evidence, and SBOM for promotion, and verify the packaged OCI image against that catalog."
     ]
+  },
+  "3.0.4": {
+    "version": "3.0.4",
+    "paragraphs": [
+      "GuildControl MCP 3.0.4 adds migration guidance for PaSympa 2.7.1 and OrygnsCode 2.3.0 and 2.3.1. Select the release you use to review which operations you can rebuild and which need separate handling."
+    ],
+    "highlights": [
+      "Check channel placement and bot access after a partially completed batch move before planning the remaining changes.",
+      "Rebuild onboarding prompts with explicit join settings and verified emoji references.",
+      "Distinguish reviewed channel moves from automatic archive creation, stored undo and rules screening."
+    ]
   }
 }
