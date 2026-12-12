@@ -800,6 +800,24 @@ const ORYGN_230_GROUPS = Object.freeze([
   },
 ] as const satisfies readonly MigrationGroupDefinition[])
 
+const ORYGN_231_GROUPS = Object.freeze(ORYGN_230_GROUPS.map(group => {
+  let addition: string
+  switch (group.id) {
+    case "channel-and-permission-administration":
+      addition = " After a partial batch in reorder_channels, inspect each actual parent, position and overwrite before planning remaining moves. Check bot access after cloning, permission edits or undo. Do not recreate automatic bot overwrites blindly."
+      break
+    case "guild-administration":
+      addition = " Read get_onboarding before rebuilding prompts. Set inOnboarding explicitly from each resolved in_onboarding flag. Replace source emoji names with verified guildEmojiId values or use the Unicode form. Review default channel visibility and each option grant."
+      break
+    case "unsupported-source-outcomes":
+      addition = " Use the consumed plan's recorded outcome and change ID when available to locate prior changes. Verify actual guild state before planning new work."
+      break
+    default:
+      return group
+  }
+  return { ...group, instruction: group.instruction + addition }
+}))
+
 const PASYMPA_GROUPS = Object.freeze([
   {
     disposition: "review-required",
@@ -1817,6 +1835,24 @@ export const AUDITED_MIGRATION_SOURCE_DEFINITIONS = Object.freeze([
     registryUrl: "https://registry.modelcontextprotocol.io/v0.1/servers/io.github.OrygnsCode%2Fdiscord-mcp/versions/2.3.0",
     sourceTools: Object.freeze(ORYGN_230_GROUPS.flatMap((group) => [...group.sourceNames]).sort()),
     version: "2.3.0",
+  },
+  {
+    auditFidelity: "tagged-source",
+    auditedInventoryDigest: "sha256:e7ef3d271988466035cbc494fba9f7f5a9668a88d2076b4f5e1f44fba08c51f4",
+    baselinePreset: "channel-reader",
+    evidenceUrl: "https://github.com/OrygnsCode/discord-mcp/tree/bdaeb2ca3db7405a52840a7ae29f0f3ad021ce4c",
+    groups: ORYGN_231_GROUPS,
+    id: "orygn@2.3.1",
+    limitations: [
+      "Optional source toolsets, read-only mode, automatic single-guild selection, launcher updates and multi-bot routing do not establish target scope or credentials.",
+      "Channel archive can be rebuilt for an existing exact category using reviewed move and sync. Automatic category creation and stored selective undo do not become one target operation.",
+      "Rules screening, saved blueprint and mixed build state, source scheduling, telemetry, and bundled confirmation evidence are outside this migration. Re-author notification intent without importing source mention classes.",
+    ],
+    product: "OrygnsCode",
+    registryName: "io.github.OrygnsCode/discord-mcp",
+    registryUrl: "https://registry.modelcontextprotocol.io/v0.1/servers/io.github.OrygnsCode%2Fdiscord-mcp/versions/2.3.1",
+    sourceTools: Object.freeze(ORYGN_231_GROUPS.flatMap((group) => [...group.sourceNames]).sort()),
+    version: "2.3.1",
   },
   {
     auditFidelity: "tagged-source",

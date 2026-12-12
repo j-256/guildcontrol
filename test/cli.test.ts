@@ -5764,6 +5764,7 @@ test("CLI lists release-exact migration sources and renders complete plans with 
     "orygn@2.0.0",
     "orygn@2.2.2",
     "orygn@2.3.0",
+    "orygn@2.3.1",
     "pasympa@2.1.1",
     "pasympa@2.2.0",
     "pasympa@2.4.0",
