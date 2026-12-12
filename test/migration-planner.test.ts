@@ -39,6 +39,7 @@ const AUDITED_SOURCE_IDS = [
   "orygn@2.0.0",
   "orygn@2.2.2",
   "orygn@2.3.0",
+  "orygn@2.3.1",
   "pasympa@2.4.0",
   "pasympa@2.6.2",
   "pasympa@2.7.0",
@@ -110,6 +111,23 @@ test("PaSympa 2.7.1 preserves the audited 2.7.0 tool mappings under a new releas
   assert.equal(updated.source.sourceInventoryDigest, previous.source.sourceInventoryDigest)
   assert.notEqual(updated.source.manifestDigest, previous.source.manifestDigest)
   assert.deepEqual(updated.mappings, previous.mappings)
+})
+
+test("OrygnsCode 2.3.1 preserves inventory and scopes recovery and onboarding guidance to that release", async () => {
+  const targetCatalog = await checkDiscordCatalog()
+  const options = { checkCatalog: async () => targetCatalog }
+  const prior = await createMigrationPlan("orygn@2.3.0", options)
+  const current = await createMigrationPlan("orygn@2.3.1", options)
+  assert.equal(current.source.sourceInventoryDigest, prior.source.sourceInventoryDigest)
+  for (const [tool, marker] of [
+    ["reorder_channels", "partial batch"],
+    ["update_onboarding", "inOnboarding"],
+    ["execute_build_plan", "consumed plan"],
+  ] as const) {
+    const instruction = (plan: typeof prior) => plan.mappings.find(group => group.sourceTools.includes(tool))?.instruction
+    assert.ok(instruction(current)?.includes(marker))
+    assert.ok(!instruction(prior)?.includes(marker))
+  }
 })
 
 test("OrygnsCode 2.3.0 separates channel archive from screening and keeps earlier mappings", async () => {
