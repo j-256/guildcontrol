@@ -1,12 +1,26 @@
+import { Client } from "@modelcontextprotocol/client"
 import assert from "node:assert/strict"
 import { test } from "node:test"
-import { checkMessage } from "./live/message.js"
+import { operationKeyHash } from "../src/write-input.js"
+import { cleanupMessage } from "./live/cleanup.js"
+import { Sandbox } from "./live/harness.js"
+import { checkMessage, checkReactions, readFixture } from "./live/message.js"
 
 const target = { channelId: "300000000000000001", guildId: "200000000000000001" }
 const botId = "100000000000000001"
 const messageId = "400000000000000001"
 const exact = { channelId: target.channelId, messageId }
 const completed = { ...target, messageId, schemaVersion: 1, status: "completed" }
+
+const identity = { ...target, botId, applicationId: botId }
+const synthetic = {
+  ...target, id: messageId, type: 0,
+  content: "GuildControl sandbox test 10203040-1234-4389-a011-492543200000 (edited)",
+  pinned: false, messageReference: null, forwardedSnapshotCount: 0,
+  attachments: [], embeds: [], components: [], reactions: [],
+  author: { bot: true, id: botId }, mentionEveryone: false, mentionRoleIds: [], mentions: [],
+}
+const ok = { schemaVersion: 1, status: "ok", guildId: target.guildId }
 
 function fixture(failure?: "uncertain" | "wrong-author" | "wrong-channel") {
   const calls: string[] = []
@@ -17,7 +31,7 @@ function fixture(failure?: "uncertain" | "wrong-author" | "wrong-channel") {
       case "send_message":
         assert.equal(args.channelId, target.channelId)
         assert.ok(args.idempotencyKey)
-        assert.ok(args.content && !args.content.includes("@"))
+        assert.ok(typeof args.content === "string" && !args.content.includes("@"))
         if (failure === "uncertain") throw new Error("uncertain send")
         content = args.content
         return schema.parse({
@@ -27,14 +41,13 @@ function fixture(failure?: "uncertain" | "wrong-author" | "wrong-channel") {
       case "get_message":
         assert.deepEqual(args, exact)
         return schema.parse({
-          schemaVersion: 1, status: "ok", guildId: target.guildId,
-          message: {
-            ...target, id: messageId, content,
+          ...ok, message: {
+            ...synthetic, content,
             author: { bot: true, id: failure === "wrong-author" ? "100000000000000002" : botId },
-            mentionEveryone: false, mentionRoleIds: [], mentions: [],
           },
         })
       case "edit_own_message":
+        assert.ok(typeof args.content === "string")
         assert.deepEqual(args, { ...exact, content: content + " (edited)" })
         content = args.content
         return schema.parse({ ...completed, activityId: "edit" })
@@ -42,6 +55,7 @@ function fixture(failure?: "uncertain" | "wrong-author" | "wrong-channel") {
         return schema.parse({
           schemaVersion: 1, status: "ok", skippedLines: 0,
           entries: [
+            { id: "unrelated" },
             { ...completed, kind: "message-edit", id: "edit" },
             { ...completed, kind: "message-edit", id: "edit", status: "pending" },
             { ...completed, kind: "message-send", id: "send" },
@@ -51,7 +65,7 @@ function fixture(failure?: "uncertain" | "wrong-author" | "wrong-channel") {
       default:
         assert.fail("Unexpected sandbox call")
     }
-  }, { ...target, botId })
+  }, { ...target, botId }, id => assert.equal(id, messageId))
   return { calls, run }
 }
 
@@ -66,5 +80,92 @@ test("sandbox stops on an uncertain send, wrong channel or unexpected author", a
     const { calls, run } = fixture(failure)
     await assert.rejects(run)
     assert.deepEqual(calls, failure === "wrong-author" ? ["send_message", "get_message"] : ["send_message"])
+  }
+})
+
+test("recovery accepts a plain bot fixture and refuses mismatched or changed targets", async () => {
+  const read = (changes: Record<string, unknown>, expected?: string) =>
+    readFixture(async (_name, _args, schema) => schema.parse({ ...ok, message: { ...synthetic, ...changes } }),
+      identity, messageId, expected)
+  await read({})
+  await read({ content: synthetic.content.replace(" (edited)", "") })
+  for (const changes of [
+    { author: { bot: false, id: botId } }, { author: { bot: true, id: target.guildId } },
+    { guildId: botId }, { channelId: botId }, { id: botId }, { type: 1 },
+    { content: "another message" }, { content: synthetic.content + "\n" }, { pinned: true },
+    { messageReference: {} }, { forwardedSnapshotCount: 1 }, { reactions: [{}] }, { attachments: [{}] },
+    { embeds: [{}] }, { components: [{}] }, { mentions: [{}] }, { mentionEveryone: true },
+  ]) await assert.rejects(read(changes))
+  await assert.rejects(read({}, "a different test run"))
+})
+
+test("the test removes only its own added reaction even if the user check fails", async () => {
+  const calls: string[] = []
+  const emoji = "\u{1f9ea}"
+  let added = false
+  await assert.rejects(checkReactions(async (name, args, schema) => {
+    calls.push(name)
+    assert.equal(args.messageId, messageId)
+    assert.equal(args.channelId, target.channelId)
+    switch (name) {
+      case "list_message_reactions":
+        return schema.parse({
+          ...ok, message: { id: messageId }, channel: { id: target.channelId },
+          reactions: added ? [{ me: true, count: 1, emoji: { kind: "unicode", name: emoji } }] : [],
+        })
+      case "add_reactions":
+        assert.deepEqual(args.emojis, [emoji])
+        added = true
+        return schema.parse({ ...completed, addedCount: 1, existingCount: 0 })
+      case "remove_own_reaction":
+        assert.equal(args.emoji, emoji)
+        added = false
+        return schema.parse(completed)
+      case "list_reaction_users":
+        throw new Error("read failed")
+      default:
+        assert.fail("Unexpected sandbox call")
+    }
+  }, identity, messageId), /read failed/)
+  assert.deepEqual(calls, [
+    "list_message_reactions", "add_reactions", "list_message_reactions", "list_reaction_users",
+    "remove_own_reaction", "list_message_reactions",
+  ])
+  assert.equal(added, false)
+})
+
+test("recovery requires one bound plan and an exact verified absence before counting a deletion", async t => {
+  const digest = "hmac-sha256:" + "a".repeat(64)
+  const ids = [messageId]
+  for (const outcome of ["other-target", "drift", "exact"]) {
+    const sdk = new Client({ name: "offline-sandbox", version: "1" })
+    const run = new Sandbox(sdk, "cleanup")
+    let key = ""
+    t.mock.method(sdk, "callTool", async ({ name, arguments: args }: { name: string; arguments: Record<string, string> }) => {
+      if (name === "get_message") return { structuredContent: { ...ok, message: synthetic } }
+      assert.equal(name, "plan_message_deletion")
+      assert.deepEqual(args.messageIds, ids)
+      key = operationKeyHash(args.operationKey!)
+      return { structuredContent: {
+        schemaVersion: 1, status: "planned", digest, operationKeyHash: key, auditReason: args.auditReason,
+        application: { id: botId }, bot: { id: botId }, guild: { id: target.guildId },
+        channel: { id: target.channelId, type: 0 }, messageIds: ids,
+        messages: [{
+          id: messageId, type: 0, author: synthetic.author, contentPreview: synthetic.content,
+          truncated: false, attachmentFilenames: [],
+        }],
+        permission: { confidence: "complete", canReadMessages: true, permissionSourceChannelId: target.channelId },
+        operations: [{ kind: "individual", messageIds: outcome === "other-target" ? [botId] : ids }],
+      } }
+    })
+    const review = t.mock.method(run, "review", async () => ({
+      ...completed, planDigest: digest, operationKeyHash: key, deletedMessageIds: ids,
+      observedAbsentMessageIds: outcome === "drift" ? [] : ids, remainingMessageIds: [], verifiedAbsent: true,
+    }))
+    const action = cleanupMessage(run, identity, messageId)
+    if (outcome === "exact") await action
+    else await assert.rejects(action)
+    assert.equal(review.mock.callCount(), outcome === "other-target" ? 0 : 1)
+    assert.equal(run.checked.has("delete_messages"), outcome === "exact")
   }
 })
