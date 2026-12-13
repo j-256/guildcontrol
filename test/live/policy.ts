@@ -21,29 +21,32 @@ function access(mode: Mode, guildId: string, channelId: string, root: string): {
       return {
         toolsets: [...basic, "activity", "announcement-subscriptions", "application-emojis", "application-tags", "audit-logs", "automod",
           "bans", "bot-profile", "channel-metadata", "channel-ordering", "embed-messages", "gateway",
-          "guild-blueprints", "guild-bot-profile", "guild-expressions", "guild-incidents", "guild-media",
+          "guild-blueprints", "guild-bot-profile", "guild-community", "guild-expressions", "guild-incidents", "guild-media",
           "guild-profile", "guild-settings", "guild-templates", "integrations", "interactions", "invites",
           "members", "observability", "onboarding", "permission-overwrites", "permissions", "role-ordering",
-          "scheduled-events", "soundboard", "threads", "webhooks", "welcome-screen", "widget-images", "widget-settings"],
+          "scheduled-events", "soundboard", "sticker-catalog", "thread-discovery", "threads", "webhooks", "welcome-screen",
+          "widget-images", "widget-settings"],
         gatewayEnabled: true,
         capabilities: {
           announcementSubscriptionAudit: true, widgetImageUrls: true,
           applicationEmojiAudit: true, applicationTagAudit: true, automodAudit: true, banAudit: true,
           botProfileAudit: true, channelOrderingAudit: true, guildBotProfileAudit: true,
-          guildExpressionAudit: true, guildIncidentAudit: true, guildProfileAudit: true,
+          guildCommunityAudit: true, guildExpressionAudit: true, guildFeatureAudit: true, guildIncidentAudit: true, guildProfileAudit: true,
           guildSecurityAudit: true, guildSettingsAudit: true, guildTemplateAudit: true,
           integrationAudit: true, inviteAudit: true, memberDirectory: true, onboardingAudit: true,
-          roleOrderingAudit: true, scheduledEventAudit: true, soundboardAudit: true,
+          roleOrderingAudit: true, scheduledEventAudit: true, soundboardAudit: true, stickerCatalogAudit: true, threadDiscovery: true,
           webhookAudit: true, welcomeScreenAudit: true, widgetSettingsAudit: true,
         },
         scopes: {
           announcementSubscriptionTargetChannelIds: channel, widgetImageGuildIds: guild,
           automodGuildIds: guild, banAuditGuildIds: guild, channelOrderingGuildIds: guild,
-          guildBotProfileGuildIds: guild, guildExpressionGuildIds: guild, guildIncidentGuildIds: guild,
+          guildBotProfileGuildIds: guild, guildCommunityGuildIds: guild, guildExpressionGuildIds: guild,
+          guildFeatureAuditGuildIds: guild, guildIncidentGuildIds: guild,
           guildMediaGuildIds: guild, guildProfileGuildIds: guild, guildSecurityGuildIds: guild,
           guildSettingsGuildIds: guild, guildTemplateGuildIds: guild, integrationGuildIds: guild,
           inviteGuildIds: guild, memberDirectoryGuildIds: guild, onboardingGuildIds: guild,
           roleOrderingGuildIds: guild, scheduledEventGuildIds: guild, soundboardGuildIds: guild,
+          threadDiscoveryGuildIds: guild, threadDiscoveryChannelIds: channel,
           webhookGuildIds: guild, webhookChannelIds: channel, welcomeScreenGuildIds: guild,
           widgetSettingsGuildIds: guild,
         },
@@ -51,12 +54,14 @@ function access(mode: Mode, guildId: string, channelId: string, root: string): {
       }
     case "review":
       return {
-        toolsets: [...basic, "activity", "application-commands", "automod", "channel-creation", "channel-metadata", "embed-messages",
+        toolsets: [...basic, "activity", "application-commands", "attachments", "automod", "channel-cloning", "channel-creation",
+          "channel-metadata", "embed-messages",
           "guild-blueprints", "guild-profile", "guild-scaffolds", "guild-settings", "guild-templates",
           "interactions", "invites", "member-nicknames", "permission-overwrites", "polls", "role-creation",
           "scheduled-events", "threads", "webhooks"],
         capabilities: {
-          applicationCommandChanges: true, guildProfileAudit: true, guildProfileChanges: true,
+          applicationCommandChanges: true, attachments: true, channelCloneAudit: true, channelCloning: true,
+          guildProfileAudit: true, guildProfileChanges: true,
           guildSettingsAudit: true, guildSettingsChanges: true, guildTemplateAudit: true, guildTemplateChanges: true,
           inviteCreation: true, reusableInviteCreation: true, nicknameChanges: true,
           automodAudit: true, automodChanges: true, channelCreation: true, channelMetadataChanges: true,
@@ -65,14 +70,18 @@ function access(mode: Mode, guildId: string, channelId: string, root: string): {
           scheduledEventChanges: true, threadCreation: true, webhookAudit: true, webhookCreation: true,
         },
         scopes: {
-          applicationCommandGuildIds: guild, guildProfileGuildIds: guild, guildSettingsGuildIds: guild,
+          applicationCommandGuildIds: guild, attachmentChannelIds: channel, channelCloneGuildIds: guild, channelCloneSourceIds: channel,
+          guildProfileGuildIds: guild, guildSettingsGuildIds: guild,
           guildTemplateGuildIds: guild, inviteCreationChannelIds: channel, reusableInviteChannelIds: channel,
           nicknameGuildIds: guild, automodGuildIds: guild, channelCreationGuildIds: guild, channelMetadataIds: channel,
           embedMessageChannelIds: channel, guildScaffoldGuildIds: guild, interactionChannelIds: channel,
           permissionOverwriteChannelIds: channel, pollChannelIds: channel, roleCreationGuildIds: guild,
           scheduledEventGuildIds: guild, threadParentIds: channel, webhookChannelIds: channel, webhookGuildIds: guild,
         },
-        storage: { auditFile, webhookCredentialRoot: root, inviteCapabilityRoots: [join(root, "invites")] },
+        storage: {
+          auditFile, webhookCredentialRoot: root, inviteCapabilityRoots: [join(root, "invites")],
+          attachmentRoots: [join(root, "attachments")],
+        },
       }
     case "react":
       return {

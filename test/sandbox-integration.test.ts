@@ -7,9 +7,8 @@ import { loadConnectorConfigDocument } from "../src/config.js"
 import { DISCORD_APPLICATION_FLAGS } from "../src/constants.js"
 import { DISCORD_PERMISSIONS } from "../src/permissions.js"
 import { ConnectorService } from "../src/service.js"
-import { cleanupMessage } from "./live/cleanup.js"
+import { runWrite } from "./live/cleanup.js"
 import { Sandbox } from "./live/harness.js"
-import { checkMessage, checkReactions } from "./live/message.js"
 import { sandboxPolicy } from "./live/policy.js"
 import { connectReviewedWebhookClient as connectReviewedClient } from "./reviewed-webhook-thread-protocol.js"
 
@@ -95,24 +94,21 @@ test("offline sandbox writes cross MCP and REST with signed cleanup and exact ab
   })
   const client = await connectReviewedClient(t, config, service)
   const run = new Sandbox(client, "write")
-  const message = await checkMessage(run.call, target, id => assert.equal(id, messageId))
-  await checkReactions(run.call, target, message.id)
-
   // Substitute only the terminal decision on this in-memory server with an injected provider
   const review = run.review.bind(run)
   t.mock.method(run, "review", (name: "delete_messages", args: Record<string, unknown>, digest: string) =>
     review(name, args, digest, async prompt => {
-      assert.ok(prompt.includes(message.id) && prompt.includes(message.content) && prompt.includes(digest))
-      assert.ok(prompt.includes("individual: " + message.id))
+      assert.ok(content && prompt.includes(messageId) && prompt.includes(content) && prompt.includes(digest))
+      assert.ok(prompt.includes("individual: " + messageId))
       return true
     }))
-  await cleanupMessage(run, target, message.id, message.content)
+  await runWrite(run, target, id => assert.equal(id, messageId))
   assert.deepEqual(writes, [
     "POST " + messages, "PATCH " + item, "PUT " + reaction + "/@me", "DELETE " + reaction + "/@me", "DELETE " + item,
   ])
   assert.equal(absent, true)
   assert.equal(run.checked.has("delete_messages"), true)
   const audit = await readFile(config.auditFile, "utf8")
-  assert.ok(audit.includes(message.id))
+  assert.ok(audit.includes(messageId))
   assert.ok(!audit.includes("GuildControl sandbox test"))
 })

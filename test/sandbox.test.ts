@@ -39,6 +39,7 @@ test("sandbox policies isolate the exact targets and preserve durable evidence f
   t.after(() => rm(directory, { force: true, recursive: true }))
   const root = await realpath(directory)
   await mkdir(join(root, "invites"), { mode: 0o700 })
+  await mkdir(join(root, "attachments"), { mode: 0o700 })
   for (const [event, kind] of Object.entries(commands)) {
     const { target, mode, fixtureId } = sandboxInputs({ ...env, npm_lifecycle_event: event, GC_SANDBOX_MESSAGE_ID: messageId })
     assert.equal(mode, kind)
@@ -124,6 +125,47 @@ test("sandbox review declines the signed challenge and binds the refusal to the 
   ])
   assert.deepEqual([...run.declined], ["execute_channel_creation"])
   assert.equal(run.checked.size, 0)
+})
+
+test("a throttled confirmation reports only fixed diagnostics and never repeats either request", async t => {
+  for (const stage of ["signed confirmation", "refusal"]) {
+    const sdk = client()
+    const run = new Sandbox(sdk, "review")
+    let calls = 0
+    t.mock.method(sdk, "request", async () => {
+      calls++
+      if (stage === "refusal" && calls === 1) return challenge()
+      return { isError: true, structuredContent: {
+        status: "rate-limited",
+        error: { name: "DiscordApiError", message: "private provider text", statusCode: 429, retryAfterMs: 1 },
+      } }
+    })
+    await assert.rejects(run.review("execute_channel_creation", {}, planDigest), {
+      message: "Sandbox check failed at execute_channel_creation " + stage + " (DiscordApiError 429)",
+    })
+    assert.equal(calls, stage === "refusal" ? 2 : 1)
+    assert.equal(run.declined.size, 0)
+  }
+})
+
+test("evidence rejections require the exact error contract and are excluded from successful coverage", async t => {
+  const sdk = client()
+  const run = new Sandbox(sdk, "admin")
+  const error = { name: "GuildCommunityEvidenceError", message: "Discord returned unknown guild Community bot permission bits" }
+  const expected = { isError: true, structuredContent: { status: "error", error } }
+  let response = expected
+  t.mock.method(sdk, "callTool", async () => response)
+  for (response of [
+    { ...expected, isError: false },
+    { ...expected, structuredContent: { status: "error", error: { ...error, message: "unexpected" } } },
+    { ...expected, structuredContent: { status: "error", error: { ...error, name: "PolicyError" } } },
+  ]) await assert.rejects(run.expectEvidenceError("audit_guild_community", {}))
+  assert.equal(run.blocked.size, 0)
+  response = expected
+  await run.expectEvidenceError("audit_guild_community", {})
+  assert.deepEqual([...run.blocked], ["audit_guild_community"])
+  assert.equal(run.checked.size + run.declined.size, 0)
+  assert.match(run.report(), /Excluded from coverage after expected evidence rejections: audit_guild_community/)
 })
 
 test("no approval is requested on missing state, mismatched digest or an unexpected confirmation", async t => {

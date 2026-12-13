@@ -1,12 +1,13 @@
 import { randomUUID } from "node:crypto"
 import { setTimeout as delay } from "node:timers/promises"
 import { z } from "zod"
-import { id, ok, type ToolCall, type Target } from "./harness.js"
+import { id, ok, type Sandbox, type Target } from "./harness.js"
 
 const rows = z.array(z.object({}))
 const inventoryPauseMs = 2_500
 
-export async function checkAdmin(call: ToolCall, target: Target) {
+export async function checkAdmin(sandbox: Sandbox, target: Target, unknownEveryoneBits: boolean) {
+  const { call } = sandbox
   const { applicationId, botId, guildId, channelId } = target
   const guild = { guildId }, channel = { channelId }
   const guildRef = z.object({ id: z.literal(guildId) })
@@ -79,6 +80,19 @@ export async function checkAdmin(call: ToolCall, target: Target) {
   await call("get_guild_media", guild, z.object({ ...scoped, ...identity, media: z.object({}) }))
   await call("get_guild_bot_profile", guild, z.object({ ...scoped, ...identity, profile: z.object({}) }))
   await call("get_guild_settings", guild, z.object({ ...scoped, ...identity, configuration: z.object({}) }))
+  if (unknownEveryoneBits) {
+    await sandbox.expectEvidenceError("audit_guild_community", guild)
+    await sandbox.expectEvidenceError("get_guild_feature_configuration", guild)
+  } else {
+    await call("audit_guild_community", guild, z.object({
+      ...scoped, ...identity, configuration: z.object({ communityEnabled: z.boolean() }),
+      privacy: z.object({ featureValues: z.literal("digests-only"), channelNamesAndTopics: z.literal("omitted") }),
+    }))
+    await call("get_guild_feature_configuration", guild, z.object({
+      ...scoped, ...identity, administrator: z.literal(true), manageGuild: z.literal(true),
+      current: z.object({}), featureCount: z.number().int().nonnegative(),
+    }))
+  }
   await call("get_guild_incident_actions", guild, z.object({ ...scoped, ...identity, actions: z.object({}) }))
   await call("list_guild_bans", guild, z.object({ ...scoped, ...identity, bans: rows }))
   await call("list_guild_invites", guild, z.object({ ...nested, ...identity, invites: rows }))
@@ -95,6 +109,13 @@ export async function checkAdmin(call: ToolCall, target: Target) {
   await call("list_guild_voice_regions", guild, z.object({ ...ok, regions: rows.min(1) }))
   await call("list_guild_templates", guild, z.object({ ...nested, ...identity, templates: rows }))
   await call("list_default_soundboard_sounds", {}, z.object({ ...ok, sounds: rows }))
+  const readStatus = z.enum(["ok", "partial"])
+  await call("list_sticker_packs", {}, z.object({
+    ...ok, status: readStatus, application, packs: rows, page: z.object({ returned: z.number().int() }),
+    evidence: z.object({ collectionComplete: z.literal(true), completeSupportedProjection: z.boolean() }),
+    privacy: z.object({ persistence: z.literal("none"), rawPayloads: z.literal("omitted") }),
+  }).refine(value => value.packs.length === value.page.returned
+    && value.evidence.completeSupportedProjection === (value.status === "ok")))
   await call("list_guild_soundboard_sounds", guild, z.object({ ...nested, sounds: rows }))
   for (const kind of ["emoji", "sticker"]) {
     await call("list_guild_expressions", { ...guild, kind }, z.object({ ...nested, kind: z.literal(kind), expressions: rows }))
@@ -104,6 +125,15 @@ export async function checkAdmin(call: ToolCall, target: Target) {
   await call("list_scheduled_events", guild, z.object({ ...nested, events: rows, subscriberCountsIncluded: z.literal(false) }))
   await call("list_active_threads", { ...guild, parentChannelId: channelId }, z.object({ ...scoped, threads: rows }))
   await call("list_archived_threads", channel, z.object({ ...ok, channel: channelRef, threads: rows }))
+  if (unknownEveryoneBits) {
+    await sandbox.expectEvidenceError("list_threads", { ...guild, ...channel })
+  } else {
+    await call("list_threads", { ...guild, ...channel }, z.object({
+      ...scoped, status: readStatus, application, channel: channelRef, mode: z.literal("list"),
+      authorization: z.object({ refreshed: z.literal(true) }),
+      page: z.object({ kind: z.literal("list"), activeThreads: rows, archivedThreads: rows }),
+    }))
+  }
   await call("list_announcement_subscriptions", { targetChannelId: channelId }, z.object({
     ...ok, target: z.object({ guild: guildRef, channel: channelRef, subscriptions: rows }),
     privacy: z.object({ credentialsProjectedOut: z.literal(true), messageDataAccessed: z.literal(false) }),

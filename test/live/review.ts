@@ -8,9 +8,13 @@ import { digest, ok, type Sandbox, type Target } from "./harness.js"
 
 const betweenPlansMs = 3_000
 const eventInventoryPauseMs = 15_000
+// Each plan and its fresh confirmation share Discord's guild channel inventory bucket
+const channelInventoryWindowMs = 62_000
+const pairsPerWindow = 5
 const hourMs = 60 * 60 * 1_000
 
-export async function checkReviews(sandbox: Sandbox, { guildId, channelId, applicationId, botId }: Target, inviteRoot: string) {
+export async function checkReviews(sandbox: Sandbox, { guildId, channelId, applicationId, botId }: Target,
+  inviteRoot: string, attachment: string, unknownChannelFields: boolean) {
   const { call } = sandbox
   const guild = { guildId }, channel = { channelId }
   const name = "gc-test-" + randomUUID().slice(0, 12)
@@ -30,11 +34,9 @@ export async function checkReviews(sandbox: Sandbox, { guildId, channelId, appli
     channels: [{ key: "test-channel", kind: "text", name }],
     roles: [{ key: "test-role", name, permissions: [] }], stepLimit: 2,
   }
-  const scenarios = [
-    ["channel_creation", { ...guild, kind: "text", name, auditReason }],
+  const independent = [
     ["role_creation", { ...guild, name, permissions: [], auditReason }],
     ["poll_creation", { ...channel, question: name, answers: [{ text: "One" }, { text: "Two" }], durationHours: 1 }],
-    ["guild_scaffold", { ...guild, auditReason, ...scaffold }],
     ["guild_profile_change", { ...guild, auditReason, name }],
     ["member_nickname_change", { ...guild, auditReason, nickname: name, target: { kind: "current-bot" } }],
     ["guild_application_command_change", {
@@ -45,6 +47,7 @@ export async function checkReviews(sandbox: Sandbox, { guildId, channelId, appli
       },
     }],
     ["embed_message", { ...channel, action: "create", embeds: [{ title: name }] }],
+    ["attachment_message", { ...channel, filePath: attachment, filename: "fixture.txt" }],
     ["channel_metadata_change", { ...guild, ...channel, topic: name, auditReason }],
     ["thread_creation", { parentChannelId: channelId, mode: "standalone-public", name, auditReason }],
     ["component_message", { ...channel, action: "create", components }],
@@ -53,6 +56,10 @@ export async function checkReviews(sandbox: Sandbox, { guildId, channelId, appli
       changes: [{ state: "deny", permission: "ADD_REACTIONS" }],
     }],
     ["webhook_creation", { ...channel, name, auditReason }],
+  ] as const
+  const withChannelInventory = [
+    ["channel_creation", { ...guild, kind: "text", name, auditReason }],
+    ["guild_scaffold", { ...guild, auditReason, ...scaffold }],
     ["invite_creation", {
       ...invite, acceptance: { kind: "bearer" }, roleAssignment: { kind: "none" }, temporaryMembership: false,
     }],
@@ -60,6 +67,7 @@ export async function checkReviews(sandbox: Sandbox, { guildId, channelId, appli
     ["reusable_invite_creation", { ...invite, permanentMembership: true }],
     ["guild_template_change", { ...guild, action: "create", name, description: null, auditReason }],
     ["guild_blueprint", { ...guild, scaffold, profile: { name }, auditReason }],
+    ["channel_clone", { ...guild, sourceChannelId: channelId, name, auditReason }],
     ["automod_change", {
       ...guild, action: "create", name, auditReason, trigger: { type: "keyword", keywordFilter: [name] },
       actions: [{ type: "block-message" }],
@@ -70,9 +78,21 @@ export async function checkReviews(sandbox: Sandbox, { guildId, channelId, appli
     }],
   ] as const
 
-  for (const [operation, intent] of scenarios) {
-    await delay(betweenPlansMs)
+  // Leave room for reads from the preflight and a preceding admin run before starting a fresh pair
+  let nextWindow = performance.now() + channelInventoryWindowMs
+  for (const [index, [operation, intent]] of [...independent, ...withChannelInventory].entries()) {
+    const pair = index - independent.length
+    if (pair >= 0 && pair % pairsPerWindow === 0) {
+      await delay(Math.max(betweenPlansMs, nextWindow - performance.now()))
+      nextWindow = performance.now() + channelInventoryWindowMs
+    } else {
+      await delay(betweenPlansMs)
+    }
     const args = { ...intent, operationKey: randomUUID() }
+    if (operation === "channel_clone" && unknownChannelFields) {
+      await sandbox.expectEvidenceError("plan_channel_clone", args)
+      continue
+    }
     const key = z.literal(operationKeyHash(args.operationKey))
     const plan = await call(`plan_${operation}`, args, z.object({
       status: z.literal("planned"), schemaVersion: ok.schemaVersion, digest,
