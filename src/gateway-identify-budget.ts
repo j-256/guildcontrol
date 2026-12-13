@@ -194,13 +194,19 @@ export class GatewayIdentifyBudget {
       this.clearIdleTimers()
       this.#queues.clear()
     }
+    // Discord can report a positive allowance with reset_after zero
+    // Spend only the observed allowance until a timed window establishes a reset
+    const untimed = observed.resetAfterMs === 0 && observed.remaining > 0
     const expired = this.#initialized && started >= this.#resetAt
     if (!this.#initialized || expired) {
       this.#remaining = observed.remaining
-      this.#resetAt = received + observed.resetAfterMs
+      this.#resetAt = untimed ? Number.POSITIVE_INFINITY : received + observed.resetAfterMs
     } else {
       this.#remaining = Math.min(this.#remaining, observed.remaining)
-      if (received < this.#resetAt) this.#resetAt = Math.max(this.#resetAt, received + observed.resetAfterMs)
+      if (observed.resetAfterMs > 0 && received < this.#resetAt) {
+        const deadline = received + observed.resetAfterMs
+        this.#resetAt = Number.isFinite(this.#resetAt) ? Math.max(this.#resetAt, deadline) : deadline
+      }
     }
     this.#maxConcurrency = observed.maxConcurrency
     this.#initialized = true
