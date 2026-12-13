@@ -68,6 +68,22 @@ Record scored releases and their evidence in the [maintainer audit](https://gith
 
 Live probes are exceptional, explicit, read-only by default, and limited to a bot and guild controlled by the person running them. Do not fetch message content unless the exact probe and review require it. Never attach raw live output to a public report; summarize fixed error categories and privacy-safe counts instead.
 
+### Test against a Discord sandbox
+
+Use a sandbox guild you control and a dedicated guild text channel visible to your bot. Provide `DISCORD_BOT_TOKEN` through the environment. Keep the token and the following IDs out of Git and public logs. Replace each placeholder with the exact decimal ID.
+
+```sh
+export GUILDCONTROL_TEST_APPLICATION_ID='<application-id>'
+export GUILDCONTROL_TEST_BOT_ID='<bot-user-id>'
+export GUILDCONTROL_TEST_GUILD_ID='<sandbox-guild-id>'
+export GUILDCONTROL_TEST_CHANNEL_ID='<sandbox-text-channel-id>'
+npm run test:live
+```
+
+This read-only test builds the server, negotiates MCP over stdio, checks the pinned identity and policy, compares channel and role inventories with exact lookups, checks bot access, and verifies that an out-of-scope guild is rejected. It needs View Channel and reads no message content. Both live commands create their own temporary single-guild, single-channel policy and activity file and remove them on exit. They leave installed connector policies unchanged. The default test and coverage commands use offline fixtures.
+
+Only run `npm run test:live:write-message-content` when you authorize a visible post in that exact channel. It also requires Send Messages and Read Message History. After the read checks, it sends a synthetic message without mentions, reads its content by returned ID, verifies the bot author before editing, reads back the edit, and checks the pending and completed activity records. The edited post stays in Discord. Each invocation starts a new send. If a write fails or its outcome is uncertain, inspect the sandbox before starting another run. The test never retries or deletes a message.
+
 ## Pull requests
 
 Keep each pull request to one logical change, add regression coverage, update every affected public contract, and complete the pull-request checklist. Use Conventional Commit subjects where practical. Contributions are accepted under the repository's [AGPL-3.0-only license](LICENSE).
