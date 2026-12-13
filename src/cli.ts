@@ -528,12 +528,12 @@ export type ParsedCliArguments =
     adapterId: HostAdapterId
     command: "host"
     configFile?: string
-    confirmation: string
+    confirmation: string | undefined
     hostFile: string
     json: boolean
     launcherCommand: string | undefined
     packageLaunch?: true
-    planDigest: string
+    planDigest: string | undefined
     profileName?: string
     serverName: string | undefined
   }
@@ -564,8 +564,8 @@ export type ParsedCliArguments =
     releaseSource: HostLauncherReleaseSource
     timeoutMode: "preserve" | "insert-if-missing"
     serverName: string | undefined
-    confirmation: string
-    planDigest: string
+    confirmation: string | undefined
+    planDigest: string | undefined
   }
   | {
     action: "usage"
@@ -634,7 +634,7 @@ export type ParsedCliArguments =
   | {
     action: "remove" | "restore"
     command: "profile"
-    confirmation: string
+    confirmation: string | undefined
     json: boolean
     name: string
   }
@@ -1142,7 +1142,7 @@ function normalizeHostOptions(args: readonly string[]): readonly string[] {
   return normalized
 }
 
-function parseHostOptions(args: readonly string[]): Extract<ParsedCliArguments, { command: "host" }> {
+function parseHostOptions(args: readonly string[], terminal: boolean): Extract<ParsedCliArguments, { command: "host" }> {
   const explicitAction = args[0]
   const action = explicitAction && isCliCommandAction("host", explicitAction)
     ? explicitAction
@@ -1277,13 +1277,16 @@ function parseHostOptions(args: readonly string[]): Extract<ParsedCliArguments, 
   if (!adapterId) {
     throw new ConfigurationError(`Host ${action} requires --adapter`)
   }
+  if (action === "apply" && (json || !terminal || confirmation || planDigest)) {
+    if (!planDigest) throw new ConfigurationError("Host apply requires --plan-digest and --confirm outside interactive review")
+    if (!confirmation) throw new ConfigurationError("Host apply requires --confirm with --plan-digest")
+  }
   if (updateLauncher) {
     const base = { updateLauncher: true as const, adapterId: "codex" as const, command: "host" as const, ...(configFile ? { configFile } : {}), ...(hostFile ? { hostFile } : {}), json, packageLaunch: true as const, ...(profileName ? { profileName } : {}), releaseSource, timeoutMode, serverName }
     if (action === "plan") {
       if (confirmation || planDigest) throw new ConfigurationError("Host plan does not accept --confirm or --plan-digest")
       return { ...base, action }
     }
-    if (!planDigest || !confirmation) throw new ConfigurationError("Host apply requires --plan-digest and --confirm")
     return { ...base, action, confirmation, planDigest }
   }
   if (!hostFile) {
@@ -1305,12 +1308,6 @@ function parseHostOptions(args: readonly string[]): Extract<ParsedCliArguments, 
       ...(profileName ? { profileName } : {}),
       serverName,
     }
-  }
-  if (!planDigest) {
-    throw new ConfigurationError("Host apply requires --plan-digest")
-  }
-  if (!confirmation) {
-    throw new ConfigurationError("Host apply requires --confirm")
   }
   return {
     action,
@@ -1933,6 +1930,7 @@ function parseRuntimeSelectionOptions(
 
 function parseProfileCommand(
   args: readonly string[],
+  terminal: boolean,
 ): Extract<ParsedCliArguments, { command: "profile" }> {
   const action = args[0]
   if (!action || !isCliCommandAction("profile", action)) {
@@ -1974,7 +1972,7 @@ function parseProfileCommand(
     confirmation = value
     index += 1
   }
-  if (confirmation === undefined) {
+  if (confirmation === undefined && (json || !terminal)) {
     throw new ConfigurationError(`profile ${action} requires --confirm NAME`)
   }
   return {
@@ -2121,7 +2119,7 @@ function parseCoordinationCommand(
   }
 }
 
-export function parseCliArguments(args: readonly string[]): ParsedCliArguments {
+export function parseCliArguments(args: readonly string[], terminal = false): ParsedCliArguments {
   if (args.length === 0) return { command: "serve" }
   const command = args[0]
   if (isCliHelpFlag(command)) {
@@ -2251,12 +2249,12 @@ export function parseCliArguments(args: readonly string[]): ParsedCliArguments {
   }
   if (command === "config") return parseConfigCommand(rest)
   if (command === "coordination") return parseCoordinationCommand(rest)
-  if (command === "host") return parseHostOptions(rest)
+  if (command === "host") return parseHostOptions(rest, terminal)
   if (command === "migrate") return parseMigrationCommand(rest)
   if (command === "onboard") return parseOnboardOptions(rest)
   if (command === "setup") return parseSetupOptions(rest)
   if (command === "preset") return parsePresetCommand(rest)
-  if (command === "profile") return parseProfileCommand(rest)
+  if (command === "profile") return parseProfileCommand(rest, terminal)
   if (command === "recipe") return parseRecipeCommand(rest)
   const options = parseRuntimeSelectionOptions(rest, new Set(["--json"]))
   return {
@@ -2341,8 +2339,8 @@ const CLI_ACTION_HELP: CliActionHelpCatalog = Object.freeze({
       synopsis: "plan (--config FILE | --profile NAME) --adapter ID --host-file FILE [--name NAME] [--npx | --command COMMAND] [--json]",
     },
     apply: {
-      description: "Recompute one host-file plan, require its exact digest and server-name confirmation, preserve unrelated records and a recoverable backup, publish atomically, and reread the owned projection. A successful file update does not prove that the host loaded or started it.",
-      synopsis: "apply (--config FILE | --profile NAME) --adapter ID --host-file FILE [--name NAME] [--npx | --command COMMAND] --plan-digest DIGEST --confirm SERVER_NAME [--json]",
+      description: "Review the host change and answer y to apply it. For JSON or automation, supply the exact plan digest and server name. Apply rechecks the plan, preserves a recovery backup for replacements and verifies the owned projection. A successful file update does not prove that the host loaded or started it.",
+      synopsis: "apply (--config FILE | --profile NAME) --adapter ID --host-file FILE [--name NAME] [--npx | --command COMMAND] [--plan-digest DIGEST --confirm SERVER_NAME] [--json]",
     },
   }),
   migrate: Object.freeze({
@@ -2383,12 +2381,12 @@ const CLI_ACTION_HELP: CliActionHelpCatalog = Object.freeze({
       synopsis: "show NAME [--json]",
     },
     remove: {
-      description: "Move one exact managed profile into recoverable private trash after exact name confirmation. This removes no external credential, revokes no Discord token, and contacts no network or Discord endpoint.",
-      synopsis: "remove NAME --confirm NAME [--json]",
+      description: "Move one exact managed profile into recoverable private trash after interactive confirmation. For JSON or automation, pass --confirm NAME. This removes no external credential, revokes no Discord token, and contacts no network or Discord endpoint.",
+      synopsis: "remove NAME [--confirm NAME] [--json]",
     },
     restore: {
-      description: "Restore one exact recoverably removed managed profile after exact name confirmation. Restoration refuses conflicts, resolves no credential, and contacts no network or Discord endpoint.",
-      synopsis: "restore NAME --confirm NAME [--json]",
+      description: "Restore one exact recoverably removed managed profile after interactive confirmation. For JSON or automation, pass --confirm NAME. Restoration refuses conflicts, resolves no credential, and contacts no network or Discord endpoint.",
+      synopsis: "restore NAME [--confirm NAME] [--json]",
     },
   }),
   recipe: Object.freeze({
@@ -2501,7 +2499,7 @@ function helpText(
       "  replace ACTIVE_FILE CANDIDATE_FILE [--accept-current-plan --confirm ACTIVE_NAME] [--json]",
       "  apply ACTIVE_FILE CANDIDATE_FILE --plan-digest DIGEST --confirm ACTIVE_NAME [--json]",
       "",
-      "Normal operation uses one strict non-secret configuration file plus only the environment or file secrets it references. The private offline workbench writes only a standalone candidate editor; it cannot resolve secrets, contact Discord, or replace the active policy. Replace is the interactive plan-review-apply path; detached plan and apply remain available for automation and independent review. Every write fresh-checks both files, preserves a recoverable backup, and cannot change the pinned Discord identity.",
+      "Normal operation uses one strict non-secret configuration file plus only the environment or file secrets it references. The private offline workbench writes only a standalone candidate editor; it cannot resolve secrets, contact Discord, or replace the active policy. Replace shows the plan and asks for approval [y/N]. Detached plan and apply remain available for automation and independent review. Every write fresh-checks both files, preserves a recoverable backup, and cannot change the pinned Discord identity.",
     ].join("\n")
   }
   if (topic === "doctor") {
@@ -2512,10 +2510,10 @@ function helpText(
       `Usage: ${CONNECTOR_CLI_COMMAND} host detect [--json]`,
       `       ${CONNECTOR_CLI_COMMAND} host [generate] (--config FILE | --profile NAME) [--name NAME] [--npx | --command COMMAND] [--adapter ID [--inspect-host-file FILE]] [--html FILE] [--json]`,
       `       ${CONNECTOR_CLI_COMMAND} host plan (--config FILE | --profile NAME) --adapter ID --host-file FILE [--name NAME] [--npx | --command COMMAND] [--json]`,
-      `       ${CONNECTOR_CLI_COMMAND} host apply (--config FILE | --profile NAME) --adapter ID --host-file FILE [--name NAME] [--npx | --command COMMAND] --plan-digest DIGEST --confirm SERVER_NAME [--json]`,
+      `       ${CONNECTOR_CLI_COMMAND} host apply (--config FILE | --profile NAME) --adapter ID --host-file FILE [--name NAME] [--npx | --command COMMAND] [--plan-digest DIGEST --confirm SERVER_NAME] [--json]`,
       "",
       `       ${CONNECTOR_CLI_COMMAND} host plan (--config FILE | --profile NAME) --adapter codex --npx --update-launcher [--host-file FILE] [--release-source installed|registry-latest] [--timeout preserve|insert-if-missing] [--name NAME] [--json]`,
-      `       ${CONNECTOR_CLI_COMMAND} host apply (--config FILE | --profile NAME) --adapter codex --npx --update-launcher [--host-file FILE] [--release-source installed|registry-latest] [--timeout preserve|insert-if-missing] [--name NAME] --plan-digest DIGEST --confirm SERVER_NAME [--json]`,
+      `       ${CONNECTOR_CLI_COMMAND} host apply (--config FILE | --profile NAME) --adapter codex --npx --update-launcher [--host-file FILE] [--release-source installed|registry-latest] [--timeout preserve|insert-if-missing] [--name NAME] [--plan-digest DIGEST --confirm SERVER_NAME] [--json]`,
       "",
       "host detect is opt-in and checks only documented path existence and type. It reads no candidate configuration content or credential, initiates no network request, and changes nothing. One candidate can be selected by onboard --detect-host; zero or multiple candidates require an explicit host choice. Marker existence remains only a hint, and JSON contains private local paths.",
       "",
@@ -2523,7 +2521,7 @@ function helpText(
       "",
       "--inspect-host-file safely reads one explicitly selected bounded private JSON file for a JSON adapter, compares only that adapter's owned projection, returns fixed path- and value-free drift evidence, and never edits the file. Optional HTML exclusively creates a mode-0600 interactive guide. Generation and inspection contact no network or Discord endpoint, start no process, discover no host, and change no policy or host configuration.",
       "",
-      "host plan reads only the explicit static JSON target for a JSON adapter and returns a metadata-fresh plan without returning its path, values, unrelated state, or a stable hash of private bytes. host apply requires the same activation and adapter, exact plan digest, and exact server-name confirmation. It preserves unrelated shared JSON records, rejects ambiguous structures, keeps an owner-mode recovery backup for replacements, publishes atomically, rereads exactly, and rolls back on failed verification. Without --update-launcher, TOML adapters remain reviewable manual projections. The JSON commands do not discover paths, create directories, resolve credentials, contact Discord or another network endpoint, start a process, or change connector policy. A successful file change still does not prove the host loaded the file or can start the connector.",
+      "host plan reads only the explicit static JSON target for a JSON adapter and returns a metadata-fresh plan without returning its path, values, unrelated state, or a stable hash of private bytes. host apply shows the plan and asks for approval [y/N]. For JSON or automation, repeat the same selection with --plan-digest and --confirm from host plan. It preserves unrelated shared JSON records, rejects ambiguous structures, keeps an owner-mode recovery backup for replacements, publishes atomically, rereads exactly, and rolls back on failed verification. Without --update-launcher, TOML adapters remain reviewable manual projections. The JSON commands do not discover paths, create directories, resolve credentials, contact Discord or another network endpoint, start a process, or change connector policy. A successful file change still does not prove the host loaded the file or can start the connector.",
       "",
       "With --update-launcher, Codex plan/apply reviews only an existing compatible npx launcher with the exact selected config/profile. --host-file selects one target; otherwise only CODEX_HOME/config.toml or the user-home .codex/config.toml is selected, with no scanning or fallback after refusal. Installed is the offline default target version; registry-latest deliberately checks the fixed public npm endpoint without installation. Timeout preservation is the default; insert-if-missing separately reviews insertion of tool_timeout_sec = 180 and never changes an existing value. Exact byte splices preserve unrelated TOML. Managed hardlinks, unsafe files and unsupported selected layouts refuse. Apply retains a private exact-original backup, independently verifies bytes and launcher metadata, and starts no host process or Discord request. Reload/restart remains a separate operator action. Host options accept --key=value or --key value; a trailing -- ends options, and positional arguments are not accepted.",
       "",
@@ -2550,7 +2548,7 @@ function helpText(
       "",
       "Guided setup:",
       `  ${CONNECTOR_CLI_COMMAND} onboard`,
-      "  Answer menus with a number, host ID, or displayed name. Invalid interactive answers can be corrected without restarting, and credential sub-prompts accept :back to choose another source.",
+      "  Answer menus with a number, host ID, or displayed name. Confirm installation for the displayed server with y or press Enter to cancel. Invalid interactive answers can be corrected without restarting, and credential sub-prompts accept :back to choose another source.",
       "",
       "Automation:",
       `  ${CONNECTOR_CLI_COMMAND} onboard (--host HOST | --detect-host) --application-id ID --guild-id ID --config FILE --confirm-installed ID [--token-env VARIABLE | --token-file FILE] [--html FILE] [--json]`,
@@ -2579,7 +2577,7 @@ function helpText(
       `Supported hosts: ${ONBOARD_HOST_IDS.map((id) => `${onboardHostDescriptor(id).title} (${id})`).join(", ")}.`,
       "The default credential reference is DISCORD_BOT_TOKEN. An existing environment or protected-file source can be reused when the selected host supports that custody path. A one-time hidden prompt verifies setup but is cleared after smoke, so the selected host still needs its own protected credential entry. Detection is never implicit, reads no host configuration content, and chooses only one unambiguous candidate; an explicit --host always takes precedence. An interactive rerun with an exact existing onboarding policy derives its public IDs from that policy, skips repeated installation ceremony, revalidates it and the live bot without replacement, and chooses the next available default guide filename; drift fails closed. Automation remains fully explicit. GuildControl never writes a host configuration, stores a token value, requests Administrator, enables write tools, or reads Discord message content during onboarding.",
       "",
-      "Exit status is 0 on a fully verified handoff and 2 on invalid input, exhausted interactive attempts, failed identity or installation verification, policy creation or revalidation failure, stdio failure, or guide export failure.",
+      "Exit status is 0 on a fully verified handoff, 130 on cancellation and 2 on invalid input, exhausted interactive attempts, failed identity or installation verification, policy creation or revalidation failure, stdio failure, or guide export failure.",
     ].join("\n")
   }
   if (topic === "coordination") {
@@ -2609,10 +2607,10 @@ function helpText(
       "Actions:",
       "  list [--json]",
       "  show NAME [--json]",
-      "  remove NAME --confirm NAME [--json]",
-      "  restore NAME --confirm NAME [--json]",
+      "  remove NAME [--confirm NAME] [--json]",
+      "  restore NAME [--confirm NAME] [--json]",
       "",
-      "Inspect profiles without credentials or Discord access. Removal is recoverable and never revokes the external credential.",
+      "Inspect profiles without credentials or Discord access. Removal is recoverable and never revokes the external credential. Confirm removal or restoration at the prompt [y/N]. For JSON or automation, pass --confirm NAME.",
     ].join("\n")
   }
   if (topic === "preset") {
@@ -2638,7 +2636,7 @@ function helpText(
       "  enable NAME FILE (--guild-id ID... | --channel-id ID... | --user-id ID...) [--accept-current-plan --confirm NAME] [--json]",
       "  apply NAME FILE (--guild-id ID... | --channel-id ID... | --user-id ID...) --plan-digest DIGEST --confirm NAME [--json]",
       "",
-      "Review and add one bounded workflow to an existing strict policy. Enable is the interactive plan-review-apply path; detached plan and apply remain available for automation and independent review. Recipe commands do not resolve secrets or contact Discord, and every application recomputes the exact plan, rejects concurrent source changes, and preserves a recoverable backup.",
+      "Review and add one bounded workflow to an existing strict policy. Enable shows the plan and asks for approval [y/N]. Detached plan and apply remain available for automation and independent review. Recipe commands do not resolve secrets or contact Discord, and every application recomputes the exact plan, rejects concurrent source changes, and preserves a recoverable backup.",
     ].join("\n")
   }
   if (topic === "version") return `Usage: ${CONNECTOR_CLI_COMMAND} version\n\nPrint the package version.`
@@ -3144,7 +3142,7 @@ function renderHostInspection(report: HostInspectionReport): string {
   ].join("\n")
 }
 
-function renderHostLauncherUpdate(report: HostLauncherUpdatePlanReport | HostLauncherUpdateApplyReport): string {
+function renderHostLauncherUpdate(report: HostLauncherUpdatePlanReport | HostLauncherUpdateApplyReport, interactive = false): string {
   return [
     `GuildControl Codex launcher update: ${report.status}`,
     `Plan digest: ${report.planDigest}`,
@@ -3154,13 +3152,13 @@ function renderHostLauncherUpdate(report: HostLauncherUpdatePlanReport | HostLau
     `Package pin: ${report.change.oldVersion} -> ${report.change.targetVersion} (${report.change.pin})`,
     `Timeout: ${report.change.timeout}`,
     `File change: ${report.change.writeRequired ? "required" : "not required"}; unrelated bytes preserved`,
-    ...("backup" in report ? [`Backup: ${report.backup.file ?? "not created"}`, `Verification: ${report.verification}`, "Next: restart or reload the host separately, then verify a read-only host request"] : [`Confirmation value: ${report.confirmation.requiredValue}`, "Next: review this summary, then repeat the same selection and options with host apply --plan-digest DIGEST --confirm SERVER_NAME"]),
+    ...("backup" in report ? [`Backup: ${report.backup.file ?? "not created"}`, `Verification: ${report.verification}`, "Next: restart or reload the host separately, then verify a read-only host request"] : interactive ? [] : [`Confirmation value: ${report.confirmation.requiredValue}`, "Next: review this summary, then repeat the same selection and options with host apply --plan-digest DIGEST --confirm SERVER_NAME"]),
     "Limits:",
     ...report.limitations.map(limitation => `- ${limitation}`),
   ].join("\n")
 }
 
-function renderHostChangePlan(report: HostChangePlanReport): string {
+function renderHostChangePlan(report: HostChangePlanReport, interactive = false): string {
   const inputs = report.change.sensitiveInputs
   return [
     "GuildControl MCP host configuration plan: ready",
@@ -3177,11 +3175,11 @@ function renderHostChangePlan(report: HostChangePlanReport): string {
     `Unrelated state: ${report.change.unrelatedState}`,
     `Canonical JSON rewrite: ${report.change.canonicalJsonRewrite ? "required" : "not required"}`,
     `Recovery backup: ${report.change.backupRequired ? "required" : "not required"}`,
-    `Confirmation value: ${report.confirmation.requiredValue}`,
+    ...(interactive ? [] : [`Confirmation value: ${report.confirmation.requiredValue}`]),
     report.privacy.possibleCredentialMaterialRead
       ? "Possible credential material was read only from the explicit existing file. No value, raw host content, host path, unrelated state, stable private-byte hash, or activity record was returned or persisted."
       : "The selected target was absent, so no host configuration or possible credential material was read. No host path or activity record was returned or persisted.",
-    "Next: review this fixed summary, then rerun the same activation selector, adapter, and host file with host apply, this plan digest, and the exact confirmation value.",
+    ...(interactive ? [] : ["Next: review this fixed summary, then rerun the same activation selector, adapter, and host file with host apply, this plan digest, and the exact confirmation value."]),
     "Limits:",
     ...report.limitations.map((limitation) => `- ${limitation}`),
   ].join("\n")
@@ -3479,6 +3477,7 @@ function renderRecipeList(report: RecipeListReport): string {
 
 function renderRecipePlan(
   report: ConfigRecipePlanReport | ConfigRecipeApplyReport,
+  interactive = false,
 ): string {
   const scope = report.request.scope
   const changes = report.changes.length === 0
@@ -3490,7 +3489,7 @@ function renderRecipePlan(
     `  ${JSON.stringify({ args: next.args, command: next.command })}`
   ))
   const applied = report.action === "apply" ? report : undefined
-  const applyHandoff = report.action === "plan"
+  const applyHandoff = !interactive && report.action === "plan"
     ? [
         "Exact reviewed apply command:",
         `  ${JSON.stringify({
@@ -3508,7 +3507,7 @@ function renderRecipePlan(
     `Proposed document digest: ${report.proposedDocumentDigest}`,
     `Recipe contract digest: ${report.recipeContractDigest}`,
     `Plan digest: ${report.planDigest}`,
-    `Required confirmation: ${report.confirmation.requiredValue}`,
+    ...(interactive ? [] : [`Required confirmation: ${report.confirmation.requiredValue}`]),
     ...applyHandoff,
     `Configuration written: ${report.execution.configurationWritten ? "yes" : "no"}`,
     ...(report.action === "plan" && report.status === "planned"
@@ -3722,6 +3721,7 @@ function renderConfigWorkbench(
 
 function renderConfigChange(
   report: ConfigChangePlanReport | ConfigChangeApplyReport,
+  interactive = false,
 ): string {
   const changes = report.changes.length === 0
     ? ["  none"]
@@ -3745,7 +3745,7 @@ function renderConfigChange(
     `Current document digest: ${report.currentDocumentDigest}`,
     `Candidate document digest: ${report.candidateDocumentDigest}`,
     `Plan digest: ${report.planDigest}`,
-    `Required confirmation: ${report.confirmation.requiredValue}`,
+    ...(interactive ? [] : [`Required confirmation: ${report.confirmation.requiredValue}`]),
     `Configuration written: ${report.execution.configurationWritten ? "yes" : "no"}`,
     ...(report.action === "plan" && report.status === "planned"
       ? ["Write recovery: atomic replacement preserves a recoverable prior-version backup"]
@@ -3975,20 +3975,38 @@ function acceptedCurrentPlanConfirmation(
   return value
 }
 
+async function requireApproval(interaction: CliInteraction, question: string): Promise<void> {
+  if (!await promptYesNo(interaction, `${question} [y/N]: `, false)) {
+    throw new CliInteractionCancelledError()
+  }
+}
+
 async function promptReviewedConfirmation(
   interaction: CliInteraction,
   requiredValue: string,
   subject: string,
 ): Promise<string> {
-  const confirmation = await interaction.promptText(
-    `Type ${requiredValue} to apply the reviewed ${subject}, or press Ctrl-C to cancel: `,
-  )
-  if (confirmation !== requiredValue) {
-    throw new ConfigurationError(
-      `Confirmation must exactly match ${requiredValue}`,
-    )
+  await requireApproval(interaction, `Apply the reviewed ${subject} for "${requiredValue}"?`)
+  return requiredValue
+}
+
+async function hostApproval(
+  parsed: Extract<ParsedCliArguments, { command: "host"; action: "apply" }>,
+  review: () => HostChangePlanReport | Promise<HostLauncherUpdatePlanReport>,
+  interaction: CliInteraction,
+  output: Pick<NodeJS.WriteStream, "write">,
+) {
+  if (parsed.confirmation !== undefined && parsed.planDigest !== undefined) {
+    return { confirmation: parsed.confirmation, planDigest: parsed.planDigest }
   }
-  return confirmation
+  const plan = await review()
+  const launcher = "targetSource" in plan
+  safeWrite(output, launcher ? renderHostLauncherUpdate(plan, true) : renderHostChangePlan(plan, true), {})
+  const confirmation = plan.confirmation.requiredValue
+  if (launcher ? plan.change.writeRequired : plan.change.operation !== "unchanged") {
+    await promptReviewedConfirmation(interaction, confirmation, launcher ? "Codex launcher update" : "host file change")
+  }
+  return { confirmation, planDigest: plan.planDigest }
 }
 
 function matchOnboardHost(
@@ -4294,26 +4312,12 @@ async function confirmOnboardInstallation(
   interaction: CliInteraction,
   guildId: string,
   supplied: string | undefined,
-): Promise<string> {
-  const validate = (value: string): OnboardPromptValidation<string> => {
-    const normalized = value.trim()
-    return normalized === guildId
-      ? { ok: true, value: normalized }
-      : {
-          message: `Installation confirmation must exactly match guild ${guildId}`,
-          ok: false,
-        }
+): Promise<void> {
+  if (supplied === undefined) {
+    await requireApproval(interaction, `Is the bot installed in server ${guildId}?`)
+  } else if (supplied.trim() !== guildId) {
+    throw new ConfigurationError(`Installation confirmation must exactly match guild ${guildId}`)
   }
-  if (supplied !== undefined) {
-    const result = validate(supplied)
-    if (result.ok) return result.value
-    throw new ConfigurationError(result.message)
-  }
-  return promptValidated(
-    interaction,
-    `After Discord shows the bot in guild ${guildId}, type that guild ID exactly: `,
-    validate,
-  )
 }
 
 function assertNonInteractiveOnboardArguments(
@@ -4694,10 +4698,12 @@ export async function runCli(options: CliOptions = {}): Promise<number> {
   const environment = options.environment || process.env
   const stdout = options.stdout || process.stdout
   const stderr = options.stderr || process.stderr
+  const reviewOutput = stdout === process.stdout && !process.stdout.isTTY ? stderr : stdout
+  const interaction = options.interaction || DEFAULT_CLI_INTERACTION
   const dependencies = options.dependencies || DEFAULT_DEPENDENCIES
   let parsed: ParsedCliArguments | undefined
   try {
-    parsed = parseCliArguments(args)
+    parsed = parseCliArguments(args, Boolean(stdin.isTTY))
     switch (parsed.command) {
       case "activity": {
         const activityFile = await selectedActivityFile(
@@ -4814,7 +4820,7 @@ export async function runCli(options: CliOptions = {}): Promise<number> {
             file: parsed.file,
           })
           if (mode === "interactive") {
-            safeWrite(stdout, renderConfigChange(plan), environment)
+            safeWrite(reviewOutput, renderConfigChange(plan, true), environment)
           }
           const confirmation = plan.status === "already-current"
             ? plan.confirmation.requiredValue
@@ -4824,7 +4830,7 @@ export async function runCli(options: CliOptions = {}): Promise<number> {
                   "config replace",
                 )
               : await promptReviewedConfirmation(
-                  options.interaction || DEFAULT_CLI_INTERACTION,
+                  interaction,
                   plan.confirmation.requiredValue,
                   "configuration replacement",
                 )
@@ -4996,7 +5002,10 @@ export async function runCli(options: CliOptions = {}): Promise<number> {
           const updateOptions = { target: updateTarget!, releaseSource: parsed.releaseSource, timeoutMode: parsed.timeoutMode }
           const report = parsed.action === "plan"
             ? await dependencies.planHostLauncherUpdate(plan, updateOptions)
-            : await dependencies.applyHostLauncherUpdate(plan, { ...updateOptions, confirmation: parsed.confirmation, planDigest: parsed.planDigest })
+            : await dependencies.applyHostLauncherUpdate(plan, {
+                ...updateOptions,
+                ...await hostApproval(parsed, () => dependencies.planHostLauncherUpdate(plan, updateOptions), interaction, reviewOutput),
+              })
           safeWrite(stdout, parsed.json ? jsonReport(report) : renderHostLauncherUpdate(report), {})
           return CLI_EXIT_CODES.success
         }
@@ -5015,15 +5024,9 @@ export async function runCli(options: CliOptions = {}): Promise<number> {
           return CLI_EXIT_CODES.success
         }
         if (parsed.action === "apply") {
-          const report = dependencies.applyHostFile(
-            plan,
-            parsed.adapterId,
-            parsed.hostFile,
-            {
-              confirmation: parsed.confirmation,
-              planDigest: parsed.planDigest,
-            },
-          )
+          const { adapterId, hostFile } = parsed
+          const approval = await hostApproval(parsed, () => dependencies.planHostFile(plan, adapterId, hostFile), interaction, reviewOutput)
+          const report = dependencies.applyHostFile(plan, adapterId, hostFile, approval)
           safeWrite(
             stdout,
             parsed.json ? jsonReport(report) : renderHostChangeApply(report),
@@ -5154,7 +5157,11 @@ export async function runCli(options: CliOptions = {}): Promise<number> {
           )
           return CLI_EXIT_CODES.success
         }
-        if (parsed.confirmation !== name) {
+        if (parsed.confirmation === undefined) {
+          await requireApproval(interaction, parsed.action === "remove"
+            ? `Move local profile "${name}" to recoverable trash?`
+            : `Restore local profile "${name}" from trash?`)
+        } else if (parsed.confirmation !== name) {
           throw new ConfigurationError(
             `Confirmation must exactly match profile ${name}`,
           )
@@ -5269,7 +5276,7 @@ export async function runCli(options: CliOptions = {}): Promise<number> {
           })
           const plan = dependencies.planRecipe(selection)
           if (mode === "interactive") {
-            safeWrite(stdout, renderRecipePlan(plan), environment)
+            safeWrite(reviewOutput, renderRecipePlan(plan, true), environment)
           }
           const confirmation = plan.status === "already-current"
             ? plan.confirmation.requiredValue
@@ -5279,7 +5286,7 @@ export async function runCli(options: CliOptions = {}): Promise<number> {
                   "recipe enable",
                 )
               : await promptReviewedConfirmation(
-                  options.interaction || DEFAULT_CLI_INTERACTION,
+                  interaction,
                   plan.confirmation.requiredValue,
                   "recipe enablement",
                 )

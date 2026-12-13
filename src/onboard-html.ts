@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto"
 
 import { CONNECTOR_VERSION, MCP_DISCOVERY_SUMMARY } from "./constants.js"
+import { GUIDE_SHELL_ARGUMENT } from "./guide-command.js"
 import { ConfigurationError } from "./errors.js"
 import {
   resolveExclusivePrivateFile,
@@ -53,16 +54,7 @@ const GUIDE_SCRIPT = `(function () {
   const planDigest = document.getElementById('host-plan-digest');
   const planDigestStatus = document.getElementById('host-plan-digest-status');
   const shell = document.getElementById('host-shell');
-  const apostrophe = String.fromCharCode(39);
-  const doubleQuote = String.fromCharCode(34);
-  const posixApostrophe = apostrophe + doubleQuote + apostrophe + doubleQuote + apostrophe;
-  const shellArgument = (value, kind) => {
-    if (/^[A-Za-z0-9_@%+=:,./-]+$/.test(value)) return value;
-    const escaped = kind === 'powershell'
-      ? value.split(apostrophe).join(apostrophe + apostrophe)
-      : value.split(apostrophe).join(posixApostrophe);
-    return apostrophe + escaped + apostrophe;
-  };
+  ${GUIDE_SHELL_ARGUMENT}
   const refreshCommands = () => {
     const hostFileValue = hostFile && hostFile.value.length > 0 ? hostFile.value : '${HOST_FILE_PLACEHOLDER}';
     const digestReady = planDigest && /^sha256:[a-f0-9]{64}$/.test(planDigest.value);
@@ -190,12 +182,15 @@ function reviewedInstallerMarkup(report: OnboardReport): string {
     "--host-file",
     HOST_FILE_PLACEHOLDER,
   ]
-  const applyArgs = [
+  const interactiveArgs = [
     ...commonArgs,
     "apply",
     ...activationArgs,
     "--host-file",
     HOST_FILE_PLACEHOLDER,
+  ]
+  const applyArgs = [
+    ...interactiveArgs,
     "--plan-digest",
     PLAN_DIGEST_PLACEHOLDER,
     "--confirm",
@@ -209,20 +204,25 @@ function reviewedInstallerMarkup(report: OnboardReport): string {
   ]
   return `
     <h3>Use the reviewed file installer</h3>
-    <p>Choose the exact JSON destination yourself. The page turns that path and the reviewed plan digest into commands in memory only; it does not discover, read, or change the file.</p>
+    <p>Choose the exact JSON destination. This page builds commands in memory. Only the CLI can read or change the file.</p>
     <div class="command-controls">
       <label><span>Terminal</span><select id="host-shell"><option value="posix">Bash or zsh</option><option value="powershell">PowerShell</option></select></label>
       <label><span>Exact host JSON file</span><input id="host-file" type="text" autocomplete="off" spellcheck="false" placeholder="/absolute/path/to/mcp.json"></label>
-      <div class="command-field"><label><span>Plan digest after review</span><input id="host-plan-digest" type="text" autocomplete="off" spellcheck="false" placeholder="sha256:..." pattern="sha256:[a-f0-9]{64}" aria-describedby="host-plan-digest-status"></label><small id="host-plan-digest-status" role="status">Paste the digest printed by the reviewed plan.</small></div>
     </div>
     <p class="meta">Nothing entered here is persisted or transmitted. Use one of the host's documented destinations shown above; GuildControl will not guess a path.</p>
+    <h4>Review and install in your terminal</h4>
+    ${commandBlock("host-interactive-command", interactiveArgs, "interactive host installation command")}
+    <p>Check the server name, operation, unrelated records and backup requirement. Type <code>y</code> to apply the reviewed change or press Enter to cancel.</p>
+    <details><summary>Plan and apply separately for automation</summary>
     <h4>1. Plan without changing the file</h4>
     ${commandBlock("host-plan-command", planArgs, "host plan command")}
-    <p>Review the operation, unrelated-state behavior, backup requirement, and confirmation value. Then paste its <code>sha256:...</code> plan digest above.</p>
+    <p>Review the operation, unrelated-state behavior, backup requirement, and confirmation value. Then paste its <code>sha256:...</code> plan digest below.</p>
+      <div class="command-field"><label><span>Plan digest after review</span><input id="host-plan-digest" type="text" autocomplete="off" spellcheck="false" placeholder="sha256:..." pattern="sha256:[a-f0-9]{64}" aria-describedby="host-plan-digest-status"></label><small id="host-plan-digest-status" role="status">Paste the digest printed by the reviewed plan.</small></div>
     <h4>2. Apply that exact fresh plan</h4>
     ${commandBlock("host-apply-command", applyArgs, "host apply command")}
     <p>The apply command recomputes the plan, rejects stale state, requires the exact <code>${escapeHtml(adapter.hostServerName)}</code> confirmation, preserves a recoverable backup when replacing a file, and verifies the installed projection.</p>
-    <h4>3. Reload the host and inspect if needed</h4>
+    </details>
+    <h4>Reload the host and inspect if needed</h4>
     ${commandBlock("host-inspect-command", inspectArgs, "host inspection command")}
     <p class="callout"><strong>Proof boundary:</strong> an exact file inspection still does not prove that the host loaded this path, started GuildControl, or reached Discord. Reload the host and complete the first read below.</p>`
 }
