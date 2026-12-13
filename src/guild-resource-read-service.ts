@@ -17,6 +17,7 @@ export const GUILD_RESOURCE_READ_LIMITS = Object.freeze({
   previewGuildNameCharacters: 100,
   descriptionCharacters: 4_096,
   tagsCharacters: 200,
+  standardPackTagCodeUnits: 512,
   recordFields: 256,
   fieldNameCharacters: 256,
   nodes: 250_000,
@@ -269,7 +270,13 @@ function sticker(value: unknown, expectedType: number, ctx: Context): { data: Da
   if (formatValue === null) ctx.evidence.documentationConflictCount++
   const format: ObservedGuildResourceField<GuildResourceReadDiscriminant> = formatValue === null ? { state: "null" } : { state: "reported", value: discriminant(formatValue, FORMATS, ctx) }
   if (Object.hasOwn(data, "user")) ctx.evidence.privateFieldPresenceCount++
-  return { data, projected: { id: canonicalId(required(data, "id")), name: text(required(data, "name"), GUILD_RESOURCE_READ_LIMITS.nameCharacters), description, tags: text(required(data, "tags"), GUILD_RESOURCE_READ_LIMITS.tagsCharacters), type, format } }
+  // Discord's standard packs can exceed the documented tag length
+  const standard = type.state === "known" && type.code === STICKER_TYPE.standard
+  const tags = text(required(data, "tags"), standard
+    ? GUILD_RESOURCE_READ_LIMITS.standardPackTagCodeUnits
+    : GUILD_RESOURCE_READ_LIMITS.tagsCharacters)
+  if ([...tags].length > GUILD_RESOURCE_READ_LIMITS.tagsCharacters) ctx.evidence.documentationConflictCount++
+  return { data, projected: { id: canonicalId(required(data, "id")), name: text(required(data, "name"), GUILD_RESOURCE_READ_LIMITS.nameCharacters), description, tags, type, format } }
 }
 function evidence(ctx: Context): GuildResourceReadEvidence {
   return { ...ctx.evidence, completeSupportedProjection: ctx.evidence.unknownFieldCount === 0 && ctx.evidence.unknownEnumValueCount === 0 && ctx.evidence.missingSpecFieldCount === 0 && ctx.evidence.documentationConflictCount === 0 }
