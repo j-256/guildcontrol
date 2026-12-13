@@ -70,19 +70,44 @@ Live probes are exceptional, explicit, read-only by default, and limited to a bo
 
 ### Test against a Discord sandbox
 
-Use a sandbox guild you control and a dedicated guild text channel visible to your bot. Provide `DISCORD_BOT_TOKEN` through the environment. Keep the token and the following IDs out of Git and public logs. Replace each placeholder with the exact decimal ID.
+Use a sandbox guild you control and a dedicated guild text channel. Provide `DISCORD_BOT_TOKEN` through the environment. Keep the token and IDs out of Git and public logs. Replace each placeholder with the exact decimal ID.
 
 ```sh
-export GUILDCONTROL_TEST_APPLICATION_ID='<application-id>'
-export GUILDCONTROL_TEST_BOT_ID='<bot-user-id>'
-export GUILDCONTROL_TEST_GUILD_ID='<sandbox-guild-id>'
-export GUILDCONTROL_TEST_CHANNEL_ID='<sandbox-text-channel-id>'
+export GC_SANDBOX_APPLICATION_ID='<application-id>'
+export GC_SANDBOX_BOT_ID='<bot-user-id>'
+export GC_SANDBOX_GUILD_ID='<sandbox-guild-id>'
+export GC_SANDBOX_CHANNEL_ID='<sandbox-text-channel-id>'
 npm run test:live
 ```
 
-This read-only test builds the server, negotiates MCP over stdio, checks the pinned identity and policy, compares channel and role inventories with exact lookups, checks bot access, and verifies that an out-of-scope guild is rejected. It needs View Channel and reads no message content. Both live commands create their own temporary single-guild, single-channel policy and activity file and remove them on exit. They leave installed connector policies unchanged. The default test and coverage commands use offline fixtures.
+The default live test needs View Channel. It builds the server, negotiates MCP over stdio, compares the catalog and write annotations with the selected policy, verifies the application and bot, checks channel access and role inventory, and confirms that an out-of-scope request fails. It reads no messages.
 
-Only run `npm run test:live:write-message-content` when you authorize a visible post in that exact channel. It also requires Send Messages and Read Message History. After the read checks, it sends a synthetic message without mentions, reads its content by returned ID, verifies the bot author before editing, reads back the edit, and checks the pending and completed activity records. The edited post stays in Discord. Each invocation starts a new send. If a write fails or its outcome is uncertain, inspect the sandbox before starting another run. The test never retries or deletes a message.
+Each live command creates a temporary policy for the pinned guild and channel. Installed policies are unchanged. The test reports distinct tools with validated results and lists signed refusals separately. The same tool can appear in several runs. Run commands sequentially to limit Discord throttling. A rate-limited read can wait for Discord's retry interval. No test automatically repeats a write.
+
+#### Exercise admin tools without changing Discord
+
+Use a dedicated sandbox bot with Administrator for these opt-in checks. The bot must be able to access the tested features, including the member directory. Some application-level reads describe the shared application. The tests do not change the application or grant the bot any permissions.
+
+| Command | What it verifies |
+| --- | --- |
+| `npm run test:live:admin` | Guild and bot metadata, audit logs, member lookup, permissions, thread and webhook inventories, Gateway readiness, and local previews. The harness rejects write calls. |
+| `npm run test:live:review` | Real plans for channels, roles, scaffolds, blueprints, invites, guild settings, commands, messages, and other admin workflows. The client declines each signed confirmation and checks that the isolated activity log and invite output directory are empty. |
+
+Neither command reads message content. Gateway events and selected Discord metadata can pass through the test process. Treat all Discord strings as untrusted. Refusals exercise the approval boundary and do not establish successful mutation or recovery.
+
+#### Send, edit, react, and clean up
+
+Run `npm run test:live:write-message-content` from an interactive terminal only when you authorize a visible post in that channel. The bot needs View Channel, Read Message History, Send Messages, and Add Reactions. The test prints the new message ID, verifies the bot's synthetic post and edit by exact ID, checks both activity records for each write, and adds, verifies, and removes its own reaction. It then displays a fresh signed plan for permanent deletion of that one message. Review every field before typing the requested confirmation. A passing run requires verified absence. Real writes retain normal content-free activity and coordination records.
+
+To exercise reversible writes on a retained test post, run `GC_SANDBOX_MESSAGE_ID='<message-id>' npm run test:live:react-message-content`. It reads the exact bot fixture, adds and verifies a reaction, removes it, and checks the post again. It cannot send, edit, or delete messages.
+
+If a run stops or you decline deletion, inspect the exact message before starting another run. A new write run sends another post. To request cleanup alone, use the original target settings and the ID from the interrupted run.
+
+```sh
+GC_SANDBOX_MESSAGE_ID='<message-id>' npm run test:live:cleanup-message-content
+```
+
+Cleanup reads only the selected message. It requires an unpinned, unmodified test marker from the pinned bot without reactions, attachments, embeds, components, replies to other messages, or mentions. An uncertain write requires independent inspection before further action. Never share the transient confirmation text or redirect it into logs.
 
 ## Pull requests
 
