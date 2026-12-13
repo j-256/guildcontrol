@@ -100,6 +100,42 @@ test("shared Identify budget does not refill debits from repeated same-window di
   assert.equal(target.sent.length, 1)
 })
 
+test("Gateway discovery admits reported starts without refilling or looping on zero reset", async () => {
+  const target = fixture({ remaining: 2, resetAfterMs: 0 })
+  target.request("first")
+  await settle()
+  assert.deepEqual(target.sent, [{ id: "first", time: 0 }])
+  assert.equal(target.state.calls, 0)
+  await target.budget.discovery()
+  assert.equal(target.budget.remaining, 1)
+  target.request("second")
+  target.scheduler.runNext()
+  assert.deepEqual(target.sent.at(-1), { id: "second", time: GATEWAY_DEFAULTS.identifyMinimumIntervalMs })
+  target.state.discovery = discovery(2)
+  await target.budget.discovery()
+  assert.equal(target.budget.remaining, 0)
+  target.request("denied")
+  target.scheduler.runNext()
+  await settle()
+  assert.deepEqual(target.failures, ["session-start-limit-exhausted"])
+})
+
+test("a zero reset can establish a later timed window without replenishing local starts", async () => {
+  const target = fixture({ remaining: 1, resetAfterMs: 0 })
+  target.request("first")
+  await settle()
+  target.state.discovery = discovery(2, 1_000)
+  await target.budget.discovery()
+  assert.equal(target.budget.remaining, 0)
+  target.scheduler.now = 1_001
+  target.state.discovery = discovery(2)
+  target.request("after-reset")
+  await settle()
+  assert.equal(target.budget.remaining, 2)
+  target.scheduler.runNext()
+  assert.deepEqual(target.sent.map(({ id }) => id), ["first", "after-reset"])
+})
+
 test("shared Identify budget requires fresh discovery after reset and retains bucket spacing", async () => {
   const target = fixture({ remaining: 1, resetAfterMs: 1_000 })
   target.request("first")
