@@ -3,6 +3,7 @@ import { setTimeout as delay } from "node:timers/promises"
 import { z } from "zod"
 
 import { MCP_TOOLSET_NAMES, SCHEMA_VERSION } from "../../src/constants.js"
+import { GUILD_FEATURE_MCP_INVALID } from "../../src/guild-feature-mcp-contract.js"
 import { GUILD_OVERVIEW_ID_PATTERN } from "../../src/guild-overview.js"
 import { MCP_TOOL_ACCESS_NAMES, mcpToolAccessEntry } from "../../src/mcp-tool-catalog.js"
 import { MCP_TOOL_RISK_CLASSES, type McpToolName } from "../../src/observability-catalog.js"
@@ -61,6 +62,12 @@ const failure = z.object({
     statusCode: z.number().int().min(400).max(599).optional(),
   }),
 })
+const evidenceErrors = {
+  audit_guild_community: ["error", "GuildCommunityEvidenceError", "Discord returned unknown guild Community bot permission bits"],
+  get_guild_feature_configuration: ["guild-feature-evidence-unavailable", "GuildFeatureError", GUILD_FEATURE_MCP_INVALID],
+  list_threads: ["error", "ThreadDiscoveryReadEvidenceError", "Discord thread discovery evidence is unavailable: authority"],
+  plan_channel_clone: ["error", "ChannelCloneEvidenceError", "Discord returned channel evidence that is not safely cloneable"],
+} as const
 
 // Exceptions from the SDK and validators can contain untrusted Discord data
 export class SandboxFailure extends Error {
@@ -76,6 +83,7 @@ export type ToolCall = <T>(name: McpToolName, args: Args, schema: z.ZodType<T>) 
 export class Sandbox {
   readonly checked = new Set<McpToolName>()
   readonly declined = new Set<McpToolName>()
+  readonly blocked = new Set<McpToolName>()
   step = "prepare isolated policy"
 
   constructor(readonly client: Client, readonly mode: Mode) {}
@@ -88,6 +96,7 @@ export class Sandbox {
       "Confirmed refusal for " + this.declined.size + " additional tools",
       [...this.declined].sort().join(", "),
       "Combined coverage spans " + toolsets.size + " of " + MCP_TOOLSET_NAMES.length + " toolsets",
+      this.blocked.size ? "Excluded from coverage after expected evidence rejections: " + [...this.blocked].sort().join(", ") : "",
     ].filter(Boolean).join("\n")
   }
 
@@ -105,7 +114,7 @@ export class Sandbox {
     }
   }
 
-  async #checkedCall<T>(name: McpToolName, args: Args, schema: z.ZodType<T>, read: boolean): Promise<T> {
+  async #request(name: McpToolName, args: Args, read: boolean) {
     const request = { name, arguments: args }
     let result = await this.client.callTool(request)
     if (read && result.isError) {
@@ -115,15 +124,37 @@ export class Sandbox {
         result = await this.client.callTool(request)
       }
     }
-    if (result.isError) {
-      const parsed = failure.safeParse(result.structuredContent)
-      if (parsed.success) this.step += " (" + [parsed.data.error.name, parsed.data.error.statusCode].filter(Boolean).join(" ") + ")"
-      throw new Error()
-    }
+    return result
+  }
+
+  async expectEvidenceError(name: keyof typeof evidenceErrors, args: Args) {
+    this.step = name + " evidence rejection"
+    if (MCP_TOOL_RISK_CLASSES[name] !== "discord-read" || (this.mode !== "admin" && this.mode !== "review")) throw new Error()
+    const [status, category, message] = evidenceErrors[name]
+    const result = await this.#request(name, args, true)
+    if (!result.isError) throw new SandboxFailure(this.step)
+    z.object({
+      status: z.literal(status), error: z.object({ name: z.literal(category), message: z.literal(message) }),
+    }).parse(result.structuredContent)
+    this.blocked.add(name)
+  }
+
+  async #checkedCall<T>(name: McpToolName, args: Args, schema: z.ZodType<T>, read: boolean): Promise<T> {
+    const result = await this.#request(name, args, read)
+    if (result.isError) this.#fail(result.structuredContent)
     this.step = name + " response"
     const parsed = schema.parse(result.structuredContent)
     this.checked.add(name)
     return parsed
+  }
+
+  #fail(content: unknown): never {
+    const parsed = failure.safeParse(content)
+    if (parsed.success) {
+      const { name, statusCode } = parsed.data.error
+      this.step += " (" + [name, statusCode].filter(Boolean).join(" ") + ")"
+    }
+    throw new SandboxFailure(this.step)
   }
 
   async review(name: McpToolName, args: Args, planDigest: string, confirmCleanup?: (message: string) => Promise<boolean>) {
@@ -134,7 +165,8 @@ export class Sandbox {
     const params = { name, arguments: { ...args, planDigest: digest.parse(planDigest) } }
     const initial = await this.client.request({ method: "tools/call", params },
       withInputRequired(specTypeSchemas.CallToolResult), { allowInputRequired: true })
-    if (initial.resultType !== "input_required" || typeof initial.requestState !== "string" || !initial.requestState) throw new Error()
+    if (initial.resultType !== "input_required") this.#fail(initial.structuredContent)
+    if (typeof initial.requestState !== "string" || !initial.requestState) throw new Error()
     const requests = z.record(z.string(), z.unknown()).parse(initial.inputRequests)
     const [key, ...others] = Object.keys(requests)
     if (!key || others.length || (cleanup && key !== "confirm_deletion")) throw new Error()
@@ -157,7 +189,7 @@ export class Sandbox {
       requestState: initial.requestState,
       inputResponses: { [key]: approve ? { action: "accept", content: { approve: true } } : { action: "decline" } },
     } }, specTypeSchemas.CallToolResult)
-    if (result.isError) throw new Error()
+    if (result.isError) this.#fail(result.structuredContent)
     if (approve) return result.structuredContent
     z.object({ status: z.literal("confirmation-declined"), planDigest: z.literal(planDigest) }).parse(result.structuredContent)
     this.declined.add(name)

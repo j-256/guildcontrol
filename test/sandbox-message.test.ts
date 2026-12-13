@@ -2,7 +2,7 @@ import { Client } from "@modelcontextprotocol/client"
 import assert from "node:assert/strict"
 import { test } from "node:test"
 import { operationKeyHash } from "../src/write-input.js"
-import { cleanupMessage } from "./live/cleanup.js"
+import { cleanupMessage, runWrite } from "./live/cleanup.js"
 import { Sandbox } from "./live/harness.js"
 import { checkMessage, checkReactions, readFixture } from "./live/message.js"
 
@@ -97,6 +97,41 @@ test("recovery accepts a plain bot fixture and refuses mismatched or changed tar
     { embeds: [{}] }, { components: [{}] }, { mentions: [{}] }, { mentionEveryone: true },
   ]) await assert.rejects(read(changes))
   await assert.rejects(read({}, "a different test run"))
+})
+
+test("an interrupted edit reaches cleanup only for this run's exact original or edited post", async t => {
+  for (const outcome of ["original", "edited", "different"]) {
+    const sdk = new Client({ name: "offline-sandbox", version: "1" })
+    const run = new Sandbox(sdk, "write")
+    let content = ""
+    const calls: string[] = []
+    t.mock.method(sdk, "callTool", async ({ name, arguments: args }: { name: string; arguments: Record<string, string> }) => {
+      calls.push(name)
+      assert.equal(args.channelId, target.channelId)
+      if (name === "send_message") {
+        content = args.content!
+        return { structuredContent: { ...completed, activityId: "send", localReplay: false } }
+      }
+      if (name === "plan_message_deletion") {
+        assert.deepEqual(args.messageIds, [messageId])
+        throw new Error("stop at cleanup plan")
+      }
+      assert.equal(args.messageId, messageId)
+      if (name === "edit_own_message") {
+        if (outcome === "edited") content = args.content!
+        if (outcome === "different") content = synthetic.content
+        throw new Error("uncertain edit")
+      }
+      assert.equal(name, "get_message")
+      return { structuredContent: { ...ok, message: { ...synthetic, content } } }
+    })
+    const reported: string[] = []
+    await assert.rejects(runWrite(run, identity, id => reported.push(id)),
+      outcome === "different" ? /get_message response/ : /plan_message_deletion request/)
+    assert.deepEqual(reported, [messageId])
+    assert.deepEqual(calls, ["send_message", "get_message", "edit_own_message", "get_message",
+      ...(outcome === "different" ? [] : ["plan_message_deletion"])])
+  }
 })
 
 test("the test removes only its own added reaction even if the user check fails", async () => {

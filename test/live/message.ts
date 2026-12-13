@@ -12,14 +12,15 @@ function scope({ channelId, guildId }: MessageTarget) {
   return { channelId: z.literal(channelId), guildId: z.literal(guildId) }
 }
 
-export async function readFixture(call: ToolCall, target: MessageTarget, messageId: string, expected?: string) {
+export async function readFixture(call: ToolCall, target: MessageTarget, messageId: string, expected?: string | readonly string[]) {
   const { guildId, botId, channelId } = target
+  const allowed = typeof expected === "string" ? [expected] : expected
   const { message } = await call("get_message", { channelId, messageId }, z.object({
     ...ok, guildId: z.literal(guildId),
     message: z.object({
       ...scope(target), id: z.literal(messageId), type: z.literal(0),
       author: z.object({ bot: z.literal(true), id: z.literal(botId) }),
-      content: z.string().regex(marker).refine(value => expected === undefined || value === expected),
+      content: z.string().regex(marker).refine(value => allowed === undefined || allowed.includes(value)),
       pinned: z.literal(false), messageReference: z.null(), forwardedSnapshotCount: z.literal(0),
       mentionEveryone: z.literal(false), mentionRoleIds: z.tuple([]), mentions: z.tuple([]),
       attachments: z.tuple([]), embeds: z.tuple([]), components: z.tuple([]), reactions: z.tuple([]),
@@ -28,7 +29,8 @@ export async function readFixture(call: ToolCall, target: MessageTarget, message
   return message
 }
 
-export async function checkMessage(call: ToolCall, target: MessageTarget, onSent: (messageId: string) => void) {
+export async function checkMessage(call: ToolCall, target: MessageTarget,
+  onSent: (messageId: string, contents: readonly string[]) => void) {
   const { channelId } = target
   const completed = {
     ...scope(target), activityId: z.string().min(1), schemaVersion: ok.schemaVersion, status: z.literal("completed"),
@@ -38,7 +40,7 @@ export async function checkMessage(call: ToolCall, target: MessageTarget, onSent
   const sent = await call("send_message", {
     channelId, content: initial, idempotencyKey: randomUUID(),
   }, z.object({ ...completed, localReplay: z.literal(false), messageId: id }))
-  onSent(sent.messageId)
+  onSent(sent.messageId, [initial, edited])
   await readFixture(call, target, sent.messageId, initial)
   await delay(INTERACTION_DEFAULTS.minWriteIntervalMs)
   const messageId = z.literal(sent.messageId)

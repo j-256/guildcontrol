@@ -1,6 +1,6 @@
 import { Client } from "@modelcontextprotocol/client"
 import { StdioClientTransport } from "@modelcontextprotocol/client/stdio"
-import { mkdir, mkdtemp, realpath, rm } from "node:fs/promises"
+import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { test, type TestContext } from "node:test"
@@ -17,12 +17,12 @@ import {
 } from "../../src/constants.js"
 import { selectedCanonicalMcpToolNames } from "../../src/mcp-tool-catalog.js"
 import { MCP_TOOL_RISK_CLASSES } from "../../src/observability-catalog.js"
-import { DISCORD_PERMISSIONS } from "../../src/permissions.js"
+import { DISCORD_PERMISSIONS, unknownDiscordPermissionBits } from "../../src/permissions.js"
 import { CONNECTOR_STATUS_SCHEMA_VERSION } from "../../src/service.js"
 import { checkAdmin } from "./admin.js"
-import { cleanupMessage, requireTerminal } from "./cleanup.js"
+import { cleanupMessage, requireTerminal, runWrite } from "./cleanup.js"
 import { commands, id, ok, Sandbox, SandboxFailure, sandboxInputs } from "./harness.js"
-import { checkMessage, checkReactions, readFixture } from "./message.js"
+import { checkReactions, readFixture } from "./message.js"
 import { sandboxPolicy } from "./policy.js"
 import { checkReviews } from "./review.js"
 
@@ -65,7 +65,13 @@ async function runSandbox(context: TestContext) {
     const root = await realpath(directory)
     const file = join(root, "sandbox.json")
     const inviteRoot = join(root, "invites")
-    if (mode === "review") await mkdir(inviteRoot, { mode: 0o700 })
+    const attachments = join(root, "attachments")
+    const attachment = join(attachments, "fixture.txt")
+    if (mode === "review") {
+      await mkdir(inviteRoot, { mode: 0o700 })
+      await mkdir(attachments, { mode: 0o700 })
+      await writeFile(attachment, "Synthetic sandbox attachment", { flag: "wx", mode: 0o600 })
+    }
     const policy = sandboxPolicy(mode, target, root)
     await writeConnectorConfigDocumentFile(file, policy)
     sandbox.step = "connect to built server"
@@ -118,9 +124,9 @@ async function runSandbox(context: TestContext) {
       channels: z.tuple([z.object(channel)]),
       page: z.object({ hasMore: z.literal(false), totalVisible: z.literal(1) }),
     }))
-    await call("get_channel", { channelId }, z.object({
+    const { metadata } = await call("get_channel", { channelId }, z.object({
       ...ok,
-      metadata: z.object({ ...channel, guildId: z.literal(guildId) }),
+      metadata: z.object({ ...channel, guildId: z.literal(guildId), unknownFieldCount: z.number().int().nonnegative() }),
     }))
     const { permissions } = await call("explain_channel_access", { channelId }, z.object({
       ...guild,
@@ -159,21 +165,16 @@ async function runSandbox(context: TestContext) {
       await checkReactions(call, target, fixture.id)
       await readFixture(call, target, fixture.id, fixture.content)
     }
-    if (mode === "admin") await checkAdmin(call, target)
-    if (mode === "review") await checkReviews(sandbox, target, inviteRoot)
+    if (mode === "admin") await checkAdmin(sandbox, target, unknownDiscordPermissionBits(BigInt(role.permissions)) !== 0n)
+    if (mode === "review") await checkReviews(sandbox, target, inviteRoot, attachment, metadata.unknownFieldCount > 0)
     if (mode === "write") {
       sandbox.step = "verify send permission"
       if (!(BigInt(permissions.effectivePermissions) & DISCORD_PERMISSIONS.SEND_MESSAGES)) {
         throw new Error()
       }
-      const message = await checkMessage(call, target, messageId => {
+      await runWrite(sandbox, target, messageId => {
         process.stderr.write("Sandbox message ID " + messageId + "\n")
       })
-      try {
-        await checkReactions(call, target, message.id)
-      } finally {
-        await cleanupMessage(sandbox, target, message.id, message.content)
-      }
     }
   } catch (error) {
     if (error instanceof SandboxFailure) throw error

@@ -4,7 +4,7 @@ import { z } from "zod"
 import { DISCORD_CHANNEL_TYPES } from "../../src/constants.js"
 import { operationKeyHash } from "../../src/write-input.js"
 import { digest, ok, type Sandbox, type Target } from "./harness.js"
-import { readFixture } from "./message.js"
+import { checkMessage, checkReactions, readFixture } from "./message.js"
 
 export function requireTerminal() {
   if (!process.stdin.isTTY || !process.stderr.isTTY) {
@@ -27,7 +27,22 @@ async function confirmDeletion(messageId: string, prompt: string) {
   }
 }
 
-export async function cleanupMessage(sandbox: Sandbox, target: Target, messageId: string, expected?: string) {
+export async function runWrite(sandbox: Sandbox, target: Target, report: (messageId: string) => void) {
+  let sent: { id: string; contents: readonly string[] } | undefined
+  try {
+    const message = await checkMessage(sandbox.call, target, (id, contents) => {
+      sent = { id, contents }
+      report(id)
+    })
+    sent = { id: message.id, contents: [message.content] }
+    await checkReactions(sandbox.call, target, message.id)
+  } finally {
+    // A failed edit or audit can leave either version of the exact fixture on Discord
+    if (sent) await cleanupMessage(sandbox, target, sent.id, sent.contents)
+  }
+}
+
+export async function cleanupMessage(sandbox: Sandbox, target: Target, messageId: string, expected?: readonly string[]) {
   const { guildId, botId, channelId, applicationId } = target
   const message = await readFixture(sandbox.call, target, messageId, expected)
   const args = {

@@ -82,7 +82,7 @@ npm run test:live
 
 The default live test needs View Channel. It builds the server, negotiates MCP over stdio, compares the catalog and write annotations with the selected policy, verifies the application and bot, checks channel access and role inventory, and confirms that an out-of-scope request fails. It reads no messages.
 
-Each live command creates a temporary policy for the pinned guild and channel. Installed policies are unchanged. The test reports distinct tools with validated results and lists signed refusals separately. The same tool can appear in several runs. Run commands sequentially to limit Discord throttling. A rate-limited read can wait for Discord's retry interval. No test automatically repeats a write.
+Each live command creates a temporary policy for the pinned guild and channel. Installed policies are unchanged. The test reports distinct tools with validated results and lists signed refusals separately. The same tool can appear in several runs. Run commands sequentially to limit Discord throttling. The suite spaces reviews across channel inventory rate limits. A rate-limited read can wait for Discord's retry interval. No test automatically repeats a write or signed request.
 
 #### Exercise admin tools without changing Discord
 
@@ -90,10 +90,12 @@ Use a dedicated sandbox bot with Administrator for these opt-in checks. The bot 
 
 | Command | What it verifies |
 | --- | --- |
-| `npm run test:live:admin` | Guild and bot metadata, audit logs, member lookup, permissions, thread and webhook inventories, Gateway readiness, and local previews. The harness rejects write calls. |
-| `npm run test:live:review` | Real plans for channels, roles, scaffolds, blueprints, invites, guild settings, commands, messages, and other admin workflows. The client declines each signed confirmation and checks that the isolated activity log and invite output directory are empty. |
+| `npm run test:live:admin` | Guild and bot metadata, audit logs, member lookup, permissions, thread and webhook inventories, sticker catalog, Gateway readiness, and local previews. The harness rejects write calls. |
+| `npm run test:live:review` | Real plans for channels, roles, scaffolds, blueprints, invites, guild settings, commands, messages, a synthetic local attachment, and other admin workflows. The client declines each signed confirmation and checks that the isolated activity log and invite output directory are empty. |
 
 Neither command reads message content. Gateway events and selected Discord metadata can pass through the test process. Treat all Discord strings as untrusted. Refusals exercise the approval boundary and do not establish successful mutation or recovery.
+
+If preflight detects unknown permissions on the default role or unrecognized channel fields, the affected Community, guild feature, thread discovery and channel clone checks require specific evidence errors. The report excludes these tools from successful coverage. A different error or unexpected success fails the run.
 
 #### Send, edit, react, and clean up
 
@@ -101,7 +103,7 @@ Run `npm run test:live:write-message-content` from an interactive terminal only 
 
 To exercise reversible writes on a retained test post, run `GC_SANDBOX_MESSAGE_ID='<message-id>' npm run test:live:react-message-content`. It reads the exact bot fixture, adds and verifies a reaction, removes it, and checks the post again. It cannot send, edit, or delete messages.
 
-If a run stops or you decline deletion, inspect the exact message before starting another run. A new write run sends another post. To request cleanup alone, use the original target settings and the ID from the interrupted run.
+After a confirmed send, an edit or audit failure still triggers a fresh check of that exact post before offering cleanup. If a run stops or you decline deletion, inspect the exact message before starting another run. A new write run sends another post. To request cleanup alone, use the original target settings and the ID from the interrupted run.
 
 ```sh
 GC_SANDBOX_MESSAGE_ID='<message-id>' npm run test:live:cleanup-message-content
