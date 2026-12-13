@@ -257,5 +257,17 @@
       "Rebuild onboarding prompts with explicit join settings and verified emoji references.",
       "Distinguish reviewed channel moves from automatic archive creation, stored undo and rules screening."
     ]
+  },
+  "3.0.5": {
+    "version": "3.0.5",
+    "paragraphs": [
+      "GuildControl MCP 3.0.5 fixes Gateway startup when Discord reports remaining session starts and a zero reset delay. The connector can use that allowance while continuing to enforce session and concurrency limits."
+    ],
+    "highlights": [
+      "Repeated zero-delay responses cannot replenish a spent session allowance.",
+      "Standard sticker pack reads preserve bounded long tag strings and report discrepancies with Discord's documented limit.",
+      "Contributors can exercise a Discord sandbox through the built MCP server, check signed refusals, and verify cleanup of an exact test post.",
+      "Interactive setup, policy changes, profile management and host installation show the target and accept a yes or no answer. Automation keeps its explicit confirmation flags."
+    ]
   }
 }
