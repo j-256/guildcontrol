@@ -271,11 +271,34 @@ test("collection and field limits reject the entire response instead of truncati
     if (mode === "alias") pack.stickers[0]!.id = "0800"
     if (mode === "name") pack.name = "x".repeat(257)
     if (mode === "description") pack.description = "x".repeat(4097)
-    if (mode === "tags") pack.stickers[0]!.tags = "x".repeat(201)
+    if (mode === "tags") pack.stickers[0]!.tags = "x".repeat(513)
     if (mode === "text-budget") (raw as any).private_extra = "x".repeat(250_001)
     f.state.catalog = raw
     await assert.rejects(f.service().listStickerPacks(), error => { assert.equal((error as Error).cause, undefined); return true })
   }
+})
+
+test("standard pack reads preserve bounded long tags and flag documentation conflicts", async () => {
+  const f = await fixture()
+  const raw = catalog()
+  const sticker = raw.sticker_packs[0]!.stickers[0]!
+  f.state.catalog = raw
+  for (const tags of ["x".repeat(201), "x".repeat(512)]) {
+    sticker.tags = tags
+    const result = await f.service().listStickerPacks()
+    assert.equal(result.packs[0]?.stickers[0]?.tags, tags)
+    assert.equal(result.evidence.collectionComplete, true)
+    assert.equal(result.evidence.documentationConflictCount, 1)
+    assert.equal(result.status, "partial")
+  }
+  sticker.tags = "\u{1f9ea}".repeat(200)
+  assert.equal((await f.service().listStickerPacks()).evidence.documentationConflictCount, 0)
+  sticker.type = 99
+  await assert.rejects(f.service().listStickerPacks())
+  const guild = preview()
+  guild.stickers[0]!.tags = "x".repeat(201)
+  f.state.preview = guild
+  await assert.rejects(f.service().getGuildPreview(GUILD))
 })
 
 test("request options reject callbacks and cancellation remains bound to the original signal", async () => {
