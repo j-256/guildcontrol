@@ -22,7 +22,7 @@ const MCP_IDENTITY_MIGRATION = Object.freeze({
   fromName: "io.github.j-256/guildcontrol",
   fromVersion: "0.3.0",
   toName: "app.lasers.guildcontrol/discord",
-  toVersion: "3.0.5",
+  toVersion: "3.0.6",
 })
 
 function parseArguments(args) {
