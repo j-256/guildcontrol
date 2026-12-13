@@ -29,6 +29,17 @@ export const commands = {
 } as const
 export type Mode = typeof commands[keyof typeof commands]
 
+export function cleanupCommand(target: Target, messageId: string) {
+  return [
+    `GC_SANDBOX_APPLICATION_ID=${id.parse(target.applicationId)}`,
+    `GC_SANDBOX_BOT_ID=${id.parse(target.botId)}`,
+    `GC_SANDBOX_GUILD_ID=${id.parse(target.guildId)}`,
+    `GC_SANDBOX_CHANNEL_ID=${id.parse(target.channelId)}`,
+    `GC_SANDBOX_MESSAGE_ID=${id.parse(messageId)}`,
+    "npm run test:live:cleanup-message-content",
+  ].join(" ")
+}
+
 export function sandboxInputs(env: NodeJS.ProcessEnv) {
   const event = env.npm_lifecycle_event
   if (!event || !Object.hasOwn(commands, event)) throw new Error("Use npm run test:live to opt into live Discord reads")
