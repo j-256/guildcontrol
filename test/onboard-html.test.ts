@@ -75,6 +75,10 @@ test("onboarding HTML builds reviewed plan, apply, and inspection commands for e
     assert.match(html, /id="host-file"/)
     assert.match(html, /id="host-plan-digest"/)
     assert.match(html, /pattern="sha256:\[a-f0-9\]\{64\}"/)
+    const command = html.match(/id="host-interactive-command"[^>]*>([^<]+)</)?.[1]
+    assert.ok(command?.includes("host apply --npx"))
+    assert.ok(command?.endsWith("--host-file HOST_JSON_FILE"))
+    assert.doesNotMatch(command || "", /--plan-digest|--confirm/)
     assert.match(html, /id="host-plan-command"/)
     assert.match(html, /id="host-apply-command"/)
     assert.match(html, /id="host-inspect-command"/)

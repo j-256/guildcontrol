@@ -53,7 +53,7 @@ Use the commands emitted by **your** plan. Replace placeholders such as `GUILD_I
 1. **Check the installed tools.** Run `guildctl catalog --check` to verify the target tool catalog before setup.
 2. **Create a read-only baseline.** In a private directory, run the plan's `setup --preset` command. Reference the bot token through the configured secret source.
 3. **Enable the tasks you need.** Review each proposed change with `recipe plan`. Use its fresh digest for `recipe apply`. For a task without a named recipe, review the exact capability and scope in the [configuration workbench](reference.md#offline-configuration-workbench).
-4. **Connect your app or agent harness.** Generate its configuration with the plan's `host` command. For a supported JSON configuration, review `host plan` before confirming `host apply`. Otherwise merge the generated GuildControl entry manually.
+4. **Connect your app or agent harness.** Generate its configuration with the plan's `host` command. For a supported JSON configuration, run `host apply` and review the plan before confirming. Otherwise merge the generated GuildControl entry manually.
 5. **Verify the connection.** Run offline `doctor`, online `doctor`, then `smoke`. Reload your app and make one read-only request from it. [Verify your first read](getting-started.md)
 6. **Retire the old server.** Check every task you rely on, including any workflow you decided to keep elsewhere. Once those checks pass, disable the old server and separately revoke credentials you no longer need.
 

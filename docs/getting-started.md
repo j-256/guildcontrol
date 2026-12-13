@@ -23,7 +23,7 @@ npx guildctl
 ```
 
 1. Choose your host, then enter the Application ID and Server ID. Review the installation link for the `server-observer` preset. It requests **View Channel** for the selected server. Cancel if Discord shows another server or asks for Administrator.
-2. Install the bot, type the same Server ID to confirm, and select a protected credential source. GuildControl verifies the application, bot, and installation, creates the read-only policy, and tests a real child MCP server over stdio.
+2. Install the bot. Check the displayed Server ID and type `y` to confirm installation or press Enter to cancel. Choose a protected credential source. GuildControl verifies the application, bot, and installation, creates the read-only policy, and tests a real child MCP server over stdio.
 3. Open the private activation guide at the path printed in the terminal. Follow the instructions for the selected host, including credential delivery, then reload the host. A hidden prompt supplies the token only for setup and its smoke test. Your host needs its own sensitive input, protected environment, or supported token file for later launches.
 
 ### Complete the first read
@@ -110,7 +110,7 @@ Once setup reports `ready`, continue to the host. If it reports a failure or war
 npx --yes guildctl@3.0.4 host --npx --config ./guildcontrol.json --html ./guildcontrol-host-activation.html
 ```
 
-Use the exact command, arguments, credential reference, and approval settings for your host. Keep the guide private because it contains local paths and Discord IDs. Merge the generated TOML table manually for Codex. An existing compatible pinned Codex launcher has a separate [reviewed update workflow](reference.md#reviewed-codex-launcher-updates). For supported static JSON files, the guide can construct `host plan` and `host apply` commands for the exact destination. Review the plan before applying it, then use `--inspect-host-file` to check the installed records. [Reviewed host installation](reference.md#reviewed-host-configuration-installation)
+Use the exact command, arguments, credential reference, and approval settings for your host. Keep the guide private because it contains local paths and Discord IDs. Merge the generated TOML table manually for Codex. An existing compatible pinned Codex launcher has a separate [reviewed update workflow](reference.md#reviewed-codex-launcher-updates). For supported static JSON files, run `host apply` with the exact destination. Review the plan and type `y` to install. For automation, run `host plan` first and pass its digest and server name to `host apply`. Use `--inspect-host-file` to check the installed records. [Reviewed host installation](reference.md#reviewed-host-configuration-installation)
 
 Reload your host and [complete the first read](#complete-the-first-read). If you entered a temporary terminal credential, clear it once the host has its own protected source. Use `unset DISCORD_BOT_TOKEN` in Bash or `Remove-Item Env:DISCORD_BOT_TOKEN` in PowerShell.
 
@@ -142,7 +142,7 @@ npx --yes guildctl@3.0.4 recipe enable message-channel ./guildcontrol.json \
   --channel-id YOUR_CHANNEL_ID
 ```
 
-Review the proposed permissions and scope, then confirm the recipe name to apply the local change. Set your host to require approval for writes, reload it, and ask:
+Review the proposed permissions and scope, then type `y` to apply the local change or press Enter to cancel. Set your host to require approval for writes, reload it, and ask:
 
 ```text
 Send this exact plain-text message to Discord channel YOUR_CHANNEL_ID: Deployment finished successfully. Do not mention anyone.

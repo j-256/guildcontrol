@@ -1338,8 +1338,8 @@ test("interactive onboarding recovers from input mistakes without exposing a one
     GUILD_ID,
     "maybe",
     "n",
-    "999999999999999999",
-    GUILD_ID,
+    "maybe",
+    "Y",
     "somewhere",
     "3",
     ":back",
@@ -1422,7 +1422,8 @@ test("interactive onboarding recovers from input mistakes without exposing a one
   assert.match(prompts[3] || "", /Application ID must be a Discord snowflake/)
   assert.match(prompts[5] || "", /Guild ID must be a Discord snowflake/)
   assert.match(prompts[7] || "", /Enter yes or no/)
-  assert.match(prompts[9] || "", /must exactly match guild/)
+  assert.ok(prompts[8]?.includes(`Is the bot installed in server ${GUILD_ID}? [y/N]`))
+  assert.match(prompts[9] || "", /Enter yes or no/)
   assert.match(prompts[11] || "", /Token source was not recognized/)
   assert.match(prompts[12] || "", /Protected token file \[:back to choose another source\]/)
   assert.match(prompts[13] || "", /Choose how GuildControl should access the bot token/)
@@ -3051,7 +3052,7 @@ test("bare interactive CLI starts guided onboarding", async () => {
     APPLICATION_ID,
     GUILD_ID,
     "n",
-    GUILD_ID,
+    "yes",
     "",
     "n",
   ]
@@ -4010,6 +4011,111 @@ test("CLI renders fixed host drift evidence and returns warning status", async (
   assert.doesNotMatch(stdout.value(), new RegExp(TOKEN))
 })
 
+function reviewInteraction(promptText: (message: string) => Promise<string>) {
+  return {
+    async openExternal() { assert.fail("Unexpected browser request") },
+    async promptSecret() { return assert.fail("Unexpected credential request") },
+    promptText,
+  }
+}
+
+test("interactive onboarding stops before setup if installation is not confirmed", async () => {
+  const answers = ["n", ""]
+  const status = await runCli({
+    args: ["onboard", "--host", "codex", "--application-id", APPLICATION_ID, "--guild-id", GUILD_ID, "--config", CONFIG_FILE],
+    dependencies: dependencies({ async prepareSetup() { return assert.fail("Unexpected setup") } }),
+    environment: {},
+    interaction: reviewInteraction(async message => {
+      if (answers.length === 1) assert.ok(message.includes(`${GUILD_ID}? [y/N]`))
+      return answers.shift() ?? assert.fail("Unexpected prompt")
+    }),
+    stdin: { isTTY: true },
+    stderr: outputStream().stream,
+  })
+  assert.equal(status, 130)
+  assert.equal(answers.length, 0)
+})
+
+test("profile prompts name the local action and default to no, while automation requires the exact name", async () => {
+  const changes: string[] = []
+  const deps = dependencies({
+    async restoreProfile(name) { changes.push("restore:" + name); return { name, trashId: "restored" } },
+    async trashProfile(name) { changes.push("remove:" + name); return { name, trashId: "removed" } },
+  })
+  for (const action of ["remove", "restore"]) {
+    const args = ["profile", action, "support-bot"]
+    assert.throws(() => parseCliArguments([...args, "--json"], true), /requires --confirm/)
+    assert.throws(() => parseCliArguments(args), /requires --confirm/)
+    for (const answer of ["", "n", "YES"]) {
+      const status = await runCli({
+        args,
+        dependencies: deps,
+        environment: {},
+        interaction: reviewInteraction(async question => {
+          assert.match(question, action === "remove" ? /^Move/ : /^Restore/)
+          assert.ok(question.includes('"support-bot"'))
+          assert.ok(question.includes("[y/N]"))
+          return answer
+        }),
+        stdin: { isTTY: true },
+        stderr: outputStream().stream,
+        stdout: outputStream().stream,
+      })
+      assert.equal(status, answer === "YES" ? 0 : 130)
+    }
+  }
+  assert.deepEqual(changes, ["remove:support-bot", "restore:support-bot"])
+})
+
+for (const adapter of ["cursor", "codex"]) {
+  test(`interactive ${adapter} host apply reviews once, rejects drift and skips unchanged prompts`, async context => {
+    const directory = await realpath(await mkdtemp(join(tmpdir(), "guildcontrol-host-review-")))
+    context.after(() => rm(directory, { recursive: true, force: true }))
+    const launcher = adapter === "codex"
+    const file = join(directory, launcher ? "config.toml" : "mcp.json")
+    const profile = connectorProfile()
+    const original = launcher
+      ? `[mcp_servers.discord]\ncommand = "npx"\nargs = ["--yes", "guildctl@1.0.0", "serve", "--profile", ${JSON.stringify(profile.name)}]\n`
+      : '{"mcpServers":{}}\n'
+    await writeFile(file, original, { mode: 0o600 })
+    const args = ["host", "apply", "--profile", profile.name, "--adapter", adapter, "--npx", "--host-file", file]
+    if (launcher) args.push("--update-launcher")
+    assert.throws(() => parseCliArguments(args), /requires --plan-digest/)
+    for (const extra of [["--json"], ["--confirm", "discord"], ["--plan-digest", "digest"]]) {
+      assert.throws(() => parseCliArguments([...args, ...extra], true), /Host apply requires/)
+    }
+
+    for (const phase of ["decline", "drift", "accept", "unchanged"]) {
+      const stdout = outputStream()
+      const stderr = outputStream()
+      const previous = await readFile(file, "utf8")
+      let prompts = 0
+      const status = await runCli({
+        args,
+        dependencies: dependencies({ async loadProfile() { return profile } }),
+        environment: {},
+        interaction: reviewInteraction(async question => {
+          prompts += 1
+          assert.match(stdout.value(), /Plan digest: sha256:/)
+          assert.match(stdout.value(), launcher ? /Package pin:/ : /Operation: update/)
+          assert.doesNotMatch(stdout.value(), /--plan-digest|Confirmation value:/)
+          assert.ok(question.includes('"discord"? [y/N]'))
+          if (phase === "drift") await writeFile(file, previous + "\n")
+          return phase === "decline" ? "" : "Y"
+        }),
+        stdin: { isTTY: true },
+        stdout: stdout.stream,
+        stderr: stderr.stream,
+      })
+      assert.equal(status, phase === "decline" ? 130 : phase === "drift" ? 2 : 0, stderr.value())
+      assert.equal(prompts, phase === "unchanged" ? 0 : 1)
+      const current = await readFile(file, "utf8")
+      if (phase === "accept") assert.ok(current.includes(`guildctl@${CONNECTOR_VERSION}`))
+      else assert.equal(current, phase === "drift" ? previous + "\n" : previous)
+    }
+  })
+}
+
 test("CLI plans and applies one exact host projection without returning private content", async (context) => {
   const directory = await mkdtemp(join(tmpdir(), "guildcontrol-cli-host-apply-"))
   context.after(() => rm(directory, { force: true, recursive: true }))
@@ -4718,8 +4824,8 @@ test("CLI interactively displays, confirms, and backs up recipe enablement", asy
         assert.match(stdout.value(), /Risk classes:/)
         assert.match(stdout.value(), /Complete proposed non-secret configuration:/)
         assert.match(stdout.value(), /Write recovery: atomic replacement preserves/)
-        assert.match(message, /Type message-channel to apply/)
-        return "message-channel"
+        assert.ok(message.includes('"message-channel"? [y/N]'))
+        return "Yes"
       },
     },
     stdin: { isTTY: true },
@@ -5386,8 +5492,8 @@ test("CLI interactively displays, confirms, and backs up a configuration replace
         assert.match(stdout.value(), /configuration change plan: planned/)
         assert.match(stdout.value(), /Complete candidate non-secret configuration:/)
         assert.match(stdout.value(), /Write recovery: atomic replacement preserves/)
-        assert.match(message, /Type support-bot to apply/)
-        return "support-bot"
+        assert.ok(message.includes('"support-bot"? [y/N]'))
+        return "y"
       },
     },
     stdin: { isTTY: true },
@@ -5443,7 +5549,7 @@ test("CLI configuration replacement recomputes after review and rejects drift", 
           ...candidate,
           name: "drifted-bot",
         }, null, 2)}\n`)
-        return "support-bot"
+        return "yes"
       },
     },
     stderr: stderr.stream,
@@ -5492,7 +5598,7 @@ test("CLI configuration replacement cancellation leaves the policy unchanged", a
       },
       async promptText() {
         assert.match(stdout.value(), /configuration change plan: planned/)
-        throw new CliInteractionCancelledError()
+        return ""
       },
     },
     stderr: stderr.stream,

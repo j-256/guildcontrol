@@ -22,7 +22,8 @@ import {
   showConnectorConfigFile,
   validateConnectorConfigDocumentPolicy,
 } from "./config-operator.js"
-import { CONNECTOR_NAME, CONNECTOR_VERSION, MCP_TOOLSET_NAMES } from "./constants.js"
+import { CONNECTOR_CLI_COMMAND, CONNECTOR_VERSION, MCP_TOOLSET_NAMES } from "./constants.js"
+import { GUIDE_SHELL_ARGUMENT } from "./guide-command.js"
 import { ConfigurationError } from "./errors.js"
 import {
   DEFAULT_EXCLUSIVE_PRIVATE_FILE_SYSTEM,
@@ -213,6 +214,7 @@ const WORKBENCH_SCRIPT = String.raw`(function () {
   const schemaDigest = document.getElementById('schema-digest');
   const activeFile = document.getElementById('active-file');
   const candidateName = document.getElementById('candidate-name');
+  ${GUIDE_SHELL_ARGUMENT}
   const planCommand = document.getElementById('plan-command');
   const applyCommand = document.getElementById('apply-command');
   const skip = document.querySelector('.skip-link');
@@ -753,6 +755,9 @@ const WORKBENCH_SCRIPT = String.raw`(function () {
     schemaDigest.textContent = payload.schemaDigest;
     activeFile.textContent = payload.activeFile;
     candidateName.textContent = payload.candidateFilename;
+    const shell = payload.platform === 'win32' ? 'powershell' : 'posix';
+    document.getElementById('replace-command').textContent = [payload.connectorName, 'config', 'replace', payload.activeFile, payload.candidateFilename]
+      .map((argument) => shellArgument(argument, shell)).join(' ');
     planCommand.textContent = JSON.stringify({ command: payload.connectorName, args: ['config', 'plan', payload.activeFile, payload.candidateFilename, '--json'] });
     applyCommand.textContent = JSON.stringify({ command: payload.connectorName, args: ['config', 'apply', payload.activeFile, payload.candidateFilename, '--plan-digest', 'PLAN_DIGEST', '--confirm', payload.activeDocument.name] });
     initializeErrors();
@@ -930,7 +935,7 @@ export function createDiscordConfigWorkbenchModel(
     activeDocumentDigest: `sha256:${digest(stableString(activeDocument))}`,
     activeFile: file,
     candidateFilename: suggestedCandidateFilename(file),
-    connectorName: CONNECTOR_NAME,
+    connectorName: CONNECTOR_CLI_COMMAND,
     connectorVersion: CONNECTOR_VERSION,
     fields: workbenchFields(),
     format: CONFIG_WORKBENCH_HTML_FORMAT,
@@ -1021,9 +1026,13 @@ export function renderDiscordConfigWorkbenchHtml(
       </div>
     </section>
     <section class="panel" aria-labelledby="next-title">
-      <h2 id="next-title">Plan before replacement</h2>
+      <h2 id="next-title">Review and replace the active file</h2>
       <p>This page performs basic field checks only. The CLI re-parses the complete document, enforces every cross-field policy invariant, locks the Discord identity, computes exact tool exposure and semantic impact, and binds the review to both file paths and bytes.</p>
+      <p>Run this command in ${model.platform === "win32" ? "PowerShell" : "Bash or zsh"} from the folder containing your exported candidate. Check the filename and the complete plan. Type <code>y</code> to apply or press Enter to cancel.</p>
+      <div class="command"><code id="replace-command" tabindex="0"></code></div>
+      <details><summary>Plan and apply separately for automation</summary>
       <div class="command-list"><div class="command"><strong>Plan argv</strong><br><code id="plan-command"></code></div><div class="command"><strong>Apply argv after review</strong><br><code id="apply-command"></code></div></div>
+      </details>
       <p class="digest"><strong>Active file</strong><br><span id="active-file"></span><br><br><strong>Active document</strong><br><span id="active-digest"></span><br><br><strong>Schema contract</strong><br><span id="schema-digest"></span></p>
     </section>
   </main>

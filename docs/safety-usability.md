@@ -26,7 +26,7 @@ The dispositions used below are:
 | Reusable scope groups | Optional | Repeated IDs can be named once | Typed deterministic expansion produces the same bounded exact IDs before runtime |
 | User notification policy | Optional | No list is needed when no notification is requested; occasional recipients can use signed review | Exact visible user IDs and suppression of role and mass-mention parsing remain |
 | Workflow recipes and dependency assistance | Optional | Common outcomes add their fixed prerequisites together | Recipes are additive, require review before application, and never grant Discord permission |
-| Interactive configuration and recipe application | Internalized | `config replace` and `recipe enable` remove digest copy and paste | Complete review, named confirmation, fresh recomputation, backup, and readback remain |
+| Interactive configuration and recipe application | Internalized | `config replace` and `recipe enable` remove digest copy and paste | Complete review, explicit approval, fresh recomputation, backup, and readback remain |
 | Progressive tool discovery | Optional | A small initial surface routes ordinary outcome language | Discovery reveals only configured canonical tools and grants no authority |
 | MCP plan-digest handling | Internalized | A reviewed execute call can begin without a caller-supplied digest | Fresh planning, signed state, host approval, final service re-plan, and detached digest mode remain |
 | Stable operation keys | Retained | Schemas explain that a client may generate a UUID | Restart-safe intent identity, one-shot reservation, and recovery remain caller-retained |
@@ -130,7 +130,7 @@ The reviewed exception binds the exact target channel or thread, visible mention
 
 **Decision.** Named recipes add a closed, locally defined bundle of prerequisites and disclose capabilities, exact scope destinations, toolsets, Discord permissions, privileged intents, Gateway evidence, risks, warnings, and exclusions. They are additive only. They never infer exact targets, protected identities, local storage roots, privileged intent, destructive acknowledgement, or Discord permission from another field.
 
-**Usability treatment.** `guildctl recipe enable NAME FILE ...` computes and prints the complete plan, asks for the recipe name, recomputes under the file lock, writes atomically, retains a backup, and verifies the result. `guildctl config replace ACTIVE CANDIDATE` provides the same integrated review for a complete policy candidate. JSON automation can use explicit current-plan acceptance plus the existing textual confirmation. Detached `plan` and digest-bound `apply` remain available for independent review systems.
+**Usability treatment.** `guildctl recipe enable NAME FILE ...` computes and prints the complete plan, asks for approval of the displayed recipe with a default of No, recomputes under the file lock, writes atomically, retains a backup, and verifies the result. `guildctl config replace ACTIVE CANDIDATE` provides the same integrated review for a complete policy candidate. JSON automation can use explicit current-plan acceptance plus the existing textual confirmation. Detached `plan` and digest-bound `apply` remain available for independent review systems.
 
 **Residual risk and recovery.** A recipe can add meaningful authority across several policy fields, and the bot may already possess broader Discord permissions than the recipe requests. Review the complete delta and narrow the Discord role separately. Restore the retained backup through a new reviewed replacement rather than assuming policy rollback reverses a Discord mutation.
 
@@ -220,7 +220,7 @@ Unknown evidence is handled by relevance. An unknown field that could change aut
 
 **Decision.** `guildctl host detect` and `guildctl onboard --detect-host` are opt-in. Detection checks only the existence and expected file-or-directory type of documented host-owned markers. It reads no candidate configuration content or credential, contacts no network endpoint, and changes nothing. Onboarding selects the detected host only when exactly one plausible candidate is found. Zero or multiple candidates require an explicit choice, and an explicit `--host` always wins without invoking detection.
 
-**Privacy and residual risk.** Human and JSON results can contain private local paths. A stale marker can produce a false positive and a fresh installation can produce no marker. Keep the report private and treat it as a setup hint. Static host changes still require the separate adapter-bound `host plan` and `host apply` workflow, exact confirmation, backup, atomic publication, and owned-projection verification.
+**Privacy and residual risk.** Human and JSON results can contain private local paths. A stale marker can produce a false positive and a fresh installation can produce no marker. Keep the report private and treat it as a setup hint. Interactive `host apply` shows the adapter and server name, then asks for approval. Automation supplies the exact digest and server name from `host plan`. Both paths recheck the plan, back up replacements, publish atomically and verify the installed records.
 
 ## Non-secret policy links are relaxed; secret links are not
 
