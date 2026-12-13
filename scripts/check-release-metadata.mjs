@@ -402,6 +402,8 @@ async function checkPackageAndLock() {
     "security:check": "npm audit --audit-level=moderate && npm audit signatures",
     test: "tsx --test test/*.test.ts",
     "test:coverage": "tsx --test --experimental-test-coverage --test-coverage-lines=85 --test-coverage-branches=75 --test-coverage-functions=80 test/*.test.ts",
+    "test:live": "npm run build && node --import tsx --test test/live/sandbox.ts",
+    "test:live:write-message-content": "npm run build && node --import tsx --test test/live/sandbox.ts",
     typecheck: "tsc --noEmit",
     "version:prepare": "node scripts/prepare-version.mjs",
   }, "package scripts do not match the verified release contract")
