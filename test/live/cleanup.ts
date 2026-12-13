@@ -12,6 +12,11 @@ export function requireTerminal() {
   }
 }
 
+export async function askToDeleteMessage(messageId: string, question: (prompt: string) => Promise<string>) {
+  const answer = (await question(`Delete test message ${messageId}? [y/N] `)).trim().toLowerCase()
+  return answer === "y" || answer === "yes"
+}
+
 async function confirmDeletion(messageId: string, prompt: string) {
   requireTerminal()
   const terminal = createInterface({ input: process.stdin, output: process.stderr })
@@ -20,8 +25,7 @@ async function confirmDeletion(messageId: string, prompt: string) {
     const safe = prompt.replace(/[\p{Cc}\p{Cf}]/gu, char =>
       char === "\n" ? char : "\\u{" + char.codePointAt(0)?.toString(16) + "}")
     process.stderr.write("\n" + safe + "\n")
-    const answer = await terminal.question("Type delete " + messageId + " to approve, or press Enter to decline. ")
-    return answer === "delete " + messageId
+    return await askToDeleteMessage(messageId, question => terminal.question(question))
   } finally {
     terminal.close()
   }

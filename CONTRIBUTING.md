@@ -99,11 +99,11 @@ If preflight detects unknown permissions on the default role or unrecognized cha
 
 #### Send, edit, react, and clean up
 
-Run `npm run test:live:write-message-content` from an interactive terminal only when you authorize a visible post in that channel. The bot needs View Channel, Read Message History, Send Messages, and Add Reactions. The test prints the new message ID, verifies the bot's synthetic post and edit by exact ID, checks both activity records for each write, and adds, verifies, and removes its own reaction. It then displays a fresh signed plan for permanent deletion of that one message. Review every field before typing the requested confirmation. A passing run requires verified absence. Real writes retain normal content-free activity and coordination records.
+Run `npm run test:live:write-message-content` from an interactive terminal only when you authorize a visible post in that channel. The bot needs View Channel, Read Message History, Send Messages, and Add Reactions. The test prints the new message ID, verifies the bot's synthetic post and edit by exact ID, checks both activity records for each write, and adds, verifies, and removes its own reaction. It then displays a fresh signed plan for permanent deletion of that one message. Review the plan and message ID. Type `y` or `yes` to confirm deletion. Press Enter or give any other answer to decline. A passing run requires verified absence. Real writes retain normal content-free activity and coordination records.
 
 To exercise reversible writes on a retained test post, run `GC_SANDBOX_MESSAGE_ID='<message-id>' npm run test:live:react-message-content`. It reads the exact bot fixture, adds and verifies a reaction, removes it, and checks the post again. It cannot send, edit, or delete messages.
 
-After a confirmed send, an edit or audit failure still triggers a fresh check of that exact post before offering cleanup. If a run stops or you decline deletion, inspect the exact message before starting another run. A new write run sends another post. To request cleanup alone, use the original target settings and the ID from the interrupted run.
+After a confirmed send, an edit or audit failure still triggers a fresh check of that exact post before offering cleanup. If a run stops or you decline deletion, inspect the exact message before starting another run. A new write run sends another post. Run the cleanup command printed immediately after the confirmed send. It includes only the exact sandbox IDs. Keep the original bot credential available through the same protected source. If you have already exported the target settings, the shorter form also works.
 
 ```sh
 GC_SANDBOX_MESSAGE_ID='<message-id>' npm run test:live:cleanup-message-content

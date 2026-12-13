@@ -2,8 +2,8 @@ import { Client } from "@modelcontextprotocol/client"
 import assert from "node:assert/strict"
 import { test } from "node:test"
 import { operationKeyHash } from "../src/write-input.js"
-import { cleanupMessage, runWrite } from "./live/cleanup.js"
-import { Sandbox } from "./live/harness.js"
+import { askToDeleteMessage, cleanupMessage, runWrite } from "./live/cleanup.js"
+import { cleanupCommand, Sandbox, sandboxInputs } from "./live/harness.js"
 import { checkMessage, checkReactions, readFixture } from "./live/message.js"
 
 const target = { channelId: "300000000000000001", guildId: "200000000000000001" }
@@ -21,6 +21,31 @@ const synthetic = {
   author: { bot: true, id: botId }, mentionEveryone: false, mentionRoleIds: [], mentions: [],
 }
 const ok = { schemaVersion: 1, status: "ok", guildId: target.guildId }
+
+test("sandbox cleanup shows the exact ID and defaults to no unless explicitly confirmed", async () => {
+  const ask = (answer: string) => askToDeleteMessage(messageId, async prompt => {
+    assert.equal(prompt, `Delete test message ${messageId}? [y/N] `)
+    return answer
+  })
+  for (const answer of ["y", "Y", "yes", "YES", " Yes "]) assert.equal(await ask(answer), true)
+  for (const answer of ["", " ", "n", "No", "maybe", "yes please", "delete " + messageId]) {
+    assert.equal(await ask(answer), false)
+  }
+})
+
+test("sandbox recovery command pins only the verified target and message", () => {
+  const command = cleanupCommand({ ...identity, applicationId: "100000000000000002" }, messageId)
+  const [assignments, script] = command.split(" npm run ")
+  assert.equal(script, "test:live:cleanup-message-content")
+  assert.ok(assignments)
+  const env = Object.fromEntries(assignments.split(" ").map(pair => pair.split("=")))
+  assert.equal(Object.keys(env).length, 5)
+  assert.deepEqual(sandboxInputs({ ...env, npm_lifecycle_event: script }), {
+    mode: "cleanup", target: { ...identity, applicationId: "100000000000000002" }, fixtureId: messageId,
+  })
+  assert.throws(() => cleanupCommand(identity, "bad; command"))
+  assert.throws(() => cleanupCommand({ ...identity, guildId: "bad" }, messageId))
+})
 
 function fixture(failure?: "uncertain" | "wrong-author" | "wrong-channel") {
   const calls: string[] = []

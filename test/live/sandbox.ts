@@ -21,7 +21,7 @@ import { DISCORD_PERMISSIONS, unknownDiscordPermissionBits } from "../../src/per
 import { CONNECTOR_STATUS_SCHEMA_VERSION } from "../../src/service.js"
 import { checkAdmin } from "./admin.js"
 import { cleanupMessage, requireTerminal, runWrite } from "./cleanup.js"
-import { commands, id, ok, Sandbox, SandboxFailure, sandboxInputs } from "./harness.js"
+import { cleanupCommand, commands, id, ok, Sandbox, SandboxFailure, sandboxInputs } from "./harness.js"
 import { checkReactions, readFixture } from "./message.js"
 import { sandboxPolicy } from "./policy.js"
 import { checkReviews } from "./review.js"
@@ -173,7 +173,7 @@ async function runSandbox(context: TestContext) {
         throw new Error()
       }
       await runWrite(sandbox, target, messageId => {
-        process.stderr.write("Sandbox message ID " + messageId + "\n")
+        process.stderr.write(`Sandbox message ID ${messageId}\nIf interrupted, inspect the post before requesting cleanup:\n${cleanupCommand(target, messageId)}\n`)
       })
     }
   } catch (error) {
