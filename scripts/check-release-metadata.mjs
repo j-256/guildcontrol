@@ -1376,7 +1376,7 @@ async function checkAutomation(packageJson) {
     "Require a clean first-publication candidate",
     "Verify promotion prerequisites",
     "Reverify exact staged npm evidence",
-    "Authorize the exact stable tag",
+    "Observe public npm version",
     "Authorize the exact recovery tag",
     "npm stage publish",
     "--provenance",
@@ -1455,7 +1455,9 @@ async function checkAutomation(packageJson) {
     "NODE_AUTH_TOKEN",
     "_authToken",
     "operation == 'bootstrap'",
-    'npm publish "$TARBALL"',
+    "npm stage approve",
+    "npm publish ",
+    "promotion_approval:",
     "guildcontrol-${RELEASE_TAG#v}.tgz",
     "login github-oidc",
     "secrets.NPM_TOKEN",
@@ -1529,34 +1531,35 @@ async function checkAutomation(packageJson) {
   invariant((release.match(/contents: write/g) || []).length === 1, "only the immutable GitHub Release job may write repository contents")
   invariant((release.match(/actions: read/g) || []).length === 5, "only evidence consumers may read retained workflow artifacts")
   invariant((release.match(/attestations: read/g) || []).length === 2, "promotion preflight and GitHub Release may read attestations")
-  invariant((release.match(/^    environment: release$/gm) || []).length === 3, "normal npm, promotion, and recovery approvals must remain separate explicit gates")
+  invariant((release.match(/^    environment: release$/gm) || []).length === 1, "only recovery may use manual GitHub approval")
+  invariant((release.match(/^    environment: npm-stage$/gm) || []).length === 1, "only staging may use the stage-only npm publisher")
   invariant((release.match(/^    environment: release-credentials$/gm) || []).length === 1, "only Registry publication may receive the DNS credential environment")
   invariant((release.match(/secrets\.MCP_REGISTRY_DNS_PRIVATE_KEY/g) || []).length === 1, "only one Registry authentication step may receive the DNS private key")
   invariant((release.match(/id-token: write/g) || []).length === 3, "only preflight attestations, npm staging, and image publication may mint OIDC tokens")
   invariant(release.includes("- &install-github-cli\n        name: Install verified GitHub CLI") && (release.match(/- \*install-github-cli/g) || []).length === 2, "every GitHub CLI consumer must install the reviewed binary")
   const preflightStart = release.indexOf("\n  preflight:")
   const stageStart = release.indexOf("\n  stage:", preflightStart)
-  const promotionPreflightStart = release.indexOf("\n  promotion_preflight:", stageStart)
-  const promotionApprovalStart = release.indexOf("\n  promotion_approval:", stageStart)
-  const recoveryApprovalStart = release.indexOf("\n  recovery_approval:", promotionApprovalStart)
+  const waitStart = release.indexOf("\n  wait_for_npm:", stageStart)
+  const promotionPreflightStart = release.indexOf("\n  promotion_preflight:", waitStart)
+  const recoveryApprovalStart = release.indexOf("\n  recovery_approval:", promotionPreflightStart)
   const githubReleaseStart = release.indexOf("\n  github_release:")
   const githubReleaseEnd = release.indexOf("\n  image:", githubReleaseStart)
   const registryStart = release.indexOf("\n  registry:", githubReleaseEnd)
   invariant(
     preflightStart > 0
       && stageStart > preflightStart
-      && promotionPreflightStart > stageStart
-      && promotionApprovalStart > promotionPreflightStart
-      && recoveryApprovalStart > promotionApprovalStart
+      && waitStart > stageStart
+      && promotionPreflightStart > waitStart
+      && recoveryApprovalStart > promotionPreflightStart
       && githubReleaseStart > recoveryApprovalStart
       && githubReleaseEnd > githubReleaseStart
       && registryStart > githubReleaseEnd,
     "release job boundaries are invalid",
   )
   const preflightJob = release.slice(preflightStart, stageStart)
-  const stageJob = release.slice(stageStart, promotionPreflightStart)
-  const promotionJob = release.slice(promotionPreflightStart, promotionApprovalStart)
-  const promotionApprovalJob = release.slice(promotionApprovalStart, recoveryApprovalStart)
+  const stageJob = release.slice(stageStart, waitStart)
+  const waitJob = release.slice(waitStart, promotionPreflightStart)
+  const promotionJob = release.slice(promotionPreflightStart, recoveryApprovalStart)
   const recoveryApprovalJob = release.slice(recoveryApprovalStart, githubReleaseStart)
   const githubReleaseJob = release.slice(githubReleaseStart, githubReleaseEnd)
   const imageJob = release.slice(githubReleaseEnd, registryStart)
@@ -1575,7 +1578,8 @@ async function checkAutomation(packageJson) {
   invariant(!preflightJob.includes("environment:"), "release preflight must not require an operator approval")
   for (const required of [
     "needs: preflight",
-    "environment: release",
+    "needs.preflight.result == 'success'",
+    "environment: npm-stage",
     "actions: read",
     "contents: read",
     "id-token: write",
@@ -1585,15 +1589,25 @@ async function checkAutomation(packageJson) {
   ]) {
     invariant(stageJob.includes(required), `npm staging job is missing ${required}`)
   }
-  for (const [job, label] of [
-    [promotionApprovalJob, "promotion approval"],
-    [recoveryApprovalJob, "recovery approval"],
-  ]) {
-    invariant(job.includes("environment: release"), `${label} job lacks protected review`)
-    invariant(job.includes("permissions: {}"), `${label} job must not receive repository authority`)
+  invariant(recoveryApprovalJob.includes("environment: release\n") && recoveryApprovalJob.includes("permissions: {}"), "recovery requires protected review without repository authority")
+  invariant(!waitJob.includes("environment:") && !waitJob.includes("secrets.") && !waitJob.includes("uses:"), "npm observation must be isolated")
+  for (const required of ["permissions: {}", "needs: stage", "needs.stage.result == 'success'", "https://registry.npmjs.org/guildctl/$version", "timeout-minutes:", "published=false"]) {
+    invariant(waitJob.includes(required), `npm observation is missing ${required}`)
   }
-  for (const required of ["verify-promotion-source", "artifact-ids:", "verify-promotion-evidence.sh", "--expect-npm matching", "release-evidence-promote-"]) {
+  for (const required of [
+    "needs: [preflight, stage, wait_for_npm]",
+    "needs.wait_for_npm.result == 'success'",
+    "needs.wait_for_npm.outputs.published == 'true'",
+    "needs.preflight.outputs.evidence_id",
+    "verify-promotion-source", "artifact-ids:", "verify-promotion-evidence.sh",
+    "--expect-npm matching", 'cmp "$RUNNER_TEMP/release/$archive" "$RUNNER_TEMP/public.tgz"',
+    "release-evidence-promote-",
+  ]) {
     invariant(promotionJob.includes(required), `promotion preflight is missing ${required}`)
+  }
+  for (const job of [imageJob, githubReleaseJob, registryJob]) {
+    invariant(job.includes("- promotion_preflight") && job.includes("needs.promotion_preflight.result == 'success'"), "each publisher requires verified npm evidence")
+    invariant(job.includes("!cancelled()"), "cancellation must stop publication")
   }
   for (const job of [promotionJob, imageJob]) {
     for (const build of ["npm run test:coverage", "npm run typecheck", "npm run pack:verify", "scripts/build-mcpb.mjs"]) {
@@ -1601,10 +1615,8 @@ async function checkAutomation(packageJson) {
     }
   }
   invariant(!promotionJob.includes(": write") && !promotionJob.includes("environment:"), "promotion preflight must use read-only authority")
-  invariant(promotionApprovalJob.includes("needs: promotion_preflight"), "promotion approval must follow exact preflight evidence")
   for (const required of [
     "- image",
-    "- promotion_approval",
     "- recovery_approval",
     "actions: read",
     "attestations: read",
@@ -1641,7 +1653,6 @@ async function checkAutomation(packageJson) {
     "- promotion_preflight",
     "APP_STAGE=packaged",
     '--package-context "$RUNNER_TEMP/package"',
-    "- promotion_approval",
     "packages: write",
     "attestations: write",
     "id-token: write",
@@ -1649,11 +1660,10 @@ async function checkAutomation(packageJson) {
   ]) {
     invariant(imageJob.includes(required), `image publication job is missing ${required}`)
   }
-  invariant(!imageJob.includes("environment:"), "image publication must reuse the promotion approval dependency")
+  invariant(!imageJob.includes("environment:"), "image publication must rely on verified promotion inputs")
   for (const required of [
     "- github_release",
     "- image",
-    "- promotion_approval",
     "environment: release-credentials",
     "actions: read",
     "contents: read",

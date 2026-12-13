@@ -1,6 +1,6 @@
 # Release runbook
 
-GuildControl MCP uses two normal operator phases: protected staged npm publication, followed by protected promotion through immutable OCI publication, an immutable GitHub Release, and MCP Registry registration. A credential-free first-publication candidate and a narrowly bounded GitHub Release recovery operation remain available outside the normal path. No operation contacts Discord or needs a Discord bot token.
+For an existing package, dispatch `stage` once on the protected version tag. Review the staged archive and approve publication on npm with two-factor authentication. This is the only routine human approval. Once the public tarball matches the signed build, the workflow publishes and verifies the OCI image, immutable GitHub Release and MCP Registry entry. First publication and exceptional recovery have separate procedures. No operation contacts Discord or needs a Discord bot token.
 
 ## Public-source preflight
 
@@ -24,8 +24,8 @@ Before any publication:
 3. Create or re-enable protection for `main` after the visibility change and require the `CI gate` and CodeQL checks. Require CODEOWNERS review for workflows, package metadata, registry metadata, release scripts, security policy, and community files.
 4. Require the canonical documentation portal at `https://docs.guildcontrol.lasers.app` to match the release commit under `node scripts/check-public-documentation.mjs`, and require its `Publish documentation portal` deployment to be green. Keep one-time hosting provisioning, credential rotation, domain cutover, rollback, and retirement procedures in the separate [documentation portal operations guide](documentation-portal.md).
 5. Enable private vulnerability reporting and its maintainer notifications. Enable and verify Dependabot alerts, secret scanning, push protection, and code scanning; a skipped private-repository CodeQL run is not public-release evidence.
-6. Create a repository ruleset that restricts creation of `v*` tags to the repository owner and prevents every update or deletion. Enable repository-level immutable Releases before publishing any GitHub Release. Create a GitHub Actions environment named `release`, require a human reviewer, prevent self-review when the repository plan supports it, allow deployments only from protected `v*` tags, and do not allow administrators to bypass the review gate.
-7. Create a GitHub Actions environment named `release-credentials` with no reviewer, allow deployments only from protected `v*` tags, and add only the `MCP_REGISTRY_DNS_PRIVATE_KEY` environment secret. This environment is an unattended credential boundary behind the separately reviewed promotion dependency, not an approval gate. Do not use a repository secret for the Registry key.
+6. Create a repository ruleset that restricts creation of `v*` tags to the repository owner and prevents every update or deletion. Enable repository-level immutable Releases before publishing any GitHub Release. Reserve the GitHub Actions environment `release` for exceptional recovery and workflows on older tags. Require a human reviewer, prevent self-review when the repository plan supports it, allow deployments only from protected `v*` tags, and do not allow administrators to bypass the review gate.
+7. Create a GitHub Actions environment named `release-credentials` with no reviewer, allow deployments only from protected `v*` tags, and add only the `MCP_REGISTRY_DNS_PRIVATE_KEY` environment secret. Only the Registry job receives this credential, after the earlier publishers verify their results. Do not use a repository secret for the Registry key.
 8. Enable two-factor authentication on the npm maintainer account.
 9. Confirm that the unscoped npm name `guildctl` is either available for the first publication or already owned by the `j-256` maintainer account for later releases.
 10. Install npm 11.15 or newer for human `npm stage` review commands. The workflow uses a fixed Node.js release whose bundled npm satisfies this floor.
@@ -66,9 +66,9 @@ For ordinary restoration after loss of the GitHub secret, reload the retained se
 
 ### Approval and credential risk
 
-The `release` environment remains the human decision boundary. Stage and promotion are separate workflow runs, so approving npm cannot authorize later public channels. Within promotion, the approval job has no repository permission; OCI, GitHub Release, and Registry jobs depend on it while retaining separate least-privilege tokens. Combining those publishers into one job would reduce YAML but would give every step the union of package, repository, attestation, and Registry authority.
+Approving the npm package authorizes distribution of those exact bytes across all release channels. Keep the npm trusted publisher restricted to staging. Verify the staged archive, tag and source before approval. Anyone able to publish a matching package can trigger promotion. The OCI, GitHub Release and Registry jobs retain separate permissions and each depends on successful verification of the public npm package. Only the exceptional recovery job requests review in the `release` environment.
 
-The `release-credentials` environment deliberately has no reviewer. Adding one would make the dependency-chained Registry job ask for a second promotion approval after the operator already approved the exact preflight. Its residual risk is that workflow code on an allowed tag can request the seed. The `v*` ruleset therefore restricts tag creation to the repository owner and prevents tag movement or deletion, while protected `main` review governs the workflow code that can be tagged. A repository administrator can still weaken those controls; suspected administrative bypass requires DNS key rotation and an audit of environment, ruleset, workflow, and Registry changes.
+Neither `npm-stage` nor `release-credentials` requires a reviewer. Workflow code on an allowed tag can request the corresponding authority. The `v*` rulesets restrict tag creation to verified commits and prevent tag movement or deletion. Protect workflow changes on `main`. Suspected administrative bypass requires DNS key rotation and an audit of environment, ruleset, workflow and Registry changes.
 
 The seed is stored directly rather than behind a hosted KMS because this one credential grants only the product namespace and DNS provides a simple rotation root. A hosted KMS would remove the raw seed from Actions but add another provider, workload identity, policy surface, billing dependency, and outage mode. Reconsider that tradeoff if more products share a key, more maintainers can trigger release workflows, or Registry publication becomes frequent enough to justify operating an external signer.
 
@@ -141,16 +141,25 @@ npm deprecate 'guildcontrol@*' 'Package renamed to guildctl. Run npx guildctl to
 
 ## Configure trusted staged publishing
 
-Immediately after the first publication, configure the npm package's trusted publisher with these exact boundaries:
+Create a GitHub Actions environment named `npm-stage` with no secrets or reviewers. Restrict deployments to tags matching `v*`, with no branch rules. Preserve the reviewer on `release` so recovery and older tags retain their existing protections.
+
+Configure the npm package's trusted publisher after the first publication or when migrating from the reviewed staging workflow.
 
 - Provider: GitHub Actions
 - Repository owner: `j-256`
 - Repository: `guildcontrol`
 - Workflow: `release.yml`
-- Environment: `release`
+- Environment: `npm-stage`
 - Permission: allow staged publishing and disallow direct publishing
 
-Set package publishing access to require two-factor authentication and disallow tokens. The trusted publisher may run `npm stage publish`; a human still supplies 2FA for `npm stage approve`. No npm token belongs in any release workflow.
+From a signed-in maintainer terminal, create and verify the stage-only configuration.
+
+```sh
+npm trust github guildctl --file release.yml --repo j-256/guildcontrol --env npm-stage --allow-stage-publish --no-allow-publish
+npm trust list guildctl
+```
+
+Confirm that only staged publishing is allowed. Keep the prior publisher until any in-flight staging on older tags finishes. Set package publishing access to require two-factor authentication and disallow tokens. The trusted publisher may run `npm stage publish`; a human still supplies 2FA for `npm stage approve`. No npm token belongs in any release workflow.
 
 ## Prepare a version
 
@@ -210,7 +219,7 @@ gh workflow run release.yml --ref vMAJOR.MINOR.PATCH -f operation=stage -f tag=v
 ```
 
 2. Review the preflight job's npm archive, MCPB, deterministic catalog evidence, SPDX artifacts, and GitHub attestation summary. The preflight verifies source, dependency locks, registry signatures, vulnerabilities, the public versioned icon, official MCP and MCPB manifest validation, byte-for-byte repeatability, installed CLI behavior, an unpacked bundle handshake, and a content-free installed MCP handshake.
-3. Approve the `release` environment after confirming the exact tag, source commit, and absent npm version, OCI tag, and Registry version. The gated stage job has only read access to the retained evidence and OIDC authority for npm, reverifies the tag and public state, and submits that exact tarball to npm's private staging area.
+3. The `npm-stage` job rechecks the tag, source and absence of the version on npm, OCI and the MCP Registry. It submits the verified tarball privately using OIDC. Check the archive SHA-256 in the job summary.
 4. Inspect the private npm stage from a maintainer workstation:
 
 ```sh
@@ -219,8 +228,8 @@ npm stage view STAGE_ID
 npm stage download STAGE_ID
 ```
 
-5. Compare the downloaded stage with the workflow artifact. Reject it if any digest or metadata differs.
-6. Approve with human 2FA:
+5. Compare the downloaded stage with the workflow artifact and check the tag, commit and immutable Releases setting. Reject the stage if any digest or metadata differs.
+6. Approve on npm with 2FA when ready to publish to all channels.
 
 ```sh
 npm stage approve STAGE_ID
@@ -230,15 +239,17 @@ If the candidate is wrong, use `npm stage reject STAGE_ID`, fix the source, and 
 
 ## Promote OCI, GitHub Release, and MCP Registry
 
-After npm exposes the approved version, use the run ID from the successful `stage` workflow that submitted it. For the first npm publication, use the successful `candidate` run that supplied the published archive.
+The stage run checks the public npm version every 30 seconds for up to one hour on a runner with no repository permissions. Once the version appears, promotion uses the same run's preflight artifact ID. No second dispatch or GitHub approval is needed. If npm never exposes the version during the wait, the workflow reports a warning and skips all downstream publishers.
+
+For approval after that window, dispatch `promote` with the successful stage run ID once the package is public. For first publication, use the successful `candidate` run ID. Do not stage the same version again.
 
 ```sh
 gh workflow run release.yml --ref vMAJOR.MINOR.PATCH -f operation=promote -f tag=vMAJOR.MINOR.PATCH -f evidence_run_id=RUN_ID
 ```
 
-Promotion downloads the retained artifact by ID after verifying its producing repository, workflow, jobs, tag, and commit. It checks the signatures of the npm archive, MCPB, and catalog, matches the SPDX file to both signed SBOMs, and verifies the MCPB digest in `server.json` and the public npm archive's integrity. Promotion retains these same files for the GitHub Release, Registry checks, and recovery. Run promotion within the evidence retention period of 14 days. Missing, expired, or mismatched inputs stop promotion before approval.
+Promotion checks the exact tag and source, downloads the retained evidence by ID, and verifies the signed archive, MCPB, catalog and both SPDX claims against the source run. A separate dispatch also verifies the completed producer workflow and its jobs. The preflight checks the MCPB digest in `server.json`, npm integrity, byte equality of the public and staged archives and absent or matching downstream state. Missing, expired or mismatched evidence stops publication. Promotion retains the verified files for subsequent publishers and recovery. Resume within the 14-day artifact retention window.
 
-Approve the `release` environment after reviewing the source run, npm integrity, signed artifacts, absent-or-matching downstream state, and repository-level immutable-Releases setting. The approval job itself has no repository permission.
+If a job fails after staging, inspect the public state and logs before retrying failed jobs. Avoid rerunning a successful staging job. Use the recovery procedure below for a publisher defect that requires a code correction.
 
 For an absent image tag, the image job takes the compiled server and documentation from the verified npm archive and installs the tagged lockfile's production dependencies for each Linux architecture. It publishes `linux/amd64` and `linux/arm64` manifests under `ghcr.io/j-256/guildcontrol:MAJOR.MINOR.PATCH` and compares the pulled image's catalog to the signed staging catalog.
 
