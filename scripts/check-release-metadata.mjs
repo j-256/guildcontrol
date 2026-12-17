@@ -84,8 +84,8 @@ const STABLE_SEMVER = /^[0-9]+\.[0-9]+\.[0-9]+$/
 const FULL_COMMIT_SHA = /^[0-9a-f]{40}$/
 const ABSOLUTE_HTTPS_REFERENCE = /\bhttps:\/\/[^\s<>"'`]+/gu
 const EXPECTED_DEPENDENCIES = {
-  "@modelcontextprotocol/client": "2.4.0",
-  "@modelcontextprotocol/server": "2.4.0",
+  "@modelcontextprotocol/client": "2.5.0",
+  "@modelcontextprotocol/server": "2.5.0",
   "@opentelemetry/api": "1.10.0",
   "@opentelemetry/context-async-hooks": "3.1.2",
   "@opentelemetry/exporter-metrics-otlp-proto": "0.302.0",
@@ -103,7 +103,7 @@ const EXPECTED_DEV_DEPENDENCIES = {
   ajv: "8.20.0",
   "ajv-formats": "3.0.1",
   esbuild: "0.28.2",
-  fflate: "0.8.3",
+  fflate: "0.8.4",
   tsx: "4.23.15",
   typescript: "7.0.2",
 }
@@ -323,8 +323,8 @@ const EXPECTED_ACTION_PINS = new Map([
   ["docker/login-action", "8aa5831fb8d48d8f76594c7ddde61ae58019f550"],
   ["docker/setup-buildx-action", "f87e5991a6d7451dcb8d9637bfbc97413f497069"],
   ["docker/setup-qemu-action", "99012661954931238ded8c8b007157a8430204e1"],
-  ["github/codeql-action/analyze", "915412ff23e8b7659517e607487dbeae018f2934"],
-  ["github/codeql-action/init", "915412ff23e8b7659517e607487dbeae018f2934"],
+  ["github/codeql-action/analyze", "819595899d1cfe1cc8699600736abce75d59edb3"],
+  ["github/codeql-action/init", "819595899d1cfe1cc8699600736abce75d59edb3"],
 ])
 
 function assertEqual(actual, expected, message) {
