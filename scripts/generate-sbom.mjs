@@ -64,8 +64,7 @@ const productionLockEntries = Object.entries(lock.packages)
     metadata,
     path,
   }))
-// npm emits one SPDX package per identity even when several parents install it
-// Check every path before sharing that entry, including its origin and integrity
+// Check every installation before sharing an SPDX entry, including its origin and integrity
 const expectedMetadata = new Map()
 const installedManifests = new Map()
 const expectedHomepages = new Map([
@@ -88,6 +87,29 @@ for (const { identity, metadata, path } of productionLockEntries) {
     ? installed.homepage
     : "NOASSERTION")
 }
+// npm 10 emits one record per installation and npm 11 can collapse identical copies
+// Require distinct locked paths and identical SPDX data apart from the path
+const lockedPaths = new Map(productionLockEntries.map(({ path, identity }) => [path, identity]))
+const packagesByIdentity = new Map()
+for (const entry of document.packages) {
+  const identity = packageIdentity(entry)
+  const path = entry.packageFileName
+  if (entry.name !== packageJson.name) {
+    invariant(lockedPaths.get(path) === identity, `Unexpected SBOM installation for ${identity}`)
+    lockedPaths.delete(path)
+  }
+  const previous = packagesByIdentity.get(identity)
+  if (previous) {
+    invariant(
+      entry.name !== packageJson.name
+        && canonicalJson({ ...entry, packageFileName: previous.packageFileName }) === canonicalJson(previous),
+      `Conflicting SPDX records for ${identity}`,
+    )
+  } else {
+    packagesByIdentity.set(identity, entry)
+  }
+}
+document.packages = [...packagesByIdentity.values()]
 const expectedPackages = [
   `${packageJson.name}@${packageJson.version}`,
   ...expectedMetadata.keys(),
