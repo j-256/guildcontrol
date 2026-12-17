@@ -101,12 +101,17 @@ export async function generateThirdPartyNotices() {
   const entries = Object.entries(lock.packages)
     .filter(([path, metadata]) => path && metadata.dev !== true)
     .sort(([left], [right]) => left.localeCompare(right))
-  const dependencies = []
+  const byIdentity = new Map()
   for (const [path, metadata] of entries) {
-    dependencies.push(await collectDependency(path, metadata))
+    const dependency = await collectDependency(path, metadata)
+    const existing = byIdentity.get(dependency.identity)
+    invariant(
+      !existing || canonicalJson(existing) === canonicalJson(dependency),
+      `Conflicting third-party notices for ${dependency.identity}`,
+    )
+    byIdentity.set(dependency.identity, dependency)
   }
-  const identities = dependencies.map(({ identity }) => identity)
-  invariant(new Set(identities).size === identities.length, "Production dependency identities are not unique")
+  const dependencies = [...byIdentity.values()]
 
   const licenseGroups = new Map()
   for (const dependency of dependencies) {

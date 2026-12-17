@@ -64,28 +64,36 @@ const productionLockEntries = Object.entries(lock.packages)
     metadata,
     path,
   }))
-const expectedMetadata = new Map(productionLockEntries.map((entry) => [entry.identity, entry.metadata]))
-invariant(expectedMetadata.size === productionLockEntries.length, "production lockfile contains duplicate package identities")
+// npm emits one SPDX package per identity even when several parents install it
+// Check every path before sharing that entry, including its origin and integrity
+const expectedMetadata = new Map()
+const installedManifests = new Map()
+const expectedHomepages = new Map([
+  [`${packageJson.name}@${packageJson.version}`, packageJson.homepage || "NOASSERTION"],
+])
+for (const { identity, metadata, path } of productionLockEntries) {
+  const installed = await readJson(join(REPOSITORY_ROOT, path, "package.json"))
+  invariant(`${installed.name}@${installed.version}` === identity, `Installed SBOM package ${identity} is invalid`)
+  if (expectedMetadata.has(identity)) {
+    invariant(
+      canonicalJson(expectedMetadata.get(identity)) === canonicalJson(metadata)
+        && installedManifests.get(identity) === canonicalJson(installed),
+      `Conflicting copies of SBOM package ${identity}`,
+    )
+    continue
+  }
+  expectedMetadata.set(identity, metadata)
+  installedManifests.set(identity, canonicalJson(installed))
+  expectedHomepages.set(identity, typeof installed.homepage === "string" && installed.homepage.length > 0
+    ? installed.homepage
+    : "NOASSERTION")
+}
 const expectedPackages = [
   `${packageJson.name}@${packageJson.version}`,
-  ...productionLockEntries.map((entry) => entry.identity),
+  ...expectedMetadata.keys(),
 ].sort()
 const actualPackages = document.packages.map(packageIdentity).sort()
 invariant(canonicalJson(actualPackages) === canonicalJson(expectedPackages), "SBOM production package set does not match the lockfile")
-const expectedHomepages = new Map([
-  [`${packageJson.name}@${packageJson.version}`, packageJson.homepage || "NOASSERTION"],
-  ...await Promise.all(productionLockEntries.map(async ({ identity, path }) => {
-    const installed = await readJson(join(REPOSITORY_ROOT, path, "package.json"))
-    invariant(`${installed.name}@${installed.version}` === identity, `Installed SBOM package ${identity} is invalid`)
-    return [
-      identity,
-      typeof installed.homepage === "string" && installed.homepage.length > 0
-        ? installed.homepage
-        : "NOASSERTION",
-    ]
-  })),
-])
-
 const namespaceInput = {
   name: packageJson.name,
   packages: productionLockEntries
