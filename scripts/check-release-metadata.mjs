@@ -87,24 +87,24 @@ const EXPECTED_DEPENDENCIES = {
   "@modelcontextprotocol/client": "2.5.0",
   "@modelcontextprotocol/server": "2.5.0",
   "@opentelemetry/api": "1.10.0",
-  "@opentelemetry/context-async-hooks": "3.1.2",
-  "@opentelemetry/exporter-metrics-otlp-proto": "0.302.0",
-  "@opentelemetry/exporter-trace-otlp-proto": "0.302.0",
-  "@opentelemetry/otlp-exporter-base": "0.302.0",
-  "@opentelemetry/resources": "3.1.2",
-  "@opentelemetry/sdk-metrics": "3.1.2",
-  "@opentelemetry/sdk-trace": "3.1.2",
+  "@opentelemetry/context-async-hooks": "3.2.0",
+  "@opentelemetry/exporter-metrics-otlp-proto": "0.303.0",
+  "@opentelemetry/exporter-trace-otlp-proto": "0.303.0",
+  "@opentelemetry/otlp-exporter-base": "0.303.0",
+  "@opentelemetry/resources": "3.2.0",
+  "@opentelemetry/sdk-metrics": "3.2.0",
+  "@opentelemetry/sdk-trace": "3.2.0",
   "toml-eslint-parser": "1.0.3",
   zod: "4.6.7",
 }
 const EXPECTED_DEV_DEPENDENCIES = {
   "@types/eslint": "9.6.1",
-  "@types/node": "26.6.11",
+  "@types/node": "26.6.12",
   ajv: "8.20.0",
   "ajv-formats": "3.0.1",
   esbuild: "0.28.2",
   fflate: "0.8.4",
-  tsx: "4.23.15",
+  tsx: "4.23.16",
   typescript: "7.0.2",
 }
 const EXPECTED_SITE_DEV_DEPENDENCIES = {
@@ -323,8 +323,8 @@ const EXPECTED_ACTION_PINS = new Map([
   ["docker/login-action", "8aa5831fb8d48d8f76594c7ddde61ae58019f550"],
   ["docker/setup-buildx-action", "f87e5991a6d7451dcb8d9637bfbc97413f497069"],
   ["docker/setup-qemu-action", "99012661954931238ded8c8b007157a8430204e1"],
-  ["github/codeql-action/analyze", "819595899d1cfe1cc8699600736abce75d59edb3"],
-  ["github/codeql-action/init", "819595899d1cfe1cc8699600736abce75d59edb3"],
+  ["github/codeql-action/analyze", "536ab0cf61cdc964bbc218ac93b5274e7c297b2c"],
+  ["github/codeql-action/init", "536ab0cf61cdc964bbc218ac93b5274e7c297b2c"],
 ])
 
 function assertEqual(actual, expected, message) {
