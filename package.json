@@ -110,7 +110,7 @@
     "ajv-formats": "3.0.1",
     "esbuild": "0.28.2",
     "fflate": "0.8.4",
-    "tsx": "4.23.15",
+    "tsx": "4.23.16",
     "typescript": "7.0.2"
   },
   "allowScripts": {
