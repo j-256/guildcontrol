@@ -41,7 +41,7 @@
     "undici@<8.12.2": "8.12.2",
     "sharp@<0.35.5": "0.35.5",
     "postcss-nested": {
-      "postcss-selector-parser@<7.1.6": "7.1.6"
+      "postcss-selector-parser@<7.2.1": "7.2.1"
     },
     "miniflare": {
       "ws@>=8.0.0 <8.23.0": "8.23.1"
@@ -50,7 +50,14 @@
       "css-what@<8.1.0": "8.1.0"
     },
     "css-select": {
-      "css-what@<8.1.0": "8.1.0"
+      "css-what@<8.1.0": "8.1.0",
+      "domutils": "4.1.2"
+    },
+    "hast-util-from-html": {
+      "parse5": "8.1.1"
+    },
+    "hast-util-raw": {
+      "parse5": "8.1.1"
     }
   },
   "allowScripts": {
