@@ -6,9 +6,9 @@ import {
   COMPARISON_AUDIT_PATH,
   COMPARISON_AUDIT_URL,
   assertComparisonRegistryCoverage,
-  collectCurrentRegistryCompetitors,
+  collectRegistryMatches,
   comparisonExternalLinks,
-  comparisonRegistryClassificationLinks,
+  comparisonRegistryRecords,
   loadCurrentRegistryPages,
 } from "./comparison-registry.mjs"
 
@@ -87,11 +87,17 @@ async function main() {
   // The guide's repository link refers to the audit in the checkout under test
   const externalSources = comparisonExternalLinks(markdown).filter((url) => url !== COMPARISON_AUDIT_URL)
   const links = [...new Set([...externalSources, ...comparisonExternalLinks(audit)])]
-  const classificationLinks = comparisonRegistryClassificationLinks(audit)
+  const records = comparisonRegistryRecords(audit)
   const verifiedSearchUrls = new Set()
   const registryPages = await loadCurrentRegistryPages(fetchRegistryResponse, verifiedSearchUrls)
-  const competitors = collectCurrentRegistryCompetitors(registryPages)
-  const coverage = assertComparisonRegistryCoverage(classificationLinks, competitors)
+  const matches = collectRegistryMatches(registryPages)
+  const coverage = assertComparisonRegistryCoverage(records, matches, (change) => {
+    // Registry URLs already percent-encode untrusted names and versions
+    const notice = process.env.GITHUB_ACTIONS === "true"
+      ? `::notice title=Discord MCP discovery::${change.replaceAll("%", "%25")}`
+      : `Discord MCP discovery: ${change}`
+    process.stdout.write(`${notice}\n`)
+  })
   // The freshness read already verified these exact search URLs
   const queue = links.filter((url) => !verifiedSearchUrls.has(url))
   const total = links.length
@@ -110,7 +116,7 @@ async function main() {
   if (failures.length > 0) {
     throw new Error(`Comparison evidence has unreachable links:\n${failures.join("\n")}`)
   }
-  process.stdout.write(`Verified ${coverage.competitorCount} current Registry competitors and ${total} external comparison evidence links\n`)
+  process.stdout.write(`Verified ${coverage.competitorCount} direct competitors and ${total} comparison evidence links\n`)
 }
 
 await main()

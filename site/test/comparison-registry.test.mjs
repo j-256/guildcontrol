@@ -1,12 +1,13 @@
 import assert from "node:assert/strict"
+import { readFileSync } from "node:fs"
 import test from "node:test"
 
 import {
   assertComparisonMatrix,
   assertComparisonRegistryCoverage,
-  collectCurrentRegistryCompetitors,
+  collectRegistryMatches,
   comparisonExternalLinks,
-  comparisonRegistryClassificationLinks,
+  comparisonRegistryRecords,
   loadCurrentRegistryPages,
   projectRegistryPage,
   registrySearchUrl,
@@ -17,6 +18,7 @@ import {
 
 const COMPETITOR_ONE = "io.github.example/discord-one"
 const COMPETITOR_TWO = "ai.smithery/discord-two"
+const DIRECT = "io.github.cappyeo/discord-mcp"
 const VERSION_ONE = "1.2.3"
 const VERSION_TWO = "2.0.0-beta.1"
 
@@ -113,12 +115,12 @@ function registryPage(entries, nextCursor = null) {
 
 test("comparison evidence links are HTTPS, normalized, and unique", () => {
   assert.deepEqual(comparisonExternalLinks([
-    `[one](${registryVersionUrl(COMPETITOR_ONE, VERSION_ONE)}#fragment)`,
-    `[duplicate](${registryVersionUrl(COMPETITOR_ONE, VERSION_ONE)})`,
-    "[source](https://github.com/example/project)",
+    `[one](${registryVersionUrl(DIRECT, VERSION_ONE)}#fragment)`,
+    `[duplicate](${registryVersionUrl(DIRECT, VERSION_ONE)})`,
+    "[source](https://github.com/cappyeo/discord-mcp)",
   ].join("\n")), [
-    "https://github.com/example/project",
-    registryVersionUrl(COMPETITOR_ONE, VERSION_ONE),
+    "https://github.com/cappyeo/discord-mcp",
+    registryVersionUrl(DIRECT, VERSION_ONE),
   ])
   assert.throws(
     () => comparisonExternalLinks("[unsafe](http://example.com)"),
@@ -126,26 +128,33 @@ test("comparison evidence links are HTTPS, normalized, and unique", () => {
   )
 })
 
-test("Registry coverage considers only explicit release-classification tables", () => {
-  const classified = registryVersionUrl(COMPETITOR_ONE, VERSION_ONE)
-  const unclassified = registryVersionUrl(COMPETITOR_TWO, VERSION_TWO)
-  const markdown = [
-    `An unrelated citation cannot classify [two](${unclassified}).`,
-    "## Audited releases and source limits",
-    "",
-    "| Product | Registry release |",
-    "| --- | --- |",
-    `| One | [record](${classified}) |`,
-    `| Duplicate one | [record](${classified}) |`,
-    "",
-    "## Registry matches outside the scored local comparison",
-    "",
-    "| Registry entry | Classification |",
-    "| --- | --- |",
-    "",
-    "## Maintenance rule",
-  ].join("\n")
-  assert.deepEqual(comparisonRegistryClassificationLinks(markdown), [classified, classified])
+test("probes include direct peer and platform evidence without depending on adjacent or historical projects", () => {
+  const required = [
+    "https://docs.discord.com/developers/reference",
+    "https://github.com/PaSympa/discord-mcp/tree/v2.7.1",
+    "https://raw.githubusercontent.com/pr5ias/discord-server-mcp/main/src/tools.js",
+    "https://registry.npmjs.org/@orygn%2Fdiscord-mcp/2.3.0",
+  ]
+  const adjacent = [
+    "https://github.com/PaSympa/discord-mcp-helper",
+    "https://github.com/hypark5540/discord-mcp/tree/v0.1.1",
+    "https://github.com/another/discord-mcp",
+    registryVersionUrl(COMPETITOR_TWO, VERSION_TWO),
+    "https://registry.npmjs.org/discord-server-mcp-other/1.0.0",
+  ]
+  const markdown = [...required, ...adjacent].map((link) => `[source](${link})`).join("\n")
+  assert.deepEqual(comparisonExternalLinks(markdown), required)
+})
+
+test("only the audited release table can supply a direct competitor's exact record", () => {
+  const audit = readFileSync(new URL("../../maintainers/comparison-audit.md", import.meta.url), "utf8")
+  const row = audit.split("\n").find((line) => line.startsWith("| Cappyeo | [") && line.includes("/versions/"))
+  assert.ok(row)
+  assert.doesNotThrow(() => comparisonRegistryRecords(audit))
+  const withoutRow = audit.replace(row, "")
+  assert.throws(() => comparisonRegistryRecords(`${row}\n${withoutRow}`), /cappyeo/u)
+  assert.throws(() => comparisonRegistryRecords(withoutRow.replace("## Maintenance rule", `${row}\n## Maintenance rule`)), /cappyeo/u)
+  assert.throws(() => comparisonRegistryRecords(audit.replace(row, `${row}\n${row}`)), /duplicate/iu)
 })
 
 test("Registry URLs bind the complete latest Discord query and exact version records", () => {
@@ -182,7 +191,7 @@ test("Registry pages project strict latest records and competitors exclude every
       registryEntry(COMPETITOR_TWO, VERSION_TWO),
     ])),
   ]
-  assert.deepEqual(collectCurrentRegistryCompetitors(pages), [
+  assert.deepEqual(collectRegistryMatches(pages), [
     { name: COMPETITOR_TWO, version: VERSION_TWO },
     { name: COMPETITOR_ONE, version: VERSION_ONE },
   ])
@@ -250,11 +259,11 @@ test("Registry projection rejects malformed, non-latest, and duplicate evidence"
     registryEntry(SELF_REGISTRY_NAME, "0.1.1"),
   ]))
   assert.throws(
-    () => collectCurrentRegistryCompetitors([duplicatePage]),
+    () => collectRegistryMatches([duplicatePage]),
     /duplicate server/u,
   )
   assert.throws(
-    () => collectCurrentRegistryCompetitors([
+    () => collectRegistryMatches([
       projectRegistryPage(registryPage([registryEntry(COMPETITOR_ONE, VERSION_ONE)])),
     ]),
     (error) => {
@@ -264,29 +273,37 @@ test("Registry projection rejects malformed, non-latest, and duplicate evidence"
   )
 })
 
-test("comparison coverage reports missing, stale, and duplicate Registry records", () => {
-  const competitors = [
-    { name: COMPETITOR_ONE, version: VERSION_ONE },
+test("new, updated, and retired non-peers are notices even when a name resembles a peer", () => {
+  const historical = "io.github.hypark5540/discord-mcp"
+  const inventory = new Map([
+    [DIRECT, registryVersionUrl(DIRECT, VERSION_ONE)],
+    [COMPETITOR_TWO, registryVersionUrl(COMPETITOR_TWO, VERSION_ONE)],
+    [historical, registryVersionUrl(historical, "0.1.1")],
+  ])
+  const notices = []
+  const coverage = assertComparisonRegistryCoverage(inventory, [
+    { name: DIRECT, version: VERSION_ONE },
     { name: COMPETITOR_TWO, version: VERSION_TWO },
-  ]
-  const currentLinks = competitors.map(({ name, version }) => registryVersionUrl(name, version))
-  assert.deepEqual(assertComparisonRegistryCoverage(currentLinks, competitors), {
-    competitorCount: 2,
-    registryVersionUrls: [...currentLinks].sort(),
-  })
-  assert.throws(
-    () => assertComparisonRegistryCoverage(currentLinks.slice(0, 1), competitors),
-    /missing current MCP Registry records/u,
-  )
-  assert.throws(
-    () => assertComparisonRegistryCoverage([
-      ...currentLinks,
-      registryVersionUrl(COMPETITOR_ONE, "1.2.2"),
-    ], competitors),
-    /stale or unscored MCP Registry records/u,
-  )
-  assert.throws(
-    () => assertComparisonRegistryCoverage([...currentLinks, currentLinks[0]], competitors),
-    /duplicate MCP Registry classification records/u,
-  )
+    { name: "io.github.cappyeo/discord-mcp-helper", version: "0.2.0" },
+  ], (message) => notices.push(message))
+  assert.equal(coverage.competitorCount, 1)
+  assert.equal(notices.length, 3)
+  assert.match(notices.join("\n"), /discord-two.*2\.0\.0-beta\.1/u)
+  assert.match(notices.join("\n"), /hypark5540/u)
+  assert.match(notices.join("\n"), /discord-mcp-helper/u)
+})
+
+test("direct releases block on version changes or disappearance while discovery remains visible", () => {
+  const inventory = new Map([[DIRECT, registryVersionUrl(DIRECT, VERSION_ONE)]])
+  const other = { name: COMPETITOR_TWO, version: VERSION_ONE }
+  for (const current of [[other], [other, { name: DIRECT, version: VERSION_TWO }]]) {
+    const notices = []
+    assert.throws(() => assertComparisonRegistryCoverage(inventory, current, (message) => notices.push(message)), (error) => {
+      assert.match(error.message, /cappyeo.*1\.2\.3/u)
+      assert.match(error.message, current.length === 1 ? /missing/iu : /2\.0\.0-beta\.1/u)
+      assert.doesNotMatch(error.message, /discord-two/u)
+      return true
+    })
+    assert.equal(notices.length, 1)
+  }
 })

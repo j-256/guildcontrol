@@ -15,7 +15,12 @@ import {
   sha256,
 } from "./release-lib.mjs"
 import { containsSpecificReference } from "./neutrality.mjs"
-import { COMPARISON_AUDIT_PATH, COMPARISON_AUDIT_URL, assertComparisonMatrix } from "../site/scripts/comparison-registry.mjs"
+import {
+  COMPARISON_AUDIT_PATH,
+  COMPARISON_AUDIT_URL,
+  assertComparisonMatrix,
+  comparisonRegistryRecords,
+} from "../site/scripts/comparison-registry.mjs"
 import {
   DOCUMENTATION_CONTENT_PATHS,
   DOCUMENTATION_MANIFEST_FORMAT,
@@ -146,6 +151,8 @@ const EXPECTED_SITE_PRERELEASE_DEPENDENCIES = {
 const LEGACY_IDENTITY_EXCEPTIONS = new Set([
   COMPARISON_AUDIT_PATH,
   "docs/comparison.md",
+  "site/scripts/comparison-registry.mjs",
+  "site/test/comparison-registry.test.mjs",
   "src/migration-audited-releases.ts",
   "src/migration-manifests.ts",
 ])
@@ -845,7 +852,6 @@ async function checkDocumentation(packageJson) {
     "Not demonstrated",
     "Different fit",
     "Not auditable",
-    "official Registry's complete current Discord search",
     "captioned live walkthrough",
     "credential-free offline tour bound to required negotiated prompts, tools, and access stages",
   ]) {
@@ -855,6 +861,7 @@ async function checkDocumentation(packageJson) {
     }
   }
   assertComparisonMatrix(audit, comparison)
+  comparisonRegistryRecords(audit)
   const comparisonLines = audit.split("\n")
   const sourceHeadSectionStart = comparisonLines.indexOf(
     "## Broader unregistered field scan",
