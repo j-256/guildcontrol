@@ -13,6 +13,40 @@ export const SELF_REGISTRY_NAMES = Object.freeze([
   SUPERSEDED_SELF_REGISTRY_NAME,
 ])
 
+// Each reviewed repository identifies an exact io.github Registry name and its package evidence
+const DIRECT_REPOSITORIES = Object.freeze({
+  "cappyeo/discord-mcp": [],
+  "jaimenbell/discord-mcp": ["https://pypi.org/project/jaimenbell-discord-mcp/"],
+  "Oratorian/discord-node-mcp": [],
+  "OrygnsCode/discord-mcp": [
+    "https://hub.docker.com/v2/repositories/orygn/discord-mcp/",
+    "https://registry.npmjs.org/@orygn%2Fdiscord-mcp/",
+  ],
+  "PaSympa/discord-mcp": [
+    "https://hub.docker.com/v2/repositories/pasympa/discord-mcp/",
+    "https://registry.npmjs.org/@pasympa%2Fdiscord-mcp/",
+  ],
+  "pr5ias/discord-server-mcp": ["https://registry.npmjs.org/discord-server-mcp/"],
+  "qungtai/discord-mcp": [],
+  "TheStreamCode/discord-management-mcp": [
+    "https://registry.npmjs.org/discord-management-mcp/",
+    "https://registry.npmjs.org/-/npm/v1/attestations/discord-management-mcp@",
+  ],
+  "willuhmjs/discord-mcp": [],
+})
+const DIRECT_REGISTRY_NAMES = new Set(Object.keys(DIRECT_REPOSITORIES).map((repository) => `io.github.${repository}`))
+const EVIDENCE_PREFIXES = Object.freeze([
+  ...Object.entries(DIRECT_REPOSITORIES).flatMap(([repository, packages]) => [
+    `https://github.com/${repository}/`,
+    `https://raw.githubusercontent.com/${repository}/`,
+    ...packages,
+  ]),
+  "https://github.com/j-256/guildcontrol/",
+  "https://docs.guildcontrol.lasers.app/",
+  "https://docs.discord.com/",
+  "https://modelcontextprotocol.io/specification/",
+])
+
 const LATEST_METADATA_KEY = "io.modelcontextprotocol.registry/official"
 const MAXIMUM_PAGE_RESULTS = 100
 const MAXIMUM_PAGES = 10
@@ -135,27 +169,55 @@ function normalizedExternalLinks(markdown) {
     })
 }
 
-export function comparisonExternalLinks(markdown) {
-  const links = normalizedExternalLinks(markdown)
-  assert.ok(links.length > 0, "Comparison contains no external evidence links")
-  return [...new Set(links)].sort()
+function registryVersionName(link) {
+  const url = new URL(link)
+  if (url.origin !== MCP_REGISTRY_ORIGIN) return null
+  const match = url.pathname.match(/^\/v0\.1\/servers\/([^/]+)\/versions\/([^/]+)$/u)
+  if (!match) return null
+  const name = decodeURIComponent(match[1])
+  assert.equal(link, registryVersionUrl(name, decodeURIComponent(match[2])), "Invalid Registry version link")
+  return name
 }
 
-export function comparisonRegistryClassificationLinks(markdown) {
+function requiredEvidence(link) {
+  if (link === registrySearchUrl() || DIRECT_REGISTRY_NAMES.has(registryVersionName(link))) return true
+  const url = new URL(link)
+  const path = `${url.origin}${url.pathname}/`
+  return EVIDENCE_PREFIXES.some((prefix) => path.startsWith(prefix))
+}
+
+export function comparisonExternalLinks(markdown) {
+  const links = normalizedExternalLinks(markdown)
+  const evidence = [...new Set(links.filter(requiredEvidence))]
+  assert.ok(evidence.length > 0, "Comparison contains no direct evidence links")
+  return evidence.sort()
+}
+
+export function comparisonRegistryRecords(markdown) {
   assert.equal(typeof markdown, "string", "Comparison Markdown must be text")
   const startHeading = "## Audited releases and source limits"
+  const adjacentHeading = "## Registry matches outside the scored local comparison"
   const endHeading = "## Maintenance rule"
   const start = markdown.indexOf(startHeading)
+  const adjacent = markdown.indexOf(adjacentHeading)
   const end = markdown.indexOf(endHeading)
-  assert.ok(start >= 0 && end > start, "Comparison Registry classification sections are invalid")
-  const tableRows = markdown
-    .slice(start + startHeading.length, end)
-    .split("\n")
-    .filter((line) => line.startsWith("| "))
-    .join("\n")
-  const links = normalizedExternalLinks(tableRows)
-  assert.ok(links.length > 0, "Comparison Registry classifications contain no evidence links")
-  return links.sort()
+  assert.ok(start >= 0 && adjacent > start && end > adjacent, "Comparison Registry classification sections are invalid")
+  const records = new Map()
+  for (const [from, to] of [[start, adjacent], [adjacent, end]]) {
+    const rows = markdown.slice(from, to).split("\n").filter((line) => line.startsWith("| "))
+    for (const link of normalizedExternalLinks(rows.join("\n"))) {
+      const name = registryVersionName(link)
+      if (!name) continue
+      assert.ok(!records.has(name), `Duplicate Registry classification for ${name}`)
+      records.set(name, link)
+    }
+    if (from === start) {
+      for (const name of DIRECT_REGISTRY_NAMES) {
+        assert.ok(records.has(name), `Audited releases lack a Registry record for ${name}`)
+      }
+    }
+  }
+  return records
 }
 
 export function registrySearchUrl(cursor = null) {
@@ -249,7 +311,7 @@ export async function loadCurrentRegistryPages(fetchPage, verifiedSearchUrls = n
   throw new Error("MCP Registry latest search exceeded its page bound")
 }
 
-export function collectCurrentRegistryCompetitors(pages) {
+export function collectRegistryMatches(pages) {
   assert.ok(Array.isArray(pages) && pages.length > 0, "MCP Registry search returned no pages")
   assert.ok(pages.length <= MAXIMUM_PAGES, "MCP Registry search exceeded its page bound")
   for (const selfName of SELF_REGISTRY_NAMES) {
@@ -284,40 +346,30 @@ export function collectCurrentRegistryCompetitors(pages) {
   }
   assert.ok(byName.has(SELF_REGISTRY_NAME), `MCP Registry latest search omitted ${SELF_REGISTRY_NAME}`)
   for (const selfName of SELF_REGISTRY_NAMES) byName.delete(selfName)
-  assert.ok(byName.size > 0, "MCP Registry latest search returned no Discord competitors")
+  assert.ok(byName.size > 0, "MCP Registry latest search returned no other Discord matches")
   return Object.freeze([...byName.values()].sort((left, right) => left.name.localeCompare(right.name)))
 }
 
-export function assertComparisonRegistryCoverage(links, competitors) {
-  assert.ok(Array.isArray(links), "Comparison link inventory is invalid")
-  assert.ok(Array.isArray(competitors) && competitors.length > 0, "MCP Registry competitor inventory is invalid")
-  const expected = competitors.map(({ name, version }) => registryVersionUrl(name, version)).sort()
-  const registryLinks = links.filter((link) => {
-    const url = new URL(link)
-    return url.origin === MCP_REGISTRY_ORIGIN
-      && url.pathname.startsWith("/v0.1/servers/")
-      && url.pathname.includes("/versions/")
-  })
-  const duplicateLinks = registryLinks.filter((link, index) => registryLinks.indexOf(link) !== index)
-  assert.deepEqual(
-    [...new Set(duplicateLinks)].sort(),
-    [],
-    "Comparison contains duplicate MCP Registry classification records",
-  )
-  const actual = [...new Set(registryLinks)].sort()
-  const expectedSet = new Set(expected)
-  const actualSet = new Set(actual)
-  const missing = expected.filter((url) => !actualSet.has(url))
-  const stale = actual.filter((url) => !expectedSet.has(url))
-  if (missing.length > 0 || stale.length > 0) {
-    const sections = []
-    if (missing.length > 0) {
-      sections.push(`Comparison is missing current MCP Registry records:\n${missing.join("\n")}`)
-    }
-    if (stale.length > 0) {
-      sections.push(`Comparison cites stale or unscored MCP Registry records:\n${stale.join("\n")}`)
-    }
-    throw new Error(sections.join("\n"))
+export function assertComparisonRegistryCoverage(recorded, matches, reportDiscovery) {
+  assert.ok(recorded instanceof Map && recorded.size > 0, "Comparison Registry inventory is invalid")
+  assert.ok(Array.isArray(matches) && matches.length > 0, "MCP Registry search results are invalid")
+  const current = new Map(matches.map(({ name, version }) => [name, registryVersionUrl(name, version)]))
+  const failures = []
+  let competitorCount = 0
+  for (const name of [...new Set([...recorded.keys(), ...current.keys()])].sort()) {
+    const direct = DIRECT_REGISTRY_NAMES.has(name)
+    if (direct) competitorCount += 1
+    const previous = recorded.get(name)
+    const latest = current.get(name)
+    if (previous === latest) continue
+    const change = !previous ? `New record ${latest}`
+      : !latest ? `Missing from search ${previous}`
+        : `Updated from ${previous} to ${latest}`
+    if (direct) failures.push(change)
+    else reportDiscovery(change)
   }
-  return Object.freeze({ competitorCount: competitors.length, registryVersionUrls: Object.freeze(expected) })
+  if (failures.length > 0) {
+    throw new Error(`Direct competitor releases need review:\n${failures.join("\n")}`)
+  }
+  return Object.freeze({ competitorCount })
 }

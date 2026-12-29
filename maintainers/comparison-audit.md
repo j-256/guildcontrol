@@ -1,6 +1,6 @@
 # Discord connector comparison audit
 
-Maintainer reference for the [connector comparison](../docs/comparison.md). The dated audits below preserve the source, scope, and limits of each finding.
+Maintainer reference for the [connector comparison](../docs/comparison.md). The dated audits below preserve the source, scope, and limits of each finding. The [maintenance rule](#maintenance-rule) defines which direct competitors receive ongoing release and migration reviews.
 
 The Registry inventory was refreshed on 2026-12-12 against the complete latest Discord matches returned by the official [MCP Registry search API](https://registry.modelcontextprotocol.io/v0.1/servers?search=discord&version=latest&limit=100). The scored matrix uses release-exact source audits refreshed on 2026-11-16, with updated audits for Oratorian 1.2.0 and OrygnsCode 2.2.2 completed on 2026-11-30 and PaSympa 2.7.0 on 2026-12-01. The 2026-12-07 release audits cover PaSympa 2.7.1 and OrygnsCode 2.3.0. On 2026-12-12 the audit covered OrygnsCode 2.3.1 and Mamba Labs Discord Server Directory 1.0.6. A `Lead` classification applies only to its row among the scored releases, while focused rows below identify narrower tasks where a competitor leads. Each finding retains the version and date of its evidence.
 
@@ -893,9 +893,11 @@ The desktop RPC assessment is a tagged-source audit. It does not claim a live OA
 
 The tagged audits use the exact public source tags named above. For untagged releases, the table states the weaker source basis explicitly. Source inspection does not prove how an undeclared private deployment is configured, and the matrix does not award unpublished controls.
 
-Historical audits and migration plans remain available for [PaSympa 2.7.0](https://registry.modelcontextprotocol.io/v0.1/servers/io.github.PaSympa%2Fdiscord-mcp/versions/2.7.0), [OrygnsCode 2.2.2](https://registry.modelcontextprotocol.io/v0.1/servers/io.github.OrygnsCode%2Fdiscord-mcp/versions/2.2.2) and [OrygnsCode 2.3.0](https://registry.modelcontextprotocol.io/v0.1/servers/io.github.OrygnsCode%2Fdiscord-mcp/versions/2.3.0). The table below classifies the other latest Registry matches, including hosted entries whose released implementation cannot be audited.
+Historical audits and migration plans remain available for [PaSympa 2.7.0](https://registry.modelcontextprotocol.io/v0.1/servers/io.github.PaSympa%2Fdiscord-mcp/versions/2.7.0), [OrygnsCode 2.2.2](https://registry.modelcontextprotocol.io/v0.1/servers/io.github.OrygnsCode%2Fdiscord-mcp/versions/2.2.2), and [OrygnsCode 2.3.0](https://registry.modelcontextprotocol.io/v0.1/servers/io.github.OrygnsCode%2Fdiscord-mcp/versions/2.3.0). Hypark and Targeted Reader retain their scored releases and migration plans as historical comparisons. Their focus on reading and messaging falls outside ongoing administration reviews.
 
 ## Registry matches outside the scored local comparison
+
+This table records earlier discovery decisions. Its versions identify the evidence reviewed at the time. A new listing or a different version can be assessed if it offers a direct alternative for guild administration.
 
 | Registry entry | Classification | Why it is not scored |
 | --- | --- | --- |
@@ -928,4 +930,10 @@ Historical audits and migration plans remain available for [PaSympa 2.7.0](https
 
 ## Maintenance rule
 
-Refresh the registry snapshot and tagged-source audit before changing a score or publishing a release that repeats the field-lead claim, then run `npm --prefix site run test:evidence-links`. That high-cost check verifies every cited external source and requires an exact latest version record in the explicit release-classification tables for every non-self result in the official Registry's complete current Discord search, including different-fit, not-auditable, and pending-audit entries. A new result, version change, stale record, duplicate, malformed page, or pagination defect fails with an actionable coverage error instead of silently narrowing the field. A comparable release awaiting complete audit suspends any field-wide lead claim until its outcomes and migration inventory are assessed. If a competitor demonstrates a stronger meaningful outcome, record that lead as a product gap, improve the product, and change the matrix only after the improvement is verified. Update the operator guide only when the evidence changes a choice an operator would make. Preserve the release-specific migration manifests and their inventory coverage when adding a newer audited version.
+Track a direct competitor when an operator can run its MCP server locally over stdio, use a bot they control, and administer the guild beyond reading or sending messages. Look for workflows such as managing roles, configuring channels, or moderating members. Require inspectable evidence for the released implementation. A hosted-only service, user-session client, reader, directory, or single-purpose utility can still inform a focused comparison.
+
+Review candidates explicitly. Add the exact repository and any package evidence prefixes to [`DIRECT_REPOSITORIES`](../site/scripts/comparison-registry.mjs) alongside the scored release, source audit, and migration manifest. Each repository identifies its `io.github.<owner>/<repository>` Registry entry. Keep one exact version link in the audited release table per direct competitor. Preserve previous release evidence and migration coverage when updating or retiring a peer.
+
+Run `npm --prefix site run test:evidence-links` to check the complete paginated Discord search. CI fails on a missing or changed direct release, invalid search data, duplicate classifications, or unreachable evidence from a tracked repository, package, Registry release, GuildControl, Discord, or the MCP specification. Other listings produce informational notices when they differ from the recorded snapshot. They do not require a new audit or migration plan. Check other citations when using them to make a claim.
+
+Inspect the exact released implementation before changing scores. Keep each lead specific to the outcome and releases examined. Record stronger competing outcomes as gaps and verify improvements before changing a rating. Update the operator guide when the evidence changes a choice an operator would make.
