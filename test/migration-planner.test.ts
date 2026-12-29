@@ -40,10 +40,12 @@ const AUDITED_SOURCE_IDS = [
   "orygn@2.2.2",
   "orygn@2.3.0",
   "orygn@2.3.1",
+  "orygn@2.5.0",
   "pasympa@2.4.0",
   "pasympa@2.6.2",
   "pasympa@2.7.0",
   "pasympa@2.7.1",
+  "pasympa@2.8.0",
   "pr5ias@1.1.1",
   "qungtai@0.2.0",
   "thestreamcode@0.2.0",
@@ -99,6 +101,67 @@ test("audited comparable releases are selectable with complete source-bound migr
     assert.ok(plan.source.sourceToolCount > 0)
     assert.equal(plan.mappings.flatMap((mapping) => mapping.sourceTools).length, plan.source.sourceToolCount)
     assert.equal(verifyMigrationPlan(plan), true)
+  }
+})
+
+test("PaSympa 2.8.0 keeps the tool inventory and separates local uploads and cached counts from earlier guidance", async () => {
+  const catalog = await checkDiscordCatalog()
+  const options = { checkCatalog: async () => catalog }
+  const prior = await createMigrationPlan("pasympa@2.7.1", options)
+  const current = await createMigrationPlan("pasympa@2.8.0", options)
+  assert.equal(current.source.sourceInventoryDigest, prior.source.sourceInventoryDigest)
+  assert.notEqual(current.source.manifestDigest, prior.source.manifestDigest)
+  for (const [tool, route] of [
+    ["discord_send_message", "plan_attachment_message"],
+    ["discord_reply_message", "plan_attachment_message"],
+    ["discord_send_embed", "plan_attachment_message"],
+    ["discord_send_multiple_embeds", "plan_attachment_message"],
+    ["discord_create_forum_post", "plan_forum_post"],
+    ["discord_reply_to_forum", "plan_attachment_message"],
+    ["discord_send_webhook_message", "plan_webhook_composition"],
+  ] as const) {
+    const mapping = current.mappings.find(group => group.sourceTools.includes(tool))
+    assert.ok(mapping, tool)
+    assert.ok(mapping.targetTools.includes(route), tool)
+    assert.equal(mapping.disposition, "review-required")
+    assert.match(mapping.instruction, /DISCORD_UPLOAD_DIRS/u)
+    assert.doesNotMatch(mapping.instruction, /legacy single-file/u)
+  }
+  const inspection = current.mappings.find(group => group.sourceTools.includes("discord_list_roles"))
+  assert.match(inspection?.instruction ?? "", /member_counts.*cached.*stale.*unavailable/u)
+  const forum = current.mappings.find(group => group.sourceTools.includes("discord_reply_to_forum"))
+  assert.match(forum?.instruction ?? "", /without a reply reference.*omit replyToMessageId/u)
+  for (const tool of ["discord_set_role_permission", "discord_set_member_permission"] as const) {
+    const permission = current.mappings.find(group => group.sourceTools.includes(tool))
+    assert.match(permission?.instruction ?? "", /nonempty change.*disjoint/u)
+  }
+  assert.ok(prior.mappings.every(group => !group.instruction.includes("DISCORD_UPLOAD_DIRS")))
+})
+
+test("OrygnsCode 2.5.0 accounts for backup tools without treating a blueprint as a restorable backup", async () => {
+  const catalog = await checkDiscordCatalog()
+  const options = { checkCatalog: async () => catalog }
+  const prior = await createMigrationPlan("orygn@2.3.1", options)
+  const current = await createMigrationPlan("orygn@2.5.0", options)
+  const backups = [
+    "backup_server", "compare_backup", "delete_backup", "list_backups", "restore_backup", "set_backup_schedule",
+  ]
+  const priorNames = prior.mappings.flatMap(group => group.sourceTools)
+  assert.deepEqual(current.mappings.flatMap(group => group.sourceTools).sort(), [...priorNames, ...backups].sort())
+  const mapping = current.mappings.find(group => group.sourceTools.includes("restore_backup"))
+  assert.deepEqual(mapping?.sourceTools, backups)
+  assert.equal(mapping.disposition, "intentionally-excluded")
+  assert.deepEqual(mapping.targetTools, [])
+  assert.deepEqual(mapping.recipes, [])
+  assert.match(mapping.instruction, /continue_id/u)
+  for (const [tool, marker] of [
+    ["run_setup_check", "role order"],
+    ["archive_channel", "confirm_token"],
+    ["reorder_channels", "confirm_token"],
+    ["plan_server_build", "read-only"],
+  ] as const) {
+    const instruction = current.mappings.find(group => group.sourceTools.includes(tool))?.instruction
+    assert.ok(instruction?.includes(marker), tool)
   }
 })
 

@@ -818,6 +818,37 @@ const ORYGN_231_GROUPS = Object.freeze(ORYGN_230_GROUPS.map(group => {
   return { ...group, instruction: group.instruction + addition }
 }))
 
+const ORYGN_250_GROUPS = Object.freeze([
+  ...ORYGN_231_GROUPS.map(group => {
+    let addition: string
+    switch (group.id) {
+      case "setup-and-diagnostics":
+        addition = " Select the exact guild independently. A run_setup_check report about the bot's permissions and role order cannot authorize a target action."
+        break
+      case "channel-archive":
+      case "channel-and-permission-administration":
+        addition = " Discard the source confirm_token. Check effective access for each child with custom permissions before and after moving it or changing its category."
+        break
+      case "unsupported-source-outcomes":
+        addition = " Include plan_server_build when inventorying workflows outside read-only mode. Before retiring the source, resolve partial builds and inspect any automatic backup warnings."
+        break
+      default:
+        return group
+    }
+    return { ...group, instruction: group.instruction + addition }
+  }),
+  {
+    disposition: "intentionally-excluded",
+    id: "server-backups",
+    instruction: "Keep the source installation and its private backup store available if you need to compare or restore a snapshot. Review daily schedules, retained bans, and member role history before retiring it. Inspect remaining differences and use the source continue_id when supplied to resume a partial restore. Check for a pre-restore copy before relying on one. Verify the new IDs of recreated resources before authorizing any GuildControl operation.",
+    outcome: "Save, list, compare, schedule, delete, and restore server backups",
+    recipes: [],
+    sourceNames: ["backup_server", "compare_backup", "delete_backup", "list_backups", "restore_backup", "set_backup_schedule"],
+    targetTools: [],
+    trustChange: "GuildControl cannot import the backup store, restore history, or undo records. Its bounded blueprint and retirement checks cannot restore a server or recover deleted messages.",
+  },
+] as const satisfies readonly MigrationGroupDefinition[])
+
 const PASYMPA_GROUPS = Object.freeze([
   {
     disposition: "review-required",
@@ -1069,6 +1100,36 @@ const PASYMPA_270_GROUPS = Object.freeze(PASYMPA_262_GROUPS.map((group) => {
         ...group,
         instruction: group.instruction + " In an existing eligible scoped thread, review a file reply using the legacy single-file shape.",
         targetTools: [...group.targetTools, "execute_attachment_message", "plan_attachment_message"] as const,
+      }
+    default:
+      return group
+  }
+})) satisfies readonly MigrationGroupDefinition[]
+
+const PASYMPA_280_UPLOADS = " Source attachments can use inline bytes or absolute paths under DISCORD_UPLOAD_DIRS. Stage each file in an independently authorized, owned local root. Recheck filenames, descriptions, byte limits, and the exact destination. Source upload directories, HTTP access, and spoiler flags do not carry over."
+
+const PASYMPA_280_GROUPS = Object.freeze(PASYMPA_262_GROUPS.map(group => {
+  switch (group.id) {
+    case "messages-and-reactions":
+    case "forums":
+      return {
+        ...group,
+        instruction: group.instruction + PASYMPA_280_UPLOADS + (group.id === "messages-and-reactions"
+          ? CHANNEL_FILE_COLLECTION_MIGRATION_INSTRUCTION
+          : " Use plan_attachment_message and execute_attachment_message in an independently scoped thread. The source discord_reply_to_forum posts without a reply reference, so omit replyToMessageId to preserve that behavior. Review notifications separately."),
+        targetTools: [...group.targetTools, "execute_attachment_message", "plan_attachment_message"] as const,
+      }
+    case "webhooks":
+      return { ...group, instruction: group.instruction + PASYMPA_280_UPLOADS }
+    case "server-inspection":
+      return {
+        ...group,
+        instruction: group.instruction + " Inspect member_counts for cached, stale, or unavailable role totals. A missing memberCount is unknown. The source channelCount includes cached threads. Verify exact resources and memberships independently before acting.",
+      }
+    case "channel-and-permission-administration":
+      return {
+        ...group,
+        instruction: group.instruction + " Resolve a thread to its parent for permission edits. Review a concrete, nonempty change and keep allow and deny flags disjoint.",
       }
     default:
       return group
@@ -1771,7 +1832,7 @@ const PASYMPA_270_LIMITATIONS = Object.freeze([
   "Membership-screening forms remain outside the target lifecycle. Supported DM embeds and active forum-post retirement use separate reviewed workflows.",
 ])
 
-export const AUDITED_MIGRATION_SOURCE_DEFINITIONS = Object.freeze([
+export const AUDITED_MIGRATION_SOURCE_DEFINITIONS: readonly MigrationSourceDefinition[] = Object.freeze([
   {
     auditFidelity: "tagged-source",
     auditedInventoryDigest: "sha256:19917b07a9ca6d6494bb54be03d126fb418002a73c4ba15f52d5fe9a9b6ab700",
@@ -1856,6 +1917,24 @@ export const AUDITED_MIGRATION_SOURCE_DEFINITIONS = Object.freeze([
   },
   {
     auditFidelity: "tagged-source",
+    auditedInventoryDigest: "sha256:5a0bc65cf5bc43a8d2aabc9ffdd0850bf1f34b3ace744a6210a1e63a0cdb0863",
+    baselinePreset: "channel-reader",
+    evidenceUrl: "https://github.com/OrygnsCode/discord-mcp/tree/36d9508de3827db80ae9259f157961bebfa2edbc",
+    groups: ORYGN_250_GROUPS,
+    id: "orygn@2.5.0",
+    limitations: [
+      "Select exact guilds and bot identities again. Source toolsets, read-only mode, permission checks, and confirmation tokens confer no target authority.",
+      "Review archive category creation and the move separately. Rules screening, mixed builds, schedules, selective undo, and stored server backups require separate workflows.",
+      "Keep private snapshots and incomplete restore records with their source. Recheck channel and role IDs after any recovery.",
+    ],
+    product: "OrygnsCode",
+    registryName: "io.github.OrygnsCode/discord-mcp",
+    registryUrl: "https://registry.modelcontextprotocol.io/v0.1/servers/io.github.OrygnsCode%2Fdiscord-mcp/versions/2.5.0",
+    sourceTools: Object.freeze(ORYGN_250_GROUPS.flatMap(group => [...group.sourceNames]).sort()),
+    version: "2.5.0",
+  },
+  {
+    auditFidelity: "tagged-source",
     auditedInventoryDigest: "sha256:120804e452aedf8ab8bb06ca92cc658fcbbabcc37402479665a614f379b7bcae",
     baselinePreset: "channel-reader",
     evidenceUrl: "https://github.com/PaSympa/discord-mcp/tree/6cb902d436ff517c08d035c303fb28b687591817",
@@ -1914,6 +1993,24 @@ export const AUDITED_MIGRATION_SOURCE_DEFINITIONS = Object.freeze([
     registryUrl: "https://registry.modelcontextprotocol.io/v0.1/servers/io.github.PaSympa%2Fdiscord-mcp/versions/2.7.1",
     sourceTools: Object.freeze(PASYMPA_270_GROUPS.flatMap((group) => [...group.sourceNames]).sort()),
     version: "2.7.1",
+  },
+  {
+    auditFidelity: "tagged-source",
+    auditedInventoryDigest: "sha256:9b9fae6e3de52626618e64fb238e937149aa71d509b955e75ad4da93efc59d34",
+    baselinePreset: "channel-reader",
+    evidenceUrl: "https://github.com/PaSympa/discord-mcp/tree/25725eeb6078976df5b12855ba5f91d0030ffe90",
+    groups: PASYMPA_280_GROUPS,
+    id: "pasympa@2.8.0",
+    limitations: [
+      ...PASYMPA_270_LIMITATIONS,
+      "Reauthorize local uploads independently. Neither DISCORD_UPLOAD_DIRS nor DISCORD_UPLOAD_OVER_HTTP grants access to GuildControl.",
+      "Cached channel totals and delayed or missing role member counts cannot establish complete guild membership or current permissions.",
+    ],
+    product: "PaSympa",
+    registryName: "io.github.PaSympa/discord-mcp",
+    registryUrl: "https://registry.modelcontextprotocol.io/v0.1/servers/io.github.PaSympa%2Fdiscord-mcp/versions/2.8.0",
+    sourceTools: Object.freeze(PASYMPA_280_GROUPS.flatMap(group => [...group.sourceNames]).sort()),
+    version: "2.8.0",
   },
   {
     auditFidelity: "tagged-source",
