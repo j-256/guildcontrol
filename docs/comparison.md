@@ -12,9 +12,15 @@ GuildControl and Cappyeo 0.32.0 can both move a channel and apply the destinatio
 
 When one role needs an exception, GuildControl can place an existing text channel beside an exact anchor and change one role's viewing or posting overwrite in a single review. A deny runs before placement. An allow waits for verified placement. The review shows the state between writes, which may persist if execution stops. Cappyeo 0.34.1 accepts a wider set of channel, role, position and overwrite edits in a single plan. [GuildControl change sets](reference.md#reviewed-existing-guild-change-sets) · [Cappyeo 0.34.1 planner](https://github.com/cappyeo/discord-mcp/blob/v0.34.1/packages/mcp-core/src/tools/guild/change_plan.ts)
 
-For several category moves, [OrygnsCode 2.3.1](https://github.com/OrygnsCode/discord-mcp/blob/v2.3.1/src/tools/structure.ts#L364-L434) accepts one batch and moves channels individually before setting their order. If it stops partway through, check each channel's parent, order and permissions before retrying. GuildControl reviews [one move at a time](reference.md#reviewed-channel-move-and-destination-permission-sync).
+For several category moves, [OrygnsCode 2.5.0](https://github.com/OrygnsCode/discord-mcp/blob/v2.5.0/src/tools/structure.ts#L392-L464) accepts one batch and moves channels individually before setting their order. Its [confirmation check](https://github.com/OrygnsCode/discord-mcp/blob/v2.5.0/src/tools/moveGate.ts) flags moves that expose a hidden channel or grant moderator powers. If a batch stops partway through, check each channel's parent, order, and permissions before retrying. GuildControl reviews [one move at a time](reference.md#reviewed-channel-move-and-destination-permission-sync).
 
-If you need to archive a channel and keep its messages, OrygnsCode 2.3.1 can preview the move, create a hidden archive category when needed, and record the channel's former position and permissions for undo. An existing archive category applies its own permissions and may leave the channel visible. GuildControl can review and verify a move into an existing archive category with permission sync. To restore the channel, review a separate change. [OrygnsCode archive handler](https://github.com/OrygnsCode/discord-mcp/blob/v2.3.1/src/tools/manage.ts#L368-L510) · [GuildControl move and sync](reference.md#reviewed-channel-move-and-destination-permission-sync)
+If you need to archive a channel and keep its messages, [OrygnsCode 2.5.0](https://github.com/OrygnsCode/discord-mcp/blob/v2.5.0/src/tools/manage.ts#L400-L576) can preview the move, create a hidden archive category when needed, and record the channel's former position and permissions for undo. An existing archive category applies its own permissions and may leave the channel visible. GuildControl can [review and verify a move](reference.md#reviewed-channel-move-and-destination-permission-sync) into an existing archive category with permission sync. To restore the channel, review a separate change.
+
+## Recover a deleted channel
+
+[OrygnsCode 2.5.0](https://github.com/OrygnsCode/discord-mcp/blob/v2.5.0/src/tools/backups.ts#L159-L305) can recreate a channel from a local server backup. The replacement has a new ID and the messages are lost. Before you restore, check which newer channels the preview would delete. Keep an independent copy if you need one. [Automatic backups](https://github.com/OrygnsCode/discord-mcp/blob/v2.5.0/src/backup/make.ts#L71-L92) can be disabled or fail without stopping the restore.
+
+GuildControl asks you to [verify a capture for the exact channel or acknowledge proceeding without one](reference.md#reviewed-exact-channel-retirement) before deletion. You keep the [structural blueprint](reference.md#caller-retained-declarative-guild-blueprints) and review any reconstruction separately. GuildControl cannot apply another connector's backup or restore message history.
 
 ## Feature comparison
 
@@ -22,7 +28,7 @@ The table compares GuildControl from this source revision with two general-purpo
 
 **Covered** means the release demonstrates the outcome. **Partial** means it demonstrates part of it. **Unverified** means the audit found insufficient evidence. [Full matrix and scoring criteria](https://github.com/j-256/guildcontrol/blob/main/maintainers/comparison-audit.md#head-to-head-matrix)
 
-| What you want to do | GuildControl MCP | [Cappyeo 0.34.1](https://github.com/cappyeo/discord-mcp/tree/v0.34.1) | [PaSympa 2.7.1](https://github.com/PaSympa/discord-mcp/tree/v2.7.1) |
+| What you want to do | GuildControl MCP | [Cappyeo 0.34.1](https://github.com/cappyeo/discord-mcp/tree/v0.34.1) | [PaSympa 2.8.0](https://github.com/PaSympa/discord-mcp/tree/v2.8.0) |
 | --- | --- | --- | --- |
 | Review a destructive change against the exact targets and their permissions before it runs <!-- Destructive and administrative safeguards --> | **Lead** | Partial | Partial |
 | Move a channel and verify whose permissions change when it adopts the destination category's rules <!-- Reviewed parent-category permission synchronization --> | **Lead** | Partial | Partial |
@@ -42,7 +48,7 @@ The table compares GuildControl from this source revision with two general-purpo
 <details>
 <summary>More features, from bot setup to Discord interactions</summary>
 
-| What you want to do | GuildControl MCP | [Cappyeo 0.34.1](https://github.com/cappyeo/discord-mcp/tree/v0.34.1) | [PaSympa 2.7.1](https://github.com/PaSympa/discord-mcp/tree/v2.7.1) |
+| What you want to do | GuildControl MCP | [Cappyeo 0.34.1](https://github.com/cappyeo/discord-mcp/tree/v0.34.1) | [PaSympa 2.8.0](https://github.com/PaSympa/discord-mcp/tree/v2.8.0) |
 | --- | --- | --- | --- |
 | Check a tool's setup requirements before testing live access <!-- Complete machine-readable setup requirements and live-readiness boundary --> | **Lead** | Covered | Partial |
 | Verify the bot and application identity while keeping the bot credential private <!-- Credential custody and pinned application identity --> | **Lead** | Covered | Partial |
@@ -68,6 +74,8 @@ The table compares GuildControl from this source revision with two general-purpo
 
 Suppose you're posting release notes with a diagram and a PDF. Select the diagram as the embed's main image and attach the PDF alongside it. GuildControl shows the destination, embed position, and local filenames together for approval. It sends one message and checks that both Discord observations associate the image with the selected upload. Forum opening posts also support local files. [Announcement attachments](reference.md#reviewed-local-file-attachment-messages) · [Forum posts](reference.md#reviewed-forum-posts)
 
+[PaSympa 2.8.0](https://github.com/PaSympa/discord-mcp/blob/v2.8.0/src/attachments.ts) can combine a diagram generated in memory with a PDF on disk. The files share a limit of just under 1 MiB per call. To allow local paths, [choose the folders the connector can read](https://github.com/PaSympa/discord-mcp/blob/v2.8.0/src/uploads.ts) with `DISCORD_UPLOAD_DIRS`. HTTP clients need a separate opt-in. For GuildControl, save the diagram alongside the PDF in an approved local folder before planning the send.
+
 ## Give a role to a group
 
 For a role grant, GuildControl and Cappyeo 0.32.0 both accept up to 100 exact member IDs in one batch. Cappyeo applies the grants one at a time and reports unknown members individually. With GuildControl, you can inspect the permissions each member would gain before the first grant. A protected account blocks the whole batch at review. If execution pauses safely, GuildControl shows the verified grants and asks you to review the remaining members before continuing. [GuildControl bulk role review](reference.md#reviewed-bulk-member-role-changes) · [Cappyeo bulk role grants](https://github.com/cappyeo/discord-mcp/blob/v0.32.0/packages/mcp-core/src/tools/members/bulk_add_role.ts)
@@ -79,7 +87,7 @@ These are specific workflows another release already supports. Where the broader
 | Operator need | GuildControl TODO | Released example |
 | --- | --- | --- |
 | Edit an announcement with transported file bytes | Check how to hand off generated files through an owned local root when migrating. [Reviewed attachment edits](reference.md#reviewed-existing-message-attachment-edits) support retention by exact ID, replacement inline uploads, and explicit embed clearing. | [Cappyeo 0.32.0 composer](https://github.com/cappyeo/discord-mcp/blob/v0.32.0/packages/mcp-core/src/tools/messages/_lib/composer.ts) |
-| Reply with generated files held in memory | Measure the extra handoff needed to place generated files in an owned local directory. [Reviewed collection replies](reference.md#reviewed-local-file-attachment-messages) accept multiple local uploads and bind the exact reply and notification audience. | [PaSympa 2.7.1 reply handler](https://github.com/PaSympa/discord-mcp/blob/v2.7.1/src/tools/messages.ts#L486-L515) |
+| Reply with generated files held in memory | Measure the extra handoff needed to place generated files in an owned local directory. [Reviewed collection replies](reference.md#reviewed-local-file-attachment-messages) accept multiple local uploads and bind the exact reply and notification audience. | [PaSympa 2.8.0 reply handler](https://github.com/PaSympa/discord-mcp/blob/v2.8.0/src/tools/messages.ts#L505-L535) |
 | Recover selected edits from a server reorganization | Group edits to existing roles and channels, resume an interrupted group, and review which edits to undo. Cappyeo's released tools support grouped apply and selective restore. | [Cappyeo 0.32.0 apply](https://github.com/cappyeo/discord-mcp/blob/v0.32.0/packages/mcp-core/src/tools/guild/change_apply.ts) · [Restore](https://github.com/cappyeo/discord-mcp/blob/v0.32.0/packages/mcp-core/src/tools/guild/change_restore.ts) |
 | Set up DeepSeek Harness without hand-editing its launcher | Generate the Cordis YAML entry during setup. | [Cappyeo 0.32.0 launcher generator](https://github.com/cappyeo/discord-mcp/blob/v0.32.0/packages/mcp-server/src/lib/client-snippets/deepseek-harness.ts) |
 
